@@ -653,7 +653,7 @@ const hourMinute = (ms: number): string => {
   return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 };
 
-/** The most pipelines the replay runs at once: the queue's window as the pane's `Running n/window` shows it. */
+/** The most pipelines the replay runs at once: the queue's window as the pane's `Running n / window` shows it. */
 function windowOf(file: ReplayFile): number {
   const all = sessionsAt(file, file.durationMs).filter(r => r.task !== "");
   const edges = all.flatMap(r => [[r.start, 1] as const, [r.end ?? file.durationMs, -1] as const]);

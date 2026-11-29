@@ -108,7 +108,7 @@ The plugin's PreToolUse hook (`hooks/queue-write-gate.sh`) denies an agent's `Wr
 The plan pane (`/wf-plan`) sets the two header numbers of the queue it shows, with no model turn and nothing in any context.
 
 - `/wf-window N` runs `wf-queue <queue> --batch-size N --reason "owner, /wf-window"`; `/wf-reserve N` runs `wf-queue <queue> --header-set reserve_slots=N`. N is a whole number ≥ 0; anything else is refused and nothing runs. With no N they print `batch_size` and `reserve_slots`.
-- The Plan tab carries `win − +` and `rsv − +` beside its label (`Plan 3/2+1`): a press steps the number by one and shows the answer as a toast. A `−` at 0 does nothing. A button's reason is `owner, plan pane`.
+- The Plan tab carries `win − +` and `rsv − +` beside its label (`Plan 3 / 2+1`): a press steps the number by one and shows the answer as a toast. A `−` at 0 does nothing. A button's reason is `owner, plan pane`.
 - Both run the engine's own `scripts/wf-queue` of the plugin the pane belongs to, as the user, with no shell. The answer is display-only: the main conversation never reads it.
 - A window that grew wakes the dispatcher. The `wf-queue` answer may name a `SendMessage({ to: "<agent id>", ... })`; the pane then sends that message to the agent with `$.session.send`.
   - Nothing is sent when the main conversation drives the session, when the line says to send only once the session stands at `collect`, or when the window shrank.
@@ -126,7 +126,7 @@ The header key `reserve_slots: N` (`queue_header` / `wf-queue --header-set reser
 - No slot is labelled; the running count is what matters. When a line ends the count falls: ordinary lines get in again only once fewer than `batch_size` run.
 - `batch_size: 0` (the pause) pauses the reserve too.
 - A row admitted into a reserve slot ends with the column `reserve` (`queue_next`: `| reserve`). A pending line that would fit only there says `not admitted: reserve is for answered/urgent lines` in `--explain`.
-- The summary reads `batch_size 3 (+1 reserve)`; the plan pane and its status band draw the window as `3/3+1` (running in the window, the window, running in reserve after the plus).
+- The summary reads `batch_size 3 (+1 reserve)`; the plan pane, its status band and the dashboard draw `3 / 3+1`: left of the slash every running line, right what is allowed (the window, plus the reserve). A left number above the right's sum (a window cut under running lines) is warning-coloured.
 
 **The pick**
 

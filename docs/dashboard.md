@@ -15,7 +15,7 @@ description: The plan pane, the web dashboard with the live map, and the status 
 The pane's parts:
 
 - **Plan** — for a session whose root workflow has a work queue (`context.queue_file`). Beside its tab label the row holds `win − +` and `rsv − +`: a press sets the queue's window (`batch_size`) or reserve (`reserve_slots`) one step down or up through `wf-queue`, and `/wf-window [N]` and `/wf-reserve [N]` do the same from the prompt (no model turn; [Queue](queue.md), § The window and the reserve by hand). Its sections, top to bottom:
-  - `▶ Running n/window`: each line's pipeline state and time in it. With the header's `reserve_slots: N` the count reads `3/3+1`: running in the window, the window, running in reserve after the plus (the tab label and the status band read the same).
+  - `▶ Running 3 / 3+1`: each line's pipeline state and time in it. Left of the slash every running line, right of it what is allowed: the window, plus the header's `reserve_slots` (`3 / 3` without one). A left number above the right's sum, after a window cut, is warning-coloured. The tab label, the status band and the dashboard's Plan header read the same.
   - `⏸ Awaiting you (n)`, only while lines wait for their owner (status `awaiting`, § Human waits of [Queue](queue.md#human-waits)), the oldest wait first. Per line: its id, how long it has waited (or `answered <route> · resumes first`), the question, and each link or file to show. These lines hold no slot: they are not in Running.
     - Each row folds on its own: its header line carries `▾` / `▸`, and folded the row is that one line (bar, kind, id, state), with no question or link.
     - A row still waiting starts open, an answered one starts folded (nothing is left to answer). A row the person folded or opened keeps that when the answer arrives and across refreshes; its fold key (`await-<id>`) leaves with the wait.
@@ -484,7 +484,7 @@ With the plan pane closed, the Claude Code mod draws a band above the prompt (`h
 The picture is the band drawn from a recorded session by the code the mod uses, `statusBandTree` of `hooks/pane-view.ts`; drag the slider to another moment.
 
 - The root session of this Claude Code instance, as `workflow:state`: `◆` in bold once it has children, else `⚙` (bright while an agent or an engine step works in it, plain while it waits), and the other sessions' count in parentheses: `◆ slice-dispatch:collect (5)`.
-- The queue, when there is one: `▶` running / window (`3/3+1` with `reserve_slots`), `⏭` ready, `✓` rows of the Done tree, lands and reports, of the last 24 hours.
+- The queue, when there is one: `▶` running / allowed (`3 / 3+1` with `reserve_slots`), `⏭` ready, `✓` rows of the Done tree, lands and reports, of the last 24 hours.
 - `[plan]` (key `p`) opens the pane.
 - With an agent's transcript in view, the band shows that agent's workflow session and the deepest state under it instead.
 

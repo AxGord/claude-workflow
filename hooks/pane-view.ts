@@ -94,13 +94,18 @@ export function nodeText(n: PaneNode): string {
 export const two = (n: number) => String(n).padStart(2, '0')
 
 /**
- * `3/5`: running lines over the window. With `reserve_slots` the window reads `3/3+1`: the lines running in the
- * ordinary window, then the window, then the lines running in reserve after the plus.
+ * `3 / 5`: left of the slash what runs (every running line, window and reserve together), right what is allowed: the
+ * window, and with `reserve_slots` the window plus the reserve (`3 / 3+1`). One space each side of the slash, none
+ * around the plus.
  */
 export function runningOfWindow(q: { running: readonly unknown[]; window: number; reserve?: number }): string {
-  const n = q.running.length
-  if (q.reserve === undefined || q.reserve <= 0) return `${n}/${q.window}`
-  return `${Math.min(n, q.window)}/${q.window}+${Math.max(0, n - q.window)}`
+  const reserve = q.reserve !== undefined && q.reserve > 0 ? q.reserve : 0
+  return `${q.running.length} / ${q.window}${reserve > 0 ? `+${reserve}` : ''}`
+}
+
+/** More lines run than the window and the reserve allow (a window cut under running lines): the count draws in the warning colour. */
+export function runningOverAllowed(q: { running: readonly unknown[]; window: number; reserve?: number }): boolean {
+  return q.running.length > q.window + (q.reserve !== undefined && q.reserve > 0 ? q.reserve : 0)
 }
 
 /** A window or reserve one step off `current`; undefined for a step below 0 (a `−` at 0 does nothing). */
@@ -405,7 +410,7 @@ export function statusBandTree(s: Snapshot): PaneEl | null {
       `${main.workflow}:${main.state}`,
       others > 0 ? text({ color: TONE.info }, ` (${others})`) : null,
     ),
-    q ? text({ dimColor: true }, `▶ ${runningOfWindow(q)} · ⏭ ${q.ready.length} · ✓ ${s.recent}`) : null,
+    q ? text({}, text(runningOverAllowed(q) ? { color: TONE.warn } : { dimColor: true }, `▶ ${runningOfWindow(q)}`), text({ dimColor: true }, ` · ⏭ ${q.ready.length} · ✓ ${s.recent}`)) : null,
     button('band-plan', { kind: 'pane' }, [text({ color: TONE.info }, '[plan]')], 'p'),
   )
 }
@@ -665,8 +670,8 @@ export function paneTree(input: PaneInput): PaneNode {
   const roots = s.sessions.filter(r => r.parent === '' || !byId.has(r.parent))
   const q = s.queue
   const poolCounts = input.poolCounts
-  const tabs: { id: View; key: string; label: string }[] = [
-    { id: 'plan', key: '1', label: q ? `Plan ${runningOfWindow(q)}` : 'Plan' },
+  const tabs: { id: View; key: string; label: string; warn?: boolean }[] = [
+    { id: 'plan', key: '1', label: q ? `Plan ${runningOfWindow(q)}` : 'Plan', ...(q && runningOverAllowed(q) ? { warn: true } : {}) },
     { id: 'sessions', key: '2', label: `Sessions ${s.sessions.length}` },
     { id: 'waiting', key: '3', label: `Waiting ${q?.waiting.length ?? 0}` },
     // held/budget from the cheap counts read of every refresh; bare until one answered
@@ -682,7 +687,7 @@ export function paneTree(input: PaneInput): PaneNode {
   const tabRow = box(
     { flexDirection: 'row', gap: 2 },
     tabs.flatMap(t => [
-      button('tab-' + t.id, { kind: 'tab', id: t.id }, [t.id === tab ? text({ weight: 'bold', color: TONE.info }, t.label) : text({ dimColor: true }, t.label)], t.key),
+      button('tab-' + t.id, { kind: 'tab', id: t.id }, [t.warn ? text({ weight: t.id === tab ? 'bold' : undefined, color: TONE.warn }, t.label) : t.id === tab ? text({ weight: 'bold', color: TONE.info }, t.label) : text({ dimColor: true }, t.label)], t.key),
       ...(t.id === 'plan' && q ? [knobs('win', 'window'), knobs('rsv', 'reserve')] : []),
     ]),
   )
@@ -845,7 +850,7 @@ export function paneTree(input: PaneInput): PaneNode {
     const failTwo = !fitsOneLine(shownFailed.map(l => `    ${BAR_W} ${markOf(l.id)} ${failCost.text(l)} ${l.id} ${stampOf(l.date)} ${reasonOf(l)}`), columns)
     body = col(
       text({}, text({ weight: 'bold' }, q.file.replace(/^.*\//, '')), text({ dimColor: true }, `  pending ${q.pending} · done ${q.done}${q.failed > 0 ? ` · failed ${q.failed}` : ''}`)),
-      header('running', TONE.ok, `▶ Running ${runningOfWindow(q)}`),
+      header('running', runningOverAllowed(q) ? TONE.warn : TONE.ok, `▶ Running ${runningOfWindow(q)}`),
       isOpen('running') && q.running.length === 0 ? text({ dimColor: true }, '  nothing') : null,
       isOpen('running')
         ? q.running.map(l => {

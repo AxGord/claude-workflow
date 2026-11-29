@@ -96,6 +96,8 @@ a.item:hover { border-color: var(--text-4); color: inherit; }
 .frame.state-item:hover { border-left-color: var(--model-sonnet); }
 .frame.state-item.selected { border-left-color: var(--warn); }
 .state-name { color: var(--warn-text); font-weight: 600; }
+/* the Plan header's running count when more lines run than the window and the reserve allow */
+.run-over { color: var(--warn-text); font-weight: 600; }
 .workflow-name { color: var(--sub); }
 .transition { padding: 6px 10px; background: var(--raised); border-radius: 8px; margin-bottom: 4px; font-family: var(--mono); font-size: 13px; }
 .transition .arrow { color: var(--ok); }

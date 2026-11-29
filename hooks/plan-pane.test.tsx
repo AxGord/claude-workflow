@@ -1,7 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 
 import { parseSession, agentIdOf, countOf, wakesOf, daySpends, failedSpend, landedUsd, ledgerClosedOf, ledgerLandedOf, ledgerParentOf, ledgerRunsOf, ledgerSpendOf, ledgerTotalsOf, landMs, parentUsd, projectDirOf, modelOf, movedTo, poolView, queueView, recentLand, spawnOf, startText } from './plan-pane'
-import { SINGLE_FOLD_LEVELS, SINGLE_FOLD_ORDER, TAB_LINKS, cells, dayOf, dayText, execDeadlineMs, failedHeading, fitCells, foldFlipped, nextGroups, nodeText, paneTree, prioGlyph, doneHeading, spanText, stepped, usdText } from './pane-view'
+import { SINGLE_FOLD_LEVELS, SINGLE_FOLD_ORDER, TAB_LINKS, cells, dayOf, dayText, execDeadlineMs, failedHeading, fitCells, foldFlipped, nextGroups, nodeText, paneTree, prioGlyph, doneHeading, spanText, statusBandTree, stepped, usdText } from './pane-view'
 import type { PaneEl, PaneNode } from './pane-view'
 import type { PoolState, SessionRow, Snapshot, View } from '../types'
 import { API_POOL } from './fixtures/api-pool'
@@ -178,7 +178,7 @@ test('the Plan tab is drawn from the engine\'s /api/queue answer', async ($, on)
   await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
   for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
-    expect((await ui.find({ type: 'Text', text: /Plan 1\/2/ }))?.text).toContain('Plan 1/2')
+    expect((await ui.find({ type: 'Text', text: /Plan 1 \/ 2/ }))?.text).toContain('Plan 1 / 2')
     expect(await ui.find({ type: 'Text', text: /RUN-1/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /NEXT-1/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /NEXT-2/ })).toBeDefined()
@@ -704,25 +704,54 @@ test('Waiting lists the lines in the picker\'s order: a high line below a low on
   expect(plain.waiting.map(w => w.id)).toEqual(['B', 'A'])
 })
 
-// ENG-QUEUE-RESERVE-SLOTS: the header's `reserve_slots: N` shows in the window as `3/3+1`: running in the ordinary window, the window, running in reserve after the plus
-test('queueView carries reserve_slots; the tab, the band and the Running header draw the window as `3/3+1`', () => {
+// ENG-QUEUE-RESERVE-SLOTS, ENG-PANE-RUNNING-COUNT-FORMAT: the count reads `<running> / <window>+<reserve>`: every running line left of the slash, what is allowed right of it; a left number above the right's sum is warning-coloured
+test('queueView carries reserve_slots; the tab, the band and the Running header draw the count as `3 / 3+1`', () => {
   const run = (id: string) => ({ id, status: 'running' as const, exclusive: false, paused: false })
   const lines = ['A', 'B', 'C', 'D'].map(run)
-  const drawn = (api: { batchSize: number; reserveSlots?: number; lines: ReturnType<typeof run>[] }, tab: View) => {
+  const tree = (api: { batchSize: number; reserveSlots?: number; lines: ReturnType<typeof run>[] }, tab: View) => {
     const snapshot = { at: 0, sessions: [], queue: queueView('/q.yaml', api), lands: [], recent: 0, days: {}, error: '' } as unknown as Snapshot
-    return nodeText(paneTree({ snapshot, tab, expanded: '', folded: [], now: 0, columns: 100, rows: 30, poolCounts: { held: 14, budget: 14 }, pool: null }))
+    return paneTree({ snapshot, tab, expanded: '', folded: [], now: 0, columns: 100, rows: 30, poolCounts: { held: 14, budget: 14 }, pool: null })
   }
+  const drawn = (api: { batchSize: number; reserveSlots?: number; lines: ReturnType<typeof run>[] }, tab: View) => nodeText(tree(api, tab))
+  /** The warning-coloured texts the tree draws. */
+  const warned = (api: { batchSize: number; reserveSlots?: number; lines: ReturnType<typeof run>[] }) => elements(tree(api, 'plan')).filter(e => e.el === 'text' && e.props.color === 'warning').map(nodeText).filter(t => / \/ \d/.test(t))
   expect(queueView('/q.yaml', { batchSize: 3, reserveSlots: 1, lines }).reserve).toBe(1)
   expect(queueView('/q.yaml', { batchSize: 3, lines }).reserve).toBeUndefined()
   expect(queueView('/q.yaml', { batchSize: 3, reserveSlots: 0, lines }).reserve).toBeUndefined()
-  const plan = drawn({ batchSize: 3, reserveSlots: 1, lines }, 'plan')
-  expect(plan).toContain('Plan 3/3+1')
-  expect(plan).toContain('▶ Running 3/3+1')
-  // no line in reserve: the plus part is 0; reserve off: the window reads as before
-  expect(drawn({ batchSize: 3, reserveSlots: 1, lines: lines.slice(0, 2) }, 'plan')).toContain('▶ Running 2/3+0')
+  // 3 run, window 3, reserve 1 free
+  const plan = drawn({ batchSize: 3, reserveSlots: 1, lines: lines.slice(0, 3) }, 'plan')
+  expect(plan).toContain('Plan 3 / 3+1')
+  expect(plan).toContain('▶ Running 3 / 3+1')
+  expect(warned({ batchSize: 3, reserveSlots: 1, lines: lines.slice(0, 3) })).toEqual([])
+  // the reserve used: 4 run, still within 3+1
+  expect(drawn({ batchSize: 3, reserveSlots: 1, lines }, 'plan')).toContain('▶ Running 4 / 3+1')
+  expect(warned({ batchSize: 3, reserveSlots: 1, lines })).toEqual([])
+  // the window cut to 2 under 4 running lines: 4 above 2+1, the tab label and the Running header turn to the warning colour
+  const cut = { batchSize: 2, reserveSlots: 1, lines }
+  expect(drawn(cut, 'plan')).toContain('Plan 4 / 2+1')
+  expect(drawn(cut, 'plan')).toContain('▶ Running 4 / 2+1')
+  expect(warned(cut)).toEqual(expect.arrayContaining(['Plan 4 / 2+1', '▾ ▶ Running 4 / 2+1']))
+  // the status band: the count is warning-coloured over the sum, dim within it
+  const band = (api: { batchSize: number; reserveSlots?: number; lines: ReturnType<typeof run>[] }) => {
+    const snapshot = {
+      at: 0,
+      sessions: [{ id: 's', parent: '', workflow: 'w', state: 'x', isWorking: true }],
+      queue: queueView('/q.yaml', api),
+      lands: [],
+      recent: 0,
+      days: {},
+      error: '',
+    } as unknown as Snapshot
+    const countText = elements(statusBandTree(snapshot)!).filter(e => e.el === 'text' && /^▶ \d+ \/ \d+(\+\d+)?$/.test(nodeText(e)))
+    return countText.map(e => ({ text: nodeText(e), props: (e as PaneEl & { el: 'text' }).props }))
+  }
+  expect(band(cut)).toEqual([{ text: '▶ 4 / 2+1', props: { color: 'warning' } }])
+  expect(band({ batchSize: 3, reserveSlots: 1, lines: lines.slice(0, 3) })).toEqual([{ text: '▶ 3 / 3+1', props: { dimColor: true } }])
+  // reserve off: the right side is the window alone
   const off = drawn({ batchSize: 3, lines: lines.slice(0, 3) }, 'plan')
-  expect(off).toContain('Plan 3/3')
+  expect(off).toContain('Plan 3 / 3')
   expect(off).not.toMatch(/\d\+\d/)
+  expect(warned({ batchSize: 3, lines })).toEqual(expect.arrayContaining(['Plan 4 / 3']))
 })
 
 test('the Waiting tab draws the top row first: the high line, though it sits below a low one in the file', async ($, on) => {

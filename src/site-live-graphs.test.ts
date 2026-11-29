@@ -202,7 +202,7 @@ describe("the status line is the mod's own band", () => {
 
   it("statusBandTree draws the root with children as ◆, the others' count, the queue and the [plan] button", () => {
     const band = statusBandTree(snapshotAt(file, 30)) as PaneEl;
-    expect(nodeText(band)).toBe("◆ slice-pipeline:work (1)▶ 1/1 · ⏭ 0 · ✓ 0[plan]");
+    expect(nodeText(band)).toBe("◆ slice-pipeline:work (1)▶ 1 / 1 · ⏭ 0 · ✓ 0[plan]");
     expect(JSON.stringify(band)).toContain('"action":{"kind":"pane"}');
     expect(nodeText(statusBandTree(snapshotAt(file, 10)) as PaneEl)).toContain(
       "⚙ slice-pipeline:work",

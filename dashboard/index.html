@@ -629,7 +629,12 @@ document.addEventListener('click', async ev => {
 
 function renderPlan(q) {
   const by = f => q.lines.filter(f);
-  let h = `<div class="id mono">${escapeHtml(q.file)} — batch_size ${q.batchSize}</div>`;
+  // `3 / 3+1`: left what runs (window and reserve together), right what is allowed (window+reserve); warning colour when more run than that
+  const runN = by(l => l.status === 'running').length;
+  const resN = q.reserveSlots > 0 ? q.reserveSlots : 0;
+  const runText = `▶ ${runN} / ${q.batchSize}${resN > 0 ? '+' + resN : ''}`;
+  const runOver = runN > q.batchSize + resN;
+  let h = `<div class="id mono">${escapeHtml(q.file)} — batch_size ${q.batchSize} · <span${runOver ? ' class="run-over"' : ''}>${runText}</span></div>`;
   // A done task is "today" when its last note (the land's) is dated today.
   const d = new Date();
   const today = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');

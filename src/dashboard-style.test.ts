@@ -1114,6 +1114,26 @@ describe("every view renders with the shared components", () => {
     expect(html).toContain("overlaps R (touches x)<");
   });
 
+  it("plan: the header counts running over the window+reserve; above that sum it takes the warning class", () => {
+    const running = (id: string) => ({ ...QUEUE.lines[0], id, status: "running" });
+    const draw = (batchSize: number, reserveSlots: number | undefined, n: number) =>
+      loadPage().run(
+        `renderPlan(${JSON.stringify({
+          ...QUEUE,
+          batchSize,
+          ...(reserveSlots === undefined ? {} : { reserveSlots }),
+          lines: ["A", "B", "C", "D"].slice(0, n).map(running),
+        })})`,
+      ) as string;
+    expect(draw(3, 1, 3)).toContain("▶ 3 / 3+1</span>");
+    expect(draw(3, 1, 3)).not.toContain("run-over");
+    expect(draw(3, 1, 4)).toContain("▶ 4 / 3+1</span>");
+    expect(draw(3, 1, 4)).not.toContain("run-over");
+    expect(draw(2, 1, 4)).toContain('<span class="run-over">▶ 4 / 2+1</span>');
+    expect(draw(3, undefined, 3)).toContain("▶ 3 / 3</span>");
+    expect(draw(3, undefined, 4)).toContain('<span class="run-over">▶ 4 / 3</span>');
+  });
+
   it("no view writes a colour literal or an inline colour", () => {
     for (const [view, html] of Object.entries(views)) {
       expect(literals(html), view).toEqual([]);
