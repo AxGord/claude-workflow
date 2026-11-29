@@ -1,15 +1,18 @@
 // The curator's plan (what the judge decided: per-job yield, edit ops, proposals, decisions for the user), its
 // check, and the APPLY step: under the default consent (`edits: propose`) nothing is applied and every op is a
 // proposal; under `edits: direct` the mechanical moves are applied, a text edit only once the verifier passed it and
-// never to memory when it changes a rule's meaning, to a `preferences-*` skill, nor to a skill that has a bundled
-// copy. Each applied op is one commit of the target's shadow history (curator-history.ts).
+// never to memory when it changes a rule's meaning (unless the config's `memory_meaning_edits: direct` says so), to a
+// `preferences-*` skill, nor to a skill that has a bundled copy. A proposed tool fix (a `queue-add` op) is added to
+// the project's queue by the run itself under `edits: direct`. Each applied text op is one commit of the target's
+// shadow history (curator-history.ts).
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { CuratorConfig } from "./curator.js";
 import { historyEdit, historyFiles, historyRevert } from "./curator-history.js";
+import { type NewTask, addQueueLine, today } from "./queue.js";
 
-export const OPS = ["move-index", "move-file", "replace", "revert"] as const;
+export const OPS = ["move-index", "move-file", "replace", "revert", "queue-add"] as const;
 export type OpName = (typeof OPS)[number];
 
 export interface PlanOp {
@@ -29,7 +32,9 @@ export interface PlanOp {
   /** revert: the target directory and its shadow commit. */
   readonly target?: string;
   readonly commit?: string;
-  /** The op changes what a rule says (replace only): verified first, and never applied to memory. */
+  /** queue-add: the queue line (a tool fix) as `queue_add` takes it: `id`, `difficulty`, `touches` and `text` at least. */
+  readonly task?: Readonly<Record<string, unknown>>;
+  /** The op changes what a rule says (replace only): verified first; applied to memory only under `memory_meaning_edits: direct`. */
   readonly meaning?: boolean;
   readonly reason: string;
   /** What the edit should change, and how the next run measures it. */
@@ -106,6 +111,7 @@ export function parsePlan(
     if (op.op === "move-file") need("file", "to_dir");
     if (op.op === "replace") need("file", "old", "new");
     if (op.op === "revert") need("target", "commit");
+    if (op.op === "queue-add") queueTaskErrors(op.task, at, errors);
     for (const k of ["file", "to_dir", "target"])
       if (str(k) !== undefined && !path.isAbsolute(str(k) as string))
         errors.push(`${at}.${k}: an absolute path`);
@@ -113,6 +119,30 @@ export function parsePlan(
   }
   if (errors.length > 0) return { errors };
   return { plan: { jobs: out, ops, proposals, decisions }, errors };
+}
+
+/** What a proposed queue line must carry to be added by the run: `queue_add`'s own checks follow at the write. */
+function queueTaskErrors(task: unknown, at: string, errors: string[]): void {
+  if (typeof task !== "object" || task === null || Array.isArray(task)) {
+    errors.push(`${at}.task: the queue line as an object (id, difficulty, touches, text, ...)`);
+    return;
+  }
+  const t = task as Record<string, unknown>;
+  if (typeof t.id !== "string" || t.id === "") errors.push(`${at}.task.id: a string`);
+  const d = typeof t.difficulty === "string" ? Number(t.difficulty) : t.difficulty;
+  if (typeof d !== "number" || !Number.isInteger(d) || d < 1 || d > 10)
+    errors.push(`${at}.task.difficulty: a whole number 1..10`);
+  if (
+    !Array.isArray(t.touches) ||
+    t.touches.length === 0 ||
+    t.touches.some(x => typeof x !== "string" || x === "")
+  )
+    errors.push(
+      `${at}.task.touches: a non-empty list of paths (a line without them overlaps every line)`,
+    );
+  if (typeof t.text !== "string" || t.text === "") errors.push(`${at}.task.text: the brief`);
+  if (t.workflow === "engine-task" && (typeof t.repo !== "string" || t.repo === ""))
+    errors.push(`${at}.task.repo: required with workflow: engine-task`);
 }
 
 /** The ops a verifier must pass before they may be applied: every text edit. */
@@ -146,6 +176,8 @@ export interface Applied {
   readonly job: string;
   readonly target: string;
   readonly commit: string | null;
+  /** queue-add: the id of the line the run added to the queue `target` (there is no commit). */
+  readonly queued?: string;
 }
 
 export interface Proposed {
@@ -259,8 +291,12 @@ function refusal(
   if (op.op === "replace") {
     const verdict = verdicts[op.id] ?? "not verified";
     if (verdict !== "ok") return `verifier: ${verdict}`;
-    if (targets.memory.includes(target) && op.meaning !== false)
-      return "changes a memory rule's meaning: proposed only";
+    if (targets.memory.includes(target)) {
+      if (!fs.existsSync(file as string) || op.old === "")
+        return "creates a new memory note: proposed only";
+      if (op.meaning !== false && config.memoryMeaningEdits !== "direct")
+        return "changes a memory rule's meaning: proposed only (`memory_meaning_edits: direct` in the config applies)";
+    }
     const skill = path.relative(target, file as string).split(path.sep)[0] ?? "";
     if (targets.skills.includes(target) && skill.startsWith("preferences"))
       return "a preferences skill: the user's own taste, proposed only";
@@ -365,6 +401,17 @@ export function applyPlan(
   const all = [...targets.memory, ...targets.skills];
   const targetOf = (f: string): string => all.find(t => inside(t, f)) as string;
   for (const op of plan.ops) {
+    if (op.op === "queue-add") {
+      // under `edits: direct` the async `applyQueueAdds` adds it; any other consent leaves it a proposal
+      if (config.edits !== "direct")
+        proposed.push({
+          id: op.id,
+          job: op.job,
+          why: "consent: propose (the default; `edits: direct` in the config applies)",
+          op,
+        });
+      continue;
+    }
     const why = refusal(op, config, targets, verdicts, dir);
     if (why !== null) {
       proposed.push({ id: op.id, job: op.job, why, op });
@@ -378,3 +425,56 @@ export function applyPlan(
   }
   return { applied, proposed };
 }
+
+/**
+ * Under `edits: direct` the tool fixes of the plan (`queue-add` ops) are added to the project's queue through the
+ * same path `queue_add` takes (the queue lock, the line's checks: a new id, `difficulty:`, a resolvable `repo:`),
+ * each noted with the run that added it. A refused add stays a proposal and carries the refusal; so does every
+ * one when the run has no queue file. Under any other consent nothing is added here (applyPlan lists them).
+ */
+export async function applyQueueAdds(
+  plan: Plan,
+  config: CuratorConfig,
+  queueFile: string | undefined,
+  run: string,
+  date: string = today(),
+): Promise<ApplyResult> {
+  const applied: Applied[] = [];
+  const proposed: Proposed[] = [];
+  if (config.edits !== "direct") return { applied, proposed };
+  for (const op of plan.ops) {
+    if (op.op !== "queue-add") continue;
+    const task = op.task as Record<string, unknown>;
+    if (queueFile === undefined) {
+      proposed.push({ id: op.id, job: op.job, why: "not added: the run has no queue file", op });
+      continue;
+    }
+    const notes: unknown[] = Array.isArray(task.notes) ? (task.notes as unknown[]) : [];
+    const line: NewTask = {
+      ...task,
+      notes: [
+        ...notes,
+        { from: "curator", date, text: `added by curator run ${run} (${op.id}): ${op.reason}` },
+      ],
+    };
+    try {
+      await addQueueLine(queueFile, line);
+      applied.push({
+        id: op.id,
+        job: op.job,
+        target: queueFile,
+        commit: null,
+        queued: String(task.id),
+      });
+    } catch (err) {
+      proposed.push({ id: op.id, job: op.job, why: `not added: ${(err as Error).message}`, op });
+    }
+  }
+  return { applied, proposed };
+}
+
+/** The results of two apply passes as one. */
+export const mergeApplied = (a: ApplyResult, b: ApplyResult): ApplyResult => ({
+  applied: [...a.applied, ...b.applied],
+  proposed: [...a.proposed, ...b.proposed],
+});

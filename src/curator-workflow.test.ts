@@ -189,6 +189,19 @@ describe("bundled curator workflow", () => {
           to: "ARCHIVE.md",
           reason: "cold",
         },
+        {
+          id: "q1",
+          job: "hygiene",
+          op: "queue-add",
+          task: {
+            id: "FIX-NOTOUCH",
+            difficulty: 3,
+            workflow: "w",
+            touches: ["tools/check.ts"],
+            text: "a hygiene check that refuses a pending line with no touches",
+          },
+          reason: "NOTOUCH has no touches: a tool can refuse it",
+        },
       ],
       proposals: ["queue_edit NOTOUCH touches: [b]", "triage T3: nothing"],
       decisions: [],
@@ -198,7 +211,12 @@ describe("bundled curator workflow", () => {
     expect(def?.states.judge_check?.cases?.["20"]).toBe("apply");
 
     const apply = await run("apply", ctx);
-    expect(apply.stdout).toContain("applied 1, proposed 0 (edits: direct)");
+    expect(apply.stdout).toContain("applied 2, proposed 0 (edits: direct)");
+    // the tool fix landed in the queue file, through queue_add's path, noted with the run that added it
+    const fix = readQueue(queue).lines.find(l => l.id === "FIX-NOTOUCH");
+    expect(fix).toMatchObject({ status: "pending" });
+    expect(fix?.notes[0]).toMatchObject({ from: "curator" });
+    expect(fix?.notes[0]?.text).toContain("curator run CURATOR-2026-11-26-1 (q1)");
     expect(fs.readFileSync(path.join(mem, "ARCHIVE.md"), "utf8")).toContain("- [Cold](cold.md)");
     expect(fs.existsSync(path.join(mem, ".git"))).toBe(false);
 
@@ -208,6 +226,7 @@ describe("bundled curator workflow", () => {
     expect(present).toContain("| calibration | 0 | 0 | 5 → 10 |");
     expect(present).toContain("| memory | 1 | 1 | 10 → 10 |");
     expect(present).toContain("queue_edit NOTOUCH touches: [b]");
+    expect(present).toContain(`- q1 (hygiene) queued FIX-NOTOUCH in ${queue}`);
     expect(readQueue(queue).lines.find(l => l.id === "CURATOR-2026-11-26-1")?.status).toBe("done");
     const st = JSON.parse(
       fs.readFileSync(path.join(path.dirname(path.dirname(dir)), "state.json"), "utf8"),

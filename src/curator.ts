@@ -56,6 +56,11 @@ export interface CuratorConfig {
   readonly jobs: readonly JobConfig[];
   /** `propose` (default): the run edits nothing outside its run directory; `direct`: it applies what its rules allow. */
   readonly edits: EditConsent;
+  /**
+   * `propose` (default): a memory edit that changes what a rule says is a proposal even under `edits: direct`;
+   * `direct`: it is applied (once verified), under `edits: direct` only. Creating a new memory note is always a proposal.
+   */
+  readonly memoryMeaningEdits: EditConsent;
   readonly highYield: number;
   /** The difficulty the admitted line carries (the curator workflow's `model_table` maps it). */
   readonly difficulty: number;
@@ -125,13 +130,15 @@ export function parseCuratorConfig(text: string, file: string, project: string):
   if (raw === null || raw === undefined) raw = {};
   if (typeof raw !== "object" || Array.isArray(raw))
     throw new CuratorError(
-      `${file}: a mapping (jobs:, edits:, high_yield:, difficulty:, priority:)`,
+      `${file}: a mapping (jobs:, edits:, memory_meaning_edits:, high_yield:, difficulty:, priority:)`,
     );
   const o = raw as Record<string, unknown>;
   for (const k of Object.keys(o))
-    if (!["jobs", "edits", "high_yield", "difficulty", "priority"].includes(k))
+    if (
+      !["jobs", "edits", "memory_meaning_edits", "high_yield", "difficulty", "priority"].includes(k)
+    )
       throw new CuratorError(
-        `${file}: unknown key ${k} (jobs, edits, high_yield, difficulty, priority)`,
+        `${file}: unknown key ${k} (jobs, edits, memory_meaning_edits, high_yield, difficulty, priority)`,
       );
   const jobsRaw = o.jobs ?? {};
   if (typeof jobsRaw !== "object" || jobsRaw === null || Array.isArray(jobsRaw))
@@ -163,11 +170,17 @@ export function parseCuratorConfig(text: string, file: string, project: string):
   const edits = o.edits ?? "propose";
   if (edits !== "propose" && edits !== "direct")
     throw new CuratorError(`${file}: edits: propose or direct, not ${JSON.stringify(edits)}`);
+  const meaning = o.memory_meaning_edits ?? "propose";
+  if (meaning !== "propose" && meaning !== "direct")
+    throw new CuratorError(
+      `${file}: memory_meaning_edits: propose or direct, not ${JSON.stringify(meaning)}`,
+    );
   return {
     file,
     project,
     jobs,
     edits,
+    memoryMeaningEdits: meaning,
     highYield:
       o.high_yield === undefined
         ? HIGH_YIELD_DEFAULT

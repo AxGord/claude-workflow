@@ -10,7 +10,7 @@
 //   wf-curator check-plan --run-dir D                 plan.json checked: exit 0 it has text edits (verify them),
 //                                                     20 none, 1 bad shape, 30 missing
 //   wf-curator check-verify --run-dir D               verify.json checked against the plan: exit 0, 1 bad, 30 missing
-//   wf-curator apply --run-dir D                      the ops the consent allows, one shadow commit each → applied.json
+//   wf-curator apply --run-dir D                      the ops the consent allows, one shadow commit each, tool fixes added to the queue → applied.json
 //   wf-curator record --run-dir D                     each job's yield → its next interval (the state); present.md
 //   wf-curator history log|diff|revert --target DIR [--rev REV]   the shadow history of a target directory
 import fs from "node:fs";
@@ -30,7 +30,15 @@ import {
   stateDir,
   writeCuratorState,
 } from "./curator.js";
-import { type Plan, applyPlan, needsVerify, parsePlan, parseVerify } from "./curator-apply.js";
+import {
+  type Plan,
+  applyPlan,
+  applyQueueAdds,
+  mergeApplied,
+  needsVerify,
+  parsePlan,
+  parseVerify,
+} from "./curator-apply.js";
 import { countJob, skillsDirs } from "./curator-counts.js";
 import { historyDiff, historyLog, historyRevert } from "./curator-history.js";
 import { projectRoot } from "./pool.js";
@@ -144,16 +152,17 @@ function present(
     "",
     ...(applied.applied.length === 0
       ? ["nothing applied"]
-      : applied.applied.map(
-          a =>
-            `- ${a.id} (${a.job}) in ${a.target}: commit ${a.commit ?? "none"}; undo: \`wf-curator history revert --target ${a.target} --rev ${a.commit ?? ""}\``,
+      : applied.applied.map(a =>
+          a.queued !== undefined
+            ? `- ${a.id} (${a.job}) queued ${a.queued} in ${a.target}; undo: \`queue_mark\` it \`dropped\` with a reason`
+            : `- ${a.id} (${a.job}) in ${a.target}: commit ${a.commit ?? "none"}; undo: \`wf-curator history revert --target ${a.target} --rev ${a.commit ?? ""}\``,
         )),
     "",
     "## Proposed",
     "",
     ...applied.proposed.map(
       p =>
-        `- ${p.id} (${p.job}) ${p.op.op} ${p.op.file ?? p.op.target ?? ""}: ${p.op.reason} [${p.why}]`,
+        `- ${p.id} (${p.job}) ${p.op.op} ${p.op.file ?? p.op.target ?? (p.op.task ? JSON.stringify(p.op.task) : "")}: ${p.op.reason} [${p.why}]`,
     ),
     ...plan.proposals.map(p => `- ${p}`),
     ...(applied.proposed.length === 0 && plan.proposals.length === 0 ? ["none"] : []),
@@ -307,15 +316,7 @@ function main(args: string[]): number {
     process.stdout.write(`verify OK: ${ok} of ${needsVerify(parsed).length} text edit(s) passed\n`);
     return 0;
   }
-  const verdicts = verifyText === undefined ? {} : (parseVerify(verifyText, parsed).verdicts ?? {});
-  if (cmd === "apply") {
-    const r = applyPlan(parsed, verdicts, ctx.config, targetsOf(ctx), meta.run);
-    fs.writeFileSync(path.join(dir, "applied.json"), `${JSON.stringify(r, null, 2)}\n`);
-    process.stdout.write(
-      `applied ${r.applied.length}, proposed ${r.proposed.length} (edits: ${ctx.config.edits})\n`,
-    );
-    return 0;
-  }
+  if (cmd === "apply") throw new CuratorError("apply runs through curatorMainAsync");
   if (cmd === "record") {
     const appliedText = readText(path.join(dir, "applied.json"));
     const applied = appliedText
@@ -346,15 +347,42 @@ function main(args: string[]): number {
   throw new CuratorError(USAGE);
 }
 
+/** The commands that write the queue (`apply` adds the plan's tool fixes under its lock) are async; the rest are `main`. */
+async function mainAsync(args: string[]): Promise<number> {
+  if (args[0] !== "apply") return main(args);
+  const f = flags(args.slice(1), ["--run-dir"]);
+  const dir = f.get("--run-dir");
+  if (dir === undefined) throw new CuratorError(USAGE);
+  const { meta, ctx } = runContext(dir);
+  const planText = readText(path.join(dir, "plan.json"));
+  const parsed = planText === undefined ? undefined : parsePlan(planText, meta.jobs).plan;
+  if (parsed === undefined)
+    throw new CuratorError(`${dir}/plan.json: missing or not a valid plan (run check-plan)`);
+  const verifyText = readText(path.join(dir, "verify.json"));
+  const verdicts = verifyText === undefined ? {} : (parseVerify(verifyText, parsed).verdicts ?? {});
+  const r = mergeApplied(
+    applyPlan(parsed, verdicts, ctx.config, targetsOf(ctx), meta.run),
+    await applyQueueAdds(parsed, ctx.config, meta.queue, meta.run),
+  );
+  fs.writeFileSync(path.join(dir, "applied.json"), `${JSON.stringify(r, null, 2)}\n`);
+  process.stdout.write(
+    `applied ${r.applied.length}, proposed ${r.proposed.length} (edits: ${ctx.config.edits})\n`,
+  );
+  return 0;
+}
+
 if (
   process.argv[1] !== undefined &&
   fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)
 )
-  try {
-    process.exitCode = main(process.argv.slice(2));
-  } catch (err) {
-    process.stderr.write(`wf-curator: ${err instanceof Error ? err.message : String(err)}\n`);
-    process.exitCode = 2;
-  }
+  mainAsync(process.argv.slice(2)).then(
+    code => {
+      process.exitCode = code;
+    },
+    (err: unknown) => {
+      process.stderr.write(`wf-curator: ${err instanceof Error ? err.message : String(err)}\n`);
+      process.exitCode = 2;
+    },
+  );
 
-export { main as curatorMain };
+export { main as curatorMain, mainAsync as curatorMainAsync };

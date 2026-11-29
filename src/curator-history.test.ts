@@ -205,7 +205,7 @@ describe("curator apply: consent", () => {
     const r = run();
     expect(r.applied.map(a => a.id)).toEqual(["m1", "s1"]);
     expect(Object.fromEntries(r.proposed.map(p => [p.id, p.why]))).toEqual({
-      m2: "changes a memory rule's meaning: proposed only",
+      m2: "changes a memory rule's meaning: proposed only (`memory_meaning_edits: direct` in the config applies)",
       s2: "a preferences skill: the user's own taste, proposed only",
     });
     expect(fs.readFileSync(path.join(mem, "MEMORY.md"), "utf8")).not.toContain("b.md");

@@ -825,6 +825,7 @@ The curator tidies what a project's runs leave behind: memory, the model table, 
 ```yaml
 # .claude/curator.yaml
 edits: propose          # default: the run applies nothing; `direct` applies what the rules below allow
+memory_meaning_edits: propose   # `direct` (with `edits: direct`) also applies a verified memory edit that changes a rule's meaning
 high_yield: 5           # findings of one run that halve a job's interval
 difficulty: 5           # the admitted line's difficulty (the workflow's model_table maps it)
 priority: high          # the admitted line's priority: urgent|high|normal|low (default high)
@@ -875,14 +876,19 @@ A job's options other than these are its own: a `notes:` text is guidance the ju
   - A cell gives n, the median and mean of THAT stage's `spend.by_agent` USD, review rounds, escalations and verdicts (findings with the job's `findings_key`). The whole task's spend is never compared.
   - A land that recorded the row its stage ran on goes to the side whose row for its difficulty it ran on (else `off_row_lands`); a land at a difficulty whose row did not change is in neither side.
   - A cell under 5 lands on either side is `thin`; a change of thin cells only is "not enough lands yet".
-- **Judge** writes one plan: each job's `found`, edit ops (`move-index`, `move-file`, `replace`, `revert`), proposals, the user's decisions.
+- **Judge** writes one plan: each job's `found`, edit ops (`move-index`, `move-file`, `replace`, `revert`, `queue-add`), proposals, the user's decisions.
 - **Verify** checks every `replace` before it may be applied. Moves skip it.
 - **Present** hands back `REPORT task=<ID> session=<P> see=<present.md>`: done, proposed, decisions. It is a notice: the dispatcher frees the slot itself and the parent answers nothing.
 
 ### Consent and history
 
 - `edits: propose` applies nothing: every op is a proposal.
-- `edits: direct` applies moves, and a verified `replace` of a tool skill. A memory edit that changes a rule's meaning and a `preferences-*` skill stay proposals.
+- `edits: direct` applies moves, and a verified `replace` of a tool skill. A `preferences-*` skill stays a proposal.
+- A memory edit that changes a rule's meaning stays a proposal too, unless the config says `memory_meaning_edits: direct` (default `propose`): then a verified one applies. Creating a new memory file is always a proposal (a `replace` of a file that does not exist, or with an empty `old`).
+- A tool fix is a `queue-add` op: `task` is the queue line as `queue_add` takes it. `check-plan` refuses one without `id`, `difficulty` 1..10, `touches` and `text`, or an `engine-task` one without `repo`.
+  - Under `edits: direct` the apply step adds the line to the run's queue through the `queue_add` path (the queue lock, the line's checks), with a `from: curator` note naming the run and the op.
+  - `present.md` lists it under Done as `queued <id>`; undo is `queue_mark` `dropped`.
+  - A refused add (a taken id, an unknown `kind:`) or a run with no queue file stays a proposal with the refusal. Under `edits: propose` the queue is not touched.
 - A change to a skill that has a bundled copy (`templates/skills`, `templates/skills-stack`) is never applied live, in any op (a `revert` of a commit that touched one included): it is a proposal that names the bundled file, for an engine-task line whose land syncs the live copy. A live-only edit would leave `check-skill-sync.sh` reporting drift and refuse every engine commit.
 - Each applied op is one commit of a shadow git directory, `<STATE_DIR>/curator-history/<target>.git`, used with `--work-tree=<target>`. The target never gets a `.git`.
 - `wf-curator history log|diff|revert --target <dir> [--rev <sha>]` reads it or undoes one edit; a revert whose lines changed since is refused.
