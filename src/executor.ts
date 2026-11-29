@@ -79,6 +79,8 @@ export interface ExecContext {
   readonly cwd?: string;
   /** The session's priority level: a lease's priority is its value plus the step's `priority`. */
   readonly level?: PriorityLevel;
+  /** The queue line's offset inside the level (`task_offset` of the session). */
+  readonly taskOffset?: number;
   /** The git root of the session cwd (the `project` of a lease and of its step key). */
   readonly project?: string;
   /** The running step, `workflow/state`. */
@@ -332,6 +334,7 @@ export class Executor {
           locks,
           priority: Executor._priority(state, ctx),
           level: ctx?.level,
+          taskOffset: ctx?.taskOffset,
           label: (shard ? `[${shard.id}] ${command}` : command).slice(0, LEASE_LABEL_MAX),
           cwd: this._cwd(state, vars, ctx) ?? process.cwd(),
           project: ctx?.project,
@@ -562,9 +565,13 @@ export class Executor {
     };
   }
 
-  /** A session exec's pool priority (`WF_PRIORITY`): its level's value plus the step's `resource.priority`. */
+  /** A session exec's pool priority (`WF_PRIORITY`): its level's value plus the task offset plus the step's `resource.priority`. */
   private static _priority(state: StateDefinition, ctx?: ExecContext): number {
-    return levelPriority(ctx?.level ?? DEFAULT_PRIORITY_LEVEL, state.resource?.priority ?? 0);
+    return levelPriority(
+      ctx?.level ?? DEFAULT_PRIORITY_LEVEL,
+      state.resource?.priority ?? 0,
+      ctx?.taskOffset ?? 0,
+    );
   }
 
   private _track(sessionId: string | undefined, pid: number | undefined, add: boolean): void {

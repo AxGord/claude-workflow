@@ -1305,7 +1305,7 @@ export function registerTools(
         "Call only on the user's request; never raise your own session or change another project's. " +
         "Set the priority level of a session and its active descendants (later children inherit it). " +
         `Their WAITING pool entries are re-ranked at once; running leases keep theirs (no preemption). Levels: ${levels}; ` +
-        "a lease's priority = its session level + the step's own priority.",
+        "a lease's priority = its session level + the task offset (a queue line's priority, in tens: urgent +20, high +10, low -10) + the step's own priority.",
       inputSchema: z
         .object({
           session_id: z

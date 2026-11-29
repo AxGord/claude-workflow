@@ -101,6 +101,7 @@ import {
   readQueue,
   resolveRepo,
   staleTaskAfter,
+  taskOffsetOf,
   STALE_TASK_AFTER_DEFAULT_MIN,
 } from "./queue.js";
 import {
@@ -458,6 +459,23 @@ export class Engine {
     }
   }
 
+  /** The pool offset of the queue line `initial.task` of `initial.queue_file` (else the parent's queue file); the parent's own offset when the line cannot be read. */
+  private _taskOffsetOf(
+    initial: Readonly<Record<string, string>>,
+    parent: SessionState | null,
+  ): number {
+    const file = initial.queue_file ?? parent?.context.queue_file;
+    if (initial.task && typeof file === "string") {
+      try {
+        const offset = taskOffsetOf(readQueue(file), initial.task);
+        if (offset !== undefined) return offset;
+      } catch {
+        /* an unreadable queue: no offset of its own */
+      }
+    }
+    return parent?.task_offset ?? 0;
+  }
+
   public async start(
     workflowName: string,
     actor?: string,
@@ -527,6 +545,9 @@ export class Engine {
       projectDefaultPriority(cwd ?? process.cwd()) ??
       DEFAULT_PRIORITY_LEVEL;
 
+    // A task session carries the offset of its queue line; a child inherits its parent's.
+    const taskOffset = this._taskOffsetOf(initial, parent);
+
     // Snapshot all workflows for this session
     this._snapshots.set(sessionId, workflows);
 
@@ -548,6 +569,7 @@ export class Engine {
       ...(parentSessionId ? { parent_session_id: parentSessionId } : {}),
       root_session_id: rootSessionId,
       priority: level,
+      ...(taskOffset ? { task_offset: taskOffset } : {}),
       stack: [frame],
       active_frame: 0,
       started_at: now,
@@ -3281,6 +3303,7 @@ export class Engine {
       rootSessionId: rootSessionIdOf(session),
       cwd,
       level: session.priority ?? DEFAULT_PRIORITY_LEVEL,
+      taskOffset: session.task_offset,
       project: projectRoot(cwd ?? process.cwd()),
       step: `${frame.workflow}/${frame.current_state}`,
       agentContext: () => agentContextOf(session),

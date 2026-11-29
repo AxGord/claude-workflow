@@ -18,6 +18,8 @@ export const LOCK_NAME_PATTERN = /^\S+$/;
  */
 export const PRIORITY_LEVELS = { low: -100, normal: 0, high: 100, urgent: 200 } as const;
 export type PriorityLevel = keyof typeof PRIORITY_LEVELS;
+/** The pool offset of a queue line's `priority:` inside its session level: tens, so the order between levels (hundreds) never changes. */
+export const TASK_PRIORITY_OFFSETS = { urgent: 20, high: 10, normal: 0, low: -10 } as const;
 export const DEFAULT_PRIORITY_LEVEL: PriorityLevel = "normal";
 export const PriorityLevelSchema = z.enum(["low", "normal", "high", "urgent"]);
 
@@ -602,6 +604,8 @@ export interface SessionState {
   readonly root_session_id?: string;
   /** Inherited from the parent at start; `set_priority` changes it for the session and its descendants. Absent = normal. */
   readonly priority?: PriorityLevel;
+  /** The pool offset of the queue line this session (or its ancestor) runs: added to the level in a lease's priority. Absent = 0. */
+  readonly task_offset?: number;
   readonly stack: StackFrame[];
   readonly active_frame: number;
   readonly started_at: string;

@@ -201,6 +201,8 @@ export interface PoolEntry {
   readonly priority: number;
   /** The session level `priority` includes; `set_priority` moves a waiter that has one. */
   readonly level?: PriorityLevel;
+  /** The task offset `priority` includes (the queue line's priority inside the level); shown with the level. */
+  readonly task_offset?: number;
   /** The git root (main worktree) of the requester's cwd, else the cwd. */
   readonly project?: string;
   /** The workflow step a session exec leases for: `workflow/state`. */
@@ -455,9 +457,9 @@ export function projectNameOf(cwd: unknown): string | null {
   return path.basename(projectRoot(cwd)) || null;
 }
 
-/** The pool priority of a request at `level` with the step's own `priority` added. */
-export function levelPriority(level: PriorityLevel, stepPriority = 0): number {
-  return PRIORITY_LEVELS[level] + stepPriority;
+/** The pool priority of a request at `level` with the task's offset and the step's own `priority` added. */
+export function levelPriority(level: PriorityLevel, stepPriority = 0, taskOffset = 0): number {
+  return PRIORITY_LEVELS[level] + taskOffset + stepPriority;
 }
 
 /**
@@ -880,6 +882,8 @@ export interface LeaseRequest {
   readonly priority?: number;
   /** The session level `priority` includes: `set_priority` re-ranks the waiter. */
   readonly level?: PriorityLevel;
+  /** The task offset `priority` includes. */
+  readonly taskOffset?: number;
   /** Default: the git root of `cwd`. */
   readonly project?: string;
   readonly step?: string;
@@ -1116,6 +1120,7 @@ export class Pool {
         : {}),
       priority,
       ...(req.level ? { level: req.level } : {}),
+      ...(req.taskOffset ? { task_offset: req.taskOffset } : {}),
       label: req.label ?? "",
       cwd,
       project: req.project ?? projectRoot(cwd),
@@ -1616,7 +1621,7 @@ export function formatEntry(
     project === home || project.startsWith(`${home}/`) ? `~${project.slice(home.length)}` : project;
   const clock = new Date(since).toTimeString().slice(0, 8);
   return (
-    `  pid ${e.pid}  ${what}  prio ${e.priority}${e.level ? ` ${e.level}` : ""}  since ${clock} (${Math.round((now - since) / 1000)}s${marks.starved ? ", STARVED" : ""})` +
+    `  pid ${e.pid}  ${what}  prio ${e.priority}${e.level ? ` ${e.level}${e.task_offset ? `${e.task_offset > 0 ? "+" : ""}${e.task_offset}` : ""}` : ""}  since ${clock} (${Math.round((now - since) / 1000)}s${marks.starved ? ", STARVED" : ""})` +
     `  ${shown}${e.session_id ? `  session ${e.session_id}` : ""}${e.step ? `  step ${e.step}` : ""}  ${e.label || "-"}`
   );
 }

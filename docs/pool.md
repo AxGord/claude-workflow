@@ -54,7 +54,13 @@ The log keeps no priority and no age for a lease, so the rows here show none; th
 
 **Budget.** The pool has a number of threads to give out, by default the performance cores minus two. Granted leases never add up to more than the budget, and beside a running lease, load that did not come through the pool (a video call, a browser) counts against the budget too, so the pool backs off when the machine is busy with something else.
 
-**Priority.** A session has a level: `low`, `normal` (the default), `high` or `urgent`, set when it starts and inherited by its children. A project can set one level for all its tasks. The queue is ordered by priority, then by arrival. A waiter that has queued past `starve_after` (15 minutes by default) is marked STARVED everywhere it can be seen, so a stuck queue is never silent.
+**Priority.** A session has a level: `low`, `normal` (the default), `high` or `urgent`, set when it starts and inherited by its children. A project can set one level for all its tasks.
+
+**Task offset.** A task session also carries the offset of its queue line, in tens: `urgent` +20, `high` +10, `normal` 0, `low` -10. A high line's gate beats a low line's of the same project and never a session of a higher level. There is no aging: a low line only trails the lines of its own project.
+
+**Layers.** A lease's priority is level (hundreds) + task offset (tens) + the step's own `resource.priority`. A step that must beat every task of its session, a land holding a land lock, uses a step priority above 30 (50). `set_priority` keeps the offset, `WF_PRIORITY` carries the sum, and `pool_status` shows it after the level (`high+10`).
+
+**Order.** The queue is ordered by priority, then by arrival. A waiter that has queued past `starve_after` (15 minutes by default) is marked STARVED everywhere it can be seen, so a stuck queue is never silent.
 
 **Locks.** Some work is one at a time whatever the threads: a dev server on a fixed port, a simulator, the step that lands a change. A lease can ask for a named lock, and the pool grants threads and locks together or neither, so two tasks that want the same pair can never deadlock each other.
 

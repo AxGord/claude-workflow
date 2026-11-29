@@ -34,7 +34,7 @@ import { projectRoot } from "./pool.js";
 import { kindMark } from "./map-layout.js";
 import { difficultyError, parseDifficulty } from "./model-table.js";
 import { waitTail } from "./queue-wait.js";
-import { DIFFICULTY_MAX } from "./types.js";
+import { DIFFICULTY_MAX, TASK_PRIORITY_OFFSETS } from "./types.js";
 
 export const QUEUE_EXIT = {
   ADMITTED: 0,
@@ -523,6 +523,13 @@ export function difficultyRequired(line: QueueLine): string | null {
 }
 
 export { PRIORITIES, type Priority };
+
+/** The pool offset of the line `id`'s priority (`TASK_PRIORITY_OFFSETS`); undefined when the line is absent or its priority unreadable. */
+export function taskOffsetOf(queue: Queue, id: string): number | undefined {
+  const line = queue.lines.find(l => l.id === id);
+  const p = line ? priorityOf(line) : null;
+  return p === null ? undefined : TASK_PRIORITY_OFFSETS[p];
+}
 
 /** The line's `priority:`: `normal` when absent or `-`/`—`; null when it is not a priority. */
 function priorityOf(line: QueueLine): Priority | null {
