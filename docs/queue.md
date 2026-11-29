@@ -830,7 +830,7 @@ difficulty: 5           # the admitted line's difficulty (the workflow's model_t
 priority: high          # the admitted line's priority: urgent|high|normal|low (default high)
 jobs:                   # a job runs only when it is listed; `enabled: false` turns one off
   hygiene: { every: 10, require: [workflow, touches], rules: [{ match: { id: "^ENG-" }, require: { workflow: "^engine-task$" } }], forbid_words: [] }
-  memory: { every: 20, dirs: [~/.claude/projects/<project>/memory], index: MEMORY.md, index_budget_bytes: 4096, new_files: 5 }
+  memory: { every: 20, dirs: [~/.claude/projects/<project>/memory], index: MEMORY.md, index_budget_bytes: 4096, new_files: 5 }   # index: a name, a `*` pattern or a list
   calibration: { every: 5, workflows: [.claude/workflows] }
   lessons: { every: 10 }
   skills: { every: 20, dirs: [~/.claude/skills], transcripts: ~/.claude/projects/<project>, min_transcripts: 3 }
@@ -865,8 +865,9 @@ A job's options other than these are its own: a `notes:` text is guidance the ju
 `claim` → `plan` and `counts` (execs, no model) → `judge` (one agent) → `judge_check` → `verify` (one independent agent, only for text edits) → `apply` → `record` → `present`.
 
 - **Counts** are scripts: memory orphans, dangling links and the index budget (the link forms and the hub rule are below); the hygiene findings; calibration rows and each `model_table` row change's like-for-like evidence (below); triage rows and owed steps; tool-error shapes seen in `min_transcripts` transcripts, and skill usage.
-- **Memory links.** A memory file links another as `[text](file.md)` or as `[[target]]` (also `[[target|label]]`, `[[target#heading]]`). A `[[target]]` names `target.md`, else the file whose frontmatter `name:` is `target`; a link with a `/` leaves the dir and is not counted.
-  - A topic file is reached, not only linked: an index links a hub, the hub links notes, and every note on any chain of links from an index is no orphan. No config key is needed; a `hubs:` glob would go stale with the project's file names.
+- **Memory links.** A memory file links another as `[text](file.md)`, as `[text](file)` (an index that says «targets omit `.md`»; a `#heading` is cut) or as `[[target]]` (also `[[target|label]]`, `[[target#heading]]`). A URL, a `#anchor` and a link to a file of another kind (`](shot.png)`) are no memory link. A `[[target]]` names `target.md`, else the file whose frontmatter `name:` is `target`; a link with a `/` leaves the dir and is not counted.
+  - A topic file is reached, not only linked: an index links a hub, the hub links notes, and every note on any chain of links from an index is no orphan.
+  - `index:` may also be a list or a `*` pattern (`index: [MEMORY.md, "hub_*.md"]`): every file it names is an index (its own `links` counted, the notes it lists are its members). The first entry is the one the byte budget and the size trigger read.
   - A file's `indexes` are the indexes that list it. A file no index lists gets the indexes whose chain reaches it, so one two hubs' chains reach is multi-indexed. A link between two notes is no membership: the walk never continues through a file another index lists. An index's `links` counts its own links of both forms.
   - A link to no file is dangling, from an index or from any file the walk reached (`index` names that file). A `[[missing]]` link has `target: missing`.
 - **Calibration evidence.** A tuning change is a commit whose diff changes a `model_table` row (the file parsed at the commit and at its parent; a comment or other edit is none; `escalate` and `review` rows are not read).

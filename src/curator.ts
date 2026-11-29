@@ -318,8 +318,16 @@ export function memoryDirs(job: JobConfig, project: string): string[] {
   return [path.join(home, "projects", projectDirName(project), "memory")];
 }
 
-export const indexNameOf = (job: JobConfig): string =>
-  typeof job.options.index === "string" ? job.options.index : "MEMORY.md";
+/** The memory job's `index:` as a list: one name, a `*` pattern (`hub_*.md`) or a list of them; default `MEMORY.md`. */
+export function indexPatterns(job: JobConfig): string[] {
+  const v = job.options.index;
+  if (typeof v === "string") return [v];
+  const list = Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+  return list.length > 0 ? list : ["MEMORY.md"];
+}
+
+/** The index the byte budget and the size trigger read: the first entry of `index:`. */
+export const indexNameOf = (job: JobConfig): string => indexPatterns(job)[0] ?? "MEMORY.md";
 
 export function memoryFacts(
   job: JobConfig,

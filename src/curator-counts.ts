@@ -14,6 +14,7 @@ import {
   type JobConfig,
   configPath,
   indexNameOf,
+  indexPatterns,
   isCuratorLineId,
   landsSince,
   memoryDirs,
@@ -31,7 +32,8 @@ import { historyGitDir, historyLog } from "./curator-history.js";
 import type { LedgerEntry } from "./ledger.js";
 import { owedDueLines, type Queue } from "./queue.js";
 
-const LINK_RE = /\]\(([^)\s]+\.md)\)/g;
+// `](file.md)`, and `](file)` (a memory index may say «targets omit .md»); `#heading` is cut, a URL, a path and a non-memory file are none.
+const LINK_RE = /\]\(([^)\s]+)\)/g;
 // `[[target]]`, `[[target|label]]`, `[[target#heading]]`: the memory system's own link form (the name slug).
 const WIKI_RE = /\[\[([^\]\n]+)\]\]/g;
 
@@ -56,8 +58,13 @@ function memoryRefs(
 ): MemoryRef[] {
   const out: MemoryRef[] = [];
   for (const m of text.matchAll(LINK_RE)) {
-    if (m[1].includes("/")) continue;
-    out.push({ written: m[1], file: names.includes(m[1]) ? m[1] : undefined });
+    const target = m[1].split("#")[0];
+    if (target === "" || target.includes("/") || target.includes(":")) continue;
+    const file = [target, `${target}.md`].find(n => n.endsWith(".md") && names.includes(n));
+    // `](pic.png)` names a file of another kind: not a memory link; `](gone)` and `](gone.md)` are dangling
+    if (file === undefined && /\.[A-Za-z0-9]{1,5}$/.test(target) && !target.endsWith(".md"))
+      continue;
+    out.push({ written: target, file });
   }
   for (const m of text.matchAll(WIKI_RE)) {
     const target = m[1].split("|")[0].split("#")[0].trim();
@@ -100,12 +107,22 @@ export interface MemoryDirFacts {
   readonly newSinceLastRun: readonly string[];
 }
 
-/** The index files of a memory dir: `indexes:` of the job, else its `index:` and every all-caps `*.md` (PARENT.md, ARCHIVE.md). */
+/** `*` in a file name pattern matches any run of characters; the rest is literal. */
+function globRegExp(glob: string): RegExp {
+  return new RegExp(
+    `^${glob
+      .split("*")
+      .map(p => p.replace(/[.+?^${}()|[\]\\]/g, "\\$&"))
+      .join(".*")}$`,
+  );
+}
+
+/** The index files of a memory dir: `indexes:` of the job, else the files its `index:` (a name, a `*` pattern or a list of them) names and every all-caps `*.md` (PARENT.md, ARCHIVE.md). */
 function indexNames(job: JobConfig, names: readonly string[]): string[] {
   const listed = job.options.indexes;
   if (Array.isArray(listed)) return listed.map(String);
-  const main = indexNameOf(job);
-  return names.filter(n => n === main || /^[A-Z][A-Z0-9_-]*\.md$/.test(n));
+  const patterns = indexPatterns(job).map(globRegExp);
+  return names.filter(n => patterns.some(re => re.test(n)) || /^[A-Z][A-Z0-9_-]*\.md$/.test(n));
 }
 
 export function memoryCounts(
