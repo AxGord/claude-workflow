@@ -58,7 +58,7 @@ The log keeps no priority and no age for a lease, so the rows here show none; th
 
 **Task offset.** A task session also carries the offset of its queue line, in tens: `urgent` +20, `high` +10, `normal` 0, `low` -10. A high line's gate beats a low line's of the same project and never a session of a higher level. There is no aging: a low line only trails the lines of its own project.
 
-**Layers.** A lease's priority is level (hundreds) + task offset (tens) + the step's own `resource.priority`. A step that must beat every task of its session, a land holding a land lock, uses a step priority above 30 (50). `set_priority` keeps the offset, `WF_PRIORITY` carries the sum, and `pool_status` shows it after the level (`high+10`).
+**Layers.** A lease's priority is level (hundreds) + task offset (tens) + the step's own `resource.priority`. A step that must beat every task of its session, a land holding a land lock, uses a step priority above 30 (50). `set_priority` keeps the offset, `WF_PRIORITY` carries the sum, and `pool_status`, the plan pane's Pool tab and the dashboard's show it after the level (`high+10`; nothing for 0).
 
 **Order.** The queue is ordered by priority, then by arrival. A waiter that has queued past `starve_after` (15 minutes by default) is marked STARVED everywhere it can be seen, so a stuck queue is never silent.
 

@@ -611,7 +611,7 @@ export class Executor {
    * WF_PROJECT_ROOT (the session's `{{project_root}}`, when its vars carry one), the
    * session ids (WF_SESSION_ID, WF_PARENT_SESSION_ID — empty at the root,
    * WF_ROOT_SESSION_ID, WF_PRIORITY = the session level's priority plus the
-   * step's, WF_PRIORITY_LEVEL = that level) and, under a lease with threads,
+   * task offset plus the step's, WF_PRIORITY_LEVEL = that level) and, under a lease with threads,
    * WF_THREADS (and a fanout shard's WF_SHARD or WF_ITEM) and AGENT_CONTEXT (the
    * context tokens of the session's linked agent's last turn; empty when none
    * is linked or its transcript is unreadable) — overridable by

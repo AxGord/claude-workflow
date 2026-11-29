@@ -697,7 +697,7 @@ export function poolView(api: any): PoolView {
       pid: num(e.pid),
       request: String(r?.request ?? ''),
       ageMs: num(r?.ageMs),
-      priority: `${num(e.priority)}${e.level ? ` ${String(e.level)}` : ''}`,
+      priority: `${num(e.priority)}${e.level ? ` ${String(e.level)}${num(e.task_offset) ? `${num(e.task_offset) > 0 ? '+' : ''}${num(e.task_offset)}` : ''}` : ''}`,
       project: project.replace(/\/+$/, '').replace(/^.*\//, ''),
       session: String(e.session_id ?? '').slice(0, 8),
       step: String(e.step ?? ''),

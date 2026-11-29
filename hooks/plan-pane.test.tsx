@@ -1505,6 +1505,19 @@ test('poolView keeps what the pane draws: the project\'s last name, an 8-charact
   expect(poolView({}).leases).toEqual([])
 })
 
+test('poolView shows a lease\'s task offset beside its level: `high+10`, `low-10`, nothing for 0 or none', () => {
+  const lease = (e: object) => ({ request: '2 threads', ageMs: 1000, entry: { pid: 1, ...e } })
+  const v = poolView({
+    leases: [
+      lease({ priority: 110, level: 'high', task_offset: 10 }),
+      lease({ priority: -110, level: 'low', task_offset: -10 }),
+      lease({ priority: 0, level: 'normal', task_offset: 0 }),
+      lease({ priority: 0, level: 'normal' }),
+    ],
+  })
+  expect(v.leases.map(l => l.priority)).toEqual(['110 high+10', '-110 low-10', '0 normal', '0 normal'])
+})
+
 test('cells counts wide glyphs twice; fitCells cuts to the cells with an ellipsis; spanText', () => {
   expect(cells('ab')).toBe(2)
   expect(cells('日本')).toBe(4)

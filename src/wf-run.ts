@@ -198,7 +198,7 @@ function parseArgs(argv: readonly string[]): Options {
     throw new Error("--wait-full needs --threads MIN-MAX");
   if (estByThreads !== undefined && minThreads === undefined)
     throw new Error("--est-by-threads needs --threads MIN-MAX");
-  // A session exec's own priority (its level's plus its step's) is the default; outside a session
+  // A session exec's own priority (its level's plus its task offset plus its step's) is the default; outside a session
   // the project's settings level is. --status and --usage queue nothing, so they read neither.
   const queues = !status && !usage;
   const inherited =
