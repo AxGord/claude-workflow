@@ -54,6 +54,8 @@ export type PaneAction =
   | { readonly kind: 'tab'; readonly id: View }
   | { readonly kind: 'expand'; readonly id: string }
   | { readonly kind: 'pane' }
+  | { readonly kind: 'window'; readonly delta: number }
+  | { readonly kind: 'reserve'; readonly delta: number }
 
 /** A text's look: a color (a `TONE` value, a theme key), dim, bold. */
 export type TextProps = { readonly color?: string; readonly dimColor?: boolean; readonly weight?: 'bold' }
@@ -99,6 +101,12 @@ export function runningOfWindow(q: { running: readonly unknown[]; window: number
   const n = q.running.length
   if (q.reserve === undefined || q.reserve <= 0) return `${n}/${q.window}`
   return `${Math.min(n, q.window)}/${q.window}+${Math.max(0, n - q.window)}`
+}
+
+/** A window or reserve one step off `current`; undefined for a step below 0 (a `−` at 0 does nothing). */
+export function stepped(current: number, delta: number): number | undefined {
+  const n = current + delta
+  return Number.isInteger(n) && n >= 0 ? n : undefined
 }
 
 /** `12m`, `1h05`; '' for no time. */
@@ -668,11 +676,15 @@ export function paneTree(input: PaneInput): PaneNode {
   // line is not in the queue
   const markOf = (id: string) => (q && Object.hasOwn(q.marks, id) ? q.marks[id]! : ' ')
   const kindOf = (id: string) => text({ dimColor: true }, markOf(id))
+  // beside the Plan label: `−` / `+` for the window (`win`) and the reserve (`rsv`), the owner's own hand on the queue's header
+  const knobs = (name: string, kind: 'window' | 'reserve') =>
+    box({ flexDirection: 'row', gap: 1 }, text({ dimColor: true }, name), button(`${kind}-dec`, { kind, delta: -1 }, [text({ dimColor: true }, '−')]), button(`${kind}-inc`, { kind, delta: 1 }, [text({ dimColor: true }, '+')]))
   const tabRow = box(
     { flexDirection: 'row', gap: 2 },
-    tabs.map(t =>
+    tabs.flatMap(t => [
       button('tab-' + t.id, { kind: 'tab', id: t.id }, [t.id === tab ? text({ weight: 'bold', color: TONE.info }, t.label) : text({ dimColor: true }, t.label)], t.key),
-    ),
+      ...(t.id === 'plan' && q ? [knobs('win', 'window'), knobs('rsv', 'reserve')] : []),
+    ]),
   )
   const footer = text({ dimColor: true }, `updated ${age(now - s.at) || 'just now'}`)
 

@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
 import type { AgentSeen, AwaitingLine, BlockedLine, DaySpend, FailedLine, FailedSpend, Land, PoolCounts, PoolLine, PoolState, PoolView, QueueLine, QueueView, SessionRow, Snapshot, View } from '../types'
-import { age, awaitRowToggled, dayOf, DASHBOARD, endLine, FAILED_DAYS, foldFlipped, handBackLine, LAND_DAYS, landDayToggled, movesLine, PANE_TITLE, paneTree, roleOfRow, spawnLine, stagesOfState, statusBandTree, TONE, two } from './pane-view'
+import { age, awaitRowToggled, dayOf, DASHBOARD, endLine, FAILED_DAYS, foldFlipped, handBackLine, LAND_DAYS, landDayToggled, movesLine, PANE_TITLE, paneTree, roleOfRow, spawnLine, stagesOfState, statusBandTree, stepped, TONE, two } from './pane-view'
 import type { Move, PaneAction, PaneEl, PaneNode } from './pane-view'
 
 const PANE = 'workflow-plan'
@@ -975,10 +975,112 @@ async function openPool($: any): Promise<void> {
   await loadPool($)
 }
 
+/** `N` of `/wf-window N` / `/wf-reserve N`: a whole number ≥ 0 and nothing else; undefined for any other text. */
+export function countOf(args: string): number | undefined {
+  const t = args.trim()
+  return /^\d{1,6}$/.test(t) ? Number(t) : undefined
+}
+
+/** The dispatcher calls a grown window's `wf-queue` answer names (`SendMessage({ to: "<agent>", message: "<m>" })`): what wakes a dispatcher agent that holds the queue. A line that says to send only once the session stands at `collect`, and a `transition(...)` for a session the main conversation drives, are left out. */
+export function wakesOf(stdout: string): { agent: string; message: string }[] {
+  return stdout
+    .split('\n')
+    .filter(line => !line.includes('once it stands at collect'))
+    .flatMap(line => {
+      const m = /SendMessage\(\{ to: "([^"]+)", message: "([^"]+)" \}\)/.exec(line)
+      return m ? [{ agent: m[1]!, message: m[2]! }] : []
+    })
+}
+
+/** The queue view of the last refresh; a command run before any refresh has read one waits for the first. */
+async function queueNow($: any): Promise<QueueView | null> {
+  return ((await read($, snap)) ?? (await refresh($)))?.queue ?? null
+}
+
+/** The queue with its reserve set to `n` (the key is absent for 0, as `queueView` leaves it). */
+function withReserve(q: QueueView, n: number): QueueView {
+  const { reserve: _r, ...rest } = q
+  return n > 0 ? { ...rest, reserve: n } : rest
+}
+
+/** What `/wf-window` and `/wf-reserve` print with no N: the header's two numbers as the last refresh read them. */
+function knobsText(q: QueueView): string {
+  return `batch_size ${q.window}, reserve_slots ${q.reserve ?? 0} (running ${q.running.length})`
+}
+
+/**
+ * Sets the window (`batch_size`) or the reserve (`reserve_slots`) of the queue the pane shows through this engine's own
+ * `wf-queue`: no model turn, nothing in any context. A window that grew also wakes the dispatcher agent that holds the
+ * queue (the call `wf-queue` names, sent with `$.session.send`); without one, or for the reserve, it takes effect at the
+ * next land. Returns the line to show.
+ */
+async function setKnob($: any, knob: 'window' | 'reserve', n: number, why: string): Promise<string> {
+  const q = await queueNow($)
+  if (!q) return 'No work queue in this session.'
+  const root = ((await $.process.hookEnv()) as { CLAUDE_PLUGIN_ROOT?: string } | undefined)?.CLAUDE_PLUGIN_ROOT
+  if (typeof root !== 'string' || root === '') return "This engine's wf-queue is not found (no plugin root): run wf-queue by hand."
+  const grew = n > (knob === 'window' ? q.window : (q.reserve ?? 0))
+  const argv = [`${root}/scripts/wf-queue`, q.file, ...(knob === 'window' ? ['--batch-size', String(n), '--reason', why] : ['--header-set', `reserve_slots=${n}`])]
+  const res = await $.process.run(argv, { timeoutMs: 20000 }).catch((err: unknown) => ({ exitCode: -1, stdout: '', stderr: String(err) }))
+  if (res.exitCode !== 0) return `${knob === 'window' ? 'batch_size' : 'reserve_slots'} not changed: ${String(res.stderr || res.stdout).trim().split('\n')[0] ?? 'wf-queue failed'}`
+  // the number shows at once, so the next press (run after this one: see `knobPress`) steps from it
+  await update($, snap, cur => (cur?.queue ? { ...cur, queue: knob === 'window' ? { ...cur.queue, window: n } : withReserve(cur.queue, n) } : cur))
+  const head = String(res.stdout).trim().split('\n')[0] ?? ''
+  if (!grew) return head
+  let woken = 0
+  if (knob === 'window') {
+    for (const w of wakesOf(String(res.stdout))) {
+      const sent = await $.session.send({ to: { agentId: w.agent }, text: w.message }).catch(() => undefined)
+      if (sent?.isDelivered === true) woken++
+    }
+  }
+  return `${head}\n${woken > 0 ? 'the dispatcher is woken: the grown window admits at once' : 'takes effect at the next land (a window that grows admits nothing by itself)'}`
+}
+
+/** A `/wf-window` or `/wf-reserve` run: no N prints the header's numbers, a bad N is refused, else the header is set. */
+async function knobCommand($: any, knob: 'window' | 'reserve', args: string): Promise<{ text: string; isTextDisplayOnly: true }> {
+  const name = knob === 'window' ? '/wf-window' : '/wf-reserve'
+  if (args.trim() === '') {
+    const q = await queueNow($)
+    return { text: q ? knobsText(q) : 'No work queue in this session.', isTextDisplayOnly: true }
+  }
+  const n = countOf(args)
+  if (n === undefined) return { text: `${name} N: N is a whole number ≥ 0, not "${args.trim()}".`, isTextDisplayOnly: true }
+  return { text: await setKnob($, knob, n, `owner, ${name}`), isTextDisplayOnly: true }
+}
+
+/** Presses of the Plan tab's `−` / `+`, one after the other: each steps from the result of the press before it, not from the last refresh. */
+let knobPresses: Promise<void> = Promise.resolve()
+
+/** A press on a `−` / `+` of the Plan tab: one step off the number the last press or refresh left; a step below 0 does nothing. The answer is a toast. */
+function knobPress($: any, knob: 'window' | 'reserve', delta: number): Promise<void> {
+  const step = async (): Promise<void> => {
+    const q = await queueNow($)
+    if (!q) return
+    const n = stepped(knob === 'window' ? q.window : (q.reserve ?? 0), delta)
+    if (n === undefined) return
+    $.ui.toast(await setKnob($, knob, n, 'owner, plan pane'))
+  }
+  knobPresses = knobPresses.then(step, step)
+  return knobPresses
+}
+
+/** Registers a command; a name a built-in holds throws, and then that command alone stays off. */
+async function registerCommand($: any, name: string, description: string, argumentHint?: string): Promise<void> {
+  try {
+    await $.command.register(argumentHint === undefined ? { name, description } : { name, description, argumentHint })
+  } catch (err) {
+    $.ui.log(`${name} is not registered: ${String(err)}`)
+  }
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'wf-plan', description: 'Toggle the workflow plan pane (running pipelines, next lines, lands)' })
     await $.command.register({ name: 'wf-map', description: "Print the live workflow map's URL (the engine's dashboard)" })
+    // after the two above: a built-in that holds either name must not keep them off
+    await registerCommand($, 'wf-window', "Set the plan queue's window (batch_size), or print it with no N", '[N]')
+    await registerCommand($, 'wf-reserve', "Set the plan queue's reserve slots (reserve_slots), or print them with no N", '[N]')
     void refresh($)
     $.clock.every(PERIOD_MS, () => void refresh($))
     // a reload keeps an open pane: the band follows the engine's record, not the module's memory
@@ -1000,6 +1102,10 @@ export const register: Register = on => {
   }).catch(($, e, next) => (next.called ? next(e) : { text: 'wf-plan failed: see the debug log' }))
 
   on('command.run', { command: 'wf-map' }, async () => ({ text: `${DASHBOARD}/map` }))
+
+  // The window and the reserve from the prompt, with no model turn: the answer is display-only.
+  on('command.run', { command: 'wf-window' }, async ($, e) => knobCommand($, 'window', e.args ?? '')).catch(($, e, next) => (next.called ? next(e) : { text: 'wf-window failed: see the debug log', isTextDisplayOnly: true }))
+  on('command.run', { command: 'wf-reserve' }, async ($, e) => knobCommand($, 'reserve', e.args ?? '')).catch(($, e, next) => (next.called ? next(e) : { text: 'wf-reserve failed: see the debug log', isTextDisplayOnly: true }))
 
   // The band above the prompt is the status line: the root session (◆ with children) and the others' count, the
   // queue's running/next/landed, and a button that toggles the pane. Nothing when this session runs no workflow.
@@ -1271,6 +1377,9 @@ function act($: any, a: PaneAction): Promise<unknown> {
       return update($, expanded, cur => (cur === a.id ? '' : a.id))
     case 'pane':
       return togglePane($)
+    case 'window':
+    case 'reserve':
+      return knobPress($, a.kind, a.delta)
   }
 }
 

@@ -14,7 +14,7 @@ description: The plan pane, the web dashboard with the live map, and the status 
 
 The pane's parts:
 
-- **Plan** — for a session whose root workflow has a work queue (`context.queue_file`). Its sections, top to bottom:
+- **Plan** — for a session whose root workflow has a work queue (`context.queue_file`). Beside its tab label the row holds `win − +` and `rsv − +`: a press sets the queue's window (`batch_size`) or reserve (`reserve_slots`) one step down or up through `wf-queue`, and `/wf-window [N]` and `/wf-reserve [N]` do the same from the prompt (no model turn; [Queue](queue.md), § The window and the reserve by hand). Its sections, top to bottom:
   - `▶ Running n/window`: each line's pipeline state and time in it. With the header's `reserve_slots: N` the count reads `3/3+1`: running in the window, the window, running in reserve after the plus (the tab label and the status band read the same).
   - `⏸ Awaiting you (n)`, only while lines wait for their owner (status `awaiting`, § Human waits of [Queue](queue.md#human-waits)), the oldest wait first. Per line: its id, how long it has waited (or `answered <route> · resumes first`), the question, and each link or file to show. These lines hold no slot: they are not in Running.
     - Each row folds on its own: its header line carries `▾` / `▸`, and folded the row is that one line (bar, kind, id, state), with no question or link.

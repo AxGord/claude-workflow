@@ -103,6 +103,20 @@ The plugin's PreToolUse hook (`hooks/queue-write-gate.sh`) denies an agent's `Wr
 - A queue file the tools cannot read is repaired by the user in a terminal.
 - The hook needs a Claude Code restart.
 
+**The window and the reserve by hand**
+
+The plan pane (`/wf-plan`) sets the two header numbers of the queue it shows, with no model turn and nothing in any context.
+
+- `/wf-window N` runs `wf-queue <queue> --batch-size N --reason "owner, /wf-window"`; `/wf-reserve N` runs `wf-queue <queue> --header-set reserve_slots=N`. N is a whole number ≥ 0; anything else is refused and nothing runs. With no N they print `batch_size` and `reserve_slots`.
+- The Plan tab carries `win − +` and `rsv − +` beside its label (`Plan 3/2+1`): a press steps the number by one and shows the answer as a toast. A `−` at 0 does nothing. A button's reason is `owner, plan pane`.
+- Both run the engine's own `scripts/wf-queue` of the plugin the pane belongs to, as the user, with no shell. The answer is display-only: the main conversation never reads it.
+- A window that grew wakes the dispatcher. The `wf-queue` answer may name a `SendMessage({ to: "<agent id>", ... })`; the pane then sends that message to the agent with `$.session.send`.
+  - Nothing is sent when the main conversation drives the session, when the line says to send only once the session stands at `collect`, or when the window shrank.
+  - The reserve never wakes: a larger reserve admits an answered or `urgent` line at the next pick.
+- Where nothing was sent, the answer says `takes effect at the next land`: that is a land's `slot_free` or main's `refill`.
+- A command name a built-in holds is refused by the host; that command alone stays off.
+- Needs a Claude Code restart.
+
 **Reserve slots**
 
 The header key `reserve_slots: N` (`queue_header` / `wf-queue --header-set reserve_slots=N`; absent or `0` = none, the file and the pick are then as before) lets up to N lines run above `batch_size`.
@@ -205,6 +219,7 @@ Each admitted task is set `running` under the queue's lock (`<file>.lock`, an at
     - The main conversation driving the session itself: `transition` `refill` / `retry`.
     - At `dispatch` or `pick` the line says to send it once the session stands at `collect`; at another state, or for a shrunk window, nothing is added.
     - No hook does it: a PostToolUse hook cannot `SendMessage` an agent, and a `transition` it made would hand the next prompt to the hook instead of the agent that drives the session. The caller of `queue_header` sends.
+    - The plan pane's own commands and buttons (above, § The window and the reserve by hand) are the exception: the pane is a mod, and a mod's `$.session.send` messages an agent with no model turn of the main conversation. It sends the `SendMessage` the answer names, for a dispatcher agent only, and only for a window that grew.
     - A hand edit of the queue file is noticed by nothing (and an agent's is refused, § Hand edits are refused): send the dispatcher the same message yourself.
   - One call sets the window, a key or several; a set of one leaves the other keys as they are. The window and the keys listed above are all that is settable here; any other header key is set by the user in a terminal.
 - Archive (no MCP tool): keeps the queue file small.

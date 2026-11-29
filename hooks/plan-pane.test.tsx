@@ -1,7 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 
-import { parseSession, agentIdOf, daySpends, failedSpend, landedUsd, ledgerClosedOf, ledgerLandedOf, ledgerParentOf, ledgerRunsOf, ledgerSpendOf, ledgerTotalsOf, landMs, parentUsd, projectDirOf, modelOf, movedTo, poolView, queueView, recentLand, spawnOf, startText } from './plan-pane'
-import { SINGLE_FOLD_LEVELS, SINGLE_FOLD_ORDER, TAB_LINKS, cells, dayOf, dayText, execDeadlineMs, failedHeading, fitCells, foldFlipped, nextGroups, nodeText, paneTree, prioGlyph, doneHeading, spanText, usdText } from './pane-view'
+import { parseSession, agentIdOf, countOf, wakesOf, daySpends, failedSpend, landedUsd, ledgerClosedOf, ledgerLandedOf, ledgerParentOf, ledgerRunsOf, ledgerSpendOf, ledgerTotalsOf, landMs, parentUsd, projectDirOf, modelOf, movedTo, poolView, queueView, recentLand, spawnOf, startText } from './plan-pane'
+import { SINGLE_FOLD_LEVELS, SINGLE_FOLD_ORDER, TAB_LINKS, cells, dayOf, dayText, execDeadlineMs, failedHeading, fitCells, foldFlipped, nextGroups, nodeText, paneTree, prioGlyph, doneHeading, spanText, stepped, usdText } from './pane-view'
 import type { PaneEl, PaneNode } from './pane-view'
 import type { PoolState, SessionRow, Snapshot, View } from '../types'
 import { API_POOL } from './fixtures/api-pool'
@@ -63,11 +63,29 @@ let waitFileText: string | undefined
 /** Every `process.run` request, as JSON (the git log of the Landed tree). */
 const ran: string[] = []
 
+/** What a `wf-queue` run answers (the engine's own script, run by `/wf-window`, `/wf-reserve` and the Plan tab's buttons); undefined: the script is not stubbed (exit 1). */
+let wfQueue: ((argv: string[]) => { exitCode: number; stdout: string; stderr: string }) | undefined
+/** While set, a `wf-queue` run waits for it: a slow script, so a second press comes in before the first one is done. */
+let wfQueueGate: Promise<void> | undefined
+
+/** Every `$.session.send` of a test (a dispatcher woken), and every toast and log line. */
+const sent: unknown[] = []
+const toasts: string[] = []
+const logs: string[] = []
+/** Command names `command.register` refuses (a built-in holds them). */
+const takenNames = new Set<string>()
+
 /** `ticking`: the clock moves only when the test advances it, and the 15 s refresh fires on that (returned). */
 function engine(on: any, withQueue: boolean, landed?: { git: string | ((req: unknown) => string); ledger: string }, ticking = false) {
   panes.splice(0)
   fetched.splice(0)
   ran.splice(0)
+  sent.splice(0)
+  toasts.splice(0)
+  logs.splice(0)
+  takenNames.clear()
+  wfQueue = undefined
+  wfQueueGate = undefined
   sessionText = SESSION
   childText = undefined
   clockShift = 0
@@ -97,8 +115,26 @@ function engine(on: any, withQueue: boolean, landed?: { git: string | ((req: unk
     if (e.path.endsWith('wf-child.json')) return { value: childText ?? '' }
     return { value: e.path.endsWith('ledger.jsonl') ? (landed?.ledger ?? '') : withQueue ? sessionText : sessionText.replace(`"queue_file":"${QUEUE}"`, '"x":1') }
   })
-  on('process.run', (_: unknown, e: unknown) => {
+  on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_ROOT: '/engine' } }))
+  on('session.send', (_: unknown, e: unknown) => {
+    sent.push(e)
+    return { isDelivered: true }
+  })
+  on('ui.toast', (_: unknown, e: { text: string }) => {
+    toasts.push(e.text)
+    return { value: undefined }
+  })
+  on('ui.log', (_: unknown, e: { text: string }) => {
+    logs.push(e.text)
+    return { value: undefined }
+  })
+  on('process.run', async (_: unknown, e: unknown) => {
     ran.push(JSON.stringify(e))
+    const argv = (e as { argv?: string[] }).argv ?? []
+    if (argv[0]?.endsWith('/scripts/wf-queue') && wfQueue) {
+      await wfQueueGate
+      return { value: wfQueue(argv) }
+    }
     return { value: landed ? { exitCode: 0, stdout: typeof landed.git === 'function' ? landed.git(e) : landed.git, stderr: '' } : { exitCode: 1, stdout: '', stderr: '' } }
   })
   on('http.fetch', (_: unknown, e: { url: string }) => {
@@ -119,7 +155,10 @@ function engine(on: any, withQueue: boolean, landed?: { git: string | ((req: unk
   })
   if (!ticking) on('clock.every', () => ({ value: undefined }))
   on('ui.status', () => ({ value: undefined }))
-  on('command.register', () => ({ value: { command: 'wf-plan' } }))
+  on('command.register', (_: unknown, e: { name: string }) => {
+    if (takenNames.has(e.name)) throw new Error(`"/${e.name}" refused: it is the built-in /${e.name}`)
+    return { value: { command: e.name } }
+  })
   on('ui.panes', () => ({ value: panes.map(id => ({ id })) }))
   on('ui.open', (_: unknown, e: { id: string }) => {
     if (openFails) throw new Error('no surface')
@@ -373,7 +412,7 @@ test("the tab row never includes a link: it is its own row, the links on the row
   const tabRow = rows[0]!
   expect(tabRow.el).toBe('box')
   const inTabRow = elements(tabRow)
-  expect(inTabRow.filter(e => e.el === 'button').map(e => (e as PaneEl & { el: 'button' }).key)).toEqual(['tab-plan', 'tab-sessions', 'tab-waiting', 'tab-pool'])
+  expect(inTabRow.filter(e => e.el === 'button').map(e => (e as PaneEl & { el: 'button' }).key)).toEqual(['tab-plan', 'window-dec', 'window-inc', 'reserve-dec', 'reserve-inc', 'tab-sessions', 'tab-waiting', 'tab-pool'])
   expect(inTabRow.some(e => e.el === 'link')).toBe(false)
   const linksRow = rows[1]!
   expect(elements(linksRow).filter(e => e.el === 'link')).toHaveLength(2)
@@ -683,7 +722,7 @@ test('queueView carries reserve_slots; the tab, the band and the Running header 
   expect(drawn({ batchSize: 3, reserveSlots: 1, lines: lines.slice(0, 2) }, 'plan')).toContain('▶ Running 2/3+0')
   const off = drawn({ batchSize: 3, lines: lines.slice(0, 3) }, 'plan')
   expect(off).toContain('Plan 3/3')
-  expect(off).not.toContain('+')
+  expect(off).not.toMatch(/\d\+\d/)
 })
 
 test('the Waiting tab draws the top row first: the high line, though it sits below a low one in the file', async ($, on) => {
@@ -1988,4 +2027,158 @@ test('a session row carries the condition of the parent\'s hold while the task s
   expect(parseSession(file('blocked', hold))?.row?.held).toBe('DEP is done')
   expect(parseSession(file('work', hold))?.row?.held).toBeUndefined()
   expect(parseSession(file('blocked'))?.row?.held).toBeUndefined()
+})
+
+// ENG-PANE-WINDOW-COMMANDS: the window and the reserve from the prompt and from the Plan tab, through the engine's own wf-queue, no model turn
+const WF_QUEUE = '/engine/scripts/wf-queue'
+
+test('countOf takes a whole number ≥ 0 and nothing else; a step below 0 is no step', () => {
+  expect(['0', ' 4 ', '12'].map(countOf)).toEqual([0, 4, 12])
+  expect(['', '-1', '1.5', 'x', '3 4', '1e3'].map(countOf)).toEqual([undefined, undefined, undefined, undefined, undefined, undefined])
+  expect(stepped(2, 1)).toBe(3)
+  expect(stepped(1, -1)).toBe(0)
+  expect(stepped(0, -1)).toBeUndefined()
+})
+
+test('wakesOf reads the SendMessage a grown window names; a call for later and a transition are left out', () => {
+  const now = 'note: batch_size 2 → 3; dispatcher session S1 (a @ collect) holds this queue and picks only on a land; a pick would admit 1 line(s) now: SendMessage({ to: "agent-9", message: "lines added" }) (`refill` at collect).'
+  expect(wakesOf(now)).toEqual([{ agent: 'agent-9', message: 'lines added' }])
+  const later = 'note: x, once it stands at collect (it is at pick now): SendMessage({ to: "agent-9", message: "lines added" })'
+  expect(wakesOf(later)).toEqual([])
+  expect(wakesOf('note: y: transition({ session_id: "S1", transition: "refill" })')).toEqual([])
+  expect(wakesOf('batch_size 2 → 3  # why')).toEqual([])
+})
+
+test('/wf-window N and /wf-reserve N set the header through wf-queue on the queue the pane shows, display-only', async ($, on) => {
+  engine(on, true)
+  wfQueue = argv => ({ exitCode: 0, stdout: argv.includes('--batch-size') ? 'batch_size 2 → 4  # owner, /wf-window\n' : 'reserve_slots (none) → 1\n', stderr: '' })
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  const win = await $.command.run({ command: 'wf-window', args: '4' })
+  expect(win.isTextDisplayOnly).toBe(true)
+  expect(win.text).toContain('batch_size 2 → 4')
+  const rsv = await $.command.run({ command: 'wf-reserve', args: '1' })
+  expect(rsv.isTextDisplayOnly).toBe(true)
+  expect(rsv.text).toContain('reserve_slots (none) → 1')
+  const runs = ran.map(r => JSON.parse(r) as { argv: string[] }).filter(r => r.argv[0] === WF_QUEUE).map(r => r.argv)
+  expect(runs).toEqual([
+    [WF_QUEUE, QUEUE_FILE, '--batch-size', '4', '--reason', 'owner, /wf-window'],
+    [WF_QUEUE, QUEUE_FILE, '--header-set', 'reserve_slots=1'],
+  ])
+})
+
+const QUEUE_FILE = API_QUEUE.file
+
+test('/wf-window and /wf-reserve with no N print the header numbers; a bad N is refused and runs nothing', async ($, on) => {
+  engine(on, true)
+  wfQueue = () => ({ exitCode: 0, stdout: 'ok\n', stderr: '' })
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  for (const command of ['wf-window', 'wf-reserve']) {
+    const out = await $.command.run({ command, args: '' })
+    expect(out.isTextDisplayOnly).toBe(true)
+    expect(out.text).toBe('batch_size 2, reserve_slots 0 (running 1)')
+    for (const args of ['-1', 'x', '1.5', '2 3']) {
+      const bad = await $.command.run({ command, args })
+      expect(bad.isTextDisplayOnly).toBe(true)
+      expect(bad.text).toContain('whole number ≥ 0')
+    }
+  }
+  expect(ran.some(r => r.includes('scripts/wf-queue'))).toBe(false)
+})
+
+test('a window that grows wakes the dispatcher agent wf-queue names; one that shrinks, and a reserve, say it takes effect at the next land', async ($, on) => {
+  engine(on, true)
+  const nudge = 'note: batch_size 2 → 3; dispatcher session S1 (a @ collect) holds this queue and picks only on a land; a pick would admit 1 line(s) now: SendMessage({ to: "agent-9", message: "lines added" }) (`refill` at collect).'
+  wfQueue = argv => ({ exitCode: 0, stdout: argv.includes('--batch-size') && argv.includes('3') ? `batch_size 2 → 3  # r\n${nudge}\n` : 'ok\n', stderr: '' })
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  const grown = await $.command.run({ command: 'wf-window', args: '3' })
+  expect(sent).toMatchObject([{ to: 'agent-9', text: 'lines added' }])
+  expect(grown.text).toContain('the dispatcher is woken')
+  sent.splice(0)
+  const shrunk = await $.command.run({ command: 'wf-window', args: '1' })
+  expect(sent).toEqual([])
+  expect(shrunk.text).not.toContain('takes effect')
+  const reserve = await $.command.run({ command: 'wf-reserve', args: '2' })
+  expect(sent).toEqual([])
+  expect(reserve.text).toContain('takes effect at the next land')
+})
+
+test('a grown window with no dispatcher agent to wake says it takes effect at the next land', async ($, on) => {
+  engine(on, true)
+  wfQueue = () => ({ exitCode: 0, stdout: 'batch_size 2 → 5  # r\n', stderr: '' })
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  const out = await $.command.run({ command: 'wf-window', args: '5' })
+  expect(sent).toEqual([])
+  expect(out.text).toContain('takes effect at the next land')
+})
+
+test("a wf-queue that fails is shown as not changed, and the window's own refusal reaches the owner", async ($, on) => {
+  engine(on, true)
+  wfQueue = () => ({ exitCode: 1, stdout: '', stderr: 'wf-queue: batch_size is a whole number ≥ 0, not -1\n' })
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  const out = await $.command.run({ command: 'wf-window', args: '3' })
+  expect(out.isTextDisplayOnly).toBe(true)
+  expect(out.text).toContain('batch_size not changed: wf-queue: batch_size is a whole number')
+})
+
+test('the Plan tab buttons step the window and the reserve through wf-queue; a `−` at 0 does nothing', async ($, on) => {
+  engine(on, true)
+  wfQueue = () => ({ exitCode: 0, stdout: 'ok\n', stderr: '' })
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const wfRuns = () => ran.map(r => JSON.parse(r) as { argv: string[] }).filter(r => r.argv[0] === WF_QUEUE).map(r => r.argv.slice(1))
+  await ui.press({ key: 'window-inc' })
+  await ui.press({ key: 'window-dec' })
+  await ui.press({ key: 'reserve-inc' })
+  expect(wfRuns()).toEqual([
+    [QUEUE_FILE, '--batch-size', '3', '--reason', 'owner, plan pane'],
+    [QUEUE_FILE, '--batch-size', '1', '--reason', 'owner, plan pane'],
+    [QUEUE_FILE, '--header-set', 'reserve_slots=1'],
+  ])
+  expect(toasts).toHaveLength(3)
+  // the reserve is 0 in the fixture: `−` is no step, no run, no toast
+  await ui.press({ key: 'reserve-dec' })
+  expect(wfRuns()).toHaveLength(3)
+  expect(toasts).toHaveLength(3)
+  await ui.unmount()
+})
+
+test('without a queue the commands say so and run nothing; the Plan buttons are not drawn', async ($, on) => {
+  engine(on, false)
+  wfQueue = () => ({ exitCode: 0, stdout: 'ok\n', stderr: '' })
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  expect((await $.command.run({ command: 'wf-window', args: '' })).text).toBe('No work queue in this session.')
+  expect((await $.command.run({ command: 'wf-reserve', args: '2' })).text).toBe('No work queue in this session.')
+  expect(ran.some(r => r.includes('scripts/wf-queue'))).toBe(false)
+  const rows = treeOn('sessions', false)
+  expect(elements(rows[0]!).filter(e => e.el === 'button' && /^(window|reserve)-/.test(e.key))).toEqual([])
+})
+
+test('a built-in that holds a command name keeps that command off and the others on', async ($, on) => {
+  engine(on, true)
+  takenNames.add('wf-window')
+  wfQueue = () => ({ exitCode: 0, stdout: 'reserve_slots (none) → 1\n', stderr: '' })
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  expect(logs.some(l => l.includes('wf-window is not registered'))).toBe(true)
+  expect((await $.command.run({ command: 'wf-reserve', args: '1' })).text).toContain('reserve_slots')
+  expect((await $.command.run({ command: 'wf-map', args: '' })).text).toContain('/map')
+})
+
+test('two quick presses of `+` step from the press before them: --batch-size 3, then 4', async ($, on) => {
+  engine(on, true)
+  wfQueue = () => ({ exitCode: 0, stdout: 'ok\n', stderr: '' })
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  let release = () => {}
+  wfQueueGate = new Promise<void>(r => {
+    release = r
+  })
+  const presses = Promise.all([ui.press({ key: 'window-inc' }), ui.press({ key: 'window-inc' })])
+  // the first run is held at the gate; give the second press every chance to start its own
+  for (let i = 0; i < 40; i++) await $.command.run({ command: 'wf-map', args: '' })
+  release()
+  await presses
+  for (let i = 0; i < 200 && toasts.length < 2; i++) await ui.find({ key: 'window-inc' })
+  const sizes = ran.map(r => JSON.parse(r) as { argv: string[] }).filter(r => r.argv[0] === WF_QUEUE).map(r => r.argv[3])
+  expect(sizes).toEqual(['3', '4'])
+  await ui.unmount()
 })
