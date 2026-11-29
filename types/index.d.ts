@@ -33,7 +33,7 @@ export type SessionRow = {
 /** One queue task, as the engine's dashboard answers it (/api/queue). */
 export type QueueLine = {
   id: string
-  status: 'pending' | 'running' | 'awaiting' | 'done' | 'failed' | 'backlog'
+  status: 'pending' | 'running' | 'awaiting' | 'done' | 'failed' | 'dropped' | 'backlog'
   difficulty: string
   isParked: boolean
   isExclusive: boolean
@@ -78,6 +78,8 @@ export type QueueView = {
   waiting: { id: string; why: string; difficulty: string; priority: string }[]
   /** every failed line, newest first by the day it ended (an undated one after the dated, the later in the file first); `recent` marks the ones the pane draws before `+N older` */
   failedLines: FailedLine[]
+  /** every `dropped` line (closed by decision, not a failure), newest first by the day it ended, shaped as a failed line (`usd` never set); absent from a snapshot of an older pane */
+  droppedLines?: FailedLine[]
   /** the ledger's spend over the recent failed lines, for the header; absent until the pane has read the ledger */
   failedSpend?: FailedSpend
   /** every queue line's kind glyph by id (`kindMark`, from /api/queue), drawn right after the difficulty bar; absent id = blank */

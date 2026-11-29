@@ -190,6 +190,11 @@ export function queueView(file: string, api: { batchSize: number; lines: ApiLine
     .filter(x => x.l.status === 'failed')
     .sort((a, b) => endOf(b.l).localeCompare(endOf(a.l)) || b.i - a.i)
     .map(({ l }) => ({ id: l.id, difficulty: l.difficulty ?? '', date: l.lastNoteDate ?? '', reason: l.lastNote ?? '', recent: l.ended !== undefined && l.ended >= cutoff }))
+  const droppedLines: FailedLine[] = api.lines
+    .map((l, i) => ({ l, i }))
+    .filter(x => x.l.status === 'dropped')
+    .sort((a, b) => endOf(b.l).localeCompare(endOf(a.l)) || b.i - a.i)
+    .map(({ l }) => ({ id: l.id, difficulty: l.difficulty ?? '', date: l.lastNoteDate ?? '', reason: l.lastNote ?? '', recent: l.ended !== undefined && l.ended >= cutoff }))
   const strip = ({ reason: _r, ...l }: QueueLine & { reason: string }): QueueLine => l
   const pending = lines.filter(l => l.status === 'pending')
   // a pending line the picker keeps out ONLY by one pending line: Next hangs it under that line. The picker's own reason is the test (an `after:` that also names prose, another unknown id or a running line words itself differently), so a line with a second blocker never nests.
@@ -218,6 +223,7 @@ export function queueView(file: string, api: { batchSize: number; lines: ApiLine
       .sort((a, b) => (admitOrder.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (admitOrder.get(b.id) ?? Number.MAX_SAFE_INTEGER))
       .map(l => ({ id: l.id, why: l.reason, difficulty: l.difficulty, priority: l.priority ?? '' })),
     failedLines,
+    ...(droppedLines.length > 0 ? { droppedLines } : {}),
     marks: Object.fromEntries(api.lines.map(l => [l.id, l.mark ?? ' '])),
   }
 }

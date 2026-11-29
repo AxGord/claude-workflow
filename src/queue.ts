@@ -1,6 +1,6 @@
 // A task queue in a YAML file, shared by every project: the top-level keys are the header —
 // `batch_size: N` (the window; `0` = paused) with `reason:` (why it is that), `overlap:`, `base:`,
-// `archive_after_days: N` (a pick first archives the done / failed lines that ended over N days ago)
+// `archive_after_days: N` (a pick first archives the done / failed / dropped lines that ended over N days ago)
 // and any other `key: value` a workflow reads (`--header`) — and `tasks:`, a list of
 // `{id, status, difficulty, kind, priority, model, effort, repo, workflow, after, touches, owner, sweep, on_end_tell_parent, exclusive,
 // breaking, parked, split_from, split_into, ended, restored, added, base, text_hash, text, notes}`. The file is the only truth: every write (pick, mark, add, edit, header) re-reads it
@@ -46,17 +46,38 @@ export const QUEUE_EXIT = {
 export type PickCode = 0 | 10 | 11 | 12;
 
 /** `awaiting`: the task's session stands at a human wait state (`human:`): the line holds no window slot, and only the pick's resume admits it again, once answered. */
-export const STATUSES = ["pending", "running", "awaiting", "done", "failed", "backlog"] as const;
+export const STATUSES = [
+  "pending",
+  "running",
+  "awaiting",
+  "done",
+  "failed",
+  "dropped",
+  "backlog",
+] as const;
 export type Status = (typeof STATUSES)[number];
 
+/** The statuses a line is open in: `dropped` is the one mark that leaves any of them, with no force. */
+export const OPEN_STATUSES = [
+  "pending",
+  "running",
+  "awaiting",
+  "backlog",
+] as const satisfies readonly Status[];
+
+/** A line that ended: nothing more runs it, and an `after:` on it stays unmet unless it is `done`. */
+export const isClosedStatus = (s: Status): boolean =>
+  s === "done" || s === "failed" || s === "dropped";
+
 export const MARK_TARGETS = {
-  running: { from: "pending", to: "running" },
-  done: { from: "running", to: "done" },
-  failed: { from: "running", to: "failed" },
-  released: { from: "running", to: "pending" },
-  promoted: { from: "backlog", to: "pending" },
-  shelved: { from: "pending", to: "backlog" },
-} as const satisfies Record<string, { from: Status; to: Status }>;
+  running: { from: ["pending"], to: "running" },
+  done: { from: ["running"], to: "done" },
+  failed: { from: ["running"], to: "failed" },
+  released: { from: ["running"], to: "pending" },
+  promoted: { from: ["backlog"], to: "pending" },
+  shelved: { from: ["pending"], to: "backlog" },
+  dropped: { from: [...OPEN_STATUSES, "failed"], to: "dropped" },
+} as const satisfies Record<string, { from: readonly Status[]; to: Status }>;
 export type MarkTarget = keyof typeof MARK_TARGETS;
 
 /** The task keys, in the order a new task is written. */
@@ -1162,7 +1183,7 @@ export interface QueueLineView {
   readonly lastNote?: string;
   /** The commit the line landed as, read from its notes (`landedShaOf`): a land of a line with `repo:` set is in that repo, whose commits carry no `Slice:` trailer, so the plan pane's Landed row has no other source. */
   readonly landedSha?: string;
-  /** The day (`YYYY-MM-DD`) `queue_mark` moved the line to done or failed, when it recorded one. */
+  /** The day (`YYYY-MM-DD`) `queue_mark` moved the line to done, failed or dropped, when it recorded one. */
   readonly ended?: string;
   /** The day (`YYYY-MM-DD`) `wf-queue --restore` brought the line back from the archive; the auto-archive counts its age from the later of this and `ended`. */
   readonly restored?: string;
@@ -1567,7 +1588,7 @@ export function staleTaskAfter(queue: Queue): number | undefined {
 
 /**
  * Pick under the lock and mark every admitted task running; `dryRun` reads without the lock or a write.
- * With the header's `archive_after_days: N`, the done / failed lines that ended more than N days ago
+ * With the header's `archive_after_days: N`, the done / failed / dropped lines that ended more than N days ago
  * move to the archive first, under the same lock (what `archiveQueue` moves; no line without `ended:`).
  */
 export async function pickQueue(
@@ -1629,9 +1650,9 @@ export interface ArchiveResult {
   readonly archive: string;
   /** The ids moved (or, on a dry run, that would move), in file order. */
   readonly moved: readonly string[];
-  /** Ended lines old enough but kept: a failed line an open line's `after:` names. */
+  /** Ended lines old enough but kept: a failed or dropped line an open line's `after:` names. */
   readonly keptNamed: readonly string[];
-  /** done / failed lines with no `ended:`: they stay unless `includeUnended`. */
+  /** done / failed / dropped lines with no `ended:`: they stay unless `includeUnended`. */
   readonly unended: number;
   readonly bytesBefore: number;
   readonly bytesAfter: number;
@@ -1667,8 +1688,7 @@ function archivePlan(
   const byId = new Map(queue.lines.map(l => [l.id, l]));
   const named = new Set<string>();
   for (const l of queue.lines)
-    if (l.status !== "done" && l.status !== "failed")
-      for (const t of afterIdsOf(l.meta.after, byId)) named.add(t);
+    if (!isClosedStatus(l.status)) for (const t of afterIdsOf(l.meta.after, byId)) named.add(t);
   // a split line a line waits on is waited on through its slices, at every level of the split
   const down = [...named];
   for (let t = down.pop(); t !== undefined; t = down.pop()) {
@@ -1684,16 +1704,17 @@ function archivePlan(
   const keptNamed: string[] = [];
   let unended = 0;
   for (const l of queue.lines) {
-    if (l.status !== "done" && l.status !== "failed") continue;
+    if (!isClosedStatus(l.status)) continue;
+    const kept = l.status !== "done" && named.has(l.id);
     const ended = ageDay(l.meta);
     const dated = ended !== undefined;
     if (!dated) {
       if (opts.includeUnended === true) {
-        if (l.status === "failed" && named.has(l.id)) keptNamed.push(l.id);
+        if (kept) keptNamed.push(l.id);
         else moved.push(l.id);
       } else unended++;
     } else if (ended < cutoff) {
-      if (l.status === "failed" && named.has(l.id)) keptNamed.push(l.id);
+      if (kept) keptNamed.push(l.id);
       else moved.push(l.id);
     }
   }
@@ -1701,9 +1722,9 @@ function archivePlan(
 }
 
 /**
- * Moves done and failed lines that ended before `olderThanDays` days ago into the queue's archive
+ * Moves done, failed and dropped lines that ended before `olderThanDays` days ago into the queue's archive
  * (`archivePath`), appending, under the queue's lock. A line with no `ended:` stays unless
- * `includeUnended`; a failed line an open line's `after:` names stays. The archive is written first,
+ * `includeUnended`; a failed or dropped line an open line's `after:` names stays. The archive is written first,
  * so a crash between the two writes leaves a line in both, and a re-run only removes it from the queue.
  */
 export async function archiveQueue(
@@ -1814,7 +1835,7 @@ export interface RestoreResult {
 
 /**
  * Moves one line, whole, from the queue's archive back into the queue (appended at the end), under
- * the queue's lock; its status and `ended:` stay as archived, and a done / failed line gets `restored:` (today), so the auto-archive counts its age from the restore. The queue is written first, so a crash
+ * the queue's lock; its status and `ended:` stay as archived, and a done / failed / dropped line gets `restored:` (today), so the auto-archive counts its age from the restore. The queue is written first, so a crash
  * between the writes leaves the line in both files and a re-run only removes the archive's copy.
  */
 export async function restoreQueue(file: string, id: string): Promise<RestoreResult> {
@@ -1833,8 +1854,7 @@ export async function restoreQueue(file: string, id: string): Promise<RestoreRes
       const inQueue = e.queue.lines.some(l => l.id === id);
       let text = e.queue.source;
       if (!inQueue) {
-        if (isMap(node) && (status === "done" || status === "failed"))
-          setOrdered(e, node, "restored", today());
+        if (isMap(node) && isClosedStatus(status)) setOrdered(e, node, "restored", today());
         e.tasks.items.push(node);
         text = e.doc.toString(YAML_OUT);
       }
@@ -1861,10 +1881,10 @@ export function formatArchive(r: ArchiveResult): string {
     `queue ${r.bytesBefore} → ${r.bytesAfter} bytes`,
   ];
   if (r.keptNamed.length > 0)
-    lines.push(`kept (failed, named by an open after:): ${r.keptNamed.join(", ")}`);
+    lines.push(`kept (failed or dropped, named by an open after:): ${r.keptNamed.join(", ")}`);
   if (r.unended > 0)
     lines.push(
-      `kept ${r.unended} done/failed line(s) with no ended: (--include-unended moves them)`,
+      `kept ${r.unended} done/failed/dropped line(s) with no ended: (--include-unended moves them)`,
     );
   return lines.join("\n");
 }
@@ -2013,6 +2033,9 @@ function admitRefusal(queue: Queue, id: string): string | null {
  * One task's status under the lock, only from the status `to` expects; `note` goes to its `notes:`.
  * `retry` (with `running` only) restarts a failed task: failed → running, and raises its
  * `difficulty:` by one (at most 10) — the retried task's session starts a row up.
+ * `dropped` closes a line by decision, from any open status or from `failed` (the re-mark of a line the parent
+ * closed by decision) and with no force: it needs a `note` (the reason), writes `ended:`, and an awaiting line
+ * loses its wait record.
  */
 export async function markQueue(
   file: string,
@@ -2033,8 +2056,10 @@ export async function markQueue(
     throw new QueueError("if-running goes with `failed` or `released` only");
   if (opts.retry === true && to !== "running")
     throw new QueueError("retry restarts a failed task: it goes with `running` only");
-  const { from, to: status }: { from: Status; to: Status } =
-    opts.retry === true ? { from: "failed", to: "running" } : MARK_TARGETS[to];
+  const { from, to: status }: { from: readonly Status[]; to: Status } =
+    opts.retry === true ? { from: ["failed"], to: "running" } : MARK_TARGETS[to];
+  if (to === "dropped" && !note?.trim())
+    throw new QueueError(`${id}: dropped needs a note: the reason the line is closed by decision`);
   return writing(file, e => {
     const line = lineOf(e.queue, id);
     if (opts.ifRunning === true && line.status !== "running")
@@ -2043,10 +2068,14 @@ export async function markQueue(
       throw new QueueError(
         `${id} was split into ${splitIntoOf(line).join(", ")}: a retry would run it again beside its slices`,
       );
-    if (line.status !== from) {
+    if (to === "dropped" && line.meta.split_into !== undefined)
+      throw new QueueError(
+        `${id} was split into ${splitIntoOf(line).join(", ")}: it is closed by its slices, and an after: on it follows them; drop a slice instead`,
+      );
+    if (!from.includes(line.status)) {
       const hint =
         line.status === "failed" && to === "running" ? " (retry: true restarts a failed task)" : "";
-      throw new QueueError(`${id} is ${line.status}, expected ${from}${hint}`);
+      throw new QueueError(`${id} is ${line.status}, expected ${from.join(" | ")}${hint}`);
     }
     let forced: string | undefined;
     if (to === "running" && opts.retry !== true) {
@@ -2074,7 +2103,8 @@ export async function markQueue(
       );
     const node = taskNode(e, line);
     node.set("status", status);
-    if (status === "done" || status === "failed") setOrdered(e, node, "ended", today());
+    if (line.status === "awaiting") node.delete("human_wait");
+    if (isClosedStatus(status)) setOrdered(e, node, "ended", today());
     else {
       node.delete("ended");
       node.delete("restored");
@@ -2088,10 +2118,11 @@ export async function markQueue(
       difficulty = { from: was, to: Math.min(was + 1, DIFFICULTY_MAX) };
       node.set("difficulty", difficulty.to);
     }
-    const windowRestored = from === "running" ? endWindow(e, id) : undefined;
+    const windowRestored =
+      line.status === "running" || status === "dropped" ? endWindow(e, id) : undefined;
     return {
       id,
-      from,
+      from: line.status,
       to: status,
       ...(difficulty ? { difficulty } : {}),
       ...(line.unknownKeys.length > 0 ? { unknownKeys: line.unknownKeys } : {}),
@@ -2826,7 +2857,7 @@ const UNTIL_RE = /^(\S+) done$/;
 /**
  * The header's `batch_size: N` and `reason:` under the lock: the window, `0` = the pause. With
  * `until: "<TASK-ID> done"` the window is temporary: the header keeps what it replaced as
- * `window_until:`, and the mark of that line that leaves `running` (done, failed or released) puts it
+ * `window_until:`, and the mark of that line that leaves `running` (done, failed, dropped or released) puts it
  * back. A plain window replaces a pending temporary one (its revert is dropped, the answer says so);
  * a second temporary window while one is pending is refused.
  */
@@ -2848,7 +2879,7 @@ export async function setQueueWindow(
     const was = { size: e.queue.batchSize, reason: e.queue.batchComment ?? "" };
     if (task !== undefined) {
       const line = lineOf(e.queue, task);
-      if (line.status === "done" || line.status === "failed")
+      if (isClosedStatus(line.status))
         throw new QueueError(`${task} is ${line.status}: a window until its mark would never end`);
       if (pending !== undefined)
         throw new QueueError(
@@ -2886,7 +2917,7 @@ export async function setQueueWindow(
 export function formatWindow(r: HeaderResult): string {
   const base = `batch_size ${r.from} → ${r.to}  # ${r.reason}`;
   if (r.until !== undefined)
-    return `${base}\nuntil ${r.until} done: the mark of ${r.until} that leaves running (done, failed or released) puts batch_size ${r.from} back`;
+    return `${base}\nuntil ${r.until} done: the mark of ${r.until} that leaves running (done, failed, dropped or released) puts batch_size ${r.from} back`;
   if (r.droppedUntil !== undefined)
     return `${base}\nthe pending window until ${r.droppedUntil} done is dropped: ${r.droppedUntil}'s mark will not put the old window back`;
   return base;

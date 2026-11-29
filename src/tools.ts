@@ -1584,7 +1584,7 @@ export function registerTools(
       description:
         "Change one task's status in a YAML task queue under its lock: running pending→running (with `retry: true`: " +
         "failed→running, a failed task run again; its `difficulty: N` becomes N+1, at most 10, so the new session starts a row up), done running→done, failed running→failed, released running→pending " +
-        "(nothing of the task was made), promoted backlog→pending (refused for a line with no `difficulty:`), shelved pending→backlog. Refuses any other current status. " +
+        "(nothing of the task was made), promoted backlog→pending (refused for a line with no `difficulty:`), shelved pending→backlog, dropped any open status (pending, running, awaiting, backlog) or failed→dropped: a line closed by the parent's decision without running (or any more), not a failure; it needs a `note` (the reason), takes no force and writes `ended:`. Refuses any other current status. " +
         '`running` also refuses a pending line the picker would not admit (overlap, after, exclusive, breaking, parked) and names why; `force: "<reason>"` marks it anyway and notes the reason. ' +
         "`note` is appended to the task's `notes:` as `{from, date, text}` (`from` defaults to `mark`).",
       inputSchema: z
@@ -1593,8 +1593,11 @@ export function registerTools(
           id: z.string().min(1).describe("The task id"),
           to: z
             .enum(Object.keys(MARK_TARGETS) as [MarkTarget, ...MarkTarget[]])
-            .describe("running | done | failed | released | promoted | shelved"),
-          note: z.string().optional().describe("A note appended to the task's notes:"),
+            .describe("running | done | failed | released | promoted | shelved | dropped"),
+          note: z
+            .string()
+            .optional()
+            .describe("A note appended to the task's notes: (required with `to: dropped`)"),
           from: z.string().min(1).optional().describe("Who writes the note (default `mark`)"),
           retry: z
             .boolean()
@@ -1789,12 +1792,12 @@ export function registerTools(
       description:
         "Set a task queue's header under its lock. The window: `batch_size: N` with `reason: <reason>` (both required together; " +
         "`0` is the pause: running tasks finish, nothing new is admitted). And/or `archive_after_days: N` (a whole number ≥ 1; " +
-        "`null` removes the key = no automatic archiving; a pick archives the done / failed lines that ended over N days ago). " +
+        "`null` removes the key = no automatic archiving; a pick archives the done / failed / dropped lines that ended over N days ago). " +
         "And/or `exclusive_hold: yes|no` (`no` turns off the hold of a waiting exclusive line: while a pending `exclusive: true` line waits only for running " +
         "lines of its repo, no later line of that repo is admitted; `null` removes the key = on). " +
         'And/or the run\'s own keys, each `null` removes: `base: ["<absolute repo path>=<sha>"]` (one entry per repo the tasks touch), `land_test: <command run after each merge>`, ' +
         "`record_file: <file a landed task appends a record line to>`, `land_branch: <branch>`, `overlap: paths|files`. " +
-        '`until: "<TASK-ID> done"` with the window makes it temporary: the engine restores the window and reason it replaced at the mark of that line that leaves running (done, failed or released), so a raised window is never left raised; a plain window set meanwhile drops the pending revert. ' +
+        '`until: "<TASK-ID> done"` with the window makes it temporary: the engine restores the window and reason it replaced at the mark of that line that leaves running (done, failed, dropped or released), so a raised window is never left raised; a plain window set meanwhile drops the pending revert. ' +
         "One call sets the window, either key or all; the other header keys are untouched. " +
         "When the window grows and a live dispatcher session holds the queue, the answer adds one line naming that session, its state and the call that makes it use the new window (`lines added` to its agent at `collect`, `retry` at `paused`; `transition` `refill` / `retry` when main drives it); a hand edit of the file is not noticed.",
       inputSchema: z
@@ -1813,7 +1816,7 @@ export function registerTools(
             .nullable()
             .optional()
             .describe(
-              "Days after which a pick archives a done / failed line; null removes the key",
+              "Days after which a pick archives a done / failed / dropped line; null removes the key",
             ),
           exclusive_hold: z
             .enum(["yes", "no"])
@@ -1858,7 +1861,7 @@ export function registerTools(
             .min(1)
             .optional()
             .describe(
-              "`<TASK-ID> done`: with batch_size + reason, a temporary window. The engine puts the window and reason it replaced back at the mark of that line that leaves running (done, failed or released), and says so in that mark's answer",
+              "`<TASK-ID> done`: with batch_size + reason, a temporary window. The engine puts the window and reason it replaced back at the mark of that line that leaves running (done, failed, dropped or released), and says so in that mark's answer",
             ),
         })
         .strict(),

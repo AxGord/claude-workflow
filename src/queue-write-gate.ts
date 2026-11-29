@@ -70,7 +70,7 @@ function reason(file: string): string {
   return (
     `${file} is a queue file: a hand edit skips the queue lock and the checks of the queue's writers, and nothing notices it. ` +
     "Write it with the queue tools: `queue_add` (a new line), `queue_edit` (a line's keys and notes), `queue_mark` (its status), " +
-    "`queue_header` (the window and the run's keys: base, land_test, record_file, land_branch, overlap), or the same through `wf-queue` (`--add`, `--edit`, `--done|--failed|--release|--running`, `--batch-size`, `--header-set`). " +
+    "`queue_header` (the window and the run's keys: base, land_test, record_file, land_branch, overlap), or the same through `wf-queue` (`--add`, `--edit`, `--done|--failed|--drop|--release|--running`, `--batch-size`, `--header-set`). " +
     "A read is not refused; a malformed file is repaired by the user in a terminal."
   );
 }

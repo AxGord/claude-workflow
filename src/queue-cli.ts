@@ -6,6 +6,7 @@
 //                                                 (set running), the summary on stderr; --explain folds
 //                                                 "window full" tasks into one, --explain-all lists all
 //   wf-queue <q> --done|--failed|--release|--running|--promote|--shelve <ID> [--note TEXT] [--from WHO]
+//   wf-queue <q> --drop <ID> --note REASON       close a line by decision from any open status, no force: status dropped, the reason (required) in its notes
 //   wf-queue <q> --running <ID> --retry [--note TEXT]   a failed task again: failed → running, its difficulty +1 (≤10)
 //   wf-queue <q> --running <ID> --force REASON    mark a line the picker would not admit; the reason goes to its notes
 //   wf-queue <q> --header <key>                   the header's value of <key> (empty when absent)
@@ -18,7 +19,7 @@
 //   wf-queue <q> --done|--failed|--release <ID> ... --if-running (with --failed / --release: a line not running is left as it is, exit 0)
 //   wf-queue <q> --batch-size <N> --reason TEXT [--until "<ID> done"]   queue_header (the window; --until: temporary, the mark of <ID> that leaves running puts the old window back)
 //   wf-queue <q> --header-set archive_after_days=N | exclusive_hold=yes|no | overlap=paths|files | base=/repo=sha[,/repo2=sha2] | land_test=CMD | record_file=FILE | land_branch=BRANCH [--reason TEXT]   queue_header (a header key: N ≥ 1 / yes|no / a mode / a list / one line, `key=` removes; any other key refused; --reason is echoed, not written)
-//   wf-queue <q> --archive --older-than <days> [--include-unended] [--dry-run]   the manual archive (done/failed lines → <q>.archive.yaml); a pick does it by the header's archive_after_days
+//   wf-queue <q> --archive --older-than <days> [--include-unended] [--dry-run]   the manual archive (done/failed/dropped lines → <q>.archive.yaml); a pick does it by the header's archive_after_days
 //   wf-queue <q> --restore <ID>   one archived line back into the queue (CLI only, no MCP tool)
 //   wf-queue --convert <old.md|config.json> [--into <file.yaml>] [--status S] [--dry-run]
 //       an old Markdown queue (or a JSON config) as YAML: printed without --into; --into a new file
@@ -67,7 +68,7 @@ import {
 } from "./queue.js";
 
 const USAGE =
-  "usage: wf-queue [<queue.yaml>|--queue NAME] [--dry-run] [--explain|--explain-all] | --done|--failed|--release|--running|--promote|--shelve <ID> [--retry] [--force REASON] [--if-running] [--note TEXT] [--from WHO] | --header <key> | --gate <ID> | --path" +
+  "usage: wf-queue [<queue.yaml>|--queue NAME] [--dry-run] [--explain|--explain-all] | --done|--failed|--release|--running|--promote|--shelve|--drop <ID> [--retry] [--force REASON] [--if-running] [--note TEXT] [--from WHO] | --header <key> | --gate <ID> | --path" +
   ' | --add <YAML-MAPPING> [--after ID|--before ID] | --add-batch <FILE|-> [--after ID|--before ID] [--split ID] | --edit <ID> [--set key=value]… [--append-note TEXT] [--from WHO] | --lessons <ID> --records FILE… [--triage FILE] [--repo DIR] [--workflow NAME] | --lessons-take [--triage FILE] | --batch-size <N> --reason TEXT [--until "<ID> done"] | --header-set archive_after_days=N|exclusive_hold=yes|no|overlap=paths|files|base=/repo=sha[,…]|land_test=CMD|record_file=FILE|land_branch=B [--reason TEXT] | --archive --older-than <days> [--include-unended] [--dry-run] | --restore <ID>' +
   " | --convert <old.md|config.json> [--into FILE.yaml] [--status S] [--dry-run]";
 
@@ -97,6 +98,7 @@ const MARKS: Readonly<Record<string, MarkTarget>> = {
   "--running": "running",
   "--promote": "promoted",
   "--shelve": "shelved",
+  "--drop": "dropped",
 };
 
 /** `--convert`: prints, writes or appends (under the queue's lock); returns what it printed. */

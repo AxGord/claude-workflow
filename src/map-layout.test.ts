@@ -1530,6 +1530,11 @@ describe("the Plan tab's queue graph", () => {
     });
     expect(queueGraph(lines, "nope")).toEqual({ nodes: [], edges: [] });
   });
+  it("a dropped line is its own node kind, not a waiting or a failed one", () => {
+    expect(queueGraph([{ id: "X", status: "dropped" }], "X").nodes).toEqual([
+      { id: "X", kind: "dropped", self: true },
+    ]);
+  });
 });
 
 describe("repeated rounds of a lane fold into one drawn round with a count", () => {

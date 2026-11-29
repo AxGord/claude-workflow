@@ -16,8 +16,10 @@ import {
   explainLines,
   exclusiveHoldOn,
   ignoreProbes,
+  owedDueLines,
   formatMark,
   formatTask,
+  markAwaiting,
   markQueue,
   parseQueue,
   pickQueue,
@@ -1382,6 +1384,17 @@ describe("wf-queue CLI", () => {
     expect((await cli(file, "--bogus")).code).toBe(2);
   });
 
+  it("--drop closes a line by decision: the reason is required, and the answer reads `→ dropped` (ENG-QUEUE-STATUS-DROPPED)", async () => {
+    const file = queueFile(`- [ ] A | touches: a\n- [ ] B | touches: b`);
+    const refused = await cli(file, "--drop", "A");
+    expect(refused.code).toBe(2);
+    expect(refused.err).toContain("dropped needs a note");
+    expect((await cli(file, "--drop", "A", "--note", "premise refuted")).out).toBe(
+      "A: pending → dropped\n",
+    );
+    expect(readQueue(file).lines.map(l => l.status)).toEqual(["dropped", "pending"]);
+  });
+
   it("--convert --into an existing queue appends under its lock and says how many; none is an error", async () => {
     const file = queueFile(`- [ ] A | touches: a`);
     const md = path.join(path.dirname(file), "old.md");
@@ -1901,6 +1914,154 @@ describe("touches: tracked in the repo", () => {
     fs.writeFileSync(file, fs.readFileSync(file, "utf8").replaceAll("REPO", repo));
     const r = planPick(readQueue(file));
     expect(r.reasons.find(x => x.id === "A")?.why).toMatch(/parent-run/);
+  });
+});
+
+describe("queue status dropped (ENG-QUEUE-STATUS-DROPPED)", () => {
+  /** A YAML queue in a fresh project; returns its path. */
+  function yamlQueue(tasks: string, header = "batch_size: 2"): string {
+    const file = queueFile("");
+    fs.writeFileSync(file, `${header}\ntasks:\n${tasks}`);
+    return file;
+  }
+  const line = (id: string, status: string, extra = "") =>
+    `  - id: ${id}\n    status: ${status}\n    difficulty: 3\n    text: brief of ${id}\n${extra}`;
+  const statusOf = (file: string) =>
+    Object.fromEntries(readQueue(file).lines.map(l => [l.id, l.status] as const));
+
+  it("marks a pending, backlog, running or awaiting line dropped with a note, no force, and writes `ended:`", async () => {
+    const file = yamlQueue(
+      line("P", "pending") + line("B", "backlog") + line("R", "running") + line("W", "running"),
+      "batch_size: 5",
+    );
+    await markAwaiting(file, "W", {
+      since: "2026-11-29T00:00:00.000Z",
+      session: "s1",
+      state: "ask",
+      question: "q?",
+      show: [],
+    });
+    expect(statusOf(file).W).toBe("awaiting");
+    const results = [];
+    for (const id of ["P", "B", "R", "W"])
+      results.push(await markQueue(file, id, "dropped", "premise refuted"));
+    expect(results.map(r => formatMark(r))).toEqual([
+      "P: pending → dropped",
+      "B: backlog → dropped",
+      "R: running → dropped",
+      "W: awaiting → dropped",
+    ]);
+    const doc = YAML.parse(fs.readFileSync(file, "utf8")) as { tasks: Record<string, unknown>[] };
+    expect(doc.tasks.map(t => [t.status, t.ended, t.human_wait])).toEqual(
+      ["P", "B", "R", "W"].map(() => ["dropped", today(), undefined]),
+    );
+    expect(readQueue(file).lines.map(l => l.notes.map(n => n.text))).toEqual(
+      ["P", "B", "R", "W"].map(() => ["premise refuted"]),
+    );
+  });
+
+  it("dropped needs a reason; a done or dropped line is refused, a failed one is re-marked (ended: today)", async () => {
+    const file = yamlQueue(line("A", "pending") + line("D", "done") + line("F", "failed"));
+    await expect(markQueue(file, "A", "dropped")).rejects.toThrow("dropped needs a note");
+    await expect(markQueue(file, "A", "dropped", "  ")).rejects.toThrow("a note is not blank");
+    expect(statusOf(file).A).toBe("pending");
+    await expect(markQueue(file, "D", "dropped", "no")).rejects.toThrow(
+      "D is done, expected pending | running | awaiting | backlog | failed",
+    );
+    expect(formatMark(await markQueue(file, "F", "dropped", "closed by the parent"))).toBe(
+      "F: failed → dropped",
+    );
+    expect(statusOf(file)).toEqual({ A: "pending", D: "done", F: "dropped" });
+    expect(readQueue(file).lines[2].meta.ended).toBe(today());
+    await markQueue(file, "A", "dropped", "gone");
+    await expect(markQueue(file, "A", "dropped", "again")).rejects.toThrow("A is dropped");
+    await expect(markQueue(file, "A", "running")).rejects.toThrow("A is dropped, expected pending");
+    await expect(markQueue(file, "A", "running", undefined, { retry: true })).rejects.toThrow(
+      "A is dropped, expected failed",
+    );
+  });
+
+  it("a split line is not dropped: its slices close it, and an after: on it keeps following them", async () => {
+    const file = yamlQueue(
+      line("S", "failed", "    split_into: [S1, S2]\n") +
+        line("S1", "done") +
+        line("S2", "pending") +
+        line("AS", "pending", "    after: [S]\n"),
+    );
+    await expect(markQueue(file, "S", "dropped", "n")).rejects.toThrow(
+      "S was split into S1, S2: it is closed by its slices",
+    );
+    expect(statusOf(file).S).toBe("failed");
+    expect(planPick(readQueue(file)).reasons.find(r => r.id === "AS")?.why).toContain("S2");
+  });
+
+  it("the picker never admits a dropped line, and it holds no window slot", () => {
+    const file = yamlQueue(line("X", "dropped") + line("A", "pending"), "batch_size: 1");
+    const p = planPick(readQueue(file));
+    expect(p.admitted.map(a => a.id)).toEqual(["A"]);
+    expect(p.running).toEqual([]);
+    expect(p.pending).toBe(1);
+  });
+
+  it("an after: on a dropped line waits like one on a failed line, and says the line is dropped", () => {
+    const file = yamlQueue(
+      line("X", "dropped") +
+        line("F", "failed") +
+        line("AX", "pending", "    after: [X]\n") +
+        line("AF", "pending", "    after: [F]\n"),
+    );
+    const p = planPick(readQueue(file));
+    expect(p.admitted).toEqual([]);
+    expect(p.reasons.find(r => r.id === "AX")?.why).toBe("after: X (dropped)");
+    expect(p.reasons.find(r => r.id === "AF")?.why).toBe("after: F (failed)");
+    expect(planPick(readQueue(file)).code).toBe(11);
+  });
+
+  it("describeQueue shows a dropped line with its own status, its day and its reason", async () => {
+    const file = yamlQueue(line("X", "running"));
+    await markQueue(file, "X", "dropped", "closed by the parent");
+    const [v] = describeQueue(readQueue(file)).lines;
+    expect([v.status, v.ended, v.lastNote, v.reason]).toEqual([
+      "dropped",
+      today(),
+      "closed by the parent",
+      undefined,
+    ]);
+  });
+
+  it("the archive moves an old dropped line, keeps one an open line names, and an archived one still blocks", async () => {
+    const NOW = new Date(2026, 10, 9, 12);
+    const old = (id: string) => line(id, "dropped", "    ended: 2026-09-01\n");
+    const file = yamlQueue(old("D1") + old("D2") + line("OPEN", "pending", "    after: [D2]\n"));
+    const r = await archiveQueue(file, { olderThanDays: 30, now: NOW });
+    expect(r.moved).toEqual(["D1"]);
+    expect(r.keptNamed).toEqual(["D2"]);
+    expect(formatArchive(r)).toContain("kept (failed or dropped, named by an open after:): D2");
+    await addQueueLine(file, { id: "AFTERD", difficulty: 3, after: ["D1"], text: "x" });
+    const p = planPick(readQueue(file));
+    expect(p.admitted).toEqual([]);
+    expect(p.reasons.find(x => x.id === "AFTERD")?.why).toContain("D1 (dropped, archived)");
+  });
+
+  it("a window until a line is refused once it is dropped, and dropping the line ends the window", async () => {
+    const file = yamlQueue(line("X", "running") + line("Y", "dropped"), "batch_size: 2");
+    await expect(setQueueWindow(file, 4, "why", "Y done")).rejects.toThrow(
+      "Y is dropped: a window until its mark would never end",
+    );
+    await setQueueWindow(file, 4, "wider", "X done");
+    const r = await markQueue(file, "X", "dropped", "n");
+    expect(r.windowRestored?.to).toBe(2);
+    expect(readQueue(file).batchSize).toBe(2);
+  });
+
+  it("an OWED-DUE line is for a done or failed line, not a dropped one", () => {
+    const file = yamlQueue(
+      line("X", "dropped", "    on_end_tell_parent: do it\n") +
+        line("F", "failed", "    on_end_tell_parent: do it\n"),
+    );
+    expect(owedDueLines(readQueue(file))).toEqual([
+      "OWED-DUE: task=F status=failed sha=none: do it",
+    ]);
   });
 });
 

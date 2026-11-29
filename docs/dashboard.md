@@ -79,6 +79,9 @@ The pane's parts:
     - `· k unmeasured` for the lines with a run that recorded no spend or only a partial sum. A line is measured whole or not at all: they are left out of the sums, and their rows show `—` (`≥$x` for a line whose runs all recorded a sum and some is partial);
     - `· no ledger rows` when none has one; nothing while there is no ledger file.
     - The rows are read from the whole `ledger.jsonl` through the engine's `/api/ledger-rows`, not only the 30-day `ledger-recent.jsonl`, so a line whose runs are older than that window still counts.
+  - `⊘ Dropped (n)` follows it when the queue has a `dropped` line (closed by decision, not a failure), folded until a click.
+    - A row reads `bar kind id DD.MM reason`, the recent lines first and the older ones under `+N older`. It has no cost, and the Failed count leaves it out.
+    - The dashboard's Plan list has a `Dropped` group, and the line's graph node is dashed.
   - **Fold rows.** Every `+N more` row of a capped list is a fold row too: Next's `+N more can start (dependencies done), in the picker's order`, the Waiting tab's `+N more`, the Sessions tab's `+N more`.
     - The row follows the first lines and stays at that place: opening it lists the rest below it.
     - It is closed (`▸`) by default. A click opens it (`▾`) and the list shows every line it had folded, in the same order and row form as the shown ones (bar, kind, id, priority glyph); a second click caps it again.

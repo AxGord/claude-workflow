@@ -237,6 +237,7 @@ text[data-group] { pointer-events: all; }
 .qnode.ready .g-node { --c: var(--text-2, var(--text)); }
 .qnode.waiting .g-node { --c: var(--slow); }
 .qnode.failed .g-node { --c: var(--bad); }
+.qnode.dropped .g-node { --c: var(--panel-border); opacity: 0.55; stroke-dasharray: 4 3; }
 .qnode.sel .g-node { stroke-width: 3.5; }
 .qlabel { fill: var(--text); font-size: 11px; pointer-events: none; }
 .plan-cols { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }

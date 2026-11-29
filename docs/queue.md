@@ -29,7 +29,7 @@ overlap: files                # optional: only FILE entries of `touches:` confli
 land_branch: integration      # optional: the branch the plan pane's Done tree reads (default: the repo's checked-out branch, else main)
 tasks:
   - id: T1
-    status: pending           # pending | running | awaiting | done | failed | backlog
+    status: pending           # pending | running | awaiting | done | failed | dropped | backlog
     difficulty: 7
     kind: feature             # optional: bug | feature | research (absent = feature)
     touches: [src/engine]
@@ -59,7 +59,7 @@ human_gate, human_passed, human_wait, exclusive, breaking, parked, ended, restor
 - `human_gate: <kind>` (one lower-case word, e.g. `look`): the line lands only after its task passed a human wait (§ Human waits). `human_passed` and `human_wait` are the engine's.
 
 - `on_end_tell_parent` is a step the parent owes when the line ends (one non-empty line, set by `queue_add` / `queue_edit`, durable in the file): `on_end_tell_parent: after this lands, tell the sibling project`.
-  - Dispatcher mode: when the line reaches done or failed, the engine shows `OWED-DUE: task=<ID> status=<done|failed> sha=<landed sha|none>: <text>` in the `collect` prompt and on the next `transition` / `status` reply.
+  - Dispatcher mode: when the line reaches done or failed (a `dropped` line is the parent's own call and owes nothing), the engine shows `OWED-DUE: task=<ID> status=<done|failed> sha=<landed sha|none>: <text>` in the `collect` prompt and on the next `transition` / `status` reply.
   - The dispatcher hands the parent one `OWED task=… status=… sha=…: <text>` message and then sets its context key `owed_handed` to the id; the engine writes `owed_handed: <date>` on the queue line (engine-written, refused as input).
   - The record is on the line, so a later dispatcher session on the same queue does not hand it again. Send-then-record makes it at least once: a crash between the two hands it again. A line without the field yields none.
   - `GET /api/queue` carries it as `onEndTellParent`; the pick ignores it. Without a dispatcher agent, the `collect` prompt tells the main conversation to do the step.
@@ -71,9 +71,9 @@ human_gate, human_passed, human_wait, exclusive, breaking, parked, ended, restor
 - `split_into: [ids]` is written on the line a batch add marked split (see `queue_add_batch`), never by a caller. The line stays `failed`, so the pick, the archive and the pane read it as they read any failed line; the key is what says it was split.
   - A line with `after: [<split line>]` waits for the slices, not for the split line: it is admitted once every slice is `done`, and a slice that was split in turn counts through its own slices.
   - The archive keeps a failed line an open line waits on, and with it the slices named by its `split_into:`, at every level.
-  - A retry of a split line is refused: it would run again beside its slices.
-- `ended` (`YYYY-MM-DD`) is the day `queue_mark` moved the line to `done` or `failed`. It is written there, removed by a retry or any move out of those, and read-only for `queue_add` / `queue_edit`.
-- `restored` (`YYYY-MM-DD`) is the day `wf-queue --restore` brought a done / failed line back from the archive. It is written there, removed with `ended` by any move out of done / failed, and read-only like `ended`. The archive counts the line's age from the later of the two.
+  - A retry of a split line is refused: it would run again beside its slices. So is `dropped`: the line is closed by its slices, and an `after:` on it follows them.
+- `ended` (`YYYY-MM-DD`) is the day `queue_mark` moved the line to `done`, `failed` or `dropped`. It is written there, removed by a retry or any move out of those, and read-only for `queue_add` / `queue_edit`.
+- `restored` (`YYYY-MM-DD`) is the day `wf-queue --restore` brought a done / failed / dropped line back from the archive. It is written there, removed with `ended` by any move out of those, and read-only like `ended`. The archive counts the line's age from the later of the two.
 - `added` (an ISO time) is when `queue_add` / `wf-queue --add` wrote the line. It is never rewritten by an edit or a mark, refused as input, and absent on an older line. The replay export hides the line before it.
 - `base` and `text_hash` say where the line was written:
   - `base` is the commit HEAD of the line's repo (`repo:`, else the queue's project; left out when that is not a git repo);
@@ -149,6 +149,10 @@ Each admitted task is set `running` under the queue's lock (`<file>.lock`, an at
   - `released`: running→pending;
   - `promoted`: backlog→pending (refused for a line with no `difficulty:`);
   - `shelved`: pending→backlog;
+  - `dropped`: any open status (pending, running, awaiting, backlog) or `failed`→dropped, with no force. It closes a line by the parent's decision, so it is not a failure and the pane does not draw it as one;
+    - the `note` is required (the reason) and goes into `notes:`; `ended:` is written;
+    - an awaiting line loses its wait record, and a temporary window set until the line ends with it;
+    - a `done` or `dropped` line is refused. Nothing rewrites an existing `failed` line by itself: the parent re-marks one `dropped` with a note when it was closed by decision (failed→dropped, `ended:` becomes today);
   - any other current status is refused.
 
   `note` is appended to the task's `notes:` as `{from, date, text}` (`from` default `mark`). A write lands only while the file still reads as the pick read it — a hand edit in between makes it plan again, never lost.
@@ -178,7 +182,7 @@ Each admitted task is set `running` under the queue's lock (`<file>.lock`, an at
   - with `until: "<TASK-ID> done"` the window is temporary:
     - the header keeps the window and reason it replaced as `window_until:`;
     - the mark of that line that leaves `running` (`done`, `failed` or `released`, by `queue_mark`, `wf-queue` or the engine's own terminal mark) puts them back and says so in its answer (`batch_size 4 → 3  # …`);
-    - a line already `done` or `failed`, or an unknown one, is refused (the window would never end), and so is a second temporary window while one is pending;
+    - a line already `done`, `failed` or `dropped`, or an unknown one, is refused (the window would never end), and so is a second temporary window while one is pending;
     - a plain window set meanwhile drops the pending revert, and the answer names it;
   - and/or `archive_after_days: N` (a whole number ≥ 1; `null` removes the key);
   - and/or `exclusive_hold: yes|no` (`no` turns off the hold of a waiting exclusive line, see the pick rules; `null` removes the key = on);
@@ -192,9 +196,9 @@ Each admitted task is set `running` under the queue's lock (`<file>.lock`, an at
     - A hand edit of the queue file is noticed by nothing (and an agent's is refused, § Hand edits are refused): send the dispatcher the same message yourself.
   - One call sets the window, a key or several; a set of one leaves the other keys as they are. The window and the keys listed above are all that is settable here; any other header key is set by the user in a terminal.
 - Archive (no MCP tool): keeps the queue file small.
-  - The header key `archive_after_days: N` (set with `queue_header` / `wf-queue --header-set`; absent = no archiving) makes every pick (`queue_next`, `wf-queue`), under its lock and before admitting, move the `done` and `failed` lines whose `ended:` is more than N days ago to `<queue>.archive.yaml` beside the queue (`queue.yaml` → `queue.archive.yaml`), appending, under the queue's lock. The line is moved whole, its text and notes unchanged.
-  - A line with no `ended:` stays; a failed line an open (pending / running / backlog) line's `after:` names stays.
-  - An `after:` naming an archived id is resolved through the archive (done passes, failed waits), `queue_add` refuses an archived id as taken, and `queue_mark` on one says it is archived.
+  - The header key `archive_after_days: N` (set with `queue_header` / `wf-queue --header-set`; absent = no archiving) makes every pick (`queue_next`, `wf-queue`), under its lock and before admitting, move the `done`, `failed` and `dropped` lines whose `ended:` is more than N days ago to `<queue>.archive.yaml` beside the queue (`queue.yaml` → `queue.archive.yaml`), appending, under the queue's lock. The line is moved whole, its text and notes unchanged.
+  - A line with no `ended:` stays; a failed or dropped line an open (pending / running / backlog) line's `after:` names stays.
+  - An `after:` naming an archived id is resolved through the archive (done passes, failed and dropped wait), `queue_add` refuses an archived id as taken, and `queue_mark` on one says it is archived.
   - Archive first, queue second: a crash between leaves a line in both and the next run only removes it from the queue.
   - A second run moves nothing; a dry-run pick writes nothing; the pick's summary says how many moved; a non-numeric value refuses the pick.
   - The manual form is `wf-queue <q> --archive --older-than <days> [--include-unended] [--dry-run]`. A line with no `ended:` stays unless `--include-unended`; the answer gives the count and the queue's bytes before and after.
@@ -213,7 +217,7 @@ Each admitted task is set `running` under the queue's lock (`<file>.lock`, an at
   - 12: none, nothing runs and `batch_size: 0`;
   - 2: error.
 - Further forms:
-  - `--done|--failed|--release|--running|--promote|--shelve <ID> [--note T] [--from W]`; `--failed|--release <ID> --if-running`: a line that is not `running` is left as it is (no refusal), which is how a pipeline's last step marks a line it may already have marked; `--running <ID> --retry`: failed→running, `difficulty:` +1; `--running <ID> --force REASON`: mark a line the picker would not admit;
+  - `--done|--failed|--release|--running|--promote|--shelve <ID> [--note T] [--from W]`; `--drop <ID> --note REASON`: `queue_mark` `dropped` (the reason is required); `--failed|--release <ID> --if-running`: a line that is not `running` is left as it is (no refusal), which is how a pipeline's last step marks a line it may already have marked; `--running <ID> --retry`: failed→running, `difficulty:` +1; `--running <ID> --force REASON`: mark a line the picker would not admit;
   - `--header <key>`;
   - `--add '<YAML mapping>' [--after ID|--before ID]`;
   - `--add-batch <FILE|-> [--after ID|--before ID] [--split ID]` (`queue_add_batch`: a YAML list of tasks, or a mapping with `tasks:`; `-` reads stdin; exit 2 and the file untouched when any line fails);

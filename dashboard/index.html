@@ -659,6 +659,8 @@ function renderPlan(q) {
   group('Ready', ready, () => '', '');
   group('Waiting', by(l => l.status === 'pending' && l.reason !== 'ready'), l => planWait(l, q.lines), 'st-wait');
   group('Failed', by(l => l.status === 'failed'), () => '', 'st-stop');
+  const dropped = by(l => l.status === 'dropped');
+  if (dropped.length > 0) group('Dropped', dropped, l => escapeHtml(l.lastNote || ''), '');
   group('Done today', done, () => '', 'st-done');
   return h;
 }

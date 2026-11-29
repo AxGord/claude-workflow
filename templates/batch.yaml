@@ -141,7 +141,7 @@ states:
       file; task drivers hand it to their decider (skip it when the project has none).
       4. → transition `ready`.
 
-      Statuses: pending, running, done, failed, backlog. Only the
+      Statuses: pending, running, awaiting, done, failed, dropped, backlog. Only the
       engine changes them: `queue_next` / `queue_mark` (exec: `wf-queue`),
       under the queue's lock. Once the run is live, change the queue through
       the same lock: `queue_add` (a new task, checked as a pick reads it),
@@ -399,7 +399,7 @@ states:
          will actually read:
          - What the batch ACCOMPLISHED — outcomes grouped by theme,
            not a per-task echo of the queue.
-         - Counts: done / failed / total; one line per failed task with
+         - Counts: done / failed / dropped / total; one line per failed task with
            its reason; why the remaining pending tasks were not admitted
            (the last pick's reasons: after:, parked, overlap, pause).
          - Review verdict (findings and how they were resolved, seams

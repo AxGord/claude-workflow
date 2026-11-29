@@ -2060,7 +2060,7 @@ export function scene(map: MapLayout): SceneGroup {
   };
 }
 
-export type QueueNodeKind = "done" | "running" | "ready" | "waiting" | "failed";
+export type QueueNodeKind = "done" | "running" | "ready" | "waiting" | "failed" | "dropped";
 
 export interface QueueGraphLine {
   readonly id: string;
@@ -2082,7 +2082,13 @@ export interface QueueGraph {
 
 /** A queue line's state as the Plan tab reads it: a pending line is `ready` or `waiting` by the picker's reason. */
 export function queueNodeKind(l: QueueGraphLine): QueueNodeKind {
-  if (l.status === "done" || l.status === "running" || l.status === "failed") return l.status;
+  if (
+    l.status === "done" ||
+    l.status === "running" ||
+    l.status === "failed" ||
+    l.status === "dropped"
+  )
+    return l.status;
   return l.reason === "ready" ? "ready" : "waiting";
 }
 

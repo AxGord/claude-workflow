@@ -44,7 +44,7 @@ export const LAND_DAYS = 14
 /** The Failed section lists the lines that ended within this many days; the rest fold under `+N older`. */
 export const FAILED_DAYS = 2
 /** Sections that start folded: a click on one unfolds it. Each `+N more` fold row of the pane is one (`next-more`, `waiting-more`, `sessions-more`): closed, the list stops at its cap; open, it lists every row. A day of the Done tree other than today starts folded too (`lands-DD.MM`). */
-export const FOLDED_BY_DEFAULT = new Set(['failed', 'failed-older', 'next-more', 'waiting-more', 'sessions-more'])
+export const FOLDED_BY_DEFAULT = new Set(['failed', 'failed-older', 'dropped', 'dropped-older', 'next-more', 'waiting-more', 'sessions-more'])
 
 /** What a press on a button of the pane asks for: the drawer owns the state and applies it. */
 export type PaneAction =
@@ -287,6 +287,11 @@ export function failedHeading(count: number, spend: FailedSpend | undefined): st
   const measured = count - spend.missing - (spend.unmeasured ?? 0)
   const unmeasured = spend.unmeasured ? ` · ${spend.unmeasured} unmeasured` : ''
   return `${head}${measured > 0 ? ' · ' + usdText(spend.usd) + (spend.parentUsd > 0 ? ` (parent ${usdText(spend.parentUsd)})` : '') : ''}${spend.missing === count ? ' · no ledger rows' : spend.missing > 0 ? ` · ${spend.missing} not in the ledger` : ''}${unmeasured}`
+}
+
+/** `⊘ Dropped (3)`: the lines closed by decision that ended within the Failed window; a dropped line is not a failure, so it has no spend and no `✗`. */
+export function droppedHeading(count: number): string {
+  return `⊘ Dropped (${count})`
 }
 
 /** The role a workflow's name gives its agent: reviewer, worker or recon; else the workflow's own name, never `driver` (only a workflow's `driver:` block makes an agent its driver). */
@@ -795,6 +800,10 @@ export function paneTree(input: PaneInput): PaneNode {
     }
     const recentFailed = q.failedLines.filter(l => l.recent)
     const olderFailed = q.failedLines.filter(l => !l.recent)
+    const dropped = q.droppedLines ?? []
+    const recentDropped = dropped.filter(l => l.recent)
+    const olderDropped = dropped.filter(l => !l.recent)
+    const shownDropped = isOpen('dropped-older') ? dropped : recentDropped
     // the rows drawn: the recent ones, and the older ones once `+N older` is open
     const shownFailed = isOpen('failed-older') ? q.failedLines : recentFailed
     // only the rows drawn size the section: a row of a folded day is not on screen and must not widen the cost column or flip the layout
@@ -915,6 +924,15 @@ export function paneTree(input: PaneInput): PaneNode {
         : null,
       isOpen('failed') && olderFailed.length > 0
         ? button('fold-failed-older', { kind: 'fold', key: 'failed-older' }, [text({ dimColor: true }, fitCells(`  ${isOpen('failed-older') ? '▾' : '▸'} +${olderFailed.length} older`, columns))])
+        : null,
+      // lines closed by decision: their own section and mark, only when the queue has some
+      dropped.length > 0 ? header('dropped', TONE.quiet, droppedHeading(recentDropped.length)) : null,
+      dropped.length > 0 && isOpen('dropped') && recentDropped.length === 0 ? text({ dimColor: true }, `  none in the last ${FAILED_DAYS} days`) : null,
+      dropped.length > 0 && isOpen('dropped')
+        ? shownDropped.map(l => text({}, '    ', level(l.difficulty), ' ', kindOf(l.id), ' ', text({ dimColor: true }, fitCells(`${l.id} ${stampOf(l.date)} ${reasonOf(l)}`, Math.max(1, columns - 12)))))
+        : null,
+      dropped.length > 0 && isOpen('dropped') && olderDropped.length > 0
+        ? button('fold-dropped-older', { kind: 'fold', key: 'dropped-older' }, [text({ dimColor: true }, fitCells(`  ${isOpen('dropped-older') ? '▾' : '▸'} +${olderDropped.length} older`, columns))])
         : null,
     )
   }

@@ -214,7 +214,7 @@ All tools are registered under the `wf` server. Full tool prefix: `mcp__plugin_w
 | `answer` | Record the owner's answer to a session at a human wait (`human:`): the queue line resumes before any pending one ([Queue](queue.md#human-waits)) | `session_id`, `route`, `text` |
 | `link_agent` | Record the Agent-tool id (`a` and hex; anything else is refused) of the sub-agent driving a child session (named by the parent's `resume`) and the parent's state + visit (the parent's `status` marks it current or stale) | `session_id`, `agent_id`, `role?` (`driver` or another: see below) |
 | `queue_next` | Admit the next tasks of a YAML task queue and set them running (§ Task queue) | `queue`, `file`, `dry_run`, `explain` |
-| `queue_mark` | Move one task's status (`running` / `done` / `failed` / `released` / `promoted` / `shelved`; `retry` restarts a failed task) | `queue`, `file`, `id`, `to`, `note`, `retry`, `force` |
+| `queue_mark` | Move one task's status (`running` / `done` / `failed` / `released` / `promoted` / `shelved` / `dropped`; `retry` restarts a failed task; `dropped` closes any open line by decision and needs a `note`) | `queue`, `file`, `id`, `to`, `note`, `retry`, `force` |
 | `queue_add` | Add a task (pending or backlog) to a queue, checked as a pick reads it | `queue`, `file`, `task`, `after_id`, `before_id` |
 | `queue_add_batch` | Add several tasks in one write or none; `split` marks the running line they slice | `queue`, `file`, `lines`, `after_id`, `before_id`, `split` |
 | `queue_edit` | Set / remove a task's fields, append a note to its `notes:` | `queue`, `file`, `id`, `set`, `append_note`, `from` |

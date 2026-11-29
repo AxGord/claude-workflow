@@ -807,6 +807,35 @@ test('Failed is folded by default, shows its count, and unfolds on a click with 
   await ui.unmount()
 })
 
+const DROPPED_LINE = { id: 'DROP-ONE', afterIds: [], status: 'dropped', kind: 'feature', mark: '◆', exclusive: false, paused: false, notes: 1, lastNoteDate: '2026-11-07', lastNote: 'premise refuted', ended: '2026-11-07', text: 'dropped' }
+
+test('a dropped line is its own list: not a failed line, not counted as failed or done, and the key is absent with none', () => {
+  const view = queueView('/proj/q.yaml', { ...API_QUEUE, lines: [...API_QUEUE.lines, DROPPED_LINE] } as never, NOW)
+  expect(view.droppedLines).toEqual([{ id: 'DROP-ONE', difficulty: '', date: '2026-11-07', reason: 'premise refuted', recent: true }])
+  expect(view.failedLines.map(l => l.id)).not.toContain('DROP-ONE')
+  expect(view.failed).toBe(queueView('/proj/q.yaml', API_QUEUE as never, NOW).failed)
+  expect(view.done).toBe(queueView('/proj/q.yaml', API_QUEUE as never, NOW).done)
+  expect('droppedLines' in queueView('/proj/q.yaml', API_QUEUE as never, NOW)).toBe(false)
+})
+
+test('Dropped is a folded section of its own with the line, its day and its reason, and the Failed header does not count it', async ($, on) => {
+  engine(on, true)
+  API_QUEUE.lines.push(DROPPED_LINE as never)
+  try {
+    await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+    const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 200 }, surface: 'terminal' })
+    expect(await ui.find({ type: 'Text', text: /▸ ⊘ Dropped \(1\)/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /▸ ✗ Failed \(2\)/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /DROP-ONE/ })).toBeUndefined()
+    await ui.press({ key: 'fold-dropped' })
+    expect(await ui.find({ type: 'Text', text: /▾ ⊘ Dropped \(1\)/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /DROP-ONE 07\.11 premise refuted/ })).toBeDefined()
+    await ui.unmount()
+  } finally {
+    API_QUEUE.lines.pop()
+  }
+})
+
 /** A task's ledger row with the parent's own spend of that stretch beside the agents' (`parent_spend`). */
 const withParent = (row: string, usd: number) => JSON.stringify({ ...JSON.parse(row), parent_spend: { conversation: 'c1', project: '-proj', from: '2026-11-07T08:00:00Z', to: '2026-11-07T09:00:00Z', usd } })
 
