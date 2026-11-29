@@ -103,6 +103,17 @@ The plugin's PreToolUse hook (`hooks/queue-write-gate.sh`) denies an agent's `Wr
 - A queue file the tools cannot read is repaired by the user in a terminal.
 - The hook needs a Claude Code restart.
 
+**Reserve slots**
+
+The header key `reserve_slots: N` (`queue_header` / `wf-queue --header-set reserve_slots=N`; absent or `0` = none, the file and the pick are then as before) lets up to N lines run above `batch_size`.
+
+- The pick fills the ordinary window first. Only while the running lines are at or above `batch_size` and fewer than `batch_size + N` run, it admits into a reserve slot an answered wait (a `resume=` row) or a pending `urgent` line. A `high`, `normal` or `low` pending line never takes one.
+- Every other pick rule applies unchanged: overlap, `after:`, the exclusive hold, `breaking`, `parked`.
+- No slot is labelled; the running count is what matters. When a line ends the count falls: ordinary lines get in again only once fewer than `batch_size` run.
+- `batch_size: 0` (the pause) pauses the reserve too.
+- A row admitted into a reserve slot ends with the column `reserve` (`queue_next`: `| reserve`). A pending line that would fit only there says `not admitted: reserve is for answered/urgent lines` in `--explain`.
+- The summary reads `batch_size 3 (+1 reserve)`; the plan pane and its status band draw the window as `3/3+1` (running in the window, the window, running in reserve after the plus).
+
 **The pick**
 
 A pick fills the window (`batch_size` minus the running tasks) in `priority:` order (`urgent`, `high`, `normal` = default, `low`; file order within one priority) with the pending tasks (never `backlog` ones) that:
@@ -177,7 +188,7 @@ Each admitted task is set `running` under the queue's lock (`<file>.lock`, an at
   - The fields are checked as `queue_add` checks them, so an edit that leaves a pending line (not parked, not `model: —`) with no `difficulty:` is refused, while a line written before the rule stays editable. The status stays `queue_mark`'s.
   - Setting or widening `after:` on a running line answers with a warning: `after:` gates only admission, so the line keeps running and its driver is not told. The warning names the dependencies not done; the edit is still recorded for a rerun. All dependencies done, or a pending line: no warning.
   - An edit of `text`, `touches`, `owner` or `sweep` that changes the brief, or of `repo` to another value, rewrites `base` (at the HEAD of the line's repo then) and `text_hash`; any other edit leaves them.
-- `queue_header({ queue?, file?, batch_size?, reason?, until?, archive_after_days?, exclusive_hold?, overlap?, base?, land_test?, record_file?, land_branch? })` — header keys, under the lock:
+- `queue_header({ queue?, file?, batch_size?, reason?, until?, archive_after_days?, reserve_slots?, exclusive_hold?, overlap?, base?, land_test?, record_file?, land_branch? })` — header keys, under the lock:
   - the window: `batch_size: N` with `reason:` (`0` pauses; the two go together);
   - with `until: "<TASK-ID> done"` the window is temporary:
     - the header keeps the window and reason it replaced as `window_until:`;
@@ -185,6 +196,7 @@ Each admitted task is set `running` under the queue's lock (`<file>.lock`, an at
     - a line already `done`, `failed` or `dropped`, or an unknown one, is refused (the window would never end), and so is a second temporary window while one is pending;
     - a plain window set meanwhile drops the pending revert, and the answer names it;
   - and/or `archive_after_days: N` (a whole number ≥ 1; `null` removes the key);
+  - and/or `reserve_slots: N` (a whole number ≥ 0; `0` or `null` = none, § Reserve slots);
   - and/or `exclusive_hold: yes|no` (`no` turns off the hold of a waiting exclusive line, see the pick rules; `null` removes the key = on);
   - and/or the run's own keys, each `null` removes: `base: ["<abs repo>=<sha>"]`, `land_test: <command>`, `record_file: <file>`, `land_branch: <branch>`, `overlap: paths|files`. A bad value (a relative `base` path, a multi-line command) is refused with nothing written. With the hand edit refused, this is how a flow sets them.
   - A window that GROWS (`wf-queue --batch-size` too) admits nothing by itself: a dispatcher at `collect` moves only on a land's `slot_free` or main's `refill`, one at `paused` only on `retry`.
@@ -209,7 +221,7 @@ Each admitted task is set `running` under the queue's lock (`<file>.lock`, an at
 
 **From an exec**
 
-- `"$WF_PLUGIN_ROOT/scripts/wf-queue" [<file>|--queue NAME] [--dry-run] [--explain|--explain-all]` (also the `wf-queue` bin) prints `ID<TAB>model<TAB>effort<TAB>repo<TAB>workflow<TAB>difficulty<TAB>kind` per admitted task, and the summary on stderr. `-` = no workflow (the dispatcher's `task_workflow`) / no `difficulty:`; `workflow` is the line's own, or `research-task` for a research line of a repo that has it; `kind` is `feature` when the line has none.
+- `"$WF_PLUGIN_ROOT/scripts/wf-queue" [<file>|--queue NAME] [--dry-run] [--explain|--explain-all]` (also the `wf-queue` bin) prints `ID<TAB>model<TAB>effort<TAB>repo<TAB>workflow<TAB>difficulty<TAB>kind` per admitted task, and the summary on stderr. `-` = no workflow (the dispatcher's `task_workflow`) / no `difficulty:`; `workflow` is the line's own, or `research-task` for a research line of a repo that has it; `kind` is `feature` when the line has none. A row admitted into a reserve slot ends with a `reserve` column (after `resume=<session>` on a resumed line).
 - Exit codes:
   - 0: admitted;
   - 10: none, but running tasks run;
@@ -223,7 +235,7 @@ Each admitted task is set `running` under the queue's lock (`<file>.lock`, an at
   - `--add-batch <FILE|-> [--after ID|--before ID] [--split ID]` (`queue_add_batch`: a YAML list of tasks, or a mapping with `tasks:`; `-` reads stdin; exit 2 and the file untouched when any line fails);
   - `--edit <ID> [--set key=value]… [--append-note T] [--from W]` (`key=` removes);
   - `--batch-size <N> --reason T [--until "<ID> done"]` (the temporary window above);
-  - `--header-set archive_after_days=N|exclusive_hold=yes|no|overlap=paths|files|base=/repo=sha[,…]|land_test=CMD|record_file=FILE|land_branch=B [--reason T]` (`key=` removes the key; another key is refused; the reason is echoed, not written);
+  - `--header-set archive_after_days=N|reserve_slots=N|exclusive_hold=yes|no|overlap=paths|files|base=/repo=sha[,…]|land_test=CMD|record_file=FILE|land_branch=B [--reason T]` (`key=` removes the key; another key is refused; the reason is echoed, not written);
   - `--archive --older-than <days> [--include-unended] [--dry-run]`;
   - `--restore <ID>` (an archived line back into the queue);
   - `--lessons <ID> --records FILE… [--triage FILE] [--repo DIR] [--workflow NAME]` (a landed task's lesson records as queue lines and triage rows; see "Lesson records");
@@ -244,6 +256,7 @@ A task that needs its owner's look (a preview to compare, a decision only the us
 
 - `answer({session_id, route, text?})` (or the dashboard's form) records the owner's answer on the session and `answered:` / `route:` on the line's `human_wait:`. Its reply names the call that wakes the dispatcher (`answered` to its agent, else `refill`).
 - The next pick admits answered lines first, before any pending line, by priority, then the longest wait. Each is a row with an eighth column `resume=<session>` (`queue_next`: `resume: <session>`): the line goes `running` and its `human_wait:` goes.
+- With the window full the answer waits for a free slot, unless the header sets `reserve_slots` (§ Reserve slots below). A session that leaves its wait takes the urgent task offset (+20) of its pool priority, so its gate does not queue behind ordinary tasks.
 - The dispatcher starts nothing for that row (`queue_next` prints it `RESUMED (running)`): it spawns the session's driver from `driver_call`. The driver stands at the wait, sees `HUMAN-ANSWER route=<r>`, and takes `<r>`.
 
 **The gate**

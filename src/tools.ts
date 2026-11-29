@@ -516,6 +516,7 @@ export function formatQueueNext(r: PickResult, explain: boolean | "all"): string
         ` | kind: ${a.kind}` +
         (a.priority !== undefined ? ` | priority: ${a.priority}` : "") +
         (a.sweep !== undefined ? ` | sweep: ${a.sweep}` : "") +
+        (a.reserve === true ? " | reserve" : "") +
         (a.resume !== undefined
           ? ` | resume: ${a.resume} — an answered human wait: start nothing; spawn its driver from status({session_id: "${a.resume}", key: "driver_call"}) (no driver: drive ${a.resume} from its status)`
           : ""),
@@ -1541,6 +1542,7 @@ export function registerTools(
         "header `overlap: files` = only file entries conflict, a directory or glob is a hint); sets each admitted task running under the queue's lock, so two calls never admit one task. `backlog` tasks are never admitted. Returns id, " +
         "model, effort, repo (absolute), workflow (when set: the line's own, else `research-task` for a research line whose repo or queue project has it), difficulty (1..10, when set: " +
         "the task workflow's model_table maps it to model/effort), kind (bug|feature|research; feature when the task has none), sweep (when set: the line's command, data for the project's workflow, no pick rule reads it) and text per admitted task. `batch_size: 0` = paused: nothing is admitted. " +
+        "With the header's `reserve_slots: N` an answered human wait or an `urgent` pending line is also admitted into up to N slots above a full window (marked `reserve`); every other line waits. " +
         "When the project's curator config (`.claude/curator.yaml`, or the header's `curator:`) has a job due and a slot is free, the pick first adds a `CURATOR-<date>-<n>` line (workflow `curator`, priority high unless the config's `priority:` says otherwise, `touches: []`) and admits it like any line. " +
         "The exec form is `$WF_PLUGIN_ROOT/scripts/wf-queue`.",
       inputSchema: z
@@ -1797,6 +1799,7 @@ export function registerTools(
         "lines of its repo, no later line of that repo is admitted; `null` removes the key = on). " +
         'And/or the run\'s own keys, each `null` removes: `base: ["<absolute repo path>=<sha>"]` (one entry per repo the tasks touch), `land_test: <command run after each merge>`, ' +
         "`record_file: <file a landed task appends a record line to>`, `land_branch: <branch>`, `overlap: paths|files`. " +
+        "And/or `reserve_slots: N` (a whole number ≥ 0, `0` or `null` = none: up to N lines run above the window, admitted only for an answered human wait or an `urgent` pending line; `batch_size: 0` pauses them too). " +
         '`until: "<TASK-ID> done"` with the window makes it temporary: the engine restores the window and reason it replaced at the mark of that line that leaves running (done, failed, dropped or released), so a raised window is never left raised; a plain window set meanwhile drops the pending revert. ' +
         "One call sets the window, either key or all; the other header keys are untouched. " +
         "When the window grows and a live dispatcher session holds the queue, the answer adds one line naming that session, its state and the call that makes it use the new window (`lines added` to its agent at `collect`, `retry` at `paused`; `transition` `refill` / `retry` when main drives it); a hand edit of the file is not noticed.",
@@ -1856,6 +1859,15 @@ export function registerTools(
             .nullable()
             .optional()
             .describe("`files`: only FILE entries of `touches:` conflict; null removes the key"),
+          reserve_slots: z
+            .number()
+            .int()
+            .min(0)
+            .nullable()
+            .optional()
+            .describe(
+              "Extra slots above the window, for an answered wait or an `urgent` pending line only; 0 or null = none",
+            ),
           until: z
             .string()
             .min(1)
@@ -1872,7 +1884,7 @@ export function registerTools(
         const keys = HEADER_KEY_ARGS.filter(k => args[k] !== undefined);
         if (!window && keys.length === 0)
           throw new QueueError(
-            "queue_header needs batch_size + reason, a header key (archive_after_days, exclusive_hold, base, land_test, record_file, land_branch, overlap), or several",
+            "queue_header needs batch_size + reason, a header key (archive_after_days, reserve_slots, exclusive_hold, base, land_test, record_file, land_branch, overlap), or several",
           );
         if (window && (args.batch_size === undefined || args.reason === undefined))
           throw new QueueError("batch_size and reason go together");
@@ -1899,6 +1911,7 @@ export function registerTools(
 /** The `queue_header` arguments that set one header key, in the order they are written. */
 const HEADER_KEY_ARGS = [
   "archive_after_days",
+  "reserve_slots",
   "exclusive_hold",
   "overlap",
   "base",

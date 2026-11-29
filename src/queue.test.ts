@@ -1315,6 +1315,21 @@ describe("wf-queue CLI", () => {
     );
   });
 
+  it("wf-queue --header-set reserve_slots=N sets the reserve, 0 keeps the key at 0, empty removes it, a non-number is refused (ENG-QUEUE-RESERVE-SLOTS)", async () => {
+    const file = queueFile(`- [ ] A | touches: a`, "batch_size: 2");
+    expect((await cli(file, "--header-set", "reserve_slots=1")).out).toBe(
+      "reserve_slots (none) → 1\n",
+    );
+    expect(readQueue(file).reserveSlots).toBe(1);
+    expect((await cli(file, "--header-set", "reserve_slots=0")).out).toBe("reserve_slots 1 → 0\n");
+    expect(readQueue(file).reserveSlots).toBe(0);
+    expect((await cli(file, "--header-set", "reserve_slots=x")).code).toBe(2);
+    expect((await cli(file, "--header-set", "reserve_slots=-1")).code).toBe(2);
+    expect((await cli(file, "--header-set", "reserve_slots=")).out).toBe(
+      "reserve_slots 0 → (none)\n",
+    );
+  });
+
   it("--add and --edit refuse a pending line with no difficulty: exit 2, the id named, the file unchanged", async () => {
     const file = queueFile("- [ ] A | difficulty: 2 | touches: a");
     const before = fs.readFileSync(file, "utf8");

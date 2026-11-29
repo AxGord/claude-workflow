@@ -163,7 +163,7 @@ export function landShasOf(api: { lines?: { id: string; landedSha?: string }[] }
 type ApiLine = { id: string; status: QueueLine['status']; difficulty?: string; mark?: string; model?: string; after?: string; exclusive: boolean; paused: boolean; reason?: string; wait?: string; pickOrder?: number; unblockOrder?: number; admitOrder?: number; priority?: string; lastNote?: string; lastNoteDate?: string; landedSha?: string; ended?: string; humanWait?: { since: string; session: string; question?: string; show?: string[]; route?: string; answered?: string } }
 
 /** The Plan tab's queue, from the engine's /api/queue answer: the picker's own reasons, no parsing of the file here. */
-export function queueView(file: string, api: { batchSize: number; lines: ApiLine[] }, now: number = Date.now()): QueueView {
+export function queueView(file: string, api: { batchSize: number; reserveSlots?: number; lines: ApiLine[] }, now: number = Date.now()): QueueView {
   const lines: (QueueLine & { reason: string })[] = api.lines.map(l => ({
     id: l.id,
     status: l.status,
@@ -209,6 +209,7 @@ export function queueView(file: string, api: { batchSize: number; lines: ApiLine
   return {
     file,
     window: api.batchSize,
+    ...(typeof api.reserveSlots === 'number' && api.reserveSlots > 0 ? { reserve: api.reserveSlots } : {}),
     done: lines.filter(l => l.status === 'done').length,
     failed: failedLines.filter(l => l.recent).length,
     pending: pending.length,

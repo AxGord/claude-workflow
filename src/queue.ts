@@ -1,13 +1,15 @@
 // A task queue in a YAML file, shared by every project: the top-level keys are the header —
 // `batch_size: N` (the window; `0` = paused) with `reason:` (why it is that), `overlap:`, `base:`,
-// `archive_after_days: N` (a pick first archives the done / failed / dropped lines that ended over N days ago)
+// `archive_after_days: N` (a pick first archives the done / failed / dropped lines that ended over N days ago),
+// `reserve_slots: N` (extra slots above the window for an answered or `urgent` line, `0` / absent = none)
 // and any other `key: value` a workflow reads (`--header`) — and `tasks:`, a list of
 // `{id, status, difficulty, kind, priority, model, effort, repo, workflow, after, touches, owner, sweep, on_end_tell_parent, exclusive,
 // breaking, parked, split_from, split_into, ended, restored, added, base, text_hash, text, notes}`. The file is the only truth: every write (pick, mark, add, edit, header) re-reads it
 // under a lock beside it, edits the parsed document in place (key order and comments kept) and
 // writes it only while the file still reads as it did.
 //
-// Admission (`planPick`, pure): free = batch_size minus the running tasks; a pending task in file
+// Admission (`planPick`, pure): free = batch_size minus the running tasks (and, once the window is full, up to
+// `reserve_slots` more running lines are admitted, only an answered wait or an `urgent` pending line); a pending task in file
 // order is admitted when its model is not `—` (parent-run), it is not `parked`, every `after:` id is
 // done, its `repo:` resolves, and it overlaps neither a running task nor one admitted earlier in the
 // same pick (`touches:` path prefixes on a `/` boundary, compared only between tasks of one repo,
@@ -198,6 +200,8 @@ export interface Queue {
    */
   readonly archived: ReadonlyMap<string, Status>;
   readonly batchSize: number;
+  /** The header's `reserve_slots:` (0 when absent or not a whole number ≥ 0): running lines allowed above the window, for an answered wait or an `urgent` pending line only. */
+  readonly reserveSlots: number;
   /** The header's `reason:` — why the window is what it is. */
   readonly batchComment?: string;
   /** Every top-level key but `tasks`, as a string (a list joined by `, `). */
@@ -228,6 +232,8 @@ export interface AdmittedTask {
   readonly sweep?: string;
   /** An answered `awaiting` line the pick resumes: its session, which keeps its state; no new session is started. */
   readonly resume?: string;
+  /** Admitted into a reserve slot (`reserve_slots:`): the ordinary window was full. */
+  readonly reserve?: true;
   readonly text: string;
 }
 
@@ -235,6 +241,8 @@ export interface PickResult {
   readonly file: string;
   readonly code: PickCode;
   readonly batchSize: number;
+  /** The header's `reserve_slots:`, set only when above 0. */
+  readonly reserveSlots?: number;
   readonly batchComment?: string;
   readonly running: readonly string[];
   readonly pending: number;
@@ -479,12 +487,14 @@ export function parseQueue(
     ? undefined
     : `${file}: overlap: "${ov}" is not one of ${OVERLAP_MODES.join(", ")}`;
   const reason = header.reason?.trim();
+  const rs = top.reserve_slots;
   return {
     file,
     source: text,
     lines,
     archived,
     batchSize: bs,
+    reserveSlots: typeof rs === "number" && Number.isInteger(rs) && rs > 0 ? rs : 0,
     ...(reason ? { batchComment: reason } : {}),
     header,
     baseRepos,
@@ -955,6 +965,9 @@ export function repoNamed(queue: Queue, repo: string | undefined): string | null
   return null;
 }
 
+/** Why a line that would fit only in a reserve slot waits. */
+export const RESERVE_WHY = "not admitted: reserve is for answered/urgent lines";
+
 /** The admission pass over a parsed queue; writes nothing. A bad `overlap:` header is refused. */
 export function planPick(
   queue: Queue,
@@ -976,7 +989,10 @@ export function planPick(
   const reasons: { id: string; why: string; index: number }[] = [];
   const overtakes: string[] = [];
   const prio = (x: QueueLine): string => priorityOf(x) ?? "normal";
-  const free = queue.batchSize - running.length;
+  // the ordinary window first; above it up to `reserve_slots` more lines run, an answered wait or an `urgent` pending line only
+  const count = (): number => running.length + admitted.length;
+  const reserve = queue.batchSize > 0 ? queue.reserveSlots : 0;
+  const reserveOpen = (): boolean => count() < queue.batchSize + reserve;
   const holdOn = exclusiveHoldOn(queue);
   /** The pending exclusive lines waiting only for running lines of their repo: the repo key each holds. */
   const holds: { readonly id: string; readonly key: string | null }[] = [];
@@ -995,8 +1011,10 @@ export function planPick(
     );
   for (const l of opts.only === undefined ? answered : []) {
     const w = l.humanWait as HumanWaitRecord;
-    const room = queue.batchSize > 0 && (opts.ignoreWindow === true || free > admitted.length);
-    if (!room) {
+    const ordinary =
+      queue.batchSize > 0 && (opts.ignoreWindow === true || count() < queue.batchSize);
+    const inReserve = !ordinary && reserveOpen();
+    if (!ordinary && !inReserve) {
       waitingLeft.push(`${l.id} (answered ${w.route ?? "?"}, resumes first)`);
       continue;
     }
@@ -1014,6 +1032,7 @@ export function planPick(
       kind: kindOf(l) ?? "feature",
       ...(priority !== null && priority !== "normal" ? { priority } : {}),
       resume: w.session,
+      ...(inReserve ? { reserve: true as const } : {}),
       text: l.text,
     });
   }
@@ -1035,8 +1054,11 @@ export function planPick(
     let why: string | null = null;
     let repo: string | null = null;
     let block: PickBlock | undefined;
+    // above the ordinary window: a reserve slot takes an `urgent` line only, every other rule applying unchanged
+    const above = !hand && opts.ignoreWindow !== true && count() >= queue.batchSize;
+    const viaReserve = above && reserveOpen() && priorityOf(l) === "urgent";
     if (!hand && queue.batchSize === 0) why = "paused (batch_size 0)";
-    else if (!hand && opts.ignoreWindow !== true && free <= admitted.length) why = "window full";
+    else if (above && !viaReserve) why = reserveOpen() ? RESERVE_WHY : "window full";
     else if (!hand && (l.meta.model ?? "").startsWith("—")) why = "parent-run (model —)";
     else if (l.paused) why = "parked";
     else {
@@ -1121,6 +1143,7 @@ export function planPick(
         kind,
         ...(priority !== null && priority !== "normal" ? { priority } : {}),
         ...(sweep !== undefined ? { sweep } : {}),
+        ...(viaReserve ? { reserve: true as const } : {}),
         text: l.text,
       });
       taken.push(l);
@@ -1147,6 +1170,7 @@ export function planPick(
     file: queue.file,
     code,
     batchSize: queue.batchSize,
+    ...(queue.reserveSlots > 0 ? { reserveSlots: queue.reserveSlots } : {}),
     batchComment: queue.batchComment,
     running: running.map(l => l.id),
     pending: queue.lines.filter(l => l.status === "pending").length,
@@ -1274,6 +1298,8 @@ function workflowView(queue: Queue, line: QueueLine): string | undefined {
 export function describeQueue(queue: Queue): {
   readonly file: string;
   readonly batchSize: number;
+  /** The header's `reserve_slots:`, set only when above 0. */
+  readonly reserveSlots?: number;
   /** The header's `land_branch:` (the branch the queue's lands target), set only when the header names one. */
   readonly landBranch?: string;
   /** The ids moved to the queue's archive (`<queue>.archive.yaml`), set only when there are some: a land inside the plan pane's window can be of an archived line. */
@@ -1297,6 +1323,7 @@ export function describeQueue(queue: Queue): {
   return {
     file: queue.file,
     batchSize: queue.batchSize,
+    ...(queue.reserveSlots > 0 ? { reserveSlots: queue.reserveSlots } : {}),
     ...(landBranch !== "" ? { landBranch } : {}),
     ...(queue.archived.size > 0 ? { archivedIds: [...queue.archived.keys()] } : {}),
     lines: queue.lines.map(l => ({
@@ -2932,7 +2959,7 @@ export function formatWindow(r: HeaderResult): string {
 
 /**
  * The header keys a tool may set besides the window (`batch_size` / `reason`): `archive_after_days`
- * a whole number ≥ 1, `exclusive_hold` `yes` or `no`, `overlap` a mode, `base` a list of
+ * a whole number ≥ 1, `reserve_slots` a whole number ≥ 0, `exclusive_hold` `yes` or `no`, `overlap` a mode, `base` a list of
  * `<abs repo>=<sha>`, `land_test` / `record_file` / `land_branch` one non-empty line; each removed
  * with `null`.
  */
@@ -2944,6 +2971,7 @@ export const SETTABLE_HEADER_KEYS: readonly string[] = [
   "land_test",
   "record_file",
   "land_branch",
+  "reserve_slots",
 ];
 
 export type HeaderValue = number | string | readonly string[];
@@ -2971,6 +2999,9 @@ function checkHeaderValue(key: string, value: HeaderValue): void {
       throw new QueueError(
         `${key} is a list of <absolute repo path>=<sha> entries (null removes it), not ${String(value)}`,
       );
+  } else if (key === "reserve_slots") {
+    if (typeof value !== "number" || !Number.isInteger(value) || value < 0)
+      throw new QueueError(`${key} is a whole number ≥ 0 (null removes it), not ${String(value)}`);
   } else if (key === "archive_after_days") {
     if (typeof value !== "number" || !Number.isInteger(value) || value < 1)
       throw new QueueError(`${key} is a whole number ≥ 1 (null removes it), not ${String(value)}`);
@@ -3017,7 +3048,11 @@ export function formatHeaderKey(r: HeaderKeyResult): string {
 }
 
 // Reasons that say nothing about a line itself: with `explain` they fold into one summary line each.
-const BLANK_WHY: ReadonlySet<string> = new Set(["window full", "paused (batch_size 0)"]);
+const BLANK_WHY: ReadonlySet<string> = new Set([
+  "window full",
+  "paused (batch_size 0)",
+  RESERVE_WHY,
+]);
 const BLANK_NAMES = 5;
 
 /**
@@ -3048,7 +3083,7 @@ export function formatPickSummary(r: PickResult, explain: boolean | "all"): stri
   const out: string[] = [];
   const running = r.running.length > 0 ? ` (${r.running.join(", ")})` : "";
   out.push(
-    `queue ${r.file}: batch_size ${r.batchSize}, running ${r.running.length}${running}, ` +
+    `queue ${r.file}: batch_size ${r.batchSize}${r.reserveSlots === undefined ? "" : ` (+${r.reserveSlots} reserve)`}, running ${r.running.length}${running}, ` +
       `pending ${r.pending}, admitted ${r.admitted.length}${r.dryRun ? " (dry run)" : ""}`,
   );
   if (r.batchSize === 0)
@@ -3077,10 +3112,12 @@ export function formatPickSummary(r: PickResult, explain: boolean | "all"): stri
 
 /**
  * `ID\tmodel\teffort\trepo\tworkflow\tdifficulty\tkind` — one admitted line as the exec form prints it
- * (`-` = no `workflow:` / `difficulty:`; `kind` is `feature` when the line has none); a resumed wait adds an
- * eighth column `resume=<session>`: its session goes on, no new one is started.
+ * (`-` = no `workflow:` / `difficulty:`; `kind` is `feature` when the line has none); a resumed wait adds a
+ * column `resume=<session>`: its session goes on, no new one is started; a line admitted into a reserve slot ends with the column `reserve`.
  */
 export function formatTask(a: AdmittedTask): string {
   const row = [a.id, a.model, a.effort, a.repo, a.workflow ?? "-", a.difficulty ?? "-", a.kind];
-  return (a.resume === undefined ? row : [...row, `resume=${a.resume}`]).join("\t");
+  if (a.resume !== undefined) row.push(`resume=${a.resume}`);
+  if (a.reserve === true) row.push("reserve");
+  return row.join("\t");
 }

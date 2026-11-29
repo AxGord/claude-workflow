@@ -31,6 +31,7 @@ import {
   DEFAULT_MAX_TRANSITIONS,
   KEEP_TERMINAL_SESSIONS,
   DEFAULT_PRIORITY_LEVEL,
+  TASK_PRIORITY_OFFSETS,
   DEFAULT_SUSPENDED_TTL_DAYS,
   DRIVER_ROLE,
   ROLE_NAME,
@@ -771,10 +772,15 @@ export class Engine {
           `\`set\` cannot ride the move out of a human wait: the engine writes the answer's text into \`${leaving.key}\`; nothing was written`,
         );
       if (leaving.movedTo !== undefined) requested = leaving.movedTo;
+      // an answered wait is finished first: its gate runs at the urgent task offset, not behind ordinary tasks
       session = {
         ...session,
         context: { ...session.context, [leaving.key]: leaving.text },
         human_wait: undefined,
+        ...(typeof session.context.queue_file === "string" &&
+        typeof session.context.task === "string"
+          ? { task_offset: Math.max(session.task_offset ?? 0, TASK_PRIORITY_OFFSETS.urgent) }
+          : {}),
       };
     }
 

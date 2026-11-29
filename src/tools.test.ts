@@ -383,6 +383,14 @@ describe("ENG-1a: status context, failed outcome, start cwd", () => {
         "archive_after_days 30 → (none)",
       );
       expect(readQueue(file).header.archive_after_days).toBeUndefined();
+      expect((await call("queue_header", { queue: "n", reserve_slots: 1 })).text).toBe(
+        "reserve_slots (none) → 1",
+      );
+      expect(readQueue(file).reserveSlots).toBe(1);
+      expect((await call("queue_header", { queue: "n", reserve_slots: -1 })).isError).toBe(true);
+      expect((await call("queue_header", { queue: "n", reserve_slots: null })).text).toBe(
+        "reserve_slots 1 → (none)",
+      );
       expect((await call("queue_header", { queue: "n", exclusive_hold: "no" })).text).toBe(
         "exclusive_hold (none) → no",
       );

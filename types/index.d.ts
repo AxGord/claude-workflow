@@ -61,6 +61,8 @@ export type FailedSpend = { usd: number; parentUsd: number; missing: number; unm
 export type QueueView = {
   file: string
   window: number
+  /** the header's `reserve_slots:` (extra slots above the window for an answered or urgent line); absent = none */
+  reserve?: number
   done: number
   /** failed lines that ended within the last two days */
   failed: number
