@@ -22,9 +22,12 @@ The pane's parts:
   - `⏭ Next`: lines whose `after:` are done, in the picker's order: priority, then file order.
     - While no line is admittable but lines run, it lists what the running ones unblock instead: the pending lines kept out only by them, in the order the picker admits them once they end.
       - GET `/api/queue` gives each such line `unblockOrder`, from the picker's own pass with the running lines done.
-      - A parked, backlog, parent-run or `after:`-a-pending line is not listed, nor is anything under a pause.
+      - A parked, backlog or parent-run line is not listed, nor is anything under a pause; an `after:`-a-pending line is listed only under its blocker (below).
     - A row of that list ends in a dim tail, what keeps it from starting: `waits: <id> (overlap)` (also `(exclusive)`, `(breaking)`), `after: <id> (running)`, `breaking`. It is cut from the picker's own refusal (`waitTail`; `/api/queue` gives it as `wait`), and cut with `…` before the id is. A line next to admit has none.
-    - It has the same cap and `+N more` fold; nothing to list = `nothing ready`.
+    - Next is a tree by `after:`. A pending line kept out only by ONE pending line (the picker's reason is exactly `after: <id> (pending)`; `/api/queue` gives it as `reason`) that is itself a Next row hangs under it as `└ `, the blocker above it since it runs first.
+      - A chain nests to three levels; a deeper tail is one `… +N` row. The top rows keep the picker's order, a hung row its own order among its siblings, and the count in `Next (n)` is every line, hung ones too.
+      - A line with two or more blockers, or whose blocker is running, is not hung: it stays out of Next, or stays a flat top row with its tail. A hung row has no tail of its own (its blocker is the row above).
+    - It has the same cap, counted in lines, hung ones too, and the `+N more` fold; nothing to list = `nothing ready`.
     - The priority is a coloured one-cell glyph after the id, one space after the id, never padded to a column: `⇈` urgent red, `↑` high orange, `↓` low grey, normal none and a blank cell.
     - The dashboard's plan rows use the same glyphs, and its `next:` strip lists the same unblocked rows.
   - `✓ Done · 14d (n) · $done · parent $P (S%) · branch`: the queue repo's `git log --first-parent` lines carrying a `Slice:` trailer, and the lines that closed with no commit (a report row, below), the Cost tab's 14 days. The heading's parts:

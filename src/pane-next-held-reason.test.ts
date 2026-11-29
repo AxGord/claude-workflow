@@ -10,7 +10,7 @@ const root = resolve(import.meta.dirname, "..");
 const HAVE_CLAUDE = spawnSync("claude", ["--version"], { stdio: "ignore" }).error === undefined;
 
 const PANE_TESTS = String.raw`
-test('Next: a running exclusive line and three pending lines of its repo list the two it unblocks, not the one after a pending line', async ($, on) => {
+test('Next: a running exclusive line and three pending lines of its repo list the two it unblocks, a line after one of them hangs under it, and a line after both is not listed', async ($, on) => {
   engine(on, true)
   const saved = API_QUEUE.lines.splice(0, API_QUEUE.lines.length)
   const base = saved.find(l => l.id === 'NEXT-1')!
@@ -21,14 +21,16 @@ test('Next: a running exclusive line and three pending lines of its repo list th
     mk('P-1', 'pending', { ...held, unblockOrder: 0 }),
     mk('P-2', 'pending', { ...held, unblockOrder: 1 }),
     mk('P-AFTER', 'pending', { reason: 'after: P-1 (pending)' }),
+    mk('P-BOTH', 'pending', { reason: 'after: P-1 (pending), P-2 (pending)' }),
   ) as never
   try {
     const all = (await paneTexts($, 100, [])).join('\n')
     expect(all).not.toContain('nothing ready')
-    expect(all).toContain('Next (2)')
+    expect(all).toContain('Next (3)')
     expect(all).toContain('P-1')
     expect(all).toContain('P-2')
-    expect(all).not.toContain('P-AFTER')
+    expect(all).toMatch(/P-1 [^]*└ [^]*P-AFTER[^]*P-2/)
+    expect(all).not.toContain('P-BOTH')
   } finally {
     API_QUEUE.lines.splice(0, API_QUEUE.lines.length, ...saved)
   }

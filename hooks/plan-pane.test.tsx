@@ -1,7 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 
 import { parseSession, agentIdOf, daySpends, failedSpend, landedUsd, ledgerClosedOf, ledgerLandedOf, ledgerParentOf, ledgerRunsOf, ledgerSpendOf, ledgerTotalsOf, landMs, parentUsd, projectDirOf, modelOf, movedTo, poolView, queueView, recentLand, spawnOf, startText } from './plan-pane'
-import { SINGLE_FOLD_LEVELS, SINGLE_FOLD_ORDER, TAB_LINKS, cells, dayOf, dayText, execDeadlineMs, failedHeading, fitCells, foldFlipped, nodeText, paneTree, prioGlyph, doneHeading, spanText, usdText } from './pane-view'
+import { SINGLE_FOLD_LEVELS, SINGLE_FOLD_ORDER, TAB_LINKS, cells, dayOf, dayText, execDeadlineMs, failedHeading, fitCells, foldFlipped, nextGroups, nodeText, paneTree, prioGlyph, doneHeading, spanText, usdText } from './pane-view'
 import type { PaneEl, PaneNode } from './pane-view'
 import type { PoolState, SessionRow, Snapshot, View } from '../types'
 import { API_POOL } from './fixtures/api-pool'
@@ -1056,6 +1056,122 @@ test('foldFlipped: a key joins the fold list when it was absent and leaves it wh
   expect(foldFlipped(['failed', 'next-more'], 'next-more')).toEqual(['failed'])
 })
 
+// Next as a tree by `after:`: a line kept out only by one pending line hangs under it when that line is a Next row
+const TREE_BASE = API_QUEUE.lines.find(l => l.id === 'NEXT-1')!
+/** A queue of ready roots and pending lines the picker keeps out by `after:` (the picker's reason worded as it words it), in the picker's order. */
+const treeQueue = (lines: { id: string; ready?: true; after?: string[]; reason?: string; status?: string; wait?: string; admit?: number }[]) =>
+  lines.map((l, i) => ({
+    ...TREE_BASE,
+    id: l.id,
+    status: l.status ?? 'pending',
+    priority: undefined,
+    pickOrder: l.ready ? i : undefined,
+    admitOrder: l.admit ?? i,
+    reason: l.ready ? 'ready' : (l.reason ?? `after: ${(l.after ?? []).map(a => `${a} (pending)`).join(', ')}`),
+    ...(l.after ? { after: l.after.join(', '), afterIds: l.after } : {}),
+    ...(l.wait ? { wait: l.wait } : {}),
+  }))
+/** The Next section's rows (its Text lines, the header first) of a pane drawn from `lines`. */
+const nextSection = async ($: any, on: any, lines: object[], columns = 100) => {
+  engine(on, true)
+  const saved = API_QUEUE.lines.splice(0, API_QUEUE.lines.length)
+  API_QUEUE.lines.push(...(lines as never[]))
+  try {
+    const all = await paneTexts($, columns, [])
+    const from = all.findIndex(t => /⏭ Next/.test(t))
+    const rest = all.slice(from)
+    const to = rest.findIndex((t, i) => i > 0 && /^[▾▸] /.test(t))
+    // the header, then the section's own rows (their bar, kind and id pieces are Texts of their own, with no lead)
+    return (to < 0 ? rest : rest.slice(0, to)).filter((t, i) => i === 0 || /^ {2}/.test(t))
+  } finally {
+    API_QUEUE.lines.splice(0, API_QUEUE.lines.length, ...saved)
+  }
+}
+
+test('queueView.blocked: a pending line whose picker reason is exactly `after: <id> (pending)`; two blockers, a parked line, a running blocker and a ready line are not', () => {
+  const view = queueView('/q.yaml', {
+    batchSize: 2,
+    lines: treeQueue([
+      { id: 'A', ready: true },
+      { id: 'B', after: ['A'] },
+      { id: 'TWO', after: ['A', 'B'] },
+      { id: 'RUN', status: 'running' },
+      { id: 'ON-RUN', reason: 'after: RUN (running)' },
+      { id: 'PARKED', after: ['A'] },
+    ]).map(l => (l.id === 'PARKED' ? { ...l, paused: true } : l)) as never,
+  })
+  expect(view.blocked?.map(l => [l.id, l.blocker])).toEqual([['B', 'A']])
+})
+
+test('nextGroups: a single-blocker line hangs under its blocker, a chain nests to three levels and folds its tail to `… +N`, the picker\'s order kept among siblings', () => {
+  const view = queueView('/q.yaml', {
+    batchSize: 2,
+    lines: treeQueue([
+      { id: 'R1', ready: true },
+      { id: 'R2', ready: true },
+      // K2 is first in the file, K1 has the higher priority: the picker's order (`admitOrder`) puts K1 first
+      { id: 'K2', after: ['R1'], admit: 9 },
+      { id: 'K1', after: ['R1'], admit: 8 },
+      { id: 'G', after: ['K2'] },
+      { id: 'GG', after: ['G'] },
+      { id: 'GGG', after: ['GG'] },
+      { id: 'STRAY', after: ['NOT-IN-NEXT'] },
+    ]) as never,
+  })
+  const groups = nextGroups(view.ready, view.blocked ?? [])
+  const shape = (g: (typeof groups)[number]) => g.entries.map(e => ('fold' in e ? `${e.depth}:+${e.fold}` : `${e.depth}:${e.line.id}`))
+  expect(groups.map(shape)).toEqual([['1:R1', '2:K1', '2:K2', '3:G', '4:+2'], ['1:R2']])
+  // the count is every line: the four rows drawn, the two folded, the second root
+  expect(groups.map(g => g.lines)).toEqual([6, 1])
+})
+
+test('Next draws a single-blocker pair as a tree: the dependent under its blocker with `└ `, the count holding both lines', async ($, on) => {
+  const rows = await nextSection($, on, treeQueue([{ id: 'ROOT-1', ready: true }, { id: 'KID-1', after: ['ROOT-1'] }, { id: 'ROOT-2', ready: true }]))
+  expect(rows[0]).toMatch(/⏭ Next \(3\)/)
+  expect(rows.slice(1).map(t => t.replace(/\s+$/, ''))).toEqual(['  ▰▰▱▱▱ ◆ ROOT-1', '  └ ▰▰▱▱▱ ◆ KID-1', '  ▰▰▱▱▱ ◆ ROOT-2'])
+})
+
+test('Next: a 4-deep chain draws three levels and folds the rest to `… +1`', async ($, on) => {
+  const rows = await nextSection($, on, treeQueue([
+    { id: 'C-1', ready: true },
+    { id: 'C-2', after: ['C-1'] },
+    { id: 'C-3', after: ['C-2'] },
+    { id: 'C-4', after: ['C-3'] },
+  ]))
+  expect(rows[0]).toMatch(/Next \(4\)/)
+  expect(rows.slice(1).map(t => t.replace(/\s+$/, ''))).toEqual(['  ▰▰▱▱▱ ◆ C-1', '  └ ▰▰▱▱▱ ◆ C-2', '    └ ▰▰▱▱▱ ◆ C-3', '      └ … +1'])
+})
+
+test('Next: a line with two blockers is not hung: it stays out of Next, in Waiting', async ($, on) => {
+  const two = await nextSection($, on, treeQueue([{ id: 'R-1', ready: true }, { id: 'R-2', ready: true }, { id: 'BOTH', after: ['R-1', 'R-2'] }]))
+  expect(two[0]).toMatch(/Next \(2\)/)
+  expect(two.join('\n')).not.toContain('BOTH')
+})
+
+test('Next: a line whose blocker runs stays a flat top row with its tail, and a line after a Next row hangs under it', async ($, on) => {
+  // nothing admittable, one line running: the lines it unblocks are the top rows; one that `after:` the running line is flat with its tail, and a line after it stays top-level
+  const rows = await nextSection($, on, [
+    ...treeQueue([{ id: 'RUNNING', status: 'running' }]),
+    ...treeQueue([{ id: 'U-1', reason: 'overlaps RUNNING (exclusive RUNNING)', wait: 'waits: RUNNING (overlap)' }, { id: 'U-2', reason: 'after: RUNNING (running)', wait: 'after: RUNNING (running)' }, { id: 'U-3', after: ['U-1'] }]).map((l, i) => ({ ...l, ...(i < 2 ? { unblockOrder: i } : {}) })),
+  ])
+  expect(rows.slice(1).map(t => t.replace(/\s+$/, ''))).toEqual(['  ▰▰▱▱▱ ◆ U-1   waits: RUNNING (overlap)', '  └ ▰▰▱▱▱ ◆ U-3', '  ▰▰▱▱▱ ◆ U-2   after: RUNNING (running)'])
+  expect(rows[0]).toMatch(/Next \(3\)/)
+})
+
+test('Next: the `+N more` row says how many of the hidden lines can start: a line hung under a hidden row waits on it', async ($, on) => {
+  engine(on, true)
+  const saved = API_QUEUE.lines.splice(0, API_QUEUE.lines.length)
+  const roots = Array.from({ length: 12 }, (_, i) => ({ id: `R-${String(i).padStart(2, '0')}`, ready: true as const }))
+  API_QUEUE.lines.push(...(treeQueue([...roots, { id: 'H-1', after: ['R-11'] }, { id: 'H-2', after: ['R-11'] }, { id: 'H-3', after: ['R-11'] }]) as never[]))
+  try {
+    const all = await paneTexts($, 100, [])
+    // 15 lines, 10 drawn: R-00..R-09; the hidden five are R-10, R-11 and its three, of which two can start
+    expect(all.some(t => /^ {2}▸ \+5 more lines, 2 can start \(dependencies done\), in the picker's order$/.test(t))).toBe(true)
+  } finally {
+    API_QUEUE.lines.splice(0, API_QUEUE.lines.length, ...saved)
+  }
+})
+
 /** `n` more ready lines after the fixture's two, in the order the picker gives them (the fixture's own take 0 and 1). */
 const readyExtra = (n: number, priority?: string) =>
   Array.from({ length: n }, (_, i) => ({
@@ -1073,18 +1189,18 @@ test('Next: the `+N more` row is a fold row, closed by default; pressed, it list
     await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
     const rows = async () => (await ui.findAll({ type: 'Text', text: /R-\d\d/ })).map((t: any) => /R-\d\d/.exec(t.text)![0])
-    // 14 ready lines, 10 shown: 4 are folded, behind one closed row
-    expect(await ui.find({ type: 'Text', text: /^ {2}▸ \+4 more can start \(dependencies done\), in the picker's order$/ })).toBeDefined()
-    expect(await rows()).toHaveLength(8)
+    // 14 ready lines and WAIT-1 hung under NEXT-1 make 15, 10 shown: 5 are folded, behind one closed row
+    expect(await ui.find({ type: 'Text', text: /^ {2}▸ \+5 more can start \(dependencies done\), in the picker's order$/ })).toBeDefined()
+    expect(await rows()).toHaveLength(7)
     await ui.press({ key: 'fold-next-more' })
-    expect(await ui.find({ type: 'Text', text: /^ {2}▾ \+4 more can start/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^ {2}▾ \+5 more can start/ })).toBeDefined()
     // all 12, in the picker's order, the last one with its glyph one space after the id
     expect(await rows()).toEqual(extra.map(l => l.id))
     expect(await ui.find({ type: 'Text', text: /^ {2}▰▰▱▱▱ ◆ R-11 ⇈$/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /^ {2}▰▰▱▱▱ ◆ R-10 {2}$/ })).toBeDefined()
     await ui.press({ key: 'fold-next-more' })
-    expect(await rows()).toHaveLength(8)
-    expect(await ui.find({ type: 'Text', text: /▸ \+4 more can start/ })).toBeDefined()
+    expect(await rows()).toHaveLength(7)
+    expect(await ui.find({ type: 'Text', text: /▸ \+5 more can start/ })).toBeDefined()
     await ui.unmount()
   } finally {
     API_QUEUE.lines.splice(-12)
@@ -1102,7 +1218,7 @@ test('the `+N more` fold survives a refresh and a reopened pane', async ($, on) 
     expect(await ui.find({ type: 'Text', text: /R-11/ })).toBeDefined()
     await clock.advance(15000)
     expect(await ui.find({ type: 'Text', text: /R-11/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /▾ \+4 more can start/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /▾ \+5 more can start/ })).toBeDefined()
     await ui.unmount()
     const again = await $.ui.mount({ ...PANE, surface: 'terminal' })
     expect(await again.find({ type: 'Text', text: /R-11/ })).toBeDefined()

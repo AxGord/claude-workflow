@@ -268,6 +268,23 @@ describe("snapshotAt plays the queue: Waiting -> Next -> Running as the lines' s
     // a line that waits for one that has not started is not unblocked by the lines running
     expect(snapshotAt(file, 55).queue?.unblocked.map(l => l.id)).toEqual(["A", "O"]);
   });
+  it("a line kept out only by one line that has not started is `blocked` on it, for Next to hang it there; once that line runs it is not", () => {
+    const withKid: ReplayFile = {
+      ...file,
+      queue: {
+        note: REPLAY_QUEUE_NOTE,
+        lines: [
+          ...queue.lines,
+          { id: "K", difficulty: "1", priority: "", kind: "feature", after: ["N"] },
+        ],
+      },
+    };
+    // Y waits for two lines and O for an overlap: neither is blocked on one line
+    expect(snapshotAt(withKid, 0).queue?.blocked?.map(l => [l.id, l.blocker])).toEqual([
+      ["K", "N"],
+    ]);
+    expect(snapshotAt(withKid, 15).queue?.blocked).toEqual([]);
+  });
   it("a line the queue does not list is Next from the start, in the order it starts, as before", () => {
     const bare: ReplayFile = { ...file, queue: { note: REPLAY_QUEUE_NOTE, lines: [] } };
     expect(snapshotAt(bare, 0).queue?.ready.map(l => l.id)).toEqual(["N", "A", "O"]);

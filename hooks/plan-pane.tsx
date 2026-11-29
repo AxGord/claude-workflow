@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
-import type { AgentSeen, AwaitingLine, DaySpend, FailedLine, FailedSpend, Land, PoolCounts, PoolLine, PoolState, PoolView, QueueLine, QueueView, SessionRow, Snapshot, View } from '../types'
+import type { AgentSeen, AwaitingLine, BlockedLine, DaySpend, FailedLine, FailedSpend, Land, PoolCounts, PoolLine, PoolState, PoolView, QueueLine, QueueView, SessionRow, Snapshot, View } from '../types'
 import { age, awaitRowToggled, dayOf, DASHBOARD, endLine, FAILED_DAYS, foldFlipped, handBackLine, LAND_DAYS, landDayToggled, movesLine, PANE_TITLE, paneTree, roleOfRow, spawnLine, stagesOfState, statusBandTree, TONE, two } from './pane-view'
 import type { Move, PaneAction, PaneEl, PaneNode } from './pane-view'
 
@@ -11,7 +11,7 @@ const PERIOD_MS = 15000
 const STALE_MS = 3 * 24 * 3600 * 1000
 
 // Bump the tag when Snapshot changes shape: a reload then declines the old value.
-const snap = atom({ plugin: 'workflow', key: 'snapshot' } as const, null, { shape: 'snap-13' })
+const snap = atom({ plugin: 'workflow', key: 'snapshot' } as const, null, { shape: 'snap-14' })
 const view = atom({ plugin: 'workflow', key: 'view' } as const, 'plan', { shape: 'view-1' })
 /** Whether the pane is open: the band above the prompt hides while it is (the pane holds the same and more). */
 const paneOpen = atom({ plugin: 'workflow', key: 'paneOpen' } as const, false, { shape: 'pane-open-1' })
@@ -192,6 +192,15 @@ export function queueView(file: string, api: { batchSize: number; lines: ApiLine
     .map(({ l }) => ({ id: l.id, difficulty: l.difficulty ?? '', date: l.lastNoteDate ?? '', reason: l.lastNote ?? '', recent: l.ended !== undefined && l.ended >= cutoff }))
   const strip = ({ reason: _r, ...l }: QueueLine & { reason: string }): QueueLine => l
   const pending = lines.filter(l => l.status === 'pending')
+  // a pending line the picker keeps out ONLY by one pending line: Next hangs it under that line. The picker's own reason is the test (an `after:` that also names prose, another unknown id or a running line words itself differently), so a line with a second blocker never nests.
+  const blocked: BlockedLine[] = pending
+    .filter(l => !l.isParked)
+    .flatMap(l => {
+      const m = /^after: (\S+) \(pending\)$/.exec(l.reason)
+      return m ? [{ ...l, blocker: m[1]! }] : []
+    })
+    .sort((a, b) => (admitOrder.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (admitOrder.get(b.id) ?? Number.MAX_SAFE_INTEGER))
+    .map(({ reason: _r, ...l }) => l)
   return {
     file,
     window: api.batchSize,
@@ -202,6 +211,7 @@ export function queueView(file: string, api: { batchSize: number; lines: ApiLine
     awaiting: awaitingOf(api.lines),
     ready: pending.filter(l => l.reason === 'ready').sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0)).map(strip),
     unblocked: pending.filter(l => unblockOrder.has(l.id)).sort((a, b) => (unblockOrder.get(a.id) ?? 0) - (unblockOrder.get(b.id) ?? 0)).map(strip),
+    blocked,
     // the picker's own visiting order (`admitOrder`: priority, then file order): the top row is the line that goes next once its wait clears
     waiting: pending
       .filter(l => l.reason !== 'ready' && !l.isParked)

@@ -6,6 +6,7 @@
 // pure and import-free too), so it runs in the browser and under vitest alike.
 
 import type {
+  BlockedLine,
   DaySpend,
   Land,
   PoolLine,
@@ -753,6 +754,7 @@ export function snapshotAt(file: ReplayFile, at: number): Snapshot {
     awaiting: [],
     ready: pendingNow.ready,
     unblocked: pendingNow.unblocked,
+    blocked: pendingNow.blocked,
     waiting: pendingNow.waiting,
     failedLines: failed.map(r => {
       const d = new Date(t0 + (r.end as number));
@@ -784,6 +786,7 @@ interface PendingView {
   readonly pending: number;
   readonly ready: QueueLine[];
   readonly unblocked: QueueLine[];
+  readonly blocked: BlockedLine[];
   readonly waiting: QueueView["waiting"];
 }
 
@@ -828,6 +831,7 @@ function queueAt(file: ReplayFile, lines: readonly Seen[], at: number): PendingV
   const ready: QueueLine[] = [];
   const waiting: { id: string; why: string; difficulty: string; priority: string }[] = [];
   const unblocked: QueueLine[] = [];
+  const blocked: BlockedLine[] = [];
   let pending = unlisted.length;
   for (const q of file.queue?.lines ?? []) {
     if (started(q.id)) continue;
@@ -863,6 +867,17 @@ function queueAt(file: ReplayFile, lines: readonly Seen[], at: number): PendingV
       left.length === 0 && against !== undefined ? { how: against[0], id: against[1] } : undefined,
     );
     waiting.push({ id: q.id, why, difficulty: q.difficulty, priority: q.priority });
+    // kept out only by one line that has not started: the pane's Next hangs it under that line when it is a Next row
+    const [only] = left;
+    if (
+      q.hold === undefined &&
+      (q.fixed ?? []).length === 0 &&
+      against === undefined &&
+      left.length === 1 &&
+      only !== undefined &&
+      state(only) === "pending"
+    )
+      blocked.push({ ...row, blocker: only });
     const running = (id: string): boolean => started(id) && !ended(id);
     if (
       q.hold === undefined &&
@@ -876,6 +891,7 @@ function queueAt(file: ReplayFile, lines: readonly Seen[], at: number): PendingV
     pending,
     ready: [...ready, ...unlisted],
     unblocked: ready.length + unlisted.length > 0 ? [] : unblocked,
+    blocked,
     waiting,
   };
 }

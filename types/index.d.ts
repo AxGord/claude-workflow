@@ -46,6 +46,9 @@ export type QueueLine = {
   wait?: string
 }
 
+/** A pending line whose only open blocker is the pending line `blocker`. */
+export type BlockedLine = QueueLine & { blocker: string }
+
 /** An `awaiting` queue line: its task waits for the owner's answer at a human wait state, its window slot free. `since` is ms since the epoch; `answered` (the route) once the owner answered: it resumes before any Next line. */
 export type AwaitingLine = { id: string; difficulty: string; priority: string; session: string; question: string; show: string[]; since: number; answered?: string }
 
@@ -69,6 +72,8 @@ export type QueueView = {
   ready: QueueLine[]
   /** while `ready` is empty: the pending lines kept out only by the running ones, in the order the picker admits them once those end (the picker's own pass with the running lines done); `[]` otherwise */
   unblocked: QueueLine[]
+  /** pending, unparked lines kept out ONLY by one pending line (`reason` is exactly `after: <blocker> (pending)`), in the picker's order: Next hangs each under its blocker when the blocker is itself a Next row; absent from a snapshot of an older pane */
+  blocked?: BlockedLine[]
   /** pending tasks waiting (not parked), with the picker's own reason */
   waiting: { id: string; why: string; difficulty: string; priority: string }[]
   /** every failed line, newest first by the day it ended (an undated one after the dated, the later in the file first); `recent` marks the ones the pane draws before `+N older` */
