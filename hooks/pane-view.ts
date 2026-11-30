@@ -3,7 +3,7 @@
 // (hooks/plan-pane.tsx, which maps the tree onto Claude Code's elements) and the documentation site (the landing's
 // scene, docs/.vitepress/theme/PaneView.vue, which maps it onto the DOM) draw the SAME pane: there is no second copy of its rows, glyphs, colors, bars or sections.
 
-import type { BlockedLine, DaySpend, FailedLine, FailedSpend, PoolCounts, PoolLine, PoolState, QueueLine, SessionRow, Snapshot, View } from '../types'
+import type { DaySpend, FailedLine, FailedSpend, PoolCounts, PoolLine, PoolState, QueueLine, QueueView, SessionRow, Snapshot, View } from '../types'
 
 /** The engine's own dashboard: its API answers the workflow graphs, its page draws one session's graph. */
 export const DASHBOARD = 'http://127.0.0.1:3100'
@@ -181,18 +181,22 @@ function waitTail(wait: string | undefined, room: number): PaneNode {
 /** The deepest level a Next row hangs at: a top row is level 1, the row under it level 2. */
 export const NEXT_DEPTH = 3
 
-/** A drawn row of Next: a line at `depth`, or the `… +N` that folds the `fold` lines hanging deeper than `NEXT_DEPTH`. */
-export type NextEntry = { readonly depth: number; readonly line: QueueLine } | { readonly depth: number; readonly fold: number }
+/** A drawn row of a tree section (Next or Waiting): a line at `depth`, or the `… +N` that folds the `fold` lines hanging deeper than `NEXT_DEPTH`. */
+export type TreeEntry<L> = { readonly depth: number; readonly line: L } | { readonly depth: number; readonly fold: number }
+export type NextEntry = TreeEntry<QueueLine>
+
+/** One top row of a tree section with what hangs under it: the rows drawn, how many lines it holds (folded ones included), and the id of each. */
+export type TreeGroup<L> = { entries: TreeEntry<L>[]; lines: number; ids: string[] }
 
 /**
- * Next as a tree by `after:`. `top` is the picker's own list (its order kept); a `blocked` line, kept out only by one pending line,
- * hangs under that line when the line is in Next (a top row or itself hung), so a chain nests; its siblings keep the picker's order.
+ * A section as a tree by `after:`. `top` is the picker's own list (its order kept); a `blocked` line, kept out only by one pending line,
+ * hangs under that line when the line is in the section (a top row or itself hung), so a chain nests; its siblings keep the given order.
  * One group per top row: the row, then what hangs under it depth first, a fold row where a branch passes `NEXT_DEPTH`. `lines` is
- * how many lines the group holds, folded ones included, so the section's count is the number of lines.
+ * how many lines the group holds, folded ones included, so the section's count is the number of lines, and `ids` names each of them.
  */
-export function nextGroups(top: readonly QueueLine[], blocked: readonly BlockedLine[]): { entries: NextEntry[]; lines: number }[] {
+export function nextGroups<L extends { id: string }>(top: readonly L[], blocked: readonly (L & { blocker: string })[]): TreeGroup<L>[] {
   const seen = new Set(top.map(l => l.id))
-  const under = new Map<string, BlockedLine[]>()
+  const under = new Map<string, (L & { blocker: string })[]>()
   for (const b of blocked) {
     if (seen.has(b.id)) continue
     under.set(b.blocker, [...(under.get(b.blocker) ?? []), b])
@@ -200,17 +204,18 @@ export function nextGroups(top: readonly QueueLine[], blocked: readonly BlockedL
   // the lines under `id` at any depth, a line placed once (a cycle of a hand-made snapshot ends); the rows drawn go to `out`, and where a
   // branch passes NEXT_DEPTH its tail is one `… +N` row right under the last row drawn
   const placed = new Set<string>()
-  const walk = (id: string, depth: number, out: NextEntry[]): number => {
+  const walk = (id: string, depth: number, out: TreeEntry<L>[], ids: string[]): number => {
     let n = 0
     for (const kid of under.get(id) ?? []) {
       if (placed.has(kid.id)) continue
       placed.add(kid.id)
+      ids.push(kid.id)
       out.push({ depth: depth + 1, line: kid })
       n += 1
       if (depth + 1 < NEXT_DEPTH) {
-        n += walk(kid.id, depth + 1, out)
+        n += walk(kid.id, depth + 1, out, ids)
       } else {
-        const tail = foldedUnder(kid.id, under, placed)
+        const tail = foldedUnder(kid.id, under, placed, ids)
         if (tail > 0) out.push({ depth: depth + 2, fold: tail })
         n += tail
       }
@@ -219,21 +224,68 @@ export function nextGroups(top: readonly QueueLine[], blocked: readonly BlockedL
   }
   return top.map(l => {
     placed.add(l.id)
-    const entries: NextEntry[] = [{ depth: 1, line: l }]
-    const total = walk(l.id, 1, entries)
-    return { entries, lines: 1 + total }
+    const entries: TreeEntry<L>[] = [{ depth: 1, line: l }]
+    const ids = [l.id]
+    const total = walk(l.id, 1, entries, ids)
+    return { entries, lines: 1 + total, ids }
   })
 }
 
-/** How many lines hang under `id` at any depth (`under`: blocker id to its blocked lines); each is added to `seen`. */
-function foldedUnder(id: string, under: ReadonlyMap<string, BlockedLine[]>, seen: Set<string>): number {
+/** How many lines hang under `id` at any depth (`under`: blocker id to its blocked lines); each is added to `seen` and its id to `ids`. */
+function foldedUnder(id: string, under: ReadonlyMap<string, readonly { id: string }[]>, seen: Set<string>, ids: string[]): number {
   let n = 0
   for (const kid of under.get(id) ?? []) {
     if (seen.has(kid.id)) continue
     seen.add(kid.id)
-    n += 1 + foldedUnder(kid.id, under, seen)
+    ids.push(kid.id)
+    n += 1 + foldedUnder(kid.id, under, seen, ids)
   }
   return n
+}
+
+/** A Waiting line: what the pane's `queue.waiting` holds. */
+export type WaitingLine = QueueView['waiting'][number]
+
+/** What the Plan and Waiting tabs draw: Next's groups (the first `window` of the picker's list), Waiting's groups, each tab's count in lines. */
+export type PlanLayout = { next: TreeGroup<QueueLine>[]; nextCount: number; waiting: TreeGroup<WaitingLine>[]; waitingCount: number }
+
+/**
+ * The split of the pending lines between Next and Waiting: Next is the first `window` groups of the picker's list (top row and what hangs
+ * under it), never tied to the pane's height; every other pending, unparked line is in Waiting, once, in the picker's order (`admitIds`),
+ * as a tree by the same rule: a line kept out only by one pending line that is itself in Waiting hangs under it, any other waits as a root
+ * with its reason (a ready line past the window says `ready`). Next + Waiting is every pending line that is not parked.
+ */
+export function planLayout(q: QueueView): PlanLayout {
+  const top = q.ready.length > 0 ? q.ready : q.unblocked
+  const next = nextGroups(top, q.blocked ?? []).slice(0, Math.max(1, q.window))
+  const inNext = new Set(next.flatMap(g => g.ids))
+  const known = new Set(q.waiting.map(w => w.id))
+  // a ready line past the window is not in `waiting` (an older snapshot has none of them); it waits for a free slot
+  const behind: WaitingLine[] = top
+    .filter(l => !inNext.has(l.id) && !known.has(l.id))
+    .map(l => ({ id: l.id, why: q.ready.length > 0 ? 'ready' : (l.wait ?? ''), difficulty: l.difficulty, priority: l.priority ?? '' }))
+  const place = new Map((q.admitIds ?? []).map((id, i) => [id, i]))
+  const rank = (id: string) => place.get(id) ?? Number.MAX_SAFE_INTEGER
+  const lines = [...q.waiting.filter(w => !inNext.has(w.id)), ...behind].sort((a, b) => rank(a.id) - rank(b.id))
+  const ids = new Set(lines.map(l => l.id))
+  const blockerOf = new Map((q.blocked ?? []).map(b => [b.id, b.blocker]))
+  const hung = lines.flatMap(l => {
+    const blocker = blockerOf.get(l.id)
+    return blocker !== undefined && ids.has(blocker) ? [{ ...l, blocker }] : []
+  })
+  const hungIds = new Set(hung.map(l => l.id))
+  const roots = new Set(lines.filter(l => !hungIds.has(l.id)).map(l => l.id))
+  let waiting = nextGroups(lines.filter(l => roots.has(l.id)), hung)
+  // a cycle of a hand-made snapshot has no root: its first line becomes one, so every line is drawn and counted once
+  for (;;) {
+    const placed = new Set(waiting.flatMap(g => g.ids))
+    const stray = lines.find(l => !placed.has(l.id))
+    if (stray === undefined) break
+    roots.add(stray.id)
+    waiting = nextGroups(lines.filter(l => roots.has(l.id)), hung)
+  }
+  const count = (gs: readonly { lines: number }[]) => gs.reduce((n, g) => n + g.lines, 0)
+  return { next, nextCount: count(next), waiting, waitingCount: count(waiting) }
 }
 
 /** What leads a Next row of level `depth`: two cells per level, the hung ones ending in `└ `. */
@@ -669,11 +721,12 @@ export function paneTree(input: PaneInput): PaneNode {
   }
   const roots = s.sessions.filter(r => r.parent === '' || !byId.has(r.parent))
   const q = s.queue
+  const layout = q ? planLayout(q) : null
   const poolCounts = input.poolCounts
   const tabs: { id: View; key: string; label: string; warn?: boolean }[] = [
     { id: 'plan', key: '1', label: q ? `Plan ${runningOfWindow(q)}` : 'Plan', ...(q && runningOverAllowed(q) ? { warn: true } : {}) },
     { id: 'sessions', key: '2', label: `Sessions ${s.sessions.length}` },
-    { id: 'waiting', key: '3', label: `Waiting ${q?.waiting.length ?? 0}` },
+    { id: 'waiting', key: '3', label: `Waiting ${layout?.waitingCount ?? 0}` },
     // held/budget from the cheap counts read of every refresh; bare until one answered
     { id: 'pool', key: '4', label: poolCounts ? `Pool ${poolCounts.held}/${poolCounts.budget}` : 'Pool' },
   ]
@@ -763,20 +816,38 @@ export function paneTree(input: PaneInput): PaneNode {
   } else if (tab === 'pool') {
     body = poolBody(input.pool, now, columns)
   } else if (tab === 'waiting') {
-    const waitTwo = !fitsOneLine(q.waiting.map(w => `${BAR_W} ${markOf(w.id)} ${w.id}${prioGlyph(w.priority) ? ' ⇈' : ''} ${w.why}`), columns)
-    // the height cap counts lines: a two-line row takes two
+    const wait = layout!.waiting
+    const waitEntries = wait.flatMap(g => g.entries)
+    const whyOf = (e: { depth: number; line: WaitingLine }) => (e.depth === 1 ? e.line.why : '')
+    const entryText = (e: TreeEntry<WaitingLine>) => {
+      const lead = nextLead(e.depth)
+      if ('fold' in e) return `${lead}… +${e.fold}`
+      const why = whyOf(e)
+      return `${lead}${BAR_W} ${markOf(e.line.id)} ${e.line.id}${prioGlyph(e.line.priority) ? ' ⇈' : ''}${why === '' ? '' : ` ${why}`}`
+    }
+    const waitTwo = !fitsOneLine(waitEntries.map(entryText), columns)
+    // the height cap counts lines: a two-line row takes two; whole groups are drawn while their rows fit, the first always
     const waitCap = waitTwo ? Math.max(1, Math.floor(room / 2)) : room
+    let shownWait = 0
+    for (let rows = 0; shownWait < wait.length && (shownWait === 0 || rows + wait[shownWait]!.lines <= waitCap); shownWait++) rows += wait[shownWait]!.lines
+    const waitHidden = wait.slice(shownWait).reduce((n, g) => n + g.lines, 0)
     body = col(
-      q.waiting.length === 0 ? text({ dimColor: true }, 'Nothing waits.') : null,
-      [...q.waiting.slice(0, waitCap), null, ...(isOpen('waiting-more') ? q.waiting.slice(waitCap) : [])].map(w =>
-        w === null ? (q.waiting.length > waitCap ? moreRow('waiting-more', `+${q.waiting.length - waitCap} more`) : null) :
-        waitTwo
+      layout!.waitingCount === 0 ? text({ dimColor: true }, 'Nothing waits.') : null,
+      [...wait.slice(0, shownWait).flatMap(g => g.entries), null, ...(isOpen('waiting-more') ? wait.slice(shownWait).flatMap(g => g.entries) : [])].map(e => {
+        if (e === null) return waitHidden > 0 ? moreRow('waiting-more', `+${waitHidden} more`) : null
+        const lead = nextLead(e.depth)
+        if ('fold' in e) return text({ dimColor: true }, fitCells(`${lead}… +${e.fold}`, columns))
+        const w = e.line
+        // a hung row is kept out by the row above it: no reason of its own
+        const why = whyOf(e)
+        const glyph = prioGlyph(w.priority)
+        return waitTwo
           ? col(
-              text({}, level(w.difficulty), ' ', kindOf(w.id), ' ', fitCells(w.id, Math.max(1, columns - (prioGlyph(w.priority) ? 10 : 8))), prioGlyph(w.priority) ? ' ' : '', prioGlyph(w.priority) ? prioCell(w.priority) : ''),
-              text({ dimColor: true }, TAB, fitCells(w.why, Math.max(1, columns - TAB.length))),
+              text({}, lead, level(w.difficulty), ' ', kindOf(w.id), ' ', fitCells(w.id, Math.max(1, columns - lead.length - (glyph ? 10 : 8))), glyph ? ' ' : '', glyph ? prioCell(w.priority) : ''),
+              why === '' ? null : text({ dimColor: true }, ' '.repeat(lead.length), TAB, fitCells(why, Math.max(1, columns - lead.length - TAB.length))),
             )
-          : text({}, level(w.difficulty), ' ', kindOf(w.id), ' ', w.id, prioGlyph(w.priority) ? ' ' : '', prioGlyph(w.priority) ? prioCell(w.priority) : '', text({ dimColor: true }, ` ${w.why}`)),
-      ),
+          : text({}, lead, level(w.difficulty), ' ', kindOf(w.id), ' ', w.id, glyph ? ' ' : '', glyph ? prioCell(w.priority) : '', why === '' ? null : text({ dimColor: true }, ` ${why}`))
+      }),
     )
   } else {
     // Next shows up to 10, fitted to the pane; Done lists the whole day (the pane scrolls) and folds on a click
@@ -795,10 +866,9 @@ export function paneTree(input: PaneInput): PaneNode {
     const runTwo = !fitsOneLine(q.running.map(l => `  ${BAR_W} ${markOf(l.id)} ${l.id}  ${whereOf(l.id)} ${sinceOf(l.id)}`), columns)
     const nextMore = isOpen('next-more')
     // nothing admittable now: Next lists what the running lines unblock, in the picker's order
-    const nextTop = q.ready.length > 0 ? q.ready : q.unblocked
     // a line kept out only by one Next line hangs under it (a snapshot of an older pane has no `blocked`); the count is every line, hung ones too
-    const nextGroupsAll = nextGroups(nextTop, q.blocked ?? [])
-    const nextCount = nextGroupsAll.reduce((n, g) => n + g.lines, 0)
+    const nextGroupsAll = layout!.next
+    const nextCount = layout!.nextCount
     const nextEntryText = (e: NextEntry) => {
       const lead = nextLead(e.depth)
       return 'fold' in e ? `${lead}… +${e.fold}` : `${lead}${BAR_W} ${markOf(e.line.id)} ${e.line.id} ${prioGlyph(e.line.priority)?.glyph ?? ' '}`

@@ -224,6 +224,11 @@ export function queueView(file: string, api: { batchSize: number; reserveSlots?:
       .filter(l => l.reason !== 'ready' && !l.isParked)
       .sort((a, b) => (admitOrder.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (admitOrder.get(b.id) ?? Number.MAX_SAFE_INTEGER))
       .map(l => ({ id: l.id, why: l.reason, difficulty: l.difficulty, priority: l.priority ?? '' })),
+    // every pending, unparked line (ready ones too) by the same order: where the pane places a ready line that Next, cut at the window, leaves out
+    admitIds: pending
+      .filter(l => !l.isParked)
+      .sort((a, b) => (admitOrder.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (admitOrder.get(b.id) ?? Number.MAX_SAFE_INTEGER))
+      .map(l => l.id),
     failedLines,
     ...(droppedLines.length > 0 ? { droppedLines } : {}),
     marks: Object.fromEntries(api.lines.map(l => [l.id, l.mark ?? ' '])),

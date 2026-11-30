@@ -12,7 +12,7 @@ const HAVE_CLAUDE = spawnSync("claude", ["--version"], { stdio: "ignore" }).erro
 const PANE_TESTS = String.raw`
 test('Waiting: the +N more toggle row keeps its index when the list opens', async ($, on) => {
   engine(on, true)
-  const extra = Array.from({ length: 30 }, (_, i) => ({ ...API_QUEUE.lines.find(l => l.id === 'WAIT-1')!, id: 'W-' + String(i).padStart(2, '0') }))
+  const extra = Array.from({ length: 30 }, (_, i) => ({ ...API_QUEUE.lines.find(l => l.id === 'WAIT-1')!, id: 'W-' + String(i).padStart(2, '0'), afterIds: [], after: undefined, reason: 'overlaps RUN-1 (exclusive RUN-1)' }))
   API_QUEUE.lines.push(...(extra as never[]))
   try {
     const open = await paneTexts($, 100, ['tab-waiting', 'fold-waiting-more'])

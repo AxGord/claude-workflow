@@ -19,15 +19,17 @@ The pane's parts:
   - `⏸ Awaiting you (n)`, only while lines wait for their owner (status `awaiting`, § Human waits of [Queue](queue.md#human-waits)), the oldest wait first. Per line: its id, how long it has waited (or `answered <route> · resumes first`), the question, and each link or file to show. These lines hold no slot: they are not in Running.
     - Each row folds on its own: its header line carries `▾` / `▸`, and folded the row is that one line (bar, kind, id, state), with no question or link.
     - A row still waiting starts open, an answered one starts folded (nothing is left to answer). A row the person folded or opened keeps that when the answer arrives and across refreshes; its fold key (`await-<id>`) leaves with the wait.
-  - `⏭ Next`: lines whose `after:` are done, in the picker's order: priority, then file order.
+  - `⏭ Next`: the first `batch_size` lines that can start, in the picker's order: priority, then file order. Each is a top row with what hangs under it.
+    - Next holds as many top rows as the window, never as many as the pane's height, so its count does not move on a resize. A ready line past them is in Waiting, not folded here.
     - While no line is admittable but lines run, it lists what the running ones unblock instead: the pending lines kept out only by them, in the order the picker admits them once they end.
       - GET `/api/queue` gives each such line `unblockOrder`, from the picker's own pass with the running lines done.
       - A parked, backlog or parent-run line is not listed, nor is anything under a pause; an `after:`-a-pending line is listed only under its blocker (below).
+      - Past the window the unblocked lines wait in the Waiting tab too.
     - A row of that list ends in a dim tail, what keeps it from starting: `waits: <id> (overlap)` (also `(exclusive)`, `(breaking)`), `after: <id> (running)`, `breaking`. It is cut from the picker's own refusal (`waitTail`; `/api/queue` gives it as `wait`), and cut with `…` before the id is. A line next to admit has none.
     - Next is a tree by `after:`. A pending line kept out only by ONE pending line (the picker's reason is exactly `after: <id> (pending)`; `/api/queue` gives it as `reason`) that is itself a Next row hangs under it as `└ `, the blocker above it since it runs first.
       - A chain nests to three levels; a deeper tail is one `… +N` row. The top rows keep the picker's order, a hung row its own order among its siblings, and the count in `Next (n)` is every line, hung ones too.
       - A line with two or more blockers, or whose blocker is running, is not hung: it stays out of Next, or stays a flat top row with its tail. A hung row has no tail of its own (its blocker is the row above).
-    - It has the same cap, counted in lines, hung ones too, and the `+N more` fold; nothing to list = `nothing ready`.
+    - It has the pane-height cap, counted in lines, hung ones too, and the `+N more` fold of what the cap hides; nothing to list = `nothing ready`.
     - The priority is a coloured one-cell glyph after the id, one space after the id, never padded to a column: `⇈` urgent red, `↑` high orange, `↓` low grey, normal none and a blank cell.
     - The dashboard's plan rows use the same glyphs, and its `next:` strip lists the same unblocked rows.
   - `✓ Done · 14d (n) · $done · parent $P (S%) · branch`: the queue repo's `git log --first-parent` lines carrying a `Slice:` trailer, and the lines that closed with no commit (a report row, below), the Cost tab's 14 days. The heading's parts:
@@ -132,8 +134,11 @@ The pane's parts:
   5. the current session keeps its head line last of all (`SINGLE_FOLD_ORDER` of `hooks/pane-view.ts`).
 
   A queue session keeps the tabs below.
-- **Waiting** — pending tasks (not parked) with the picker's own reason, from the dashboard's `/api/queue`.
-  - They come in the order the picker admits them (priority urgent, high, normal, low, then file order: `/api/queue` gives each pending line that place as `admitOrder`), so the top row is the line that goes next once its wait clears.
+- **Waiting** — every pending task (not parked) that Next does not show, with the picker's own reason, from the dashboard's `/api/queue`.
+  - Next plus Waiting is every pending line that is not parked, and no line is in both: a line Next shows (a top row or one hung under it) is not here. A ready line past the window is a root here with the reason `ready`.
+  - It is a tree by the same rule as Next. A root is a line kept out by something outside Waiting (a ready line behind the window, a running line, an overlap, an owner, an exclusive hold, a manual `after:`) and shows its reason. A line kept out only by ONE pending line that is itself here hangs under it (`└ `, no reason of its own).
+  - The `Waiting n` label counts every line of the tab, hung ones too. Siblings and roots keep the picker's order, so a blocked high line is above a ready normal one.
+  - Roots come in the order the picker admits them (priority urgent, high, normal, low, then file order: `/api/queue` gives each pending line that place as `admitOrder`), so the top row is the line that goes next once its wait clears.
   - The id is followed by the line's priority glyph (`⇈` urgent, `↑` high, `↓` low; a normal line none), as in Next.
   - The same rule applies: `bar kind id reason` on one line while every row fits, else two lines each (`bar kind id` / the reason indented, cut with `…`).
   - The Sessions tab follows it too: a tree row too long for the pane is two lines (workflow and task / the state and age indented), every row of the tree.
