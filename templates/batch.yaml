@@ -249,8 +249,8 @@ states:
         A trailing `decided=<file>` means a decider answered design choices without you: audit that file
         (`## <choice>` / `decision:` / `why:` blocks) and overrule a wrong one with a `queue_add` line.
       - `REPORT task=<ID> session=<P> see=<file>` (a curator or research task whose session ended with nothing to route; the engine
-        already dropped it from `tasks`) → a notice, no answer expected: update `tasks` without the task, then `slot_free`; the file is the
-        parent's to read, not yours.
+        already dropped it from `tasks`; the engine took `slot_free` itself, or owes it until `dispatched` / the last parent answer is cleared) → a notice, no answer expected: `slot_free` only when the
+        task is still in `tasks` (update `tasks` without it first); the file is the parent's to read, not yours.
       - `AWAITING task=<ID> session=<P> question=…` → the task waits for its owner at a human wait state; its queue line is
         `awaiting` and holds no window slot. Tell the user the question (the dashboard's `Awaiting you` section shows it with its
         links); update `tasks` without the task, then `slot_free`. The user's answer → `answer({session_id: P, route, text: <their
@@ -311,7 +311,8 @@ states:
 
       Route this session:
       - a task session reached its terminal (`done` / `closed` / `released`), or handed back AWAITING → update `tasks`, then
-        `slot_free` (the pick runs again and refills the freed slot).
+        `slot_free` (the pick runs again and refills the freed slot). The engine took it when a task session ended completed (it
+        dropped the task from `tasks` and ran the pick, or owes it until `dispatched` / the last parent answer is cleared): a `slot_free` is then needed only for a task still in `tasks`.
       - a task session ended `stopped` (under `batch-task` and its heirs the engine marked its queue line failed) → `stop`. Under a dispatcher agent (`dispatcher:`) the
         agent frees that slot as a CLOSED line instead and tells the parent: this bullet is for a dispatching session driven by hand.
       - an owner's answer was recorded (`answer`; its reply names this session) → `refill`: the answered line resumes first.

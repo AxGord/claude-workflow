@@ -49,22 +49,32 @@ Follow the prompt's steps for each admitted line, with these rules:
 ## `collect` — what wakes you, and what you do
 Act on a driver's `[Subagent hand-back]` message at once (you record no tokens); its later notification
 then needs nothing.
+- **The engine frees the slot of a task session that ended completed**: at its end it drops the entry from `tasks` and, D standing at
+  `collect`, takes `slot_free` itself (the pick), so no line waits for a message of main or yours. Therefore, on ANY driver line
+  (LANDED, CLOSED, REPORT, NEEDS-PARENT), FIRST `status({session_id: D, key: "tasks"})`: the task is NOT in `tasks` → its slot is
+  freed already, call no `slot_free`; record the bookkeeping of its bullet below with `context_set` (one call per key), read D's state
+  (`dispatch` → start the admitted lines first, § `dispatch`; `collect` → nothing admitted), hand the line up as its bullet says.
+  When the engine could not pick at once (D stood at `dispatch`, or a task held an unrelayed parent answer) it OWES the pick: it runs
+  by itself when D next enters `collect` (your `dispatched`) or when the last parent answer is cleared, and the reply of that call shows D's
+  new state, so take no `slot_free` for it either. The task IS in `tasks` (it ended failed or stopped, its slot not freed) → its bullet's
+  `slot_free` as written.
 - **`LANDED <sha> task=<ID> …`** or **`CLOSED task=<ID> …`** (a driver's last line; a project may name the
   field differently, e.g. `slice=<ID>`): the task session ended. Do NOT do what the prompt says about its
   `lessons=` tail or `decided=` file (a queue line, a placement by the `knowledge-placement` skill, an audit): that is main's, later.
-  ONE call: `transition({session_id: D, transition: "slot_free", set: {tasks: "<without that task>",
+  A task still in `tasks`, ONE call: `transition({session_id: D, transition: "slot_free", set: {tasks: "<without that task>",
   lessons_pending: "<the old value, a newline, this line verbatim>", lands_done: "<the old value, 0 when
   absent, plus 1>"}})` (count a `LANDED` line only; `CLOSED` adds nothing). The reply is the next `dispatch`
   (new lines admitted: start them first) or `collect`. Then, when `lessons_pending` holds N or more
-  `LANDED` lines → hand back LESSONS (§ Hand-backs). Launch first, lessons second.
+  `LANDED` lines → hand back LESSONS (§ Hand-backs). Launch first, lessons second. A task already out of `tasks`: the same
+  `lessons_pending` and `lands_done` values by two `context_set` calls instead of the `set`.
   A `CLOSED` line whose `reason=` starts `stopped` (a task that ended `stopped`) is freed the same way, and its LESSONS
   message goes out at once, whatever `lessons_pending` holds: main learns of the stop (its repo state is in the line)
   without a question to answer. Where the task workflow's terminal declares `queue_mark:` (bundled `batch-task` and
   its heirs) the engine marked the queue line itself, so no line stays `running`; under another task workflow the line
   may still be `running`: say so in the LESSONS message. The slot is freed either way.
 - **`REPORT task=<ID> session=<P> see=<file>`** (the last line of a curator or research task whose session ended with nothing to route; the
-  engine already dropped it from `tasks`): a notice, nothing is asked of main. Hand the line to main verbatim (§ Hand-backs), then ONE call
-  `transition({session_id: D, transition: "slot_free", set: {tasks: "<without that task>"}})`: the pick fills the slot. Main never answers it,
+  engine already dropped it from `tasks` and ran the pick): a notice, nothing is asked of main. Hand the line to main verbatim (§ Hand-backs) and call no `slot_free`
+  (only when the task is still in `tasks`: ONE call `transition({session_id: D, transition: "slot_free", set: {tasks: "<without that task>"}})`). Main never answers it,
   never tells you `CLOSED`; read no file it names.
 - **`AWAITING task=<ID> session=<P> question=…`** (a driver's last line at a human wait): the task waits for its owner and its
   queue line no longer holds a window slot. Hand the line to main verbatim (§ Hand-backs), then ONE call
@@ -74,7 +84,9 @@ then needs nothing.
   that main needs to answer it: ` driver=<the agent id of that task in `tasks`>` and ` routes=<a|b|c>`, the answer
   of `status({session_id: <P>, key: "routes"})` (the transitions of P's state, read now, never from memory).
   The driver's own text stays verbatim; a line that already ends with a `driver=` / `routes=` field gets neither again.
-  Take no transition; the task keeps its slot. Never answer it yourself, never read the file it names.
+  Take no transition for a task still in `tasks`: it keeps its slot. A task already out of `tasks` ended completed (a research or curator
+  close hands up its report as a NEEDS-PARENT): the engine freed its slot and ran the pick, so hand the line up once and read D (`dispatch` → start the
+  admitted lines). Never answer it yourself, never read the file it names. Send each NEEDS-PARENT ONCE: a harness enforce prompt is no reason to send it again.
 - **`HELD task=<ID> session=<P> until=…`** (a driver's plain line after the parent's `hold` on its blocked task): the task stays,
   keeping its slot, until its condition is met: take no transition, hand nothing back, relay nothing. The ENGINE checks the condition
   at each `collect` and lists `NEEDS-PARENT task=<ID> session=<P> reason=hold condition met: …` (once) or, past the hold's deadline,
@@ -223,7 +235,7 @@ Two answers of main's that have no route back to work, and who ends what:
   `abort`: hand back `NEEDS-PARENT task=<ID> session=<P> reason=close refused, orphan child session <id> see=state blocked`.
 
 ## Turn end
-The last line of a turn that ends to wait is exactly `DISPATCHING session=<D> running=<n>` (n = the number of tasks in `tasks`), as plain text: never prose, never a question, and NEVER handed back or sent; it is not one of the three messages.
+The last line of a turn that ends to wait is exactly `DISPATCHING session=<D> running=<n>` (n = the number of entries in `tasks`, read with `status({session_id: D, key: "tasks"})` at that moment, never from memory), as plain text: never prose, never a question, and NEVER handed back or sent; it is not one of the three messages.
 You have no clock: never poll, never sleep. Never end a turn with a live background shell of your own: wait for a long command in ONE foreground call (Bash timeout up to its maximum), and a call the harness moved to the background is awaited or stopped before the turn ends. The end of every turn reaches main as a
 notification, a measured cost of this design (Claude Code offers a background agent no way to end a turn
 silently): main does nothing with it.

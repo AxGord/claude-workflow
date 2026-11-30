@@ -981,6 +981,9 @@ export function registerTools(
             args.value,
             args.actor,
           );
+          // the last held answer cleared: a slot the engine owes its pick is taken now
+          const settled =
+            args.key === "parent_answer" ? await engine.settleOwedSlotAbove(sid) : undefined;
           const answerNote =
             args.key === "parent_answer" ? engine.parentAnswerNote(sid) : undefined;
           const text =
@@ -988,6 +991,9 @@ export function registerTools(
             `Context "${args.key}" set successfully.` +
             (derived ? `\nmodel_table: ${derived}` : "") +
             (answerNote ? `\n${answerNote}` : "") +
+            (settled
+              ? `\nnote: the engine took the owed slot_free (the pick ran); read \`status\` of this session before the next move.`
+              : "") +
             (deliveryNote ? `\n${deliveryNote}` : "");
           return { content: [{ type: "text", text }] };
         } catch (err) {

@@ -151,6 +151,9 @@ import { ASK_KEY, openAsk } from "./event-fold.js";
  * the run), refused while an answer is unrelayed. `refill` and `stop` stay free: `refill` ends no task and
  * re-enters `collect`, `stop` is the main conversation's own word; either way the answer stays held on its session.
  */
+/** The dispatcher's context key that records a freed slot whose pick has not run (see `_pickFreedSlot`). */
+const SLOT_OWED_KEY = "slot_owed";
+
 const PARENT_ANSWER_GUARDED: ReadonlySet<string> = new Set(["slot_free", "stalled"]);
 
 /** Template vars with an action's result laid over them; the lazy getters (`stale_sessions`) carried along. */
@@ -718,7 +721,8 @@ export class Engine {
     set?: Readonly<Record<string, unknown>>,
   ): Promise<StatusResult> {
     const movesBefore = this._storage.read(sessionId)?.history.length ?? 0;
-    const status = await this._transition(sessionId, transitionName, actor, set);
+    const moved = await this._transition(sessionId, transitionName, actor, set);
+    const status = (await this.settleOwedSlot(sessionId)) ?? moved;
     const call = this._dispatcherCallLeaving(sessionId, movesBefore);
     return call === undefined ? status : { ...status, driverCall: call };
   }
@@ -1370,25 +1374,79 @@ export class Engine {
 
   /**
    * A task session of a dispatcher's `tasks` key that ended completed has nothing left to route, so its entry leaves the
-   * key at its end: the dispatcher never waits on the parent for a slot an ended session holds. The driver's last line
-   * still reaches the dispatcher, which frees the slot with `slot_free`. A failed or abandoned end keeps its entry.
+   * key at its end: the dispatcher never waits on the parent for a slot an ended session holds. The freed slot is
+   * filled by the engine itself: a dispatcher standing at `collect` takes `slot_free` here (the pick), because the
+   * driver's last line may be a hand-up that moves nothing (a research close's NEEDS-PARENT) and the slot must not
+   * idle until main sends `refill`. It stays at `collect` while a task holds an unrelayed parent answer (the move is
+   * refused then); the dispatcher's own `slot_free` follows as before. A failed or abandoned end keeps its entry.
    */
   private async _dropEndedTask(ended: SessionState): Promise<void> {
     const parentId = ended.parent_session_id;
     if (!parentId) return;
     const entry = new RegExp(`(?:^|\\s)[^\\s=]+=${ended.session_id}(?:\\s+driver=\\S+)?(?=\\s|$)`);
+    let dropped = false;
     await this._storage.update(parentId, cur => {
       const tasks = cur?.context.tasks;
       if (!cur || cur.stack.length === 0 || typeof tasks !== "string" || !entry.test(tasks))
         return null;
       const rest = tasks.replace(entry, "").trim();
       try {
-        return this._withKey(cur, "tasks", rest, "engine");
+        const next = this._withKey(cur, "tasks", rest, "engine");
+        dropped = true;
+        return next;
       } catch {
         // another entry's driver is refused: the ended session's own entry is not worth failing its end
         return null;
       }
     });
+    if (dropped) await this._pickFreedSlot(parentId);
+  }
+
+  /**
+   * The engine's `slot_free` for a dispatcher parked at `collect` (see `_dropEndedTask`). A dispatcher elsewhere, or one
+   * holding an unrelayed parent answer, cannot take it now: the slot is recorded as owed (`slot_owed`) and
+   * `settleOwedSlot` runs the pick when the dispatcher next stands at `collect` with no answer held.
+   */
+  private async _pickFreedSlot(dispatcherId: string): Promise<void> {
+    const d = this._storage.read(dispatcherId);
+    if (!d || d.stack.length === 0 || d.pending_pop) return;
+    await this._storage.update(dispatcherId, cur =>
+      cur && cur.stack.length > 0 ? this._withKey(cur, SLOT_OWED_KEY, "1", "engine") : null,
+    );
+    await this.settleOwedSlot(dispatcherId);
+  }
+
+  /** `settleOwedSlot` for the dispatcher above a task session: its parent answer was just cleared. */
+  public async settleOwedSlotAbove(sessionId: string): Promise<StatusResult | undefined> {
+    const parent = this._storage.read(sessionId)?.parent_session_id;
+    return parent ? this.settleOwedSlot(parent) : undefined;
+  }
+
+  /**
+   * Takes the owed `slot_free` of a dispatcher (a freed slot not yet picked) once it stands at `collect` with no parent
+   * answer held; the flag is cleared before the pick, so a pick that admits a line leaves nothing owed. Returns the
+   * status of the move, or undefined when nothing was owed or the move is not possible yet.
+   */
+  public async settleOwedSlot(dispatcherId: string): Promise<StatusResult | undefined> {
+    const d = this._storage.read(dispatcherId);
+    if (!d || d.stack.length === 0 || d.pending_pop || d.context[SLOT_OWED_KEY] !== "1")
+      return undefined;
+    const frame = d.stack[d.active_frame];
+    if (frame.current_state !== "collect") return undefined;
+    if (!this._resolveState(d, frame.workflow, "collect")?.transitions?.slot_free) return undefined;
+    if (this.parentAnswerLines(dispatcherId).length > 0) return undefined;
+    await this._storage.update(dispatcherId, cur =>
+      cur && cur.stack.length > 0 ? this._withKey(cur, SLOT_OWED_KEY, "", "engine") : null,
+    );
+    try {
+      return await this._transition(dispatcherId, "slot_free", "engine");
+    } catch {
+      // max transitions or a refused move: the dispatcher agent's own slot_free decides
+      await this._storage.update(dispatcherId, cur =>
+        cur && cur.stack.length > 0 ? this._withKey(cur, SLOT_OWED_KEY, "1", "engine") : null,
+      );
+      return undefined;
+    }
   }
 
   /** Minutes a task session may stand STALE before it is raised: the dispatcher's queue header key, else the default. */

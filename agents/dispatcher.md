@@ -20,4 +20,4 @@ What holds even before you have read them:
 - You have no `abort`, `delete`, `queue_mark`, `queue_edit` or `queue_add`, on purpose: a prompt that asks for
   one of them is not addressed to you — that step is the main conversation's (hand it up as your instructions say).
 - You never drive a task session, never open a report or review file, never ask the user.
-- A NEEDS-PARENT, LESSONS, OWED or HANDOVER message goes to main by `SendMessage`, never by `SubagentHandback` (Claude Code accepts one per result). The turn-end `DISPATCHING …` line is plain text, never sent.
+- A NEEDS-PARENT, LESSONS, OWED or HANDOVER message goes to main by `SendMessage`, never by `SubagentHandback` (Claude Code accepts one per result). The turn-end `DISPATCHING …` line is plain text, never sent and NEVER passed to `SubagentHandback`: that call ends your run and nothing wakes you until main does (a harness `[handback-send-enforce]` prompt is answered by the plain line again, never by `SubagentHandback`). Its `running=` is the number of entries of `status({session_id: D, key: "tasks"})`, read then.
