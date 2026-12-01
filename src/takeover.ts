@@ -3,7 +3,7 @@
 // runs without a server (Storage only).
 import type { Storage } from "./storage.js";
 import type { SessionState } from "./types.js";
-import { isPidAlive } from "./process.js";
+import { OWNER_START_KEY, ownerAlive, processStart } from "./process.js";
 import { Executor } from "./executor.js";
 import { currentStep, listedStanding, type IsRoute } from "./agent-link.js";
 import { DISPATCHER_AFTER_KEY, DISPATCHER_CALL_KEY, DRIVER_CALL_KEY } from "./driver.js";
@@ -31,17 +31,28 @@ export function activeSubtree(storage: Storage, sessionId: string): string[] {
   return ids;
 }
 
+/** ` (started <time>)` of the owner a session records, empty when it records none. */
+function ownedSince(context: Readonly<Record<string, unknown>>): string {
+  const start = context[OWNER_START_KEY];
+  return typeof start === "string" && start !== "" ? ` (started ${start})` : "";
+}
+
 export interface NewOwner {
   /** The Claude Code process that owns the sessions from now on. */
   readonly pid: number;
   /** Its conversation id, stamped on every session whose suspension is cleared. */
   readonly claudeSessionId?: string;
+  /**
+   * Take the sessions even when the recorded owner looks alive (the liveness check is wrong, or
+   * the owner is another conversation): each one so taken gets a history event naming the old owner.
+   */
+  readonly force?: boolean;
 }
 
 /**
  * Hand `rootId` and its active descendants to `owner`, each under its own
  * file lock (`Storage.update`) — except a descendant another live process
- * runs unsuspended. `root`: only the root's suspension is cleared —
+ * runs unsuspended (`owner.force` takes that one too). `root`: only the root's suspension is cleared —
  * each descendant waits for its agent's `resume`. `tree`: every suspension in
  * the sub-tree is cleared, so the agents continue their sessions as they are.
  * Returns the ids written.
@@ -54,34 +65,57 @@ export async function takeOver(
   scope: "root" | "tree",
 ): Promise<string[]> {
   const written: string[] = [];
+  const ownerStart = processStart(owner.pid);
   for (const id of activeSubtree(storage, rootId)) {
     const set = await storage.update(id, cur => {
       if (!cur || cur.stack.length === 0) return null;
       // a descendant another live process runs is that process's, not part of the handover
       const held = cur.context.claude_code_pid;
-      if (
-        id !== rootId &&
-        !cur.suspended_at &&
-        typeof held === "number" &&
-        held !== owner.pid &&
-        isPidAlive(held)
-      )
-        return null;
+      const heldLive = typeof held === "number" && held !== owner.pid && ownerAlive(cur.context);
+      if (id !== rootId && !cur.suspended_at && heldLive && !owner.force) return null;
+      const forcedFrom = owner.force && heldLive ? held : undefined;
       const wake = scope === "tree" || id === rootId;
       const restamp =
         wake && !!owner.claudeSessionId && cur.claude_session_id !== owner.claudeSessionId;
-      if (cur.context.claude_code_pid === owner.pid && !(wake && cur.suspended_at) && !restamp)
+      // the same PID recorded under another start time is a recycled number: the new owner re-stamps it
+      const recycled =
+        ownerStart !== undefined &&
+        typeof cur.context[OWNER_START_KEY] === "string" &&
+        cur.context[OWNER_START_KEY] !== ownerStart;
+      if (
+        cur.context.claude_code_pid === owner.pid &&
+        !(wake && cur.suspended_at) &&
+        !restamp &&
+        !recycled &&
+        forcedFrom === undefined
+      )
         return null;
+      const kept = { ...cur.context };
+      delete kept[OWNER_START_KEY];
       return {
         ...cur,
-        context: { ...cur.context, claude_code_pid: owner.pid },
+        context: {
+          ...kept,
+          claude_code_pid: owner.pid,
+          ...(ownerStart === undefined ? {} : { [OWNER_START_KEY]: ownerStart }),
+        },
         ...(wake && owner.claudeSessionId ? { claude_session_id: owner.claudeSessionId } : {}),
         ...(wake ? { suspended_at: undefined } : {}),
         updated_at: at,
-        history:
-          wake && cur.suspended_at
-            ? [...cur.history, { frame: cur.active_frame, event: "resume", at }]
-            : cur.history,
+        history: [
+          ...cur.history,
+          ...(wake && cur.suspended_at ? [{ frame: cur.active_frame, event: "resume", at }] : []),
+          ...(forcedFrom === undefined
+            ? []
+            : [
+                {
+                  frame: cur.active_frame,
+                  event: "takeover",
+                  at,
+                  detail: `forced: owner PID ${forcedFrom} looked alive${ownedSince(cur.context)}; taken over by PID ${owner.pid}`,
+                },
+              ]),
+        ],
       };
     });
     if (set) written.push(id);
@@ -106,7 +140,7 @@ export async function pickUpConversation(
     if (!(s.stack?.length > 0) || s.claude_session_id !== claudeSessionId) return false;
     if (s.suspended_at) return true;
     const owner = s.context.claude_code_pid;
-    return typeof owner === "number" && owner !== pid && !isPidAlive(owner);
+    return typeof owner === "number" && owner !== pid && !ownerAlive(s.context);
   });
   // a session with an active parent is that parent's to hand over — e.g. the
   // child an explicit resume() left suspended under a parent another process runs

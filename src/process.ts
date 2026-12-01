@@ -72,3 +72,21 @@ export function isGroupAlive(pgid: number): boolean {
     return (err as NodeJS.ErrnoException).code === "EPERM";
   }
 }
+
+/** The session context key holding the start time (`processStart`) of the process `claude_code_pid` names. */
+export const OWNER_START_KEY = "claude_code_pid_start";
+
+/**
+ * The process a session records as its owner is still that process: its PID exists and, when the
+ * session recorded the owner's start time, the process under that PID started then. A PID the OS
+ * handed to an unrelated program after the owner died is gone. A session with no recorded start
+ * (older than the key) or a `ps` that fails trusts the bare PID check.
+ */
+export function ownerAlive(context: Readonly<Record<string, unknown>>): boolean {
+  const pid = context.claude_code_pid;
+  if (typeof pid !== "number" || !isPidAlive(pid)) return false;
+  const recorded = context[OWNER_START_KEY];
+  if (typeof recorded !== "string" || recorded === "") return true;
+  const now = processStart(pid);
+  return now === undefined || now === recorded;
+}

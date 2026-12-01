@@ -8,7 +8,7 @@ import { Executor, bootTimeMs } from "./executor.js";
 import { formatResume, registerTools } from "./tools.js";
 import { Pool, projectRoot } from "./pool.js";
 import type { PoolProbes } from "./pool.js";
-import { isGroupAlive, isPidAlive } from "./process.js";
+import { OWNER_START_KEY, isGroupAlive, isPidAlive, processStart } from "./process.js";
 import { pickUpConversation } from "./takeover.js";
 import { InMemoryStorage, createTestLoader, cleanupDir, SIMPLE_WORKFLOW } from "./test-helpers.js";
 import type { DetachedRun, SessionState } from "./types.js";
@@ -168,7 +168,11 @@ describe("suspend / resume", () => {
     const s = storage.read(sessionId)!;
     await storage.write(sessionId, {
       ...s,
-      context: { ...s.context, claude_code_pid: process.pid },
+      context: {
+        ...s.context,
+        claude_code_pid: process.pid,
+        [OWNER_START_KEY]: processStart(process.pid)!,
+      },
     });
     await expect(engine.resume(sessionId)).rejects.toThrow(/active in PID/);
     await storage.write(sessionId, s);
@@ -629,7 +633,11 @@ describe("suspend / resume", () => {
       const s = m.storage.read(sessionId)!;
       await m.storage.write(sessionId, {
         ...s,
-        context: { ...s.context, claude_code_pid: process.pid },
+        context: {
+          ...s.context,
+          claude_code_pid: process.pid,
+          [OWNER_START_KEY]: processStart(process.pid)!,
+        },
       });
       expect(other.hasOrphanedExec(sessionId)).toBe(false);
       expect(other.getStatus(sessionId).prompt).toContain(`running in PID ${process.pid}`);

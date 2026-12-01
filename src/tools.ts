@@ -1396,11 +1396,18 @@ export function registerTools(
         "Continue a SUSPENDED session (its Claude Code process exited; `claude --resume` or another account picks it up): " +
         "the session and its sub-tree become owned by this process, and the session's status is returned. A session stopped inside " +
         "an exec state finishes it first (waits for the exec still running, takes the result it left, or runs it again). " +
-        "Lists its suspended sub-agent sessions with the message that wakes each agent. A sub-agent continues ITS OWN session with resume, not start.",
+        "Lists its suspended sub-agent sessions with the message that wakes each agent. A sub-agent continues ITS OWN session with resume, not start. " +
+        "A session whose recorded owner process looks alive is refused; `force: true` takes it (and its active sub-tree) over anyway and records the forced takeover in its history.",
       annotations: ENGINE_STATE_ONLY,
       inputSchema: z
         .object({
           session_id: z.string().describe("The suspended session to continue"),
+          force: z
+            .boolean()
+            .optional()
+            .describe(
+              "Take the session over even when its recorded owner process looks alive (a recycled PID, a conversation that is gone)",
+            ),
         })
         .strict(),
     },
@@ -1408,7 +1415,7 @@ export function registerTools(
       serialized(args.session_id, async () => {
         try {
           const resumed = await withProgress(progressOf(extra), () =>
-            engine.resume(args.session_id),
+            engine.resume(args.session_id, args.force ? { force: true } : undefined),
           );
           return { content: [{ type: "text", text: formatResume(resumed) }] };
         } catch (err) {

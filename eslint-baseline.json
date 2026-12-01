@@ -43,18 +43,6 @@
   },
   {
     "file": "src/engine.ts",
-    "rule": "@typescript-eslint/no-explicit-any",
-    "message": "Unexpected any. Specify a different type.",
-    "count": 1
-  },
-  {
-    "file": "src/engine.ts",
-    "rule": "@typescript-eslint/no-unsafe-member-access",
-    "message": "Unsafe member access .code on an `any` value.",
-    "count": 1
-  },
-  {
-    "file": "src/engine.ts",
     "rule": "@typescript-eslint/no-unused-vars",
     "message": "'parentWf' is assigned a value but never used.",
     "count": 1

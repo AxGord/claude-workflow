@@ -62,7 +62,7 @@ import type { Loader } from "./loader.js";
 import type { ExecContext } from "./executor.js";
 import type { ExecPhase } from "./progress.js";
 import { EXIT_CODE_TIMEOUT, Executor } from "./executor.js";
-import { killProcessGroup } from "./process.js";
+import { OWNER_START_KEY, killProcessGroup, ownerAlive, processStart } from "./process.js";
 import { ledgerEntry, rootSessionIdOf, type LedgerEntry, type LedgerSpend } from "./ledger.js";
 import {
   agentContextOf,
@@ -349,6 +349,12 @@ function ackedNote(s: SessionState, now: number): string {
     : "";
 }
 
+/** `{ claude_code_pid_start }` of this session's Claude Code process; empty when `ps` cannot tell. */
+function ownerStartEntry(): Record<string, string> {
+  const start = processStart(process.ppid);
+  return start === undefined ? {} : { [OWNER_START_KEY]: start };
+}
+
 export class Engine {
   private static readonly GLOBAL_WORKFLOWS = new Set([
     "coding",
@@ -447,15 +453,6 @@ export class Engine {
     return active[0].session_id;
   }
 
-  private static _isPidAlive(pid: number): boolean {
-    try {
-      process.kill(pid, 0);
-      return true;
-    } catch (e: any) {
-      return e?.code === "EPERM";
-    }
-  }
-
   /**
    * Check if the session belongs to the current Claude Code process.
    * When force=true, skip the check but warn if the owner process is still alive.
@@ -481,7 +478,7 @@ export class Engine {
           `Session "${sessionId}" belongs to PID ${ownerPid} (current: ${currentPid}). Use force: true to override.`,
         );
       }
-      if (Engine._isPidAlive(ownerPid as number)) {
+      if (ownerAlive(session.context)) {
         return `Warning: session "${sessionId}" belongs to PID ${ownerPid} which is still alive. Proceeding due to force: true.`;
       }
     }
@@ -517,7 +514,13 @@ export class Engine {
     if (priority !== undefined) PriorityLevelSchema.parse(priority);
     const initial = initialContext ?? {};
     for (const key of Object.keys(initial))
-      if (key === "cwd" || key === "claude_code_pid" || key === "project" || key === "project_root")
+      if (
+        key === "cwd" ||
+        key === "claude_code_pid" ||
+        key === OWNER_START_KEY ||
+        key === "project" ||
+        key === "project_root"
+      )
         throw new Error(`start context: "${key}" is the engine's (pass cwd as its own argument)`);
 
     // A parentless start while this process holds an active root is refused: the old idempotent
@@ -607,6 +610,8 @@ export class Engine {
       context: {
         ...initial,
         claude_code_pid: process.ppid,
+        // told apart from a program that later gets the same PID (`ownerAlive`)
+        ...ownerStartEntry(),
         cwd: cwd ?? process.cwd(),
         // resolved while the worktree exists: a removed one can no longer be mapped to its checkout
         project: projectNameOf(cwd ?? process.cwd()),
@@ -1243,8 +1248,7 @@ export class Engine {
     } catch {
       state = undefined;
     }
-    const pid = session.context.claude_code_pid;
-    const alive = typeof pid === "number" && Engine._isPidAlive(pid);
+    const alive = ownerAlive(session.context);
     return staleness(session, state, parents, now, alive, this._lineAwaiting(session, state));
   }
 
@@ -1719,7 +1723,7 @@ export class Engine {
         continue;
       }
       const pid = session.context.claude_code_pid;
-      if (typeof pid !== "number" || Engine._isPidAlive(pid)) continue;
+      if (typeof pid !== "number" || ownerAlive(session.context)) continue;
       if (await this._suspendOne(session.session_id, new Date(now).toISOString(), pid))
         suspended.push(session.session_id);
     }
@@ -1768,8 +1772,10 @@ export class Engine {
    * own agent resumes it). A session stopped inside an action state finishes
    * it now: a foreground exec still running is waited for, one that finished
    * meanwhile gives its recorded result, one that left neither runs again.
+   * `options.force`: take the session and its active sub-tree even when the recorded owner looks
+   * alive, and write a history event naming the old owner.
    */
-  public async resume(sessionId: string): Promise<ResumeResult> {
+  public async resume(sessionId: string, options?: { force?: boolean }): Promise<ResumeResult> {
     const session = this._storage.read(sessionId);
     if (!session) throw new Error(`Session "${sessionId}" not found`);
     if (session.stack.length === 0)
@@ -1780,15 +1786,18 @@ export class Engine {
       !session.suspended_at &&
       owner !== pid &&
       typeof owner === "number" &&
-      Engine._isPidAlive(owner)
+      !options?.force &&
+      ownerAlive(session.context)
     )
-      throw new Error(`Session "${sessionId}" is active in PID ${owner}, not suspended.`);
+      throw new Error(
+        `Session "${sessionId}" is active in PID ${owner}, not suspended. If that process is not its owner (a recycled PID, a conversation that is gone), take it over with resume({ session_id: "${sessionId}", force: true }).`,
+      );
 
     const now = new Date().toISOString();
     await takeOver(
       this._storage,
       sessionId,
-      { pid, claudeSessionId: this._claudeSessionId() },
+      { pid, claudeSessionId: this._claudeSessionId(), ...(options?.force ? { force: true } : {}) },
       now,
       "root",
     );
@@ -3640,7 +3649,7 @@ export class Engine {
         !session.suspended_at &&
         typeof owner === "number" &&
         owner !== process.ppid &&
-        Engine._isPidAlive(owner)
+        ownerAlive(session.context)
       )
         return `${head}: running in PID ${owner}]`;
       return `${head}: begun by a server that is gone — ${session.suspended_at ? "resume()" : "status() / transition() of this session"} takes it over or runs it again]`;
