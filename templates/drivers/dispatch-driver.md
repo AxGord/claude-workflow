@@ -144,7 +144,10 @@ then needs nothing.
   LANDED / CLOSED / NEEDS-PARENT of that task reached you; "ended without delivering a report" is this case):
   a driver waiting on its worker ends this way too, because Claude Code delivers only SubagentHandback text. First
   `status({session_id: P})`: a STALE line that says the driver may be waiting on its worker, or a LINKED AGENTS
-  worker, means wait, not gone. Wake only the driver (`tasks`: its `driver=`), never the `agent=` of a STALE or
+  worker, means wait, not gone, unless that STALE line says `SendMessage the driver: wake your agent` (the worker
+  has been silent past the stale window, as after an API usage limit): SendMessage the driver "Dispatcher ping: wake
+  your agent (SendMessage it once 'Continue from your transcript and files'), then call status on <P> and
+  continue." Wake only the driver (`tasks`: its `driver=`), never the `agent=` of a STALE or
   UNANSWERED line when it is another role. A fresh driver (`driver_call`) is spawned only after a SendMessage to the
   driver FAILS with an error, never after a WAITING, a NEEDS-PARENT end or this text alone (a handed-back driver is
   resumable). Otherwise SendMessage it ONCE "Dispatcher ping: call status
@@ -255,7 +258,7 @@ A restart kills every agent; main wakes only you. `status({session_id: D})`, the
 `status({session_id: D, key: "tasks"})`. For each `ID=P driver=<A>` wake that driver yourself, FIRST:
 SendMessage A "Continue: call status({ session_id: '<P>' }) — your own session, picked up after a restart —
 NOT start(), NOT resume() — then carry on from the state it returns." (the named-child form of
-task-driver.md § After a restart: each driver then wakes its own worker). A SendMessage that fails → the
+task-driver.md § After a restart or a usage limit: each driver then wakes its own worker). A SendMessage that fails → the
 fresh driver of § `collect`. A task that ended completed is no longer in `tasks` (the engine drops it at its end), so its last line may have died with the old dispatcher: after the wakes, only when D stands at `collect`, take ONE `refill` (no `set`; § `collect`, main's `lines added`), so a slot it freed is filled; at any other state take none, and a `refill` the engine refuses is never handed back as `refill refused`. Then carry on from D's state; end the turn with the DISPATCHING line.
 
 ## Context reset

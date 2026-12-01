@@ -312,7 +312,7 @@ const sameStep = (rec: ResumeChoice, found: ResumeFound): boolean =>
  * the dispatcher: the session's linked non-driver agent is the only trace. Names it, so a quiet driver is
  * not pinged or re-spawned before the worker is looked at.
  */
-function driverWaitNote(s: SessionState): string {
+function driverWaitNote(s: SessionState, st: Staleness | undefined, at: number): string {
   const driver = s.agent_id;
   if (!driver) return "";
   const now = currentStep(s);
@@ -333,6 +333,11 @@ function driverWaitNote(s: SessionState): string {
     ? `; the agent already delivered \`${delivered.key}\` at ${delivered.at} (its turn has not ended): SendMessage the driver once to take the state's transition from status, no notification needed`
     : "";
   if (!last) return deliveredNote === "" ? "" : ` —${deliveredNote.slice(1)}`;
+  // A link older than the stale window means the agent has been silent that long: a worker killed by the API
+  // usage limit is never heard from again, and a driver woken after the reset must message it, not wait on it.
+  const linkedAt = Date.parse(last.at);
+  if (st && Number.isFinite(linkedAt) && at - linkedAt >= st.after_s * 1000)
+    return ` — the driver may be waiting on its ${last.role} ${last.agent_id}, linked at this step ${last.at}, before the stale window: it may have died at an API usage limit; SendMessage the driver: wake your agent (it SendMessages that agent once "Continue from your transcript and files", whatever its session); never spawn a driver while it lives${deliveredNote}`;
   return ` — the driver may be waiting on its ${last.role} ${last.agent_id}, linked at this step: wait, not gone; check that agent (status, SendMessage to the driver) before any ping; never spawn a driver while it lives${deliveredNote}`;
 }
 
@@ -1265,7 +1270,7 @@ export class Engine {
       const st = this.staleness(s, parents, now);
       const of = s.parent_session_id ? `, child of ${s.parent_session_id}` : "";
       const agent = s.agent_id ? `, agent ${s.agent_id}` : "";
-      const wait = driverWaitNote(s) + ackedNote(s, now);
+      const wait = driverWaitNote(s, st, now) + ackedNote(s, now);
       if (st)
         lines.push(
           `STALE: session ${s.session_id} (${where(s)}${of}${agent}) — ${staleNote(st)}${wait}`,

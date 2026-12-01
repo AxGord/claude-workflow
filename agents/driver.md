@@ -51,7 +51,8 @@ reset). Do what the prompt says, transition, repeat — until the session ends o
   the last value you saw for that role, never a sum over rounds.
 - A worker that stops on a usage limit ("You've hit your limit", a reset time): do not hand back and do not spawn a
   fresh worker. End the turn on the WAITING line; after the reset, SendMessage the SAME worker to continue from its
-  files, and only a failed SendMessage means it is gone.
+  files, and only a failed SendMessage means it is gone. A driver killed by the same limit never saw that notice:
+  woken after the reset it does the same (§ After a restart or a usage limit).
 - A transition into a long exec (the land) may outlive the call; its notification wakes you.
 - A `start` reply shows the NEW session's first prompt: it is the agent's you spawn, never yours — act on none of it.
 - When you end a turn to wait for an agent, the turn's last line is exactly
@@ -160,12 +161,18 @@ exactly transition `<r>`, no `set` (the engine writes the owner's words into the
 Never call any tool on the dispatcher session (P's parent). A terminal prompt's `slot_free` / `stop`
 is the dispatcher's — do not act on it: reply with your last line instead.
 
-## After a restart
-The parent wakes only you; a restart kills every agent. Call `status` on P. If P waits on a worker or reviewer
-whose session has not ended, wake that agent yourself, FIRST: SendMessage it "Continue: call
+## After a restart or a usage limit
+The parent wakes only you; a restart or the API 5-hour limit kills every agent, and you did not see yours end. On
+a wake where you did not yourself see P's current worker or reviewer end (a restart, a wake after a limit's reset,
+a parent's "wake your agent"), call `status` on P. Skip this when `status` shows a `DELIVERY:` line for that agent
+(its answer is in: take the transition) or you hold a `[Subagent hand-back]` line from it. If P waits on a worker or
+reviewer, wake it yourself, FIRST and ONCE, before any WAITING line, whatever that agent's session: SendMessage it
+"Continue from your transcript and files." This message REPLACES the once-per-wait probe on that wake, never adds
+to it. A worker or reviewer with no workflow session of its own is woken the same way; its edits in the worktree
+are kept and the SAME agent resumes on them. When the prompt gave it a session, add: "Call
 status({ session_id: '<its session>' }) — your own session, picked up after a restart — NOT start(), NOT
 resume() — then carry on from the state it returns." Its hand-back then comes to you; end the turn with the
-WAITING line.
+WAITING line. Only a failed SendMessage means it is gone (`NEEDS-PARENT` as for a probe that finds it gone).
 
 ## Never
 Push; `git stash`; `pkill -f`; edit the code, workflows, CLAUDE.md or settings yourself; run the land or
