@@ -108,7 +108,7 @@ The plugin's PreToolUse hook (`hooks/queue-write-gate.sh`) denies an agent's `Wr
 The plan pane (`/wf-plan`) sets the two header numbers of the queue it shows, with no model turn and nothing in any context.
 
 - `/wf-window N` runs `wf-queue <queue> --batch-size N --reason "owner, /wf-window"`; `/wf-reserve N` runs `wf-queue <queue> --header-set reserve_slots=N`. N is a whole number ≥ 0; anything else is refused and nothing runs. With no N they print `batch_size` and `reserve_slots`.
-- The Plan tab carries `win − +` and `rsv − +` beside its label (`Plan 3 / 2+1`): a press steps the number by one and shows the answer as a toast. A `−` at 0 does nothing. A button's reason is `owner, plan pane`.
+- The `▶ Running 3 / 2+1` row of the Plan tab carries `−` and `+` right after its count: a press steps the window by one and shows the answer as a toast. A `−` at 0 does nothing. The reason is `owner, plan pane`. The tab label holds no button, and the reserve has none: set it with `/wf-reserve` or `wf-queue`.
 - Both run the engine's own `scripts/wf-queue` of the plugin the pane belongs to, as the user, with no shell. The answer is display-only: the main conversation never reads it.
 - A window that grew wakes the dispatcher. The `wf-queue` answer may name a `SendMessage({ to: "<agent id>", ... })`; the pane then sends that message to the agent with `$.session.send`.
   - Nothing is sent when the main conversation drives the session, when the line says to send only once the session stands at `collect`, or when the window shrank.

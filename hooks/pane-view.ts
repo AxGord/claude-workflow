@@ -55,7 +55,6 @@ export type PaneAction =
   | { readonly kind: 'expand'; readonly id: string }
   | { readonly kind: 'pane' }
   | { readonly kind: 'window'; readonly delta: number }
-  | { readonly kind: 'reserve'; readonly delta: number }
 
 /** A text's look: a color (a `TONE` value, a theme key), dim, bold. */
 export type TextProps = { readonly color?: string; readonly dimColor?: boolean; readonly weight?: 'bold' }
@@ -108,7 +107,7 @@ export function runningOverAllowed(q: { running: readonly unknown[]; window: num
   return q.running.length > q.window + (q.reserve !== undefined && q.reserve > 0 ? q.reserve : 0)
 }
 
-/** A window or reserve one step off `current`; undefined for a step below 0 (a `−` at 0 does nothing). */
+/** A window (or reserve) one step off `current`; undefined for a step below 0 (a `−` at 0 does nothing). */
 export function stepped(current: number, delta: number): number | undefined {
   const n = current + delta
   return Number.isInteger(n) && n >= 0 ? n : undefined
@@ -703,6 +702,16 @@ export function paneTree(input: PaneInput): PaneNode {
   // a long title (the Done heading with its sums) is cut with an ellipsis, never wrapped
   const header = (key: string, color: string, title: string) =>
     button('fold-' + key, { kind: 'fold', key }, [text({ color, weight: 'bold' }, fitCells(`${isOpen(key) ? '▾' : '▸'} ${title}`, columns))])
+  // the Running row: its header, then the window's `−` / `+` right after the count, the owner's own hand on the queue's `batch_size`
+  // (the reserve has no button: `/wf-reserve` only)
+  const knobRoom = 4
+  const runningHeader = (color: string, title: string) =>
+    box(
+      { flexDirection: 'row', gap: 1 },
+      button('fold-running', { kind: 'fold', key: 'running' }, [text({ color, weight: 'bold' }, fitCells(`${isOpen('running') ? '▾' : '▸'} ${title}`, columns - knobRoom))]),
+      button('window-dec', { kind: 'window', delta: -1 }, [text({ dimColor: true }, '−')]),
+      button('window-inc', { kind: 'window', delta: 1 }, [text({ dimColor: true }, '+')]),
+    )
   // the `+N more` row that follows a capped list's first lines: a click lists the rest below it (▾) or caps the list again (▸), the fold kept across refreshes
   const moreRow = (key: string, label: string, indent = '') =>
     button('fold-' + key, { kind: 'fold', key }, [text({ dimColor: true }, fitCells(`${indent}${isOpen(key) ? '▾' : '▸'} ${label}`, columns))])
@@ -734,14 +743,10 @@ export function paneTree(input: PaneInput): PaneNode {
   // line is not in the queue
   const markOf = (id: string) => (q && Object.hasOwn(q.marks, id) ? q.marks[id]! : ' ')
   const kindOf = (id: string) => text({ dimColor: true }, markOf(id))
-  // beside the Plan label: `−` / `+` for the window (`win`) and the reserve (`rsv`), the owner's own hand on the queue's header
-  const knobs = (name: string, kind: 'window' | 'reserve') =>
-    box({ flexDirection: 'row', gap: 1 }, text({ dimColor: true }, name), button(`${kind}-dec`, { kind, delta: -1 }, [text({ dimColor: true }, '−')]), button(`${kind}-inc`, { kind, delta: 1 }, [text({ dimColor: true }, '+')]))
   const tabRow = box(
     { flexDirection: 'row', gap: 2 },
     tabs.flatMap(t => [
       button('tab-' + t.id, { kind: 'tab', id: t.id }, [t.warn ? text({ weight: t.id === tab ? 'bold' : undefined, color: TONE.warn }, t.label) : t.id === tab ? text({ weight: 'bold', color: TONE.info }, t.label) : text({ dimColor: true }, t.label)], t.key),
-      ...(t.id === 'plan' && q ? [knobs('win', 'window'), knobs('rsv', 'reserve')] : []),
     ]),
   )
   const footer = text({ dimColor: true }, `updated ${age(now - s.at) || 'just now'}`)
@@ -920,7 +925,7 @@ export function paneTree(input: PaneInput): PaneNode {
     const failTwo = !fitsOneLine(shownFailed.map(l => `    ${BAR_W} ${markOf(l.id)} ${failCost.text(l)} ${l.id} ${stampOf(l.date)} ${reasonOf(l)}`), columns)
     body = col(
       text({}, text({ weight: 'bold' }, q.file.replace(/^.*\//, '')), text({ dimColor: true }, `  pending ${q.pending} · done ${q.done}${q.failed > 0 ? ` · failed ${q.failed}` : ''}`)),
-      header('running', runningOverAllowed(q) ? TONE.warn : TONE.ok, `▶ Running ${runningOfWindow(q)}`),
+      runningHeader(runningOverAllowed(q) ? TONE.warn : TONE.ok, `▶ Running ${runningOfWindow(q)}`),
       isOpen('running') && q.running.length === 0 ? text({ dimColor: true }, '  nothing') : null,
       isOpen('running')
         ? q.running.map(l => {

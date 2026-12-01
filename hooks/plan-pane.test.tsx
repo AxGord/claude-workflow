@@ -414,7 +414,7 @@ test("the tab row never includes a link: it is its own row, the links on the row
   const tabRow = rows[0]!
   expect(tabRow.el).toBe('box')
   const inTabRow = elements(tabRow)
-  expect(inTabRow.filter(e => e.el === 'button').map(e => (e as PaneEl & { el: 'button' }).key)).toEqual(['tab-plan', 'window-dec', 'window-inc', 'reserve-dec', 'reserve-inc', 'tab-sessions', 'tab-waiting', 'tab-pool'])
+  expect(inTabRow.filter(e => e.el === 'button').map(e => (e as PaneEl & { el: 'button' }).key)).toEqual(['tab-plan', 'tab-sessions', 'tab-waiting', 'tab-pool'])
   expect(inTabRow.some(e => e.el === 'link')).toBe(false)
   const linksRow = rows[1]!
   expect(elements(linksRow).filter(e => e.el === 'link')).toHaveLength(2)
@@ -2278,7 +2278,7 @@ test("a wf-queue that fails is shown as not changed, and the window's own refusa
   expect(out.text).toContain('batch_size not changed: wf-queue: batch_size is a whole number')
 })
 
-test('the Plan tab buttons step the window and the reserve through wf-queue; a `−` at 0 does nothing', async ($, on) => {
+test('the Running row buttons step the window through wf-queue; the pane has no reserve button', async ($, on) => {
   engine(on, true)
   wfQueue = () => ({ exitCode: 0, stdout: 'ok\n', stderr: '' })
   await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
@@ -2286,18 +2286,25 @@ test('the Plan tab buttons step the window and the reserve through wf-queue; a `
   const wfRuns = () => ran.map(r => JSON.parse(r) as { argv: string[] }).filter(r => r.argv[0] === WF_QUEUE).map(r => r.argv.slice(1))
   await ui.press({ key: 'window-inc' })
   await ui.press({ key: 'window-dec' })
-  await ui.press({ key: 'reserve-inc' })
   expect(wfRuns()).toEqual([
     [QUEUE_FILE, '--batch-size', '3', '--reason', 'owner, plan pane'],
     [QUEUE_FILE, '--batch-size', '1', '--reason', 'owner, plan pane'],
-    [QUEUE_FILE, '--header-set', 'reserve_slots=1'],
   ])
-  expect(toasts).toHaveLength(3)
-  // the reserve is 0 in the fixture: `−` is no step, no run, no toast
-  await ui.press({ key: 'reserve-dec' })
-  expect(wfRuns()).toHaveLength(3)
-  expect(toasts).toHaveLength(3)
+  expect(toasts).toHaveLength(2)
+  // the pane draws no reserve button: its old key is no button
+  expect(treeOn('plan').flatMap(r => elements(r)).some(e => e.el === 'button' && /^reserve-/.test(e.key))).toBe(false)
+  await expect(ui.press({ key: 'reserve-inc' })).rejects.toThrow(/no Button/)
+  expect(wfRuns()).toHaveLength(2)
   await ui.unmount()
+})
+
+test('ENG-PANE-WINDOW-BUTTONS-ON-RUNNING: the window buttons sit on the Running row after its count, none in the tab row', () => {
+  const rows = treeOn('plan')
+  const keysOf = (r: PaneEl) => elements(r).filter(e => e.el === 'button').map(e => (e as PaneEl & { el: 'button' }).key)
+  const running = rows.flatMap(r => elements(r)).find(e => e.el === 'box' && e.children.some(c => c !== null && (c as PaneEl).el === 'button' && (c as PaneEl & { el: 'button' }).key === 'fold-running'))!
+  expect(keysOf(running)).toEqual(['fold-running', 'window-dec', 'window-inc'])
+  expect(keysOf(rows[0]!).filter(k => /^(window|reserve)-/.test(k))).toEqual([])
+  expect(rows.flatMap(keysOf).filter(k => k.startsWith('reserve-'))).toEqual([])
 })
 
 test('without a queue the commands say so and run nothing; the Plan buttons are not drawn', async ($, on) => {

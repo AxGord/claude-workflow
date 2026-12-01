@@ -1077,17 +1077,17 @@ async function knobCommand($: any, knob: 'window' | 'reserve', args: string): Pr
   return { text: await setKnob($, knob, n, `owner, ${name}`), isTextDisplayOnly: true }
 }
 
-/** Presses of the Plan tab's `−` / `+`, one after the other: each steps from the result of the press before it, not from the last refresh. */
+/** Presses of the Running row's `−` / `+`, one after the other: each steps from the result of the press before it, not from the last refresh. */
 let knobPresses: Promise<void> = Promise.resolve()
 
-/** A press on a `−` / `+` of the Plan tab: one step off the number the last press or refresh left; a step below 0 does nothing. The answer is a toast. */
-function knobPress($: any, knob: 'window' | 'reserve', delta: number): Promise<void> {
+/** A press on the Running row's `−` / `+`: one step off the window the last press or refresh left; a step below 0 does nothing. The answer is a toast. The reserve has no button. */
+function knobPress($: any, delta: number): Promise<void> {
   const step = async (): Promise<void> => {
     const q = await queueNow($)
     if (!q) return
-    const n = stepped(knob === 'window' ? q.window : (q.reserve ?? 0), delta)
+    const n = stepped(q.window, delta)
     if (n === undefined) return
-    $.ui.toast(await setKnob($, knob, n, 'owner, plan pane'))
+    $.ui.toast(await setKnob($, 'window', n, 'owner, plan pane'))
   }
   knobPresses = knobPresses.then(step, step)
   return knobPresses
@@ -1406,8 +1406,7 @@ function act($: any, a: PaneAction): Promise<unknown> {
     case 'pane':
       return togglePane($)
     case 'window':
-    case 'reserve':
-      return knobPress($, a.kind, a.delta)
+      return knobPress($, a.delta)
   }
 }
 

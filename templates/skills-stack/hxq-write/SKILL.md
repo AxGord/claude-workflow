@@ -96,7 +96,7 @@ Six SILENT hazards that must never wait for the reference read:
   a doc-placement lint reports and nobody has fixed yet. `set-doc` collapses the run into
   the single block you wrote, deleting the other with no diagnostic: the op reports
   `wrote <file>`, the build stays green, the suite stays green, and documentation for an
-  unrelated type is simply gone. Read the region back (`hxq source --range`) or check
+  unrelated type is simply gone. Read the region back (`hxq show --range`) or check
   `git diff` after ANY `set-doc` on a declaration you have not just created. When the
   orphan turns out to belong to a different declaration, re-attach it there rather than
   restoring the pile. **And you can CREATE that orphan yourself**: inserting a new
@@ -115,7 +115,7 @@ Six SILENT hazards that must never wait for the reference read:
   a fixture or a fix that was never applied. Same for a `for`-loop of ops where
   only the last exit code survives. If output volume is the problem, keep stderr
   and drop stdout (`1>/dev/null`), and confirm the edit landed by reading the
-  node back (`hxq source --select`) rather than by the command "not erroring".
+  node back (`hxq show --select`) rather than by the command "not erroring".
 - Every mutation op is PRINT-ONLY without `--write` — a forgotten --write
   looks like success (stdout echoes the result) but changes nothing.
   EXCEPTION: `lint --fix` is NOT a node mutation op — `--fix` itself WRITES
@@ -163,7 +163,7 @@ Create-side + whole-file counterparts of the node-level writer-emit ops. **Raw `
 | `hxq new <path> (--kind class\|interface\|enum\|typedef\|abstract \| --implements <iface> \| --raw -) [--extends <T>]… [--field <m>]… [--bodies -] [--arm <json> \| --arm-file <f>]… [--arms-dir <d>] [--no-verify] [--write]` | CREATE a module — parse-or-reject + canonical + atomic; a created module that does not typecheck is put back — `--no-verify` writes it ahead of its dependencies (or create the dependency first). `--arm` appends a mutation-arm record (`{name,type,method,note + force \| find,replace}`) to its type package's arm document in the SAME atomic write, so a new `@:pin('control')` test is born with its `@:killer`; a taken name is refused. | Create-only (refuses an existing path). Package/name from `<path>`. `--implements` slices the interface signatures AND carries their imports (result type-checks). `--bodies -`: `@@ <method>` / `@@ imports` / `@@ doc` / `@@ members` sections; an unknown section or unparseable body → nothing written. `--raw -` = the whole file on stdin through the writer round-trip. Full flag contract: ../hxq/references/ops.md § new. |
 | `hxq fmt <file/dir/glob>... [--write] [--list]` | Canonicalise via the writer round-trip (gofmt-style) — the create-finisher AND the canonical-gate's measuring stick (`writeRoundTrip(s) == s`). | `--write` rewrites in place; `--list`/`-l` prints drifted paths (no rewrite); a single concrete file with no flags → formatted source to stdout; multiple files / a dir without `--write` → `--list` implied. Per-file `hxformat.json` discovered. Idempotent. A parse failure is reported + skipped; exit non-zero if any file failed. |
 
-**Creating a new `.hx`: use `hxq new`, not Write.** For shapes `hxq new` doesn't cover (enums, interfaces, typedefs, multi-type modules, test classes with methods), raw `Write` is still the path — but a **PostToolUse warn hook** (`apq-canon-warn.sh`, personal/gitignored, sibling of the edit-gate) then nudges if the result isn't canonical/parseable; run `hxq fmt <file> --write` to fix. **The original false belief that started this: "a new file via Write is immediately canonical" — it is NOT.** Determinism comes from the writer round-trip (`new`/`fmt`), never from the way bytes were written.
+**Creating a new `.hx`: ONE `hxq new <path> --raw - <<'EOF' … EOF` straight into the tree, the whole file at once, written normally (indented; the writer re-lays it anyway).** No draft anywhere else: no `.hx` in a `-logs` dir, no `hxq new … < file`, `cat file |` or `$(…)` feed, no `cp`/`mv`/redirect/`sed -i` into a project `.hx` — the hooks deny all of these. A draft skips parse, canonical form and lint until it lands, and the lint findings then get fixed by text. After creation every change is `hxq patch` / an op, and mechanical findings go through `hxq lint --fix`. A probe fixture (a fake project to lint) lives in `/tmp`. Before writing a large new file, ask `hxq owner` for each piece it would need: a new rule reuses the project's owners (call graph, flow graph, write sites), it does not re-implement them. User, 2026-11-30: «Меня больше волнует что он в скрач код пишет руками».
 
 **Never `rm` an existing `.hx` then `hxq new --raw -` to EDIT it.** `new` is create-only by design (refuses an existing path); deleting the file first to bypass that refusal is a wholesale-rewrite hack — it risks faithful-reproduction errors and discards the ops' scope-correct/format-preserving guarantees. To edit a parseable `.hx`, always use the surgical ops (`replace-node`/`add-member`/`add-import`/`set-modifier`/`remove-member`/`remove-element`); reserve `new`/`new --raw` for files that do not yet exist.
 
