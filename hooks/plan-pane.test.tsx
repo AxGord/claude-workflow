@@ -1,6 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 
-import { parseSession, agentIdOf, countOf, wakesOf, daySpends, failedSpend, landedUsd, ledgerClosedOf, ledgerLandedOf, ledgerParentOf, ledgerRunsOf, ledgerSpendOf, ledgerTotalsOf, landMs, parentUsd, projectDirOf, modelOf, movedTo, poolView, queueView, recentLand, spawnOf, startText } from './plan-pane'
+import { parseSession, agentIdOf, countOf, wakesOf, wakesOwed, daySpends, failedSpend, landedUsd, ledgerClosedOf, ledgerLandedOf, ledgerParentOf, ledgerRunsOf, ledgerSpendOf, ledgerTotalsOf, landMs, parentUsd, projectDirOf, modelOf, movedTo, poolView, queueView, recentLand, spawnOf, startText } from './plan-pane'
 import { SINGLE_FOLD_LEVELS, SINGLE_FOLD_ORDER, TAB_LINKS, cells, dayOf, dayText, execDeadlineMs, failedHeading, fitCells, foldFlipped, nextGroups, nodeText, paneTree, prioGlyph, doneHeading, spanText, statusBandTree, stepped, usdText } from './pane-view'
 import type { PaneEl, PaneNode } from './pane-view'
 import type { PoolState, SessionRow, Snapshot, View } from '../types'
@@ -2210,4 +2210,29 @@ test('two quick presses of `+` step from the press before them: --batch-size 3, 
   const sizes = ran.map(r => JSON.parse(r) as { argv: string[] }).filter(r => r.argv[0] === WF_QUEUE).map(r => r.argv[3])
   expect(sizes).toEqual(['3', '4'])
   await ui.unmount()
+})
+
+const OWED_ROW = { id: 'D1', agent: 'agent-9', wake: '2026-11-07T10:04:30Z' } as SessionRow
+
+test('wakesOwed names the dispatcher agents the engine owes a dispatch; one already sent, one with no agent, and one with no wake are left out', () => {
+  const idle = { id: 'D2', agent: '' } as SessionRow
+  const none = { id: 'D3', agent: 'agent-3' } as SessionRow
+  expect(wakesOwed([OWED_ROW, idle, { ...idle, wake: 'x' }, none], new Set())).toEqual([{ key: 'D1:2026-11-07T10:04:30Z', agent: 'agent-9' }])
+  expect(wakesOwed([OWED_ROW], new Set(['D1:2026-11-07T10:04:30Z']))).toEqual([])
+})
+
+test('parseSession reads the wake the engine owes a dispatcher; an empty value is none', () => {
+  const owed = JSON.parse(SESSION) as Record<string, unknown>
+  const row = (wake: string) => parseSession(JSON.stringify({ ...owed, context: { queue_file: QUEUE, wake_owed: wake } }))!.row!
+  expect(row('2026-11-07T10:04:30Z').wake).toBe('2026-11-07T10:04:30Z')
+  expect(row('').wake).toBeUndefined()
+})
+
+test('a refresh sends `dispatch` to the dispatcher agent whose session carries wake_owed, once per value', async ($, on) => {
+  engine(on, true)
+  sessionText = JSON.stringify({ ...(JSON.parse(SESSION) as Record<string, unknown>), agent_id: 'agent-owed', context: { queue_file: QUEUE, wake_owed: '2026-11-07T10:04:30Z' } })
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  await $.command.run({ command: 'wf-plan', args: '' })
+  await $.command.run({ command: 'wf-plan', args: '' })
+  expect(sent).toMatchObject([{ to: 'agent-owed', text: 'dispatch' }])
 })

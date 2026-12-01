@@ -113,7 +113,7 @@ describe("a batch session at collect with free slots refills on new lines", () =
     expect(fs.readFileSync(queue, "utf8")).toBe(text);
   });
 
-  it("queue_add tells the caller to refill when a free slot and an admissible line exist", async () => {
+  it("queue_add never asks the caller to message a dispatcher (the engine picks a queue write itself)", async () => {
     const { dir, call } = mount();
     const queue = path.join(dir, "q.yaml");
     fs.writeFileSync(
@@ -134,7 +134,8 @@ describe("a batch session at collect with free slots refills on new lines", () =
         text: "x",
       },
     });
-    expect(r.text).toContain("tell its dispatcher");
+    expect(r.text).not.toContain("tell its dispatcher");
+    expect(r.text).not.toContain("lines added");
     await call("queue_header", { file: queue, batch_size: 1, reason: "full" });
     const full = await call("queue_add", {
       file: queue,

@@ -72,6 +72,7 @@ then needs nothing.
   without a question to answer. Where the task workflow's terminal declares `queue_mark:` (bundled `batch-task` and
   its heirs) the engine marked the queue line itself, so no line stays `running`; under another task workflow the line
   may still be `running`: say so in the LESSONS message. The slot is freed either way.
+- **`slot_free` refused and D stands at `dispatch`**: a queue write of main made the engine take the pick while you handled a `CLOSED`/`LANDED` line, so D left `collect` with the admitted lines and the entry of that task is still in `tasks`. Nothing is lost: run the admitted lines per § `dispatch`, and put the removal of that entry from `tasks` and the line's `lessons_pending` / `lands_done` bookkeeping in the `set` of the `dispatched` call (the engine owes the next pick when D re-enters `collect`).
 - **`REPORT task=<ID> session=<P> see=<file>`** (the last line of a curator or research task whose session ended with nothing to route; the
   engine already dropped it from `tasks` and ran the pick): a notice, nothing is asked of main. Hand the line to main verbatim (§ Hand-backs) and call no `slot_free`
   (only when the task is still in `tasks`: ONE call `transition({session_id: D, transition: "slot_free", set: {tasks: "<without that task>"}})`). Main never answers it,
@@ -115,9 +116,14 @@ then needs nothing.
     main's message. The marker says whose word it is: the driver takes the decision as the parent's answer, not as
     your own request. Never relay it bare, reworded or as a question.
   - a worker's, reviewer's or driver's line it relays → as the next bullet.
-  - `lines added`, `answered` (or `refill`) → ONE call: `transition({session_id: D, transition: "refill"})`, no `set`: no task
+  - `dispatch` (the engine's own wake, sent by the plan pane after a queue write, or by main when the pane is absent): the engine took the pick of a queue write itself
+    (`queue_add`, `queue_edit` …) while you idled at `collect`, so D now stands at `dispatch` with the admitted lines. `status({session_id: D})`
+    and start them first, § `dispatch`; no `refill`, no transition before that. D at `collect` instead: nothing to do. A wake that finds D
+    already past `dispatch` (you acted on it before) is nothing to do either.
+  - `answered` (or `refill`, or an old `lines added`) → ONE call: `transition({session_id: D, transition: "refill"})`, no `set`: no task
     ended, so `tasks`, `lessons_pending` and `lands_done` stay as they are. The reply is the next `dispatch` (new lines
-    admitted: start them first) or `collect` again (nothing admitted: nothing to do). Never take it on your own
+    admitted: start them first) or `collect` again (nothing admitted: nothing to do). Main sends it only for an owner's answer or a
+    window raise (`queue_header`), never for a queue write: the engine takes the pick of a queue write itself. Never take it on your own
     (no polling of the queue), only on main's message. If `transition` refuses it (an heir's own `collect` has no `refill`), hand back
     `NEEDS-PARENT task=? session=<D> reason=refill refused (heir collect has no refill) see=state collect`; no retry.
   - `retry` (at `paused` only: main raised the window; `queue_header` answers with this call) → ONE call:
@@ -175,7 +181,7 @@ then needs nothing.
     never handed back, and a NEEDS-PARENT of that driver already handed to main stays handed (the REBOUND line is not
     a new one). A SendMessage that fails (the driver is gone) → the fresh driver of the bullet
     "A driver that ended with no last line". Then carry on from D's state (§ Start, step 3): wake no driver for anything else.
-- **Routing**: `slot_free` only on a LANDED, CLOSED, REPORT or AWAITING line; `refill` only on main's `lines added` or `answered`, or once after a restart or context reset, only at `collect` (§ After a restart, § Context reset). `stalled` only when `tasks` is empty AND the
+- **Routing**: `slot_free` only on a LANDED, CLOSED, REPORT or AWAITING line; `refill` only on main's `answered` (or a window-raise message), never for a queue write (the engine picks it itself, you are woken with `dispatch`), or once after a restart or context reset, only at `collect` (§ After a restart, § Context reset). `stalled` only when `tasks` is empty AND the
   last pick admitted nothing. `stop` only on main's word. Nothing ended → no transition; end the turn.
 - **A task that ended `stopped`**: the prompt's "a task session ended `stopped` → `stop`" is for a dispatcher that
   drives the tasks itself, not for you. Under `batch-task` and its heirs the engine marked its queue line failed, and its driver's last line is

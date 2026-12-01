@@ -99,6 +99,7 @@ import {
   takeAwaiting,
   markQueue,
   owedDueLines,
+  planPick,
   readQueue,
   resolveRepo,
   staleTaskAfter,
@@ -131,6 +132,7 @@ import { currentStep, linkedAgentLines, type IsRoute } from "./agent-link.js";
 import { deliveryLine, liveDelivery, waiterWarning, withDelivery } from "./delivery.js";
 import { currentProgress, startHeartbeat } from "./progress.js";
 import { activeSubtree, dispatcherHolds, takeOver, taskEntries, where } from "./takeover.js";
+import { dispatcherSessionsOf } from "./window-nudge.js";
 import { secondRootRefusal } from "./session-scope.js";
 import { actionStateRefusal, runsCommand } from "./trust.js";
 import {
@@ -153,6 +155,23 @@ import { ASK_KEY, openAsk } from "./event-fold.js";
  */
 /** The dispatcher's context key that records a freed slot whose pick has not run (see `_pickFreedSlot`). */
 const SLOT_OWED_KEY = "slot_owed";
+
+/**
+ * The dispatcher's context key set when the engine ran a pick for a queue write while the dispatcher agent was idle at
+ * `collect`: its value is the time of the pick, the session now stands at `dispatch` and its agent has to be woken to
+ * start the admitted lines. The plan pane sends that wake; the dispatcher's next transition clears the key.
+ */
+export const WAKE_OWED_KEY = "wake_owed";
+
+/** What a queue write did to one dispatcher session that holds the queue (`pickOnQueueWrite`). */
+export interface QueueWriteOutcome {
+  readonly session: string;
+  readonly agent: string | undefined;
+  /** `picked`: the engine ran the pick now; `owed`: it runs when the session next stands at `collect` with no answer held */
+  readonly kind: "picked" | "owed";
+  /** the state the session stands at after the write */
+  readonly state: string;
+}
 
 const PARENT_ANSWER_GUARDED: ReadonlySet<string> = new Set(["slot_free", "stalled"]);
 
@@ -722,6 +741,7 @@ export class Engine {
   ): Promise<StatusResult> {
     const movesBefore = this._storage.read(sessionId)?.history.length ?? 0;
     const moved = await this._transition(sessionId, transitionName, actor, set);
+    await this._clearWakeOwed(sessionId, actor);
     const status = (await this.settleOwedSlot(sessionId)) ?? moved;
     const call = this._dispatcherCallLeaving(sessionId, movesBefore);
     return call === undefined ? status : { ...status, driverCall: call };
@@ -1414,6 +1434,62 @@ export class Engine {
       cur && cur.stack.length > 0 ? this._withKey(cur, SLOT_OWED_KEY, "1", "engine") : null,
     );
     await this.settleOwedSlot(dispatcherId);
+  }
+
+  /**
+   * A queue write that makes a line admissible fills the free slot by itself: for each dispatcher agent's session that
+   * holds the queue, one standing at `collect` with a free slot takes the pick now (the same `slot_free` of a land, so
+   * the pick, its lock and its admission are the picker's own); one at `dispatch` or `pick` owes it until it next stands
+   * at `collect`. Nothing happens with no free slot or no admissible line (the next `slot_free` picks), or for a session
+   * the main conversation drives (its caller is that conversation). Idempotent: a second write finds the session
+   * past `collect` and the picker finds the line already running, so nothing is admitted twice.
+   */
+  public async pickOnQueueWrite(file: string): Promise<QueueWriteOutcome[]> {
+    let admitNow: number;
+    try {
+      admitNow = planPick(readQueue(file)).admitted.length;
+    } catch {
+      return [];
+    }
+    if (admitNow === 0) return [];
+    const out: QueueWriteOutcome[] = [];
+    for (const d of dispatcherSessionsOf(this._storage.readAll(), file)) {
+      if (!dispatcherHolds(d) || !d.agent_id || d.pending_pop) continue;
+      const id = d.session_id;
+      const at = d.stack[d.active_frame].current_state;
+      if (at !== "collect" && at !== "dispatch" && at !== "pick") continue;
+      await this._storage.update(id, cur =>
+        cur && cur.stack.length > 0 ? this._withKey(cur, SLOT_OWED_KEY, "1", "engine") : null,
+      );
+      const moved = at === "collect" ? await this.settleOwedSlot(id) : undefined;
+      const now = this._storage.read(id);
+      const state = now ? now.stack[now.active_frame].current_state : at;
+      if (moved !== undefined && state === "dispatch") {
+        await this._storage.update(id, cur =>
+          cur && cur.stack.length > 0
+            ? this._withKey(cur, WAKE_OWED_KEY, new Date().toISOString(), "engine")
+            : null,
+        );
+      }
+      out.push({
+        session: id,
+        agent: d.agent_id,
+        kind: moved !== undefined ? "picked" : "owed",
+        state,
+      });
+    }
+    return out;
+  }
+
+  /** The dispatcher's own move answers a wake the engine owed it: the agent is awake, so the pane has nothing to send. */
+  private async _clearWakeOwed(sessionId: string, actor: string | undefined): Promise<void> {
+    if (actor === "engine" || this._storage.read(sessionId)?.context[WAKE_OWED_KEY] === undefined)
+      return;
+    await this._storage.update(sessionId, cur =>
+      cur && cur.stack.length > 0 && cur.context[WAKE_OWED_KEY] !== ""
+        ? this._withKey(cur, WAKE_OWED_KEY, "", "engine")
+        : null,
+    );
   }
 
   /** `settleOwedSlot` for the dispatcher above a task session: its parent answer was just cleared. */

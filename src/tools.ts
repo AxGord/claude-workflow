@@ -18,12 +18,13 @@ import {
 } from "./types.js";
 import { Pool, formatStatus as formatPoolStatus, projectRoot, resolvePoolDir } from "./pool.js";
 import { withProgress, type ProgressSink } from "./progress.js";
-import { windowNudge } from "./window-nudge.js";
+import { dispatcherSessionsOf, windowNudge } from "./window-nudge.js";
 import { activeParents, askStanding, askStandingNote, staleNote } from "./stale.js";
 import { scopeVerdict } from "./session-scope.js";
 import {
   RESUME_TOOL,
   activeSubtree,
+  dispatcherHolds,
   dispatcherSplit,
   drivenByRootAgent,
   subAgentLines,
@@ -535,15 +536,31 @@ interface ToolExtra {
 }
 
 /**
- * After a queue write: the lines a pick would admit into the free slots right now. A running batch session
- * admits only on a land's `slot_free`, so the caller is told to send the dispatcher a `refill`.
+ * After a queue write that makes a line admissible: the engine fills the free slot of a dispatcher agent's session
+ * itself (`Engine.pickOnQueueWrite`), so the caller sends nothing. A session the main conversation drives is the
+ * caller's own: it is told the one `refill` call.
  */
-function refillHint(file: string): string {
+async function pickNote(engine: Engine, storage: Storage, file: string): Promise<string> {
   try {
+    const lines = (await engine.pickOnQueueWrite(file)).map(o =>
+      o.kind === "picked"
+        ? `\nnote: the engine ran the pick for dispatcher session ${o.session} (now at ${o.state}); its agent is woken by the plan pane; in a conversation without the pane the lines hold slots with no task session until it is woken: SendMessage({ to: "${o.agent}", message: "dispatch" }) (an extra wake is harmless).`
+        : `\nnote: dispatcher session ${o.session} is at ${o.state}: the engine runs the pick when it next stands at collect; send it nothing.`,
+    );
     const n = planPick(readQueue(file)).admitted.length;
-    return n > 0
-      ? `\nnote: a pick would admit ${n} line(s) now; a running batch session picks only on a land; tell its dispatcher "lines added" (transition \`refill\` at \`collect\`).`
-      : "";
+    if (n > 0) {
+      for (const s of dispatcherSessionsOf(storage.readAll(), file)) {
+        if (
+          (dispatcherHolds(s) && s.agent_id) ||
+          s.stack[s.active_frame].current_state !== "collect"
+        )
+          continue;
+        lines.push(
+          `\nnote: a pick would admit ${n} line(s) now; this conversation drives dispatcher session ${s.session_id}: transition({ session_id: "${s.session_id}", transition: "refill" }).`,
+        );
+      }
+    }
+    return lines.join("");
   } catch {
     return "";
   }
@@ -1635,7 +1652,10 @@ export function registerTools(
             {
               type: "text",
               text:
-                formatMark(r) + (args.to === "promoted" ? refillHint(resolveQueueFile(args)) : ""),
+                formatMark(r) +
+                (args.to === "promoted"
+                  ? await pickNote(engine, storage, resolveQueueFile(args))
+                  : ""),
             },
           ],
         };
@@ -1655,7 +1675,7 @@ export function registerTools(
         "The line records where it was written: `base` (HEAD of the line's repo — `repo:` or the queue's project; left out when that is not a git repo) and `text_hash` (short sha256 of text + touches + owner (+ sweep when set)), both set by queue_add / queue_edit only; `ended` (queue_mark's) and `restored` (the archive restore's) are never set on a new line. " +
         "Refused unless it reads as a pick reads it: a new id, known keys only, every id in `after:` a task of the queue " +
         "(no cycle), a one-word `workflow:`, a `repo:` that resolves, a `difficulty:` of 1..10 (REQUIRED on a pending line: `difficulty: <1-10> is required on a pending line`; backlog, `parked` and `model: —` lines need none), a `kind:` of bug|feature|research (a research line without `workflow:` runs `research-task` when its repo or the queue's project has one; the answer says `runs workflow <name>` and warns on a research line with a non-research workflow). Goes after `after_id`, before `before_id`, " +
-        "else last. A queue addressed by `queue` or by default that does not exist yet is CREATED (`batch_size: 1`, `tasks: []`) and the answer says so (a full `file` path that does not exist is an error, never created).",
+        "else last. A queue addressed by `queue` or by default that does not exist yet is CREATED (`batch_size: 1`, `tasks: []`) and the answer says so (a full `file` path that does not exist is an error, never created). A write that makes a line admissible while a slot is free is picked by the engine for a dispatcher agent's session; the plan pane wakes its agent, and the answer names the `SendMessage` `dispatch` for a conversation without the pane.",
       inputSchema: z
         .object({
           ...QUEUE_SEL,
@@ -1684,7 +1704,7 @@ export function registerTools(
           content: [
             {
               type: "text",
-              text: `${r.id}: added at line ${r.lineNo}${made}${r.runs !== undefined ? `; ${r.runs}` : ""}${(r.warnings ?? []).map(w => `\nwarning: ${w}`).join("")}${refillHint(file)}`,
+              text: `${r.id}: added at line ${r.lineNo}${made}${r.runs !== undefined ? `; ${r.runs}` : ""}${(r.warnings ?? []).map(w => `\nwarning: ${w}`).join("")}${await pickNote(engine, storage, file)}`,
             },
           ],
         };
@@ -1703,7 +1723,7 @@ export function registerTools(
         "The whole list is judged as `queue_add` judges one line, and as one list: every id new and unique, `after:` naming a task of the queue or of the list (no cycle across both), `difficulty:` on every pending line, the keys, `repo:`, `workflow:` and `kind:` as `queue_add` checks them. " +
         "Any failing line refuses the call and the answer names EVERY failing line with its reason; the file is not touched. The lines go in order after `after_id`, before `before_id`, else last; the queue must exist. " +
         "`split: <ID>` is the split mark: that line must be `running`; in the same write it ends `failed` (with `ended`, a note `split into …` and `split_into: [the new ids]`) and every new line gets `split_from: <ID>`. " +
-        "A split line is not retried (`queue_mark` `retry` refuses it), and a line with `after: [<ID>]` waits for the split line's slices, not for the line itself. `split_from` may also be set by a plain `queue_add`; `split_into` is the engine's.",
+        "A split line is not retried (`queue_mark` `retry` refuses it), and a line with `after: [<ID>]` waits for the split line's slices, not for the line itself. `split_from` may also be set by a plain `queue_add`; `split_into` is the engine's. A write that makes a line admissible while a slot is free is picked by the engine for a dispatcher agent's session; the plan pane wakes its agent, and the answer names the `SendMessage` `dispatch` for a conversation without the pane.",
       inputSchema: z
         .object({
           ...QUEUE_SEL,
@@ -1736,7 +1756,9 @@ export function registerTools(
           split: args.split,
         });
         return {
-          content: [{ type: "text", text: `${formatAddBatch(r)}${refillHint(file)}` }],
+          content: [
+            { type: "text", text: `${formatAddBatch(r)}${await pickNote(engine, storage, file)}` },
+          ],
         };
       } catch (err) {
         return queueError(err);
@@ -1752,7 +1774,7 @@ export function registerTools(
         "Change one task's fields in a YAML task queue under the queue's lock: `set: { field: value }` " +
         '(difficulty, kind: bug|feature|research — anything else is refused, priority: urgent|high|normal|low — anything else is refused, model, effort, repo, workflow, after, touches, split_from, owner, sweep (one non-empty line: a command for the workflow of the project, no pick rule), on_end_tell_parent (one non-empty line: the step the parent owes when the line ends; the dispatcher hands it back once as `OWED …`), exclusive, breaking, parked, text (`ended` is set by queue_mark only, read-only here; so is `restored` (written by the archive restore); so are `base` / `text_hash`: an edit that changes text, touches, owner, sweep or repo rewrites both — base = HEAD of its repo now — and any other edit leaves them); `""` or null removes the field; `after`/`touches` a list or a comma-separated string) and/or `append_note` ' +
         "(appended to `notes:` as `{from, date, text}`, `from` default `parent`). The status is queue_mark's. " +
-        "A set field keeps its place; values are checked as queue_add checks them, so an edit that leaves a pending line (not parked, not `model: —`) with no `difficulty:` is refused (a line already without one stays editable). Setting or widening `after` on a RUNNING line adds a warning: `after` gates only admission, so the line keeps running and its driver is not told (the edit is still recorded for a rerun). Returns the task as written (YAML).",
+        "A set field keeps its place; values are checked as queue_add checks them, so an edit that leaves a pending line (not parked, not `model: —`) with no `difficulty:` is refused (a line already without one stays editable). Setting or widening `after` on a RUNNING line adds a warning: `after` gates only admission, so the line keeps running and its driver is not told (the edit is still recorded for a rerun). Returns the task as written (YAML). A write that makes a line admissible while a slot is free is picked by the engine for a dispatcher agent's session; the plan pane wakes its agent, and the answer names the `SendMessage` `dispatch` for a conversation without the pane.",
       inputSchema: z
         .object({
           ...QUEUE_SEL,
@@ -1783,7 +1805,7 @@ export function registerTools(
                 r.task +
                 (r.runs !== undefined ? `\n${r.runs}` : "") +
                 (r.warnings ?? []).map(w => `\nwarning: ${w}`).join("") +
-                refillHint(resolveQueueFile(args)),
+                (await pickNote(engine, storage, resolveQueueFile(args))),
             },
           ],
         };

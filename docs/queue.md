@@ -222,6 +222,23 @@ Each admitted task is set `running` under the queue's lock (`<file>.lock`, an at
     - The plan pane's own commands and buttons (above, § The window and the reserve by hand) are the exception: the pane is a mod, and a mod's `$.session.send` messages an agent with no model turn of the main conversation. It sends the `SendMessage` the answer names, for a dispatcher agent only, and only for a window that grew.
     - A hand edit of the queue file is noticed by nothing (and an agent's is refused, § Hand edits are refused): send the dispatcher the same message yourself.
   - One call sets the window, a key or several; a set of one leaves the other keys as they are. The window and the keys listed above are all that is settable here; any other header key is set by the user in a terminal.
+
+**Queue write picks**
+
+A queue write that makes a line admissible fills the free slot of a dispatcher agent's session itself, so the parent sends no `lines added`; only a conversation without the plan pane sends the `dispatch` wake the answer names.
+
+- The writes are `queue_add`, `queue_add_batch`, `queue_edit` and `queue_mark` to `promoted`. After the write the engine plans a pick; with no admissible line (a full window, a parked or blocked line) nothing happens and the next `slot_free` picks.
+- A dispatcher agent's session (a root, not suspended, naming this `queue_file` and a `task_workflow`, with the agent linked) at `collect` takes `slot_free` at once, as a land would: the picker admits the lines under the queue's lock, the session stands at `dispatch`, and its context key `wake_owed` records the time.
+  - At `dispatch` or `pick` the pick is owed (`slot_owed`) and runs when the session next stands at `collect` with no parent answer held. A second write finds the session past `collect`, and the picker finds the line already `running`: nothing is admitted twice.
+- The engine cannot message an agent, so it does not wake it. The plan pane (a mod, `$.session.send`) does.
+  - At its next refresh the pane sees `wake_owed` on a session of its own conversation and sends the dispatcher agent `dispatch`, once per value.
+  - The dispatcher's next transition clears the key.
+- Without the pane (the plugin's modules not loaded, or a send that is not delivered) nothing wakes the agent.
+  - The lines are `running` and hold window slots with no task session until main sends `SendMessage({ to: "<agent id>", message: "dispatch" })`, which the answer of the write names.
+  - An extra `dispatch` is harmless: the dispatcher reads `status` and finds nothing to do.
+- A session the main conversation drives is the caller's own: the answer names the one `refill` call and nothing moves.
+- The window growing (`queue_header`, § above) is a separate case and keeps its message.
+
 - Archive (no MCP tool): keeps the queue file small.
   - The header key `archive_after_days: N` (set with `queue_header` / `wf-queue --header-set`; absent = no archiving) makes every pick (`queue_next`, `wf-queue`), under its lock and before admitting, move the `done`, `failed` and `dropped` lines whose `ended:` is more than N days ago to `<queue>.archive.yaml` beside the queue (`queue.yaml` → `queue.archive.yaml`), appending, under the queue's lock. The line is moved whole, its text and notes unchanged.
   - A line with no `ended:` stays; a failed or dropped line an open (pending / running / backlog) line's `after:` names stays.
@@ -644,7 +661,7 @@ dispatcher:
   - A project heir that overrides `dispatch` keeps the flag, or its own `revisit_prompt` carries the recipe.
 - The block also carries main's duties in this mode, once (the engine tells them at the moment they apply, so main need not remember them):
   - answer a task driver by recording `parent_answer` on its task session (`context_set`), a route only from the line's `routes=`; the engine holds it until the dispatcher has relayed it to the driver, then the driver reports to the dispatcher, not to main;
-  - `lines added` for the refill, `retry` at `paused` (both named by the answer of a `queue_header` that raises the window);
+  - `lines added` for the refill, `retry` at `paused` (both named by the answer of a `queue_header` that raises the window); a queue write needs no message (the engine picks it, § Queue write picks);
   - what a `CLOSED` line means: the slot is free; the engine already failed or released the queue line when the task workflow's terminal declares `queue_mark:` (bundled `batch-task` and its heirs), otherwise the line is still the main conversation's to mark;
   - a window change as `queue_header` with `until`, and what a repeated `reason=unanswered` question is.
 - `status({ session_id, key: "routes" })` answers the session's transitions at its current state, `a|b|c` (`(none)` at a state with none; a context key named `routes` wins). The dispatcher reads it to put `routes=` on a `NEEDS-PARENT` line.
@@ -677,7 +694,8 @@ dispatcher:
 - The agent so reads `tasks` first and calls its own `slot_free` only for a task still listed.
 - `collect`: on a driver's `LANDED` or `CLOSED` line it first reads `tasks`: a task still listed gets `slot_free` with `tasks` and `lessons_pending` in the `set`, a task the engine already freed (it ended completed) gets `context_set` of `lessons_pending` and `lands_done` and no `slot_free`; a `CLOSED` line for a `stopped` task also sends `LESSONS` at once.
 - `paused`, on main's message `retry` (`queue_header` names it when it raises the window) it takes `retry` with no `set`; every other message at a state it does not drive stays main's `continue`.
-- `collect`, on main's message `lines added` (sent when `queue_add` / `queue_edit` / `queue_mark` answer `note: a pick would admit N line(s) now…`, or `queue_header` raises the window) it takes `refill` with no `set`: the pick runs again without a land.
+- `collect`, on main's message `answered` or `lines added` (sent when `queue_header` raises the window or an owner's answer was recorded) it takes `refill` with no `set`: the pick runs again without a land.
+- `collect` or `dispatch`, on the message `dispatch` (the plan pane sends it after the engine picked a queue write, § Queue write picks) it reads `status` of D and starts the admitted lines first.
   - A project heir with its own `collect` must add `refill: pick` to its transitions (the state is replaced whole); without it the transition is refused and the dispatcher hands back `NEEDS-PARENT`.
   - `collect` absorbs `WAITING` lines and notifications, and relays a stray worker or reviewer line to that task's driver.
 - A driver that ended with no last line (a notification that it finished, or "ended without delivering a report") is not gone: a driver waiting on its worker ends this way. The dispatcher waits while `status` shows a STALE line or a linked worker, wakes only the driver, and spawns a fresh one from `driver_call` only after a `SendMessage` to the driver fails with an error.

@@ -154,13 +154,14 @@ describe("(1) a NEEDS-PARENT carries what main needs to answer: the driver and t
 });
 
 describe("(2) the DRIVER block lists main's duties in dispatcher mode, once", () => {
-  it("routes from TRANSITIONS, `lines added`, what CLOSED means, a window with its end", async () => {
+  it("routes from TRANSITIONS, the engine's own pick of a queue write, what CLOSED means, a window with its end", async () => {
     process.env.WF_DISPATCHER = "1";
     const m = mount(new Loader(TEMPLATES, tmp(), null));
     const block = (await m.call("start", { workflow: "batch" })).text;
     expect(block).toContain("Your duties in this mode");
     expect(block).toContain("one of the line's `routes=`");
-    expect(block).toContain("`lines added` to the dispatcher");
+    expect(block).toContain("the engine takes the pick of the dispatcher agent's session itself");
+    expect(block).not.toContain("`lines added` to the dispatcher after");
     expect(block).toContain("a `CLOSED` line = the task session ended without landing");
     expect(block).toContain('`queue_header` with `until: "<TASK-ID> done"`');
     expect(block).toContain("`reason=unanswered <n>");

@@ -141,6 +141,7 @@ export function parseSession(text: string): Parsed | null {
       agent: typeof j.agent_id === 'string' ? j.agent_id : '',
       visit: Number(frame?.state_visits?.[state] ?? 0),
       ...(held !== '' ? { held } : {}),
+      ...(typeof ctx.wake_owed === 'string' && ctx.wake_owed !== '' ? { wake: ctx.wake_owed } : {}),
       recent: done.slice(-RECENT),
       next: [],
       ...(typeof j.agent_id === 'string' && Number.isFinite(agentAt) ? { agentAt } : {}),
@@ -888,6 +889,7 @@ async function refresh($: any): Promise<Snapshot> {
       return Object.fromEntries(keys.map(k => [k, merged[k]!]))
     })
   }
+  await sendOwedWakes($, s)
   // clear Claude Code's own status line text; the pane holds the detail
   $.ui.status(undefined)
   // last: the pool read (about 0.6 s) delays nothing above; only the caller waits for it
@@ -990,6 +992,27 @@ export function wakesOf(stdout: string): { agent: string; message: string }[] {
       const m = /SendMessage\(\{ to: "([^"]+)", message: "([^"]+)" \}\)/.exec(line)
       return m ? [{ agent: m[1]!, message: m[2]! }] : []
     })
+}
+
+/** The wake message of a dispatcher agent the engine owes one: a queue write was picked while it idled at `collect`, so its session stands at `dispatch` with the admitted lines. */
+export const DISPATCH_WAKE = 'dispatch'
+
+/** The dispatcher agents owed a `dispatch` wake (the engine's `wake_owed` on their session), minus those already sent for the same value; `key` identifies one owed wake. */
+export function wakesOwed(rows: readonly SessionRow[], sentKeys: ReadonlySet<string>): { key: string; agent: string }[] {
+  return rows.flatMap(r => (r.wake !== undefined && r.agent !== '' && !sentKeys.has(`${r.id}:${r.wake}`) ? [{ key: `${r.id}:${r.wake}`, agent: r.agent }] : []))
+}
+
+/** The owed wakes already sent, so a refresh that still reads the same `wake_owed` sends nothing twice; it keeps only keys a session still carries. */
+const wakesSent = new Set<string>()
+
+/** Sends each owed dispatcher wake with `$.session.send`; a wake that is not delivered stays owed for the next refresh. */
+async function sendOwedWakes($: any, s: Snapshot): Promise<void> {
+  const live = new Set(s.sessions.flatMap(r => (r.wake !== undefined ? [`${r.id}:${r.wake}`] : [])))
+  for (const k of wakesSent) if (!live.has(k)) wakesSent.delete(k)
+  for (const w of wakesOwed(s.sessions, wakesSent)) {
+    const res = await $.session.send({ to: { agentId: w.agent }, text: DISPATCH_WAKE }).catch(() => undefined)
+    if (res?.isDelivered === true) wakesSent.add(w.key)
+  }
 }
 
 /** The queue view of the last refresh; a command run before any refresh has read one waits for the first. */
