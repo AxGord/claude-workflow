@@ -198,15 +198,42 @@ export function queueView(file: string, api: { batchSize: number; reserveSlots?:
     .map(({ l }) => ({ id: l.id, difficulty: l.difficulty ?? '', date: l.lastNoteDate ?? '', reason: l.lastNote ?? '', recent: l.ended !== undefined && l.ended >= cutoff }))
   const strip = ({ reason: _r, ...l }: QueueLine & { reason: string }): QueueLine => l
   const pending = lines.filter(l => l.status === 'pending')
-  // a pending line the picker keeps out ONLY by one pending line: Next hangs it under that line. The picker's own reason is the test (an `after:` that also names prose, another unknown id or a running line words itself differently), so a line with a second blocker never nests.
+  // the pending blockers the picker names for a line (`after: A (pending), B (pending)`), reduced transitively: a blocker another of them already waits on, directly or through a chain of `after:`, is implied and dropped. Any other reason (prose, an unknown id, a running line) is not a plain list of pending blockers and stays as the picker words it.
+  const afterOf = new Map(lines.map(l => [l.id, l.after]))
+  const waitsOn = (from: string, target: string): boolean => {
+    const seen = new Set<string>()
+    const stack = [...(afterOf.get(from) ?? [])]
+    while (stack.length > 0) {
+      const id = stack.pop()!
+      if (id === target) return true
+      if (seen.has(id)) continue
+      seen.add(id)
+      stack.push(...(afterOf.get(id) ?? []))
+    }
+    return false
+  }
+  const reduced = new Map<string, { blockers: string[]; implied: number }>()
+  for (const l of pending) {
+    if (!/^after: \S+ \(pending\)(, \S+ \(pending\))*$/.test(l.reason)) continue
+    const all = l.reason.slice('after: '.length).split(', ').map(p => p.replace(/ \(pending\)$/, ''))
+    // a cycle makes each blocker wait on the other: keep both, so a hand-made cycle never hides a line
+    const blockers = all.filter(b => !all.some(o => o !== b && waitsOn(o, b) && !waitsOn(b, o)))
+    reduced.set(l.id, { blockers, implied: all.length - blockers.length })
+  }
+  // a pending line the picker keeps out ONLY by one pending line (after the reduction): Next hangs it under that line
   const blocked: BlockedLine[] = pending
     .filter(l => !l.isParked)
     .flatMap(l => {
-      const m = /^after: (\S+) \(pending\)$/.exec(l.reason)
-      return m ? [{ ...l, blocker: m[1]! }] : []
+      const r = reduced.get(l.id)
+      return r?.blockers.length === 1 ? [{ ...l, blocker: r.blockers[0]! }] : []
     })
     .sort((a, b) => (admitOrder.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (admitOrder.get(b.id) ?? Number.MAX_SAFE_INTEGER))
     .map(({ reason: _r, ...l }) => l)
+  // the reason a Waiting root shows: the reduced blockers, with how many were implied
+  const whyOf = (l: { id: string; reason: string }): string => {
+    const r = reduced.get(l.id)
+    return r === undefined || r.implied === 0 ? l.reason : `after: ${r.blockers.map(b => `${b} (pending)`).join(', ')} (+${r.implied} implied)`
+  }
   return {
     file,
     window: api.batchSize,
@@ -223,7 +250,7 @@ export function queueView(file: string, api: { batchSize: number; reserveSlots?:
     waiting: pending
       .filter(l => l.reason !== 'ready' && !l.isParked)
       .sort((a, b) => (admitOrder.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (admitOrder.get(b.id) ?? Number.MAX_SAFE_INTEGER))
-      .map(l => ({ id: l.id, why: l.reason, difficulty: l.difficulty, priority: l.priority ?? '' })),
+      .map(l => ({ id: l.id, why: whyOf(l), difficulty: l.difficulty, priority: l.priority ?? '' })),
     // every pending, unparked line (ready ones too) by the same order: where the pane places a ready line that Next, cut at the window, leaves out
     admitIds: pending
       .filter(l => !l.isParked)

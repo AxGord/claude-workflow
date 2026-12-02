@@ -1300,13 +1300,14 @@ test('planLayout: a chain A <- B <- C of waiting lines nests in Waiting; a line 
       { id: 'A', reason: KEPT, admit: 0 },
       { id: 'B', after: ['A'], admit: 1 },
       { id: 'C', after: ['B'], admit: 2 },
-      { id: 'TWO', after: ['A', 'B'], admit: 3 },
+      { id: 'D', reason: KEPT, admit: 3 },
+      { id: 'TWO', after: ['C', 'D'], admit: 4 },
     ]) as never,
   }
   const layout = planLayout(queueView('/q.yaml', api))
   const shape = layout.waiting.map(g => g.entries.map(e => ('line' in e ? `${e.depth}:${e.line.id}` : `${e.depth}:+${e.fold}`)))
-  expect(shape).toEqual([['1:A', '2:B', '3:C'], ['1:TWO']])
-  expect(layout.waitingCount).toBe(4)
+  expect(shape).toEqual([['1:A', '2:B', '3:C'], ['1:D'], ['1:TWO']])
+  expect(layout.waitingCount).toBe(5)
   const view = queueView('/q.yaml', { batchSize: 2, lines: treeQueue([{ id: 'X', after: ['Y'] }, { id: 'Y', after: ['X'] }]) as never })
   expect(planLayout(view).waiting.map(g => g.ids)).toEqual([['X', 'Y']])
 })
@@ -1376,12 +1377,40 @@ test('queueView.blocked: a pending line whose picker reason is exactly `after: <
       { id: 'A', ready: true },
       { id: 'B', after: ['A'] },
       { id: 'TWO', after: ['A', 'B'] },
+      { id: 'IND', after: ['A', 'NOT-B'] },
+      { id: 'NOT-B' },
       { id: 'RUN', status: 'running' },
       { id: 'ON-RUN', reason: 'after: RUN (running)' },
       { id: 'PARKED', after: ['A'] },
     ]).map(l => (l.id === 'PARKED' ? { ...l, paused: true } : l)) as never,
   })
-  expect(view.blocked?.map(l => [l.id, l.blocker])).toEqual([['B', 'A']])
+  // TWO waits on A and B, but B already waits on A: its one real blocker is B (ENG-PANE-TREE-TRANSITIVE-AFTER); IND has two independent blockers
+  expect(view.blocked?.map(l => [l.id, l.blocker])).toEqual([['B', 'A'], ['TWO', 'B']])
+})
+
+test('ENG-PANE-TREE-TRANSITIVE-AFTER: a blocker implied through a chain of `after:` is dropped, however long the chain; a root with an implied blocker shows the reduced set', () => {
+  const api = {
+    batchSize: 2,
+    lines: treeQueue([
+      { id: 'A', ready: true },
+      { id: 'B', after: ['A'] },
+      { id: 'C', after: ['B'] },
+      // A is implied through B and C: the one real blocker is C
+      { id: 'D', after: ['A', 'C'] },
+      // two independent blockers (R2 is not behind R1): a root, its reason as the picker words it
+      { id: 'R1', ready: true },
+      { id: 'R2', ready: true },
+      { id: 'IND', after: ['R1', 'R2'] },
+      // one implied (A through B), one independent (R1): a root showing the reduced set
+      { id: 'MIX', after: ['A', 'B', 'R1'] },
+    ]) as never,
+  }
+  const view = queueView('/q.yaml', api)
+  expect(view.blocked?.map(l => [l.id, l.blocker])).toEqual([['B', 'A'], ['C', 'B'], ['D', 'C']])
+  expect(view.waiting.find(w => w.id === 'IND')?.why).toBe('after: R1 (pending), R2 (pending)')
+  expect(view.waiting.find(w => w.id === 'MIX')?.why).toBe('after: B (pending), R1 (pending) (+1 implied)')
+  const layout = planLayout(view)
+  expect(layout.nextCount + layout.waitingCount).toBe(view.pending)
 })
 
 test('nextGroups: a single-blocker line hangs under its blocker, a chain nests to three levels and folds its tail to `… +N`, the picker\'s order kept among siblings', () => {
