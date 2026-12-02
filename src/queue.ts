@@ -2959,7 +2959,7 @@ export function formatWindow(r: HeaderResult): string {
 
 /**
  * The header keys a tool may set besides the window (`batch_size` / `reason`): `archive_after_days`
- * a whole number ≥ 1, `reserve_slots` a whole number ≥ 0, `exclusive_hold` `yes` or `no`, `overlap` a mode, `base` a list of
+ * a whole number ≥ 1, `reserve_slots` a whole number ≥ 0, `exclusive_hold` `yes` or `no`, `overlap` a mode, `base` and `review_base` a list of
  * `<abs repo>=<sha>`, `land_test` / `record_file` / `land_branch` one non-empty line; each removed
  * with `null`.
  */
@@ -2968,6 +2968,7 @@ export const SETTABLE_HEADER_KEYS: readonly string[] = [
   "exclusive_hold",
   "overlap",
   "base",
+  "review_base",
   "land_test",
   "record_file",
   "land_branch",
@@ -2993,7 +2994,7 @@ function checkHeaderValue(key: string, value: HeaderValue): void {
       throw new QueueError(
         `${key} is one of ${OVERLAP_MODES.join(", ")} (null removes it), not ${String(value)}`,
       );
-  } else if (key === "base") {
+  } else if (key === "base" || key === "review_base") {
     const list = typeof value === "string" ? [value] : value;
     if (typeof list === "number" || list.length === 0 || !list.every(b => /^\/\S*=\S+$/.test(b)))
       throw new QueueError(

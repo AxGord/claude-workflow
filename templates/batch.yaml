@@ -382,8 +382,12 @@ states:
          duplicated code introduced by different workers, conflicting
          assumptions.
       4. Real findings: trivial → fix inline; substantial → first write
-         one `review_base: <repo-abs-path>=<sha>` header key per repo (same
-         snapshot rule as `base:`, taken NOW) into the header, then append the findings as
+         one `review_base: <repo-abs-path>=<sha>` entry per repo (same
+         snapshot rule as `base:`, taken NOW), ALL in ONE `queue_header`
+         call — a set replaces the whole list, so a second call would drop
+         the first repo's entry (`review_base: ["<repo1-abs-path>=<sha1>",
+         "<repo2-abs-path>=<sha2>"]`; `wf-queue --header-set
+         review_base=<repo1>=<sha1>,<repo2>=<sha2>`) — then append the findings as
          new pending tasks (`queue_add`) and → `refill` (the pick admits them like any
          other line). At most 3 visits — on the 3rd (the
          engine's `Revisit #3` header) no `refill`: fix inline or list what

@@ -1832,7 +1832,7 @@ export function registerTools(
         "`null` removes the key = no automatic archiving; a pick archives the done / failed / dropped lines that ended over N days ago). " +
         "And/or `exclusive_hold: yes|no` (`no` turns off the hold of a waiting exclusive line: while a pending `exclusive: true` line waits only for running " +
         "lines of its repo, no later line of that repo is admitted; `null` removes the key = on). " +
-        'And/or the run\'s own keys, each `null` removes: `base: ["<absolute repo path>=<sha>"]` (one entry per repo the tasks touch), `land_test: <command run after each merge>`, ' +
+        'And/or the run\'s own keys, each `null` removes: `base: ["<absolute repo path>=<sha>"]` (one entry per repo the tasks touch), `review_base: ["<absolute repo path>=<sha>"]` (the diff baseline of the cross-check per repo: its next visit reviews only the delta from it; one entry per repo in ONE call: a set replaces the whole list), `land_test: <command run after each merge>`, ' +
         "`record_file: <file a landed task appends a record line to>`, `land_branch: <branch>`, `overlap: paths|files`. " +
         "And/or `reserve_slots: N` (a whole number ≥ 0, `0` or `null` = none: up to N lines run above the window, admitted only for an answered human wait or an `urgent` pending line; `batch_size: 0` pauses them too). " +
         '`until: "<TASK-ID> done"` with the window makes it temporary: the engine restores the window and reason it replaced at the mark of that line that leaves running (done, failed, dropped or released), so a raised window is never left raised; a plain window set meanwhile drops the pending revert. ' +
@@ -1870,6 +1870,14 @@ export function registerTools(
             .optional()
             .describe(
               "`<absolute repo path>=<sha>` per repo the tasks touch; null removes the key",
+            ),
+          review_base: z
+            .array(z.string().min(1))
+            .min(1)
+            .nullable()
+            .optional()
+            .describe(
+              "`<absolute repo path>=<sha>` per repo the cross-check reviewed up to, all in one call (a set replaces the whole list); its next visit diffs from it; null removes the key",
             ),
           land_test: z
             .string()
@@ -1919,7 +1927,7 @@ export function registerTools(
         const keys = HEADER_KEY_ARGS.filter(k => args[k] !== undefined);
         if (!window && keys.length === 0)
           throw new QueueError(
-            "queue_header needs batch_size + reason, a header key (archive_after_days, reserve_slots, exclusive_hold, base, land_test, record_file, land_branch, overlap), or several",
+            "queue_header needs batch_size + reason, a header key (archive_after_days, reserve_slots, exclusive_hold, base, review_base, land_test, record_file, land_branch, overlap), or several",
           );
         if (window && (args.batch_size === undefined || args.reason === undefined))
           throw new QueueError("batch_size and reason go together");
@@ -1950,6 +1958,7 @@ const HEADER_KEY_ARGS = [
   "exclusive_hold",
   "overlap",
   "base",
+  "review_base",
   "land_test",
   "record_file",
   "land_branch",

@@ -401,6 +401,16 @@ describe("ENG-1a: status context, failed outcome, start cwd", () => {
       expect((await call("queue_header", { queue: "n", exclusive_hold: "maybe" })).isError).toBe(
         true,
       );
+      // ENG-QUEUE-HEADER-REVIEW-BASE: the cross-check's `review_base` has a writer
+      expect(
+        (await call("queue_header", { queue: "n", review_base: [`${proj}=972b7987`] })).text,
+      ).toBe(`review_base (none) → ${proj}=972b7987`);
+      expect((await call("queue_header", { queue: "n", review_base: ["rel=abc"] })).isError).toBe(
+        true,
+      );
+      expect((await call("queue_header", { queue: "n", review_base: null })).text).toContain(
+        "→ (none)",
+      );
       expect(
         (
           await call("queue_header", {

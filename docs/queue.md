@@ -23,6 +23,7 @@ A long run of tasks is a YAML queue FILE the engine admits from — one format f
 batch_size: 3                 # the window; 0 pauses
 reason: three at once         # why the window is what it is (queue_header writes both)
 base: [/abs/repo=<sha>]
+review_base: [/abs/repo=<sha>] # optional: the cross-check's diff baseline per repo (set before a refill; same shape as `base`)
 land_test: npm test           # run after each merge (batch-task's default land)
 record_file: records.md
 overlap: files                # optional: only FILE entries of `touches:` conflict (default `paths`)
@@ -99,7 +100,7 @@ The plugin's PreToolUse hook (`hooks/queue-write-gate.sh`) denies an agent's `Wr
 - A queue file is a `.yaml` / `.yml` file directly in a `.claude/batch/` directory (the queue, a named queue, `<queue>.archive.yaml`), or any other existing `.yaml` / `.yml` file with a top-level `batch_size:` and `tasks:` (a queue of another repo, named by a full path).
 - Bash: a redirect onto it, `cp` / `mv` / `rm` / `touch` / `tee` / `sed -i`, `sh -c` bodies and heredocs fed to a shell. A read (`cat`, `grep`, `wf-queue <file> --header …`) passes, so do the MCP tools and `wf-queue`: they are no Edit or Write call and carry the file only as an argument.
 - A speed bump, not a sandbox. An interpreter's inline code (`node -e`, `python -c`) is not examined, because a script that reads the queue is as common as one that writes it; a path built at run time is not seen.
-- The header keys a flow needs (`base`, `land_test`, `record_file`, `land_branch`, `overlap`) are set through `queue_header` / `wf-queue --header-set`; the bundled `batch` and `master` flows do so, and a pin refuses a bundled template that tells an agent to edit a queue by hand.
+- The header keys a flow needs (`base`, `review_base`, `land_test`, `record_file`, `land_branch`, `overlap`) are set through `queue_header` / `wf-queue --header-set`; the bundled `batch` and `master` flows do so, and a pin refuses a bundled template that tells an agent to edit a queue by hand.
 - A queue file the tools cannot read is repaired by the user in a terminal.
 - The hook needs a Claude Code restart.
 
@@ -202,7 +203,7 @@ Each admitted task is set `running` under the queue's lock (`<file>.lock`, an at
   - The fields are checked as `queue_add` checks them, so an edit that leaves a pending line (not parked, not `model: —`) with no `difficulty:` is refused, while a line written before the rule stays editable. The status stays `queue_mark`'s.
   - Setting or widening `after:` on a running line answers with a warning: `after:` gates only admission, so the line keeps running and its driver is not told. The warning names the dependencies not done; the edit is still recorded for a rerun. All dependencies done, or a pending line: no warning.
   - An edit of `text`, `touches`, `owner` or `sweep` that changes the brief, or of `repo` to another value, rewrites `base` (at the HEAD of the line's repo then) and `text_hash`; any other edit leaves them.
-- `queue_header({ queue?, file?, batch_size?, reason?, until?, archive_after_days?, reserve_slots?, exclusive_hold?, overlap?, base?, land_test?, record_file?, land_branch? })` — header keys, under the lock:
+- `queue_header({ queue?, file?, batch_size?, reason?, until?, archive_after_days?, reserve_slots?, exclusive_hold?, overlap?, base?, review_base?, land_test?, record_file?, land_branch? })` — header keys, under the lock:
   - the window: `batch_size: N` with `reason:` (`0` pauses; the two go together);
   - with `until: "<TASK-ID> done"` the window is temporary:
     - the header keeps the window and reason it replaced as `window_until:`;
@@ -212,7 +213,9 @@ Each admitted task is set `running` under the queue's lock (`<file>.lock`, an at
   - and/or `archive_after_days: N` (a whole number ≥ 1; `null` removes the key);
   - and/or `reserve_slots: N` (a whole number ≥ 0; `0` or `null` = none, § Reserve slots);
   - and/or `exclusive_hold: yes|no` (`no` turns off the hold of a waiting exclusive line, see the pick rules; `null` removes the key = on);
-  - and/or the run's own keys, each `null` removes: `base: ["<abs repo>=<sha>"]`, `land_test: <command>`, `record_file: <file>`, `land_branch: <branch>`, `overlap: paths|files`. A bad value (a relative `base` path, a multi-line command) is refused with nothing written. With the hand edit refused, this is how a flow sets them.
+  - and/or the run's own keys, each `null` removes: `base: ["<abs repo>=<sha>"]`, `review_base: ["<abs repo>=<sha>"]`, `land_test: <command>`, `record_file: <file>`, `land_branch: <branch>`, `overlap: paths|files`. A bad value (a relative `base` or `review_base` path, a multi-line command) is refused with nothing written. With the hand edit refused, this is how a flow sets them.
+    - `review_base` has the shape of `base`: the sha the cross-check reviewed up to, so its next visit diffs only the refill's delta.
+    - A set replaces the whole list: give one entry per repo in ONE call.
   - A window that GROWS (`wf-queue --batch-size` too) admits nothing by itself: a dispatcher at `collect` moves only on a land's `slot_free` or main's `refill`, one at `paused` only on `retry`.
     - When a live dispatcher session holds the queue (a root, not suspended session whose context names that `queue_file` and a `task_workflow`), the answer adds one line per such session: its id, its state and the exact call.
     - A dispatcher agent holds the session: `SendMessage({ to: "<agent id>", message: "lines added" })` at `collect` (only when a pick would admit lines now), `message: "retry"` at `paused` (always).
@@ -267,7 +270,7 @@ A queue write that makes a line admissible fills the free slot of a dispatcher a
   - `--add-batch <FILE|-> [--after ID|--before ID] [--split ID]` (`queue_add_batch`: a YAML list of tasks, or a mapping with `tasks:`; `-` reads stdin; exit 2 and the file untouched when any line fails);
   - `--edit <ID> [--set key=value]… [--append-note T] [--from W]` (`key=` removes);
   - `--batch-size <N> --reason T [--until "<ID> done"]` (the temporary window above);
-  - `--header-set archive_after_days=N|reserve_slots=N|exclusive_hold=yes|no|overlap=paths|files|base=/repo=sha[,…]|land_test=CMD|record_file=FILE|land_branch=B [--reason T]` (`key=` removes the key; another key is refused; the reason is echoed, not written);
+  - `--header-set archive_after_days=N|reserve_slots=N|exclusive_hold=yes|no|overlap=paths|files|base=/repo=sha[,…]|review_base=/repo=sha[,…]|land_test=CMD|record_file=FILE|land_branch=B [--reason T]` (`key=` removes the key; another key is refused; the reason is echoed, not written);
   - `--archive --older-than <days> [--include-unended] [--dry-run]`;
   - `--restore <ID>` (an archived line back into the queue);
   - `--lessons <ID> --records FILE… [--triage FILE] [--repo DIR] [--workflow NAME]` (a landed task's lesson records as queue lines and triage rows; see "Lesson records");

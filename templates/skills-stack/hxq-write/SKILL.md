@@ -21,6 +21,10 @@ Before blaming a writer for a diff against another formatter: compare INSIDE the
 
 **Not EVERY writer-emit op is addressed this way.** `add-member` takes `--type <TypeName>` and the member
 text (inline / `--from-file` / stdin `-`) — it has NO `--select`, and appending is its only position.
+**A new member is `add-member --write --fix`, with no position named**: `--fix` lints the changed lines in the same
+command, so the project's `member-order` moves the member to its rank at once. Never anchor a `patch` on a neighbour's
+text to insert a member — the anchor drags doc comments (the doc-transfer guard refuses) and the file stays out of order
+until the next lint pass.
 `add-import` / `remove-import` take the import path. `new` / `fmt` are whole-file. Everything else in the
 table below does accept the address forms above.
 
@@ -128,7 +132,10 @@ Six SILENT hazards that must never wait for the reference read:
   it writes.
 - On parseable project .hx: EDIT via ops, CREATE via `hxq new` — never
   Edit/Write (a gate hook denies them); `hxq patch` (old ==== new via
-  heredoc) is the DEFAULT small-edit op.
+  heredoc) is the DEFAULT op for changing EXISTING lines (a new member is
+  `add-member`, above). Every writer-emit op runs as `--write --fix`: the
+  changed lines get the project's safe fixes (member order included) in the
+  same command — read the diff, a neighbouring safe fix can come along.
 - `replace-node --at <pos> --kind <K>` can grab a CO-STARTING ENCLOSING
   node of the same kind and silently swallow surrounding code — prefer
   `--select` / `--match --kind`; if you must use --at, probe `ast --at`
