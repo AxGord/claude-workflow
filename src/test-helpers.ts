@@ -258,3 +258,40 @@ export function scanDoc(md: string): DocScan {
 export function isSignalablePid(pid: number): boolean {
   return Number.isInteger(pid) && pid > 1;
 }
+
+let tempPluginDir = "";
+
+/**
+ * A copy of the plugin a test can run built files from: `build/` compiled into a temp dir (never the
+ * repo's own `build/`, which a spawned `wf-*` of a parallel test reads while a compile rewrites it),
+ * the repo's `scripts/` and `package.json`, and `node_modules` linked. Compiled once per test file; the
+ * file removes it in `afterAll` with `removeTempPlugin()` (a vitest worker never runs an exit handler).
+ */
+export function tempPlugin(): string {
+  if (tempPluginDir !== "") return tempPluginDir;
+  const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "wf-temp-plugin-")));
+  const r = spawnSync(
+    process.execPath,
+    [
+      path.join(repo, "node_modules/typescript7/bin/tsc"),
+      "-p",
+      repo,
+      "--outDir",
+      path.join(dir, "build"),
+    ],
+    { cwd: repo, encoding: "utf8" },
+  );
+  if (r.status !== 0) throw new Error(`tsc: ${r.stdout}${r.stderr}`);
+  fs.cpSync(path.join(repo, "scripts"), path.join(dir, "scripts"), { recursive: true });
+  fs.copyFileSync(path.join(repo, "package.json"), path.join(dir, "package.json"));
+  fs.symlinkSync(path.join(repo, "node_modules"), path.join(dir, "node_modules"));
+  tempPluginDir = dir;
+  return dir;
+}
+
+/** Removes what `tempPlugin()` made; call it in `afterAll`. */
+export function removeTempPlugin(): void {
+  if (tempPluginDir !== "") fs.rmSync(tempPluginDir, { recursive: true, force: true });
+  tempPluginDir = "";
+}

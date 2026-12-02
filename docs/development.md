@@ -198,6 +198,10 @@ The rules lease every vitest form (`npx`, `npm exec`, `node_modules/.bin`, bare)
 - `tsc`, `lint`, `scan` and `build` run for about a second and take no lease.
 - `src/pool-gate-engine-repo.test.ts` pins it, the `cd` case included (a payload cwd in another git repo with its own `pool-gate.yaml` without vitest rules).
 
+### Tests that need built files
+
+A test that needs built files compiles into its own temp dir (`tempPlugin()` in `src/test-helpers.ts`, or `tsc --outDir`) and never into the repo's `build/`: a parallel test that spawns a `build/*.js` while it is rewritten gets a half-written file. The file removes its temp build in `afterAll` (`removeTempPlugin()`). `src/calibration-build-race.test.ts` pins it.
+
 ## Architecture
 
 | File | Responsibility |

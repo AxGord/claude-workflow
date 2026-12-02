@@ -1,9 +1,9 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { fold, type EventKind, type WfEvent } from "./event-fold.js";
 import { layout, scene, type SceneGroup } from "./map-layout.js";
 import {
@@ -24,6 +24,7 @@ import {
   SPEEDS,
   type ReplayFile,
 } from "./replay.js";
+import { removeTempPlugin, tempPlugin } from "./test-helpers.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (rel: string): string => fs.readFileSync(path.join(ROOT, rel), "utf8");
@@ -463,8 +464,8 @@ describe("scripts/export-replay.mjs", () => {
 
   /** The export script run over a temp event log, ledger and a project whose queue file is `queueYaml`: its output file, text and stderr. */
   function exportWith(queueYaml: string): { file: ReplayFile; text: string; stderr: string } {
-    // the script runs from build/, as `npm run build && node scripts/export-replay.mjs` does
-    execFileSync("node", ["node_modules/typescript7/bin/tsc", "-p", "."], { cwd: ROOT });
+    // the script runs from a build/, as `npm run build && node scripts/export-replay.mjs` does: a temp one, never the repo's
+    const plugin = tempPlugin();
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wf-replay-"));
     dirs.push(dir);
     fs.mkdirSync(path.join(dir, "events"));
@@ -503,7 +504,7 @@ describe("scripts/export-replay.mjs", () => {
     const run = spawnSync(
       "node",
       [
-        "scripts/export-replay.mjs",
+        path.join(plugin, "scripts", "export-replay.mjs"),
         "--events",
         path.join(dir, "events"),
         "--project-dir",
@@ -584,3 +585,5 @@ describe("scripts/export-replay.mjs", () => {
     expect(snapshotAt(file, sec(31)).queue?.ready.map(l => l.id)).toEqual(["NEXT-ONE"]);
   }, 120_000);
 });
+
+afterAll(removeTempPlugin);

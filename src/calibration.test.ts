@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import {
   buildCost,
   calibrate,
@@ -9,6 +9,7 @@ import {
 import { runCalibration } from "./calibration-cli.js";
 import { ledgerEntry, type LedgerEntry } from "./ledger.js";
 import type { SessionState } from "./types.js";
+import { removeTempPlugin, tempPlugin } from "./test-helpers.js";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
@@ -114,12 +115,12 @@ describe("calibrate", () => {
 
 describe("wf-calibration bin", () => {
   it("runs through a symlink", () => {
-    execFileSync("node", ["node_modules/typescript7/bin/tsc", "-p", "."], { cwd: process.cwd() });
+    const plugin = tempPlugin();
     const dir = mkdtempSync(path.join(os.tmpdir(), "cal-bin-"));
     const f = path.join(dir, "l.jsonl");
     writeFileSync(f, JSON.stringify(ledger[0]) + "\n");
     const link = path.join(dir, "wf-calibration");
-    symlinkSync(path.resolve("build/calibration-cli.js"), link);
+    symlinkSync(path.join(plugin, "build", "calibration-cli.js"), link);
     const out = execFileSync("node", [link, "--ledger", f], {
       encoding: "utf8",
     });
@@ -297,3 +298,5 @@ describe("buildCost", () => {
     ]);
   });
 });
+
+afterAll(removeTempPlugin);

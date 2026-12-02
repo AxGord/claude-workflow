@@ -1,8 +1,9 @@
 import { execFileSync } from "node:child_process";
+import { removeTempPlugin, tempPlugin } from "./test-helpers.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
 import {
   census,
   formatCensus,
@@ -554,13 +555,10 @@ describe("routing census: the command", () => {
     const shim = path.join(ROOT, "scripts", "wf-routing-census");
     expect(fs.readFileSync(shim, "utf8")).toContain('/build/routing-census.js" "$@"');
     expect(fs.statSync(shim).mode & 0o111).not.toBe(0);
-    const built = path.join(ROOT, "build", "routing-census.js");
-    if (
-      !fs.existsSync(built) ||
-      fs.statSync(built).mtimeMs < fs.statSync(path.join(ROOT, "src", "routing-census.ts")).mtimeMs
-    )
-      execFileSync("node", ["node_modules/typescript7/bin/tsc", "-p", "."], { cwd: ROOT });
-    const out = execFileSync(shim, ["--help"], { encoding: "utf8" });
+    const plugin = tempPlugin();
+    const out = execFileSync(path.join(plugin, "scripts", "wf-routing-census"), ["--help"], {
+      encoding: "utf8",
+    });
     expect(out).toContain("usage: wf-routing-census");
   }, 60_000);
 
@@ -604,3 +602,5 @@ describe("routing census: parent answers and their acks", () => {
     expect(text).toMatch(/2 \(1\)/u);
   });
 });
+
+afterAll(removeTempPlugin);
