@@ -90,9 +90,9 @@ describe("the site draws the replay with the mod's own pane code (hooks/pane-vie
   it("the Running, Next and Landed sections with the mod's bars and kind marks", () => {
     expect(texts(draw(25), /^▾ ▶ Running 1 \/ 1$/)).toHaveLength(1);
     expect(texts(draw(25), /▰▰▰▰▱ ※ A {2}work/)).toHaveLength(1);
-    // the window is 1: Next holds one top row, the two other ready lines are Waiting
-    expect(texts(draw(25), /^▾ ⏭ Next \(1\)$/)).toHaveLength(1);
-    expect(texts(draw(25), /^Waiting 2$/)).toHaveLength(1);
+    // the window is 1, Next holds up to five picks: the three ready lines are all in Next, none in Waiting
+    expect(texts(draw(25), /^▾ ⏭ Next \(3\)$/)).toHaveLength(1);
+    expect(texts(draw(25), /^Waiting 0$/)).toHaveLength(1);
     expect(texts(draw(160), /^▾ ✓ Done · 14d \(1\)$/)).toHaveLength(1);
     expect(texts(draw(160), /✗ Failed \(1\)/)).toHaveLength(1);
   });

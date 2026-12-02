@@ -78,9 +78,9 @@ export type QueueView = {
   unblocked: QueueLine[]
   /** pending, unparked lines kept out ONLY by one pending line (`reason` is exactly `after: <blocker> (pending)`), in the picker's order: Next hangs each under its blocker when the blocker is itself a Next row; absent from a snapshot of an older pane */
   blocked?: BlockedLine[]
-  /** pending tasks the picker keeps out (not parked), with its own reason, in its order; the pane draws the ones Next does not show, and adds to them the ready lines past the window (`why` `ready`) */
+  /** pending tasks the picker keeps out (not parked), with its own reason, in its order; the pane draws the ones Next does not show, and adds to them the ready lines past Next's five picks (`why` `ready`) */
   waiting: { id: string; why: string; difficulty: string; priority: string }[]
-  /** every pending, unparked line's id (ready ones too) in the picker's order (`admitOrder`); orders Waiting where a ready line past the window joins it; absent: `waiting`'s order, the ready lines last */
+  /** every pending, unparked line's id (ready ones too) in the picker's order (`admitOrder`); orders Waiting where a ready line past Next's five picks joins it; absent: `waiting`'s order, the ready lines last */
   admitIds?: string[]
   /** every failed line, newest first by the day it ended (an undated one after the dated, the later in the file first); `recent` marks the ones the pane draws before `+N older` */
   failedLines: FailedLine[]

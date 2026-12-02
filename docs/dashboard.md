@@ -19,8 +19,9 @@ The pane's parts:
   - `⏸ Awaiting you (n)`, only while lines wait for their owner (status `awaiting`, § Human waits of [Queue](queue.md#human-waits)), the oldest wait first. Per line: its id, how long it has waited (or `answered <route> · resumes first`), the question, and each link or file to show. These lines hold no slot: they are not in Running.
     - Each row folds on its own: its header line carries `▾` / `▸`, and folded the row is that one line (bar, kind, id, state), with no question or link.
     - A row still waiting starts open, an answered one starts folded (nothing is left to answer). A row the person folded or opened keeps that when the answer arrives and across refreshes; its fold key (`await-<id>`) leaves with the wait.
-  - `⏭ Next`: the first `batch_size` lines that can start, in the picker's order: priority, then file order. Each is a top row with what hangs under it.
-    - Next holds as many top rows as the window, never as many as the pane's height, so its count does not move on a resize. A ready line past them is in Waiting, not folded here.
+  - `⏭ Next`: the next five picks, in the picker's order: priority, then file order. Each is a top row with what hangs under it; fewer when fewer lines can start.
+    - Next holds five top rows (`NEXT_PICKS` of `hooks/pane-view.ts`), whatever `batch_size` is and never as many as the pane's height, so its count does not move on a resize. A ready line past them is in Waiting, not folded here.
+    - An answered wait (an `Awaiting` row that says `answered`) is a pick too: the picker resumes it before any pending line, so its row heads Next (`answered <route>, resumes first`), by priority, then the longest wait, and takes one of the five. It stays in the Awaiting section as well.
     - While no line is admittable but lines run, it lists what the running ones unblock instead: the pending lines kept out only by them, in the order the picker admits them once they end.
       - GET `/api/queue` gives each such line `unblockOrder`, from the picker's own pass with the running lines done.
       - A parked, backlog or parent-run line is not listed, nor is anything under a pause; an `after:`-a-pending line is listed only under its blocker (below).
@@ -135,8 +136,8 @@ The pane's parts:
 
   A queue session keeps the tabs below.
 - **Waiting** — every pending task (not parked) that Next does not show, with the picker's own reason, from the dashboard's `/api/queue`.
-  - Next plus Waiting is every pending line that is not parked, and no line is in both: a line Next shows (a top row or one hung under it) is not here. A ready line past the window is a root here with the reason `ready`.
-  - It is a tree by the same rule as Next. A root is a line kept out by something outside Waiting (a ready line behind the window, a running line, an overlap, an owner, an exclusive hold, a manual `after:`) and shows its reason. A line kept out only by ONE pending line that is itself here hangs under it (`└ `, no reason of its own).
+  - Next plus Waiting is every pending line that is not parked (plus the answered waits Next resumes), and no line is in both: a line Next shows (a top row or one hung under it) is not here. A ready line past Next's five is a root here with the reason `ready`.
+  - It is a tree by the same rule as Next. A root is a line kept out by something outside Waiting (a ready line behind Next's five, a running line, an overlap, an owner, an exclusive hold, a manual `after:`) and shows its reason. A line kept out only by ONE pending line that is itself here hangs under it (`└ `, no reason of its own).
   - The `Waiting n` label counts every line of the tab, hung ones too. Siblings and roots keep the picker's order, so a blocked high line is above a ready normal one.
   - Roots come in the order the picker admits them (priority urgent, high, normal, low, then file order: `/api/queue` gives each pending line that place as `admitOrder`), so the top row is the line that goes next once its wait clears.
   - The id is followed by the line's priority glyph (`⇈` urgent, `↑` high, `↓` low; a normal line none), as in Next.

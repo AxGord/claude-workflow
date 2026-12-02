@@ -3,7 +3,7 @@
 // (hooks/plan-pane.tsx, which maps the tree onto Claude Code's elements) and the documentation site (the landing's
 // scene, docs/.vitepress/theme/PaneView.vue, which maps it onto the DOM) draw the SAME pane: there is no second copy of its rows, glyphs, colors, bars or sections.
 
-import type { DaySpend, FailedLine, FailedSpend, PoolCounts, PoolLine, PoolState, QueueLine, QueueView, SessionRow, Snapshot, View } from '../types'
+import type { AwaitingLine, DaySpend, FailedLine, FailedSpend, PoolCounts, PoolLine, PoolState, QueueLine, QueueView, SessionRow, Snapshot, View } from '../types'
 
 /** The engine's own dashboard: its API answers the workflow graphs, its page draws one session's graph. */
 export const DASHBOARD = 'http://127.0.0.1:3100'
@@ -245,21 +245,50 @@ function foldedUnder(id: string, under: ReadonlyMap<string, readonly { id: strin
 /** A Waiting line: what the pane's `queue.waiting` holds. */
 export type WaitingLine = QueueView['waiting'][number]
 
-/** What the Plan and Waiting tabs draw: Next's groups (the first `window` of the picker's list), Waiting's groups, each tab's count in lines. */
+/** What the Plan and Waiting tabs draw: Next's groups (the first `NEXT_PICKS` picks), Waiting's groups, each tab's count in lines. */
 export type PlanLayout = { next: TreeGroup<QueueLine>[]; nextCount: number; waiting: TreeGroup<WaitingLine>[]; waitingCount: number }
 
+/** How many picks Next holds: the next five top rows in the picker's order, whatever the window is. */
+export const NEXT_PICKS = 5
+
+/** `urgent` first, then `high`, `normal`, `low`: the picker's priority rank, for the answered waits that come back first. */
+const PRIORITY_RANK: Readonly<Record<string, number>> = { urgent: 0, high: 1, low: 3 }
+
+/** An answered wait is a pick: the picker resumes it before any pending line, by priority, then the longest wait; `awaiting` is oldest first, so a stable sort by rank keeps that. */
+function resumePicks(awaiting: readonly AwaitingLine[]): TreeGroup<QueueLine>[] {
+  return awaiting
+    .filter(a => a.answered !== undefined)
+    .map((a, i) => ({ a, i }))
+    .sort((x, y) => (PRIORITY_RANK[x.a.priority] ?? 2) - (PRIORITY_RANK[y.a.priority] ?? 2) || x.i - y.i)
+    .map(({ a }): TreeGroup<QueueLine> => {
+      const line: QueueLine = {
+        id: a.id,
+        status: 'awaiting',
+        difficulty: a.difficulty,
+        isParked: false,
+        isExclusive: false,
+        isParentRun: false,
+        after: [],
+        ...(a.priority !== '' ? { priority: a.priority } : {}),
+        wait: `answered ${a.answered ?? ''}, resumes first`,
+      }
+      return { entries: [{ depth: 1, line }], lines: 1, ids: [a.id] }
+    })
+}
+
 /**
- * The split of the pending lines between Next and Waiting: Next is the first `window` groups of the picker's list (top row and what hangs
- * under it), never tied to the pane's height; every other pending, unparked line is in Waiting, once, in the picker's order (`admitIds`),
+ * The split of the pending lines between Next and Waiting: Next is the first `NEXT_PICKS` picks of the picker's list (top row and what
+ * hangs under it), never tied to the window or the pane's height; an answered wait, which the picker resumes before any pending line,
+ * is a pick at the head of them. Every other pending, unparked line is in Waiting, once, in the picker's order (`admitIds`),
  * as a tree by the same rule: a line kept out only by one pending line that is itself in Waiting hangs under it, any other waits as a root
- * with its reason (a ready line past the window says `ready`). Next + Waiting is every pending line that is not parked.
+ * with its reason (a ready line past the five says `ready`). Next + Waiting is every pending line that is not parked, plus the answered waits Next resumes.
  */
 export function planLayout(q: QueueView): PlanLayout {
   const top = q.ready.length > 0 ? q.ready : q.unblocked
-  const next = nextGroups(top, q.blocked ?? []).slice(0, Math.max(1, q.window))
+  const next = [...resumePicks(q.awaiting ?? []), ...nextGroups(top, q.blocked ?? [])].slice(0, NEXT_PICKS)
   const inNext = new Set(next.flatMap(g => g.ids))
   const known = new Set(q.waiting.map(w => w.id))
-  // a ready line past the window is not in `waiting` (an older snapshot has none of them); it waits for a free slot
+  // a ready line past the picks is not in `waiting` (an older snapshot has none of them); it waits for a free slot
   const behind: WaitingLine[] = top
     .filter(l => !inNext.has(l.id) && !known.has(l.id))
     .map(l => ({ id: l.id, why: q.ready.length > 0 ? 'ready' : (l.wait ?? ''), difficulty: l.difficulty, priority: l.priority ?? '' }))
