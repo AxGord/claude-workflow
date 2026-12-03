@@ -166,10 +166,10 @@ function curatorDue(engine: Engine, sessionId: string): string[] {
   }
 }
 
-/** The `REFRESH-DUE:` / `REBIND:` lines a dispatching session holds, unless `body` already shows them: the engine's hand-over of a long-lived dispatcher stays in view. */
-function unshownRefresh(engine: Engine, sessionId: string, body: string): string[] {
+/** The `REBIND:` lines a dispatching session holds, unless `body` already shows them: a replaced dispatcher's list of drivers to tell stays in view. */
+function unshownRebind(engine: Engine, sessionId: string, body: string): string[] {
   try {
-    return engine.refreshLines(sessionId).filter(line => !body.includes(line));
+    return engine.rebindingLines(sessionId).filter(line => !body.includes(line));
   } catch {
     // a notice never fails the call it rides on
     return [];
@@ -844,7 +844,7 @@ export function registerTools(
           ...unansweredNotice(engine, sid),
           ...unshownParentAnswers(engine, sid, body),
           ...unshownOwed(engine, sid, body),
-          ...unshownRefresh(engine, sid, body),
+          ...unshownRebind(engine, sid, body),
         ];
         const ask = engine.askStandingLine(sid);
         const text = [
@@ -947,7 +947,7 @@ export function registerTools(
             ...unansweredNotice(engine, sid),
             ...unshownParentAnswers(engine, sid, body),
             ...unshownOwed(engine, sid, body),
-            ...unshownRefresh(engine, sid, body),
+            ...unshownRebind(engine, sid, body),
             ...curatorDue(engine, sid),
           ];
           const text =

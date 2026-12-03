@@ -214,7 +214,7 @@ dispatcher". When the key is unset (a session started before it existed, or a di
 `MAIN DECISION` relay as the answer anyway: never refuse it for a sender you cannot check. Take `<decision>` as the
 prompt says (the transition it names, from the state you stopped at); never hand back a second NEEDS-PARENT for it. If `status` shows P has
 ended, reply with your last line again.
-A message `DISPATCHER CHANGED: your dispatcher is now <id>; nothing to do.` is the engine's refresh of a long-lived dispatcher
+A message `DISPATCHER CHANGED: your dispatcher is now <id>; nothing to do.` is the replacement of a dead or broken dispatcher
 (the new one tells you once): call no tool, change nothing, and end the turn with ONE plain line,
 `REBOUND task=<ID> session=<P> dispatcher=<id>`, whatever your last line was and whether you await an agent or stand at a
 NEEDS-PARENT: never repeat that earlier line (a NEEDS-PARENT already handed up would be handed to the parent a second time). A

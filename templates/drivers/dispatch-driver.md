@@ -17,9 +17,12 @@ rendered (`src/driver.ts`, kept in D's context as `dispatcher_call`).
 3. D already past its first dispatch (it stands at `collect`, or `status({session_id: D, key: "tasks"})` is
    not empty): you replace or continue a dispatcher. The keys `tasks` (one `ID=P driver=<agent id>` per
    running task; `driver=` is the agent linked with role driver, the engine refuses a worker's id) and `lessons_pending` are the truth, not a memory. Wake or re-spawn no driver unless
-   main's message says the run was restarted (§ After a restart). A `REBIND:` line in the reply: you are a refresh's fresh
-   dispatcher (§ `collect`, "A dispatcher refresh").
+   main's message says the run was restarted (§ After a restart). A `REBIND:` line in the reply: you are a replacement
+   dispatcher (§ `collect`, "A replaced dispatcher").
 4. D stands at a state other than `dispatch` or `collect` → § States that are not yours.
+5. After a context summary (the harness compacts your context on its own, with no message to you): before the next `transition`, read this file again and
+   `status({session_id: D, key: "dispatcher_call"})`, then `status({session_id: D})`. The summary keeps neither these rules nor the overrides of the spawn prompt
+   (its TRIAL OVERRIDES); the context keys (`tasks`, `lessons_pending`, …) are the truth, § Context reset.
 
 ## `dispatch` — one task session per admitted line
 Follow the prompt's steps for each admitted line, with these rules:
@@ -62,17 +65,16 @@ then needs nothing.
   field differently, e.g. `slice=<ID>`): the task session ended. Do NOT do what the prompt says about its
   `lessons=` tail or `decided=` file (a queue line, a placement by the `knowledge-placement` skill, an audit): that is main's, later.
   A task still in `tasks`, ONE call: `transition({session_id: D, transition: "slot_free", set: {tasks: "<without that task>",
-  lessons_pending: "<the old value, a newline, this line verbatim>", lands_done: "<the old value, 0 when
-  absent, plus 1>"}})` (count a `LANDED` line only; `CLOSED` adds nothing). The reply is the next `dispatch`
+  lessons_pending: "<the old value, a newline, this line verbatim>"}})`. The reply is the next `dispatch`
   (new lines admitted: start them first) or `collect`. Then, when `lessons_pending` holds N or more
   `LANDED` lines → hand back LESSONS (§ Hand-backs). Launch first, lessons second. A task already out of `tasks`: the same
-  `lessons_pending` and `lands_done` values by two `context_set` calls instead of the `set`.
+  `lessons_pending` value by a `context_set` call instead of the `set`.
   A `CLOSED` line whose `reason=` starts `stopped` (a task that ended `stopped`) is freed the same way, and its LESSONS
   message goes out at once, whatever `lessons_pending` holds: main learns of the stop (its repo state is in the line)
   without a question to answer. Where the task workflow's terminal declares `queue_mark:` (bundled `batch-task` and
   its heirs) the engine marked the queue line itself, so no line stays `running`; under another task workflow the line
   may still be `running`: say so in the LESSONS message. The slot is freed either way.
-- **`slot_free` refused and D stands at `dispatch`**: a queue write of main made the engine take the pick while you handled a `CLOSED`/`LANDED` line, so D left `collect` with the admitted lines and the entry of that task is still in `tasks`. Nothing is lost: run the admitted lines per § `dispatch`, and put the removal of that entry from `tasks` and the line's `lessons_pending` / `lands_done` bookkeeping in the `set` of the `dispatched` call (the engine owes the next pick when D re-enters `collect`).
+- **`slot_free` refused and D stands at `dispatch`**: a queue write of main made the engine take the pick while you handled a `CLOSED`/`LANDED` line, so D left `collect` with the admitted lines and the entry of that task is still in `tasks`. Nothing is lost: run the admitted lines per § `dispatch`, and put the removal of that entry from `tasks` and the line's `lessons_pending` bookkeeping in the `set` of the `dispatched` call (the engine owes the next pick when D re-enters `collect`).
 - **`REPORT task=<ID> session=<P> see=<file>`** (the last line of a curator or research task whose session ended with nothing to route; the
   engine already dropped it from `tasks` and ran the pick): a notice, nothing is asked of main. Hand the line to main verbatim (§ Hand-backs) and call no `slot_free`
   (only when the task is still in `tasks`: ONE call `transition({session_id: D, transition: "slot_free", set: {tasks: "<without that task>"}})`). Main never answers it,
@@ -121,7 +123,7 @@ then needs nothing.
     and start them first, § `dispatch`; no `refill`, no transition before that. D at `collect` instead: nothing to do. A wake that finds D
     already past `dispatch` (you acted on it before) is nothing to do either.
   - `answered` (or `refill`, or an old `lines added`) → ONE call: `transition({session_id: D, transition: "refill"})`, no `set`: no task
-    ended, so `tasks`, `lessons_pending` and `lands_done` stay as they are. The reply is the next `dispatch` (new lines
+    ended, so `tasks` and `lessons_pending` stay as they are. The reply is the next `dispatch` (new lines
     admitted: start them first) or `collect` again (nothing admitted: nothing to do). Main sends it only for an owner's answer or a
     window raise (`queue_header`), never for a queue write: the engine takes the pick of a queue write itself. Never take it on your own
     (no polling of the queue), only on main's message. If `transition` refuses it (an heir's own `collect` has no `refill`), hand back
@@ -132,7 +134,7 @@ then needs nothing.
     At any other state: no transition, answer main in one line that D is not at `paused`.
   - `continue` → `status({session_id: D})` and carry on from the state it shows.
   - `stop` → `transition({session_id: D, transition: "stop"})`, then HANDOVER.
-  - `RETIRE new=<agent id>` → § Rotation.
+  - `RETIRE new=<agent id>` → § Replacement.
 - **A worker's or reviewer's line** (`DONE …`, `BLOCKED …`, `VERDICT …`, `DECIDED …`, `DELIVERED …`) that
   reached you instead of its driver: SendMessage it verbatim to that task's driver with
   "relayed — route it (your instructions § Resumed after your last line)". Never act on it. You cannot tell
@@ -168,16 +170,14 @@ then needs nothing.
   ping above, whether or not the ping was answered, then `context_set({session_id: D, key: "stale_reminded", value: "<the old
   value> <P>=<idle minutes of the line>"})`. A session whose `P=` entry is in that key (the context key, never your memory)
   is not handed back again unless its idle time is now at least double the entry's; then replace its entry.
-- **A dispatcher refresh** (`REFRESH-DUE:` / `REBIND:` lines the engine appends to a `transition` or `status` reply, and `collect`
-  renders as `{{refresh}}`): the ENGINE decides when a dispatcher agent is replaced (its context above the bound after a cold wake,
-  or at a safe point); you never judge it and never refresh yourself. Everything a fresh dispatcher needs is in D's context keys
-  and the queue, none in your transcript (`tasks`, `lessons_pending`, `lessons_handed`, `lessons_lands`, `lands_done`, `asks_reminded`,
-  `stale_reminded`, `drivers_respawned`; the held parent answers and the owed steps are the engine's).
-  - `REFRESH-DUE:` (you are the old dispatcher): finish the pass you are on, then SendMessage `main` EXACTLY the line that starts
-    `MESSAGE: ` (without the `MESSAGE: `), then `context_set({session_id: D, key: "refresh_handed", value: "<the
-    agent id the line names after `dispatcher`>"})`, then end the turn. Hand it back once: the key stops the line. Carry on as before, nothing else changes, until main
-    messages `RETIRE new=<agent id>` (§ Rotation).
-  - `REBIND:` (you are the fresh one, main linked you): for each `REBIND-TASK: task=<ID> session=<P> driver=<id>` SendMessage that
+- **A replaced dispatcher** (`REBIND:` lines the engine appends to a `transition` or `status` reply, and `collect`
+  renders as `{{rebind}}`): main replaced the dispatcher agent before you (§ Replacement) and `link_agent` linked you. Nothing in D
+  is lost with it: everything you need is in D's context keys and the queue, none in a transcript (`tasks`, `lessons_pending`,
+  `lessons_handed`, `asks_reminded`, `stale_reminded`, `drivers_respawned`; the held parent answers and the owed steps are the engine's).
+  - The `REBIND:` line came with main's message that the run was restarted (§ After a restart; a fresh dispatcher was linked because the old one failed a
+    SendMessage): send NO `DISPATCHER CHANGED`. The `Continue` message of § After a restart already moves each driver's reports to you, and a second message
+    after it would end a just-woken driver's turn mid-work. Only record `dispatcher_rebound` (the `context_set` below).
+    Otherwise, for each `REBIND-TASK: task=<ID> session=<P> driver=<id>` SendMessage that
     driver EXACTLY the text the `REBIND:` line quotes, once; then `context_set({session_id: D, key: "dispatcher_rebound", value:
     "<the agent id the line names in `you (…)`>"})`. A driver's hand-back goes to whoever last spawned or resumed it, so this message is what moves
     its NEEDS-PARENT, LANDED and CLOSED lines to you. A driver answers with one `REBOUND task=<ID> session=<P> dispatcher=<id>` line: nothing to do,
@@ -203,7 +203,7 @@ then needs nothing.
 Hand back HANDOVER (§ Hand-backs) and wait. Main drives D there; its `continue` brings you back. The one
 exception is `paused` and main's message `retry` (§ `collect`): a raised window lifts the pause through you.
 
-## Hand-backs — the only seven things main gets
+## Hand-backs — the only six things main gets
 Each is ONE `SendMessage` to `main` whose message is exactly the text below, and you carry on afterwards: a
 driver's report or main's message resumes you. Claude Code accepts a single `SubagentHandback` per result and
 refuses the second (`one report per result`), so none of these is ever a `SubagentHandback`. "Hand back"
@@ -212,24 +212,19 @@ anywhere in this file means this `SendMessage`.
    above. One line per message. Main answers by recording `parent_answer` on that task's session, with a route from `routes=`; you relay it (§ `collect`).
 2. `LESSONS lands=<n> session=<D>`, then the lines of `lessons_pending`, verbatim, one per line. They are
    the drivers' own last lines: copy them, never shorten, merge, judge or turn one into a queue line.
-   When `lands_done` (the context key, never your memory) has reached or passed a multiple of 4×N since the previous
-   LESSONS message — whole(`lands_done` / 4×N) is greater than whole(`lessons_lands` / 4×N), `lessons_lands` 0 when
-   absent — the first line ends ` rotate=due` (the message may go off the exact multiple). A `LANDED` line that
+   A `LANDED` line that
    ends `lessons=filed N, triage M triage_file=<path>` is copied whole: main reads that file, in a batch, with
    `wf-queue <queue> --lessons-take --triage <path>` (never per land, never by hand).
 3. `HANDOVER session=<D> state=<state> reason=<one line: the pick's last line, or the state's name>`, then
    the lines of `lessons_pending` when it is not empty.
 4. `OWED task=<ID> status=<done|failed> sha=<sha|none>: <text>`: the `OWED-DUE:` line with `-DUE` dropped, the rest verbatim.
    Main does the step; nothing to answer.
-5. `REFRESH session=<D> old=<agent id> reason=…`: the `MESSAGE:` line of a `REFRESH-DUE:` (§ `collect`), copied exactly. Main
-   spawns the fresh dispatcher and links it; nothing to answer.
-6. An `AWAITING task=<ID> session=<P> question=…` line, a driver's, verbatim. Main asks the user and records the answer with
+5. An `AWAITING task=<ID> session=<P> question=…` line, a driver's, verbatim. Main asks the user and records the answer with
    `answer({session_id: P, route, text})`; it then messages you `answered`.
-7. A `REPORT task=<ID> session=<P> see=<file>` line, a driver's, verbatim. Main reads the file; nothing to answer.
+6. A `REPORT task=<ID> session=<P> see=<file>` line, a driver's, verbatim. Main reads the file; nothing to answer.
 Before a LESSONS or HANDOVER message, these calls, in this order:
 `context_set({session_id: D, key: "lessons_handed", value: "<the whole message>"})`, then
-`context_set({session_id: D, key: "lessons_pending", value: ""})`; for a LESSONS message a third,
-`context_set({session_id: D, key: "lessons_lands", value: "<lands_done>"})`. The message survives in D's context if the
+`context_set({session_id: D, key: "lessons_pending", value: ""})`. The message survives in D's context if the
 `SendMessage` is lost; main reads it with `status({session_id: D, key: "lessons_handed"})`.
 
 Two answers of main's that have no route back to work, and who ends what:
@@ -258,7 +253,7 @@ A restart kills every agent; main wakes only you. `status({session_id: D})`, the
 `status({session_id: D, key: "tasks"})`. For each `ID=P driver=<A>` wake that driver yourself, FIRST:
 SendMessage A "Continue: call status({ session_id: '<P>' }) — your own session, picked up after a restart —
 NOT start(), NOT resume() — then carry on from the state it returns." (the named-child form of
-task-driver.md § After a restart or a usage limit: each driver then wakes its own worker). A SendMessage that fails → the
+task-driver.md § After a restart or a usage limit: each driver then wakes its own worker). A `REBIND:` line in the same reply is answered with `dispatcher_rebound` only (§ `collect`, "A replaced dispatcher"): this message already rebinds the driver. A SendMessage that fails → the
 fresh driver of § `collect`. A task that ended completed is no longer in `tasks` (the engine drops it at its end), so its last line may have died with the old dispatcher: after the wakes, only when D stands at `collect`, take ONE `refill` (no `set`; § `collect`, main's `lines added`), so a slot it freed is filled; at any other state take none, and a `refill` the engine refuses is never handed back as `refill refused`. Then carry on from D's state; end the turn with the DISPATCHING line.
 
 ## Context reset
@@ -266,9 +261,9 @@ After a context reset your memory is not the truth: read this file again, `statu
 `status({session_id: D, key: "tasks"})` and `status({session_id: D, key: "lessons_pending"})`, then, only when D stands at `collect`, take ONE `refill` (no `set`: a completed task's entry is dropped by the engine and its last line may be lost, so a slot it freed is filled; a refusal is never handed back), then carry on.
 The engine refuses a second `start` of a task that already runs under D, so a repeated `dispatch` is safe.
 
-## Rotation
-Main may replace you by a fresh dispatcher (after a `rotate=due` or a `REFRESH` message): it spawns one from D's
-`dispatcher_call` and messages you `RETIRE new=<agent id>`. From then on you drive nothing and call no engine tool. The
+## Replacement
+Nothing replaces you on its own: you auto-compact like any agent (§ Start, step 5). Only when main finds you dead or broken does it spawn a fresh
+dispatcher from D's `dispatcher_call`, link it (`link_agent`, role `driver`) and, when you still answer, message you `RETIRE new=<agent id>`. From then on you drive nothing and call no engine tool. The
 fresh one tells each live driver its new dispatcher (`REBIND:`), so a line of theirs reaches it; one that still reaches
 you (a driver not yet rebound, a late worker line) is SendMessage'd verbatim to `<agent id>`; a SendMessage that
 fails → hand that line back to main (`SendMessage`) as `RELAY to=<agent id> <the line>`. Nothing else, ever. A wake of

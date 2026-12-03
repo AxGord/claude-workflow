@@ -7,13 +7,12 @@ import { SPAWN_DEPTH_ENV } from "./driver.js";
 import { Engine } from "./engine.js";
 import { Executor } from "./executor.js";
 import { Loader } from "./loader.js";
-import { decideRefresh } from "./refresh.js";
 import { InMemoryStorage, cleanupDir, createFixtureDir } from "./test-helpers.js";
 import { registerTools } from "./tools.js";
 import { DispatcherObjectSchema } from "./types.js";
 
-// ENG-DISPATCHER-CONTEXT-REFRESH: the engine, not the dispatcher agent, decides when a long-lived dispatcher is
-// replaced by a fresh one, renders the one hand-back to main, and lists the drivers the fresh one rebinds.
+// ENG-DISPATCHER-COMPACT-NOT-ROTATE: the engine never replaces a dispatcher agent (it auto-compacts); a dead or
+// broken one is replaced by hand, and the engine then lists the drivers the fresh one rebinds.
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (f: string): string => fs.readFileSync(path.join(ROOT, f), "utf8");
@@ -22,51 +21,9 @@ const OLD = "a1000000000000001";
 const FRESH = "a2000000000000002";
 const DRIVER = "a3000000000000003";
 
-describe("decideRefresh", () => {
-  const at = (
-    idleMin: number | undefined,
-    context: number | undefined,
-    safePoint = true,
-    spec = {},
-  ) =>
-    decideRefresh(spec, {
-      agent: OLD,
-      idleMs: idleMin === undefined ? undefined : idleMin * MIN,
-      context,
-      safePoint,
-    });
-
-  it("a context at or below the bound is never due, however cold", () => {
-    expect(at(600, 200_000).due).toBe(false);
-    expect(at(0, 10).due).toBe(false);
-  });
-  it("above the bound after the cache's life (a cold wake) is due, even with a relay of its own pending", () => {
-    const d = at(61, 200_001, false);
-    expect(d.due).toBe(true);
-    expect(d.reason).toContain("cold wake: idle 61 min >= 60");
-  });
-  it("above the bound while warm is due only at a safe point", () => {
-    expect(at(5, 300_000, true)).toMatchObject({ due: true });
-    expect(at(5, 300_000, true).reason).toContain("safe point");
-    expect(at(5, 300_000, false).due).toBe(false);
-  });
-  it("an unknown agent or context is not a reason to replace anyone", () => {
-    expect(at(600, undefined).due).toBe(false);
-    expect(
-      decideRefresh({}, { agent: "", context: 900_000, idleMs: 600 * MIN, safePoint: true }).due,
-    ).toBe(false);
-  });
-  it("the thresholds are the declared ones, the idle default is the resume's 60", () => {
-    expect(at(11, 1001, false, { context_tokens: 1000, idle_minutes: 10 }).due).toBe(true);
-    expect(at(9, 1001, false, { context_tokens: 1000, idle_minutes: 10 }).due).toBe(false);
-    expect(at(59, 900_000, false).due).toBe(false);
-    expect(at(60, 900_000, false).due).toBe(true);
-  });
-});
-
-describe("the dispatcher: block's refresh key", () => {
+describe("the dispatcher: block's retired refresh key", () => {
   const base = { model: "haiku", effort: "low", prompt_ref: "dispatch-driver" };
-  it("takes false or the two thresholds and refuses another key", () => {
+  it("a workflow written for an earlier release still loads: the key is accepted and ignored", () => {
     expect(DispatcherObjectSchema.safeParse({ ...base, refresh: false }).success).toBe(true);
     expect(
       DispatcherObjectSchema.safeParse({
@@ -74,24 +31,22 @@ describe("the dispatcher: block's refresh key", () => {
         refresh: { idle_minutes: 30, context_tokens: 100000 },
       }).success,
     ).toBe(true);
-    expect(DispatcherObjectSchema.safeParse({ ...base, refresh: true }).success).toBe(false);
-    expect(DispatcherObjectSchema.safeParse({ ...base, refresh: { bound: 1 } }).success).toBe(
-      false,
-    );
+    expect(DispatcherObjectSchema.safeParse({ ...base, other: 1 }).success).toBe(false);
   });
-  it("bundled batch declares it and renders it in collect", () => {
+  it("bundled batch declares none and renders the rebind list in collect", () => {
     const empty = createFixtureDir({});
     try {
       const batch = new Loader(path.join(ROOT, "templates"), empty, null).get("batch");
-      expect(batch?.dispatcher?.refresh).toEqual({ idle_minutes: 60, context_tokens: 200000 });
-      expect(batch?.states.collect.prompt).toContain("{{refresh}}");
+      expect(batch?.dispatcher).not.toHaveProperty("refresh");
+      expect(batch?.states.collect.prompt).toContain("{{rebind}}");
+      expect(batch?.states.collect.prompt).not.toContain("{{refresh}}");
     } finally {
       cleanupDir(empty);
     }
   });
 });
 
-describe("the engine decides, records and renders the refresh", () => {
+describe("the engine never replaces a dispatcher; a manual replacement is rebound", () => {
   let cfg: string;
   let savedCfg: string | undefined;
   const dirs: string[] = [];
@@ -135,7 +90,7 @@ describe("the engine decides, records and renders the refresh", () => {
     );
   };
 
-  const workflows = (refresh?: object | false) => ({
+  const workflows = (collectPrompt = "collect\n{{rebind}}", dispatcherExtra: object = {}) => ({
     disp: {
       initial: "plan",
       dispatcher: {
@@ -144,12 +99,12 @@ describe("the engine decides, records and renders the refresh", () => {
         prompt_ref: "dispatch-driver",
         env: "WF_T_DISP",
         after: "plan",
-        ...(refresh === undefined ? {} : { refresh }),
+        ...dispatcherExtra,
       },
       states: {
         plan: { prompt: "plan", transitions: { ready: "collect" } },
         collect: {
-          prompt: "collect\n{{refresh}}",
+          prompt: collectPrompt,
           full_on_revisit: true,
           transitions: { slot_free: "collect", refill: "collect", end: "fin" },
         },
@@ -165,8 +120,8 @@ describe("the engine decides, records and renders the refresh", () => {
     },
   });
 
-  async function dispatcher(o: { refresh?: object | false; context: number }) {
-    const dir = createFixtureDir(workflows(o.refresh ?? { context_tokens: 100_000 }));
+  async function dispatcher(o: { context: number; extra?: object }) {
+    const dir = createFixtureDir(workflows("collect\n{{rebind}}", o.extra));
     dirs.push(dir);
     const storage = new InMemoryStorage();
     const loader = new Loader(null, dir, null);
@@ -185,106 +140,85 @@ describe("the engine decides, records and renders the refresh", () => {
     return { engine, storage, loader, d, wake };
   }
 
-  it("a small context renders none, whatever the idle", async () => {
-    const { wake, engine, d, storage } = await dispatcher({ context: 99_000 });
-    const status = await wake(600);
-    expect(status.prompt).toContain("collect\nnone");
-    expect(engine.refreshLines(d)).toEqual([]);
-    expect(storage.read(d)!.dispatcher_refresh).toBeUndefined();
-  });
-
-  it("a large context after a cold wake renders the refresh at collect, recorded, with the hand-back text", async () => {
-    const { wake, engine, d, storage } = await dispatcher({ context: 250_000 });
-    const status = await wake(120);
-    expect(status.prompt).toContain(`REFRESH-DUE: dispatcher ${OLD} is to be replaced`);
-    expect(status.prompt).toContain("cold wake: idle 120 min >= 60, context 250000 > 100000");
-    expect(status.prompt).toContain(
-      `MESSAGE: REFRESH session=${d} old=${OLD} reason=cold wake: idle 120 min >= 60`,
-    );
-    expect(status.prompt).toContain(`key: "dispatcher_call"`);
-    const rec = storage.read(d)!.dispatcher_refresh!;
-    expect(rec).toMatchObject({ agent: OLD, context: 250_000, idle_minutes: 120 });
-    // recorded once at entry: a later, warm status shows the same decision
-    expect(engine.getStatus(d).prompt).toContain("REFRESH-DUE");
-  });
-
-  it("a large context while warm refreshes at a safe point only", async () => {
-    const warm = await dispatcher({ context: 250_000 });
-    expect((await warm.wake(5)).prompt).toContain("REFRESH-DUE");
-    expect(warm.storage.read(warm.d)!.dispatcher_refresh?.reason).toContain("safe point");
-  });
-
-  it("a warm dispatcher holding a parent answer to relay is not refreshed; a cold one is", async () => {
-    for (const [idle, due] of [
-      [5, false],
-      [120, true],
+  it("no context size and no idle time ever shows REFRESH-DUE or a rebind", async () => {
+    for (const [context, idle] of [
+      [20_000, 1],
+      [250_000, 5],
+      [250_000, 120],
+      [900_000, 600],
     ] as const) {
-      const { engine, storage, d, wake } = await dispatcher({ context: 250_000 });
-      const task = await engine.start("task", undefined, d, undefined, undefined, { task: "T1" });
-      await engine.setContext(d, "tasks", `T1=${task.sessionId} driver=${DRIVER}`);
-      await engine.setContext(task.sessionId, "parent_answer", "route=go");
+      const { wake, engine, d, storage } = await dispatcher({ context });
       const status = await wake(idle);
-      expect(status.prompt.includes("REFRESH-DUE")).toBe(due);
-      expect(storage.read(d)!.dispatcher_refresh !== undefined).toBe(due);
+      expect(status.prompt).toBe("collect\nnone");
+      expect(engine.getStatus(d).prompt).not.toContain("REFRESH");
+      expect(engine.rebindingLines(d)).toEqual([]);
+      const rec = storage.read(d)!;
+      expect(rec).not.toHaveProperty("dispatcher_refresh");
+      expect(rec).not.toHaveProperty("wake");
     }
   });
 
-  it("`refresh: false` never refreshes, and an unlinked agent has nothing to replace", async () => {
-    const off = await dispatcher({ refresh: false, context: 900_000 });
-    expect((await off.wake(600)).prompt).toContain("collect\nnone");
-    expect(off.storage.read(off.d)!.dispatcher_refresh).toBeUndefined();
+  it("a workflow that still declares `refresh:` replaces nothing either", async () => {
+    const { wake, engine, d } = await dispatcher({
+      context: 900_000,
+      extra: { refresh: { idle_minutes: 1, context_tokens: 1 } },
+    });
+    expect((await wake(600)).prompt).toBe("collect\nnone");
+    expect(engine.rebindingLines(d)).toEqual([]);
   });
 
-  it("an unreadable transcript is no reason to refresh", async () => {
-    const { wake, storage, d } = await dispatcher({ context: 250_000 });
-    fs.rmSync(path.join(cfg, "projects"), { recursive: true });
-    expect((await wake(600)).prompt).toContain("collect\nnone");
-    expect(storage.read(d)!.dispatcher_refresh).toBeUndefined();
+  it("linking the same dispatcher again is no replacement", async () => {
+    const { engine, storage, d } = await dispatcher({ context: 20_000 });
+    await engine.linkAgent(d, OLD, "driver");
+    expect(storage.read(d)!.context.dispatcher_replaced).toBeUndefined();
+    expect(engine.rebindingLines(d)).toEqual([]);
   });
 
-  it("main-handed: refresh_handed stops the line, so it is handed once", async () => {
-    const { wake, engine, d } = await dispatcher({ context: 250_000 });
-    await wake(120);
-    expect(engine.refreshLines(d)).toHaveLength(2);
-    await engine.setContext(d, "refresh_handed", OLD);
-    expect(engine.refreshLines(d)).toEqual([]);
-    expect(engine.getStatus(d).prompt).toContain("collect\nnone");
-  });
-
-  it("after main links the fresh dispatcher the REBIND list names each live driver, until it records the rebind", async () => {
-    const { wake, engine, storage, d } = await dispatcher({ context: 250_000 });
+  it("linking a different dispatcher records the old one, and the REBIND list names each live driver until it records the rebind", async () => {
+    const { engine, storage, d, wake } = await dispatcher({ context: 20_000 });
     const task = await engine.start("task", undefined, d, undefined, undefined, { task: "T1" });
+    await wake(1);
     await engine.setContext(
       d,
       "tasks",
       `T1=${task.sessionId} driver=${DRIVER} T2=${"0".repeat(8)} driver=-`,
     );
-    await wake(120);
-    await engine.setContext(d, "refresh_handed", OLD);
     await engine.linkAgent(d, FRESH, "driver");
-    const lines = engine.refreshLines(d);
+    expect(storage.read(d)!.context.dispatcher_replaced).toBe(OLD);
+    const lines = engine.rebindingLines(d);
     expect(lines[0]).toContain(`REBIND: you (${FRESH}) replace dispatcher ${OLD}`);
     expect(lines[0]).toContain(
       `DISPATCHER CHANGED: your dispatcher is now ${FRESH}; nothing to do.`,
+    );
+    expect(lines[0]).toContain(
+      "When main's message said the run was restarted, send NO message: only the context_set",
     );
     expect(lines.slice(1)).toEqual([
       `REBIND-TASK: task=T1 session=${task.sessionId} driver=${DRIVER}`,
     ]);
     expect(engine.getStatus(d).prompt).toContain("REBIND-TASK");
     await engine.setContext(d, "dispatcher_rebound", FRESH);
-    expect(engine.refreshLines(d)).toEqual([]);
-    // the fresh one has a small context: the next collect entry decides nothing, the old record stays only as history
-    transcript(FRESH, 20_000);
-    const again = await wake(1);
-    expect(again.prompt).toContain("collect\nnone");
-    expect(storage.read(d)!.dispatcher_refresh?.agent).toBe(OLD);
+    expect(engine.rebindingLines(d)).toEqual([]);
+    expect(engine.getStatus(d).prompt).toContain("collect\nnone");
+    // a second replacement is rebound in its turn
+    const THIRD = "a4000000000000004";
+    await engine.linkAgent(d, THIRD, "driver");
+    expect(storage.read(d)!.context.dispatcher_replaced).toBe(FRESH);
+    expect(engine.rebindingLines(d)[0]).toContain(
+      `REBIND: you (${THIRD}) replace dispatcher ${FRESH}`,
+    );
   });
 
-  it("after a refresh a task's answer still names the right driver: it rides the `tasks` key, not the agent", async () => {
-    const { wake, engine, storage, d } = await dispatcher({ context: 250_000 });
+  it("a worker linked to the dispatcher session is no replacement", async () => {
+    const { engine, d } = await dispatcher({ context: 20_000 });
+    await engine.linkAgent(d, FRESH, "worker");
+    expect(engine.rebindingLines(d)).toEqual([]);
+  });
+
+  it("after a replacement a task's answer still names the right driver: it rides the `tasks` key, not the agent", async () => {
+    const { engine, storage, d } = await dispatcher({ context: 20_000 });
     const task = await engine.start("task", undefined, d, undefined, undefined, { task: "T1" });
     await engine.setContext(d, "tasks", `T1=${task.sessionId} driver=${DRIVER}`);
-    await wake(120);
     await engine.linkAgent(d, FRESH, "driver");
     await engine.setContext(task.sessionId, "parent_answer", "route=go");
     expect(engine.parentAnswerLines(d)).toEqual([
@@ -294,82 +228,8 @@ describe("the engine decides, records and renders the refresh", () => {
     expect(storage.read(task.sessionId)!.context.dispatcher_agent).toBe(FRESH);
   });
 
-  /** The real call order of a wake: a `context_set` of the bookkeeping key first, then the `transition`, `idleMin` after the last write. */
-  const realWake = async (m: Awaited<ReturnType<typeof dispatcher>>, idleMin: number) => {
-    await m.storage.update(m.d, cur =>
-      cur ? { ...cur, updated_at: new Date(Date.now() - idleMin * MIN).toISOString() } : cur,
-    );
-    await m.engine.setContext(m.d, "tasks", "");
-    const at = m.storage.read(m.d)!.stack[0].current_state;
-    return m.engine.transition(m.d, at === "plan" ? "ready" : "refill");
-  };
-
-  it("the idle is the silence before the wake's first write: a context_set always precedes the transition", async () => {
-    const m = await dispatcher({ context: 250_000 });
-    const status = await realWake(m, 120);
-    expect(status.prompt).toContain("cold wake: idle 120 min >= 60");
-    expect(m.storage.read(m.d)!.dispatcher_refresh?.idle_minutes).toBe(120);
-  });
-
-  it("a warm wake after a cold one is warm: the next wake's own silence is measured, not the earlier one's", async () => {
-    const m = await dispatcher({ context: 250_000 });
-    await m.engine.setContext(m.d, "refresh_handed", OLD);
-    await realWake(m, 180);
-    expect(m.storage.read(m.d)!.wake?.idle_ms).toBeGreaterThanOrEqual(180 * MIN);
-    // the old record would hide the new reading: drop it, a fresh wake 5 minutes later decides again
-    await m.storage.update(m.d, cur => (cur ? { ...cur, dispatcher_refresh: undefined } : cur));
-    await m.engine.setContext(m.d, "refresh_handed", "");
-    const status = await realWake(m, 5);
-    expect(status.prompt).toContain("at a safe point");
-    expect(status.prompt).not.toContain("cold wake");
-    expect(m.storage.read(m.d)!.wake?.idle_ms).toBeLessThan(10 * MIN);
-  });
-
-  it("writes under 3 minutes apart are one wake: the transition keeps the idle the context_set saw", async () => {
-    const m = await dispatcher({ context: 250_000 });
-    const status = await realWake(m, 90);
-    expect(status.prompt).toContain("idle 90 min");
-    // a status a minute later is the same wake
-    await m.storage.update(m.d, cur =>
-      cur ? { ...cur, updated_at: new Date(Date.now() - MIN).toISOString() } : cur,
-    );
-    expect(m.engine.getStatus(m.d).prompt).toContain("idle 90 min");
-  });
-
-  it("a refresh first seen on a status reply (no record at collect entry) is rebound the same way", async () => {
-    const { engine, storage, d, wake } = await dispatcher({ context: 20_000 });
-    const task = await engine.start("task", undefined, d, undefined, undefined, { task: "T1" });
-    await engine.setContext(d, "tasks", `T1=${task.sessionId} driver=${DRIVER}`);
-    await wake(1);
-    expect(storage.read(d)!.dispatcher_refresh).toBeUndefined();
-    // the transcript grew past the bound while the agent was at collect: only the status path sees it
-    transcript(OLD, 250_000);
-    expect(engine.refreshLines(d)[0]).toContain(`REFRESH-DUE: dispatcher ${OLD}`);
-    expect(storage.read(d)!.dispatcher_refresh).toBeUndefined();
-    await engine.setContext(d, "refresh_handed", OLD);
-    await engine.linkAgent(d, FRESH, "driver");
-    const lines = engine.refreshLines(d);
-    expect(lines[0]).toContain(`REBIND: you (${FRESH}) replace dispatcher ${OLD}`);
-    expect(lines.slice(1)).toEqual([
-      `REBIND-TASK: task=T1 session=${task.sessionId} driver=${DRIVER}`,
-    ]);
-  });
-
-  it("a reply whose prompt lacks {{refresh}} (a heir's own collect) still carries the lines", async () => {
-    const dir = createFixtureDir({
-      ...workflows({ context_tokens: 100_000 }),
-      disp: {
-        ...workflows({ context_tokens: 100_000 }).disp,
-        states: {
-          plan: { prompt: "plan", transitions: { ready: "collect" } },
-          collect: {
-            prompt: "an heir's collect",
-            transitions: { slot_free: "collect", refill: "collect", end: "fin" },
-          },
-          fin: { terminal: true, outcome: "complete" },
-        },
-      },
-    });
+  it("a reply whose prompt lacks {{rebind}} (a heir's own collect) still carries the lines", async () => {
+    const dir = createFixtureDir(workflows("an heir's collect"));
     dirs.push(dir);
     const storage = new InMemoryStorage();
     const loader = new Loader(null, dir, null);
@@ -383,32 +243,79 @@ describe("the engine decides, records and renders the refresh", () => {
     const call = async (n: string, a: object) => (await handlers.get(n)!(a)).content[0].text;
     const d = /SESSION: (\w+)/.exec(await call("start", { workflow: "disp", reply: "id" }))![1];
     await engine.linkAgent(d, OLD, "driver");
-    transcript(OLD, 250_000);
-    await storage.update(d, cur =>
-      cur ? { ...cur, updated_at: new Date(Date.now() - 120 * MIN).toISOString() } : cur,
-    );
+    transcript(OLD, 900_000);
     const reply = await call("transition", { session_id: d, transition: "ready" });
     expect(reply).toContain("an heir's collect");
-    expect(reply).toContain(`REFRESH-DUE: dispatcher ${OLD}`);
-    expect(await call("status", { session_id: d })).toContain("REFRESH-DUE");
+    expect(reply).not.toContain("REBIND");
+    expect(reply).not.toContain("REFRESH");
+    await engine.linkAgent(d, FRESH, "driver");
+    expect(await call("status", { session_id: d })).toContain(
+      `REBIND: you (${FRESH}) replace dispatcher ${OLD}`,
+    );
   });
 });
 
-describe("the instructions the refresh rests on", () => {
+describe("the instructions no rotation rests on", () => {
   const rules = read("templates/drivers/dispatch-driver.md");
+  /** Every shipped text a dispatcher, a driver or main reads about it. */
+  const shipped = [
+    "templates/drivers/dispatch-driver.md",
+    "templates/drivers/task-driver.md",
+    "templates/batch.yaml",
+    "templates/skills/wf-yaml-authoring/SKILL.md",
+    "agents/driver.md",
+    "agents/dispatcher.md",
+    "docs/queue.md",
+    "src/driver.ts",
+    "src/engine.ts",
+    "src/refresh.ts",
+    "src/tools.ts",
+    "src/types.ts",
+  ];
 
-  it("the dispatcher's instructions hand REFRESH to main once, rebind the drivers once, and keep no memory of their own", () => {
-    expect(rules).toContain("the only seven things main gets");
-    expect(rules).toContain("`REFRESH session=<D> old=<agent id> reason=…`");
-    expect(rules).toContain('key: "refresh_handed"');
-    expect(rules).toContain('key: "dispatcher_rebound"');
-    expect(rules).toContain("`REBIND-TASK: task=<ID> session=<P> driver=<id>`");
+  it("no shipped text still triggers or names an automatic rotation", () => {
+    for (const f of shipped) {
+      const text = read(f);
+      for (const word of [
+        "REFRESH-DUE",
+        "REFRESH session=",
+        "refresh_handed",
+        "rotate=due",
+        "cold wake",
+        "{{refresh}}",
+        "dispatcher_refresh",
+        "decideRefresh",
+      ])
+        expect(text, `${f} names ${word}`).not.toContain(word);
+    }
   });
-  it("what the old dispatcher kept only in its transcript is in context keys now", () => {
+  it("the dispatcher re-reads its instructions and its call after a context summary", () => {
+    expect(rules).toContain("After a context summary");
+    expect(rules).toContain('status({session_id: D, key: "dispatcher_call"})');
+    expect(rules).toContain("TRIAL OVERRIDES");
+    expect(rules).toContain("the only six things main gets");
+  });
+  it("what the dispatcher kept only in its transcript is in context keys", () => {
     expect(rules).toContain('key: "stale_reminded"');
     expect(rules).toContain("(the context key, never your memory)");
     expect(rules).toContain("`drivers_respawned`");
     expect(rules).not.toContain("do not repeat it on later wakes unless the idle time doubled");
+    expect(rules).not.toContain("lands_done");
+    expect(rules).not.toContain("lessons_lands");
+  });
+  it("the one manual replacement path is documented: REBIND, dispatcher_rebound, RETIRE", () => {
+    expect(rules).toContain('key: "dispatcher_rebound"');
+    expect(rules).toContain("`REBIND-TASK: task=<ID> session=<P> driver=<id>`");
+    expect(rules).toContain("## Replacement");
+    expect(rules).toContain("`RETIRE new=<agent id>`");
+  });
+  it("a REBIND after a restart's Continue sends no DISPATCHER CHANGED: it would end the woken driver mid-work", () => {
+    expect(rules).toContain("came with main's message that the run was restarted");
+    expect(rules).toContain("send NO `DISPATCHER CHANGED`");
+    expect(rules).toContain("Only record `dispatcher_rebound`");
+    expect(rules).toContain(
+      "A `REBIND:` line in the same reply is answered with `dispatcher_rebound` only",
+    );
   });
   it("both driver files take the rebind message and answer with their last line", () => {
     for (const f of ["templates/drivers/task-driver.md", "agents/driver.md"]) {
@@ -418,8 +325,7 @@ describe("the instructions the refresh rests on", () => {
       expect(md).toContain("never repeat that earlier line");
     }
   });
-  it("the DRIVER block tells main the fifth message and its three steps", () => {
-    expect(read("src/driver.ts")).toContain("ONLY with these seven");
-    expect(read("src/driver.ts")).toContain("`REFRESH session=<D> old=<agent id> reason=…`");
+  it("the DRIVER block tells main six messages and no REFRESH", () => {
+    expect(read("src/driver.ts")).toContain("ONLY with these six");
   });
 });

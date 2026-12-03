@@ -695,7 +695,7 @@ dispatcher:
 - `collect`: on a driver's `REPORT` line (a curator or research task that ended with nothing to route) it hands the line to the main conversation as a notice; no `CLOSED` message of the parent is awaited.
 - The engine drops a task session that ended completed from `tasks` at its end (a failed end keeps its entry and slot) and, the dispatcher standing at `collect`, takes `slot_free` for it: the pick runs at once. At `dispatch`, or while a task holds an unrelayed `parent_answer`, the engine records the slot as owed (`slot_owed`) and runs the pick when the dispatcher next enters `collect` or the last answer is cleared.
 - The agent so reads `tasks` first and calls its own `slot_free` only for a task still listed.
-- `collect`: on a driver's `LANDED` or `CLOSED` line it first reads `tasks`: a task still listed gets `slot_free` with `tasks` and `lessons_pending` in the `set`, a task the engine already freed (it ended completed) gets `context_set` of `lessons_pending` and `lands_done` and no `slot_free`; a `CLOSED` line for a `stopped` task also sends `LESSONS` at once.
+- `collect`: on a driver's `LANDED` or `CLOSED` line it first reads `tasks`: a task still listed gets `slot_free` with `tasks` and `lessons_pending` in the `set`, a task the engine already freed (it ended completed) gets `context_set` of `lessons_pending` and no `slot_free`; a `CLOSED` line for a `stopped` task also sends `LESSONS` at once.
 - `paused`, on main's message `retry` (`queue_header` names it when it raises the window) it takes `retry` with no `set`; every other message at a state it does not drive stays main's `continue`.
 - `collect`, on main's message `answered` or `lines added` (sent when `queue_header` raises the window or an owner's answer was recorded) it takes `refill` with no `set`: the pick runs again without a land.
 - `collect` or `dispatch`, on the message `dispatch` (the plan pane sends it after the engine picked a queue write, § Queue write picks) it reads `status` of D and starts the admitted lines first.
@@ -719,7 +719,6 @@ dispatcher:
 | `REPORT task=<ID> session=<P> see=<file>` | a curator or research task ended with nothing to route; the dispatcher already freed its slot | read the file and tell the user; nothing to answer |
 | `LESSONS lands=<n> session=<D>` + the drivers' last lines | every `lessons_every` lands (a queue header key, a whole number of 1 or more, default 5; `queue_next` refuses another value) | judge each line as the `collect` prompt says for a landed task |
 | `HANDOVER session=<D> state=<s> …` | a state it does not drive: `paused`, `pick_failed`, `cross_check`, `report` | drive that state; back at `dispatch` or `collect`, send `continue` |
-| `REFRESH session=<D> old=<agent id> reason=…` | the engine found the dispatcher's context past its bound (see "Refresh") | spawn a fresh dispatcher from `dispatcher_call`, `link_agent` it (role `driver`), `SendMessage` the old one `RETIRE new=<its id>`; nothing to answer |
 
 - A decision that still reaches the dispatcher, `task=<ID>: <decision>`, is relayed to the driver as `MAIN DECISION (quoted, the main conversation's own word): task=<ID>: <decision>`. The driver takes a decision in that form as the parent's own answer to its NEEDS-PARENT (a bare relay was once read as the dispatcher asking, and answered with a second NEEDS-PARENT).
 - The lessons are copied, never judged or turned into queue lines by the agent. The last block handed is also in the context key `lessons_handed`.
@@ -731,22 +730,16 @@ dispatcher:
 - A blocked bundled task has no route back to `work` (`blocked` offers `close` and `stop`): the main conversation's decision is `close`, and the line stays failed.
   - The engine's only retry of it is `queue_mark` to `running` with `retry: true` (failed to running, difficulty +1), which starts no session: the pick admits pending lines only, so no route that starts a retried line under a dispatcher is defined.
 - A `close` refused by an orphan child session of the worker (its agent gone) is cleared by the main conversation with `abort` on that child; the dispatcher and the drivers have no `abort` and hand back a NEEDS-PARENT naming it.
-- Rotation: the `LESSONS` line ends `rotate=due` when the lands have reached or passed a multiple of 4×N since the previous `LESSONS` message.
-  - The lands are counted in the context key `lands_done`, which the agent updates in each `slot_free` `set` (or by `context_set` for a task the engine already freed), not from its memory; `lessons_lands` holds the count at the previous message, so a message sent off the exact multiple still rotates.
-  - The main conversation may then spawn a fresh dispatcher from `dispatcher_call` and send the old one `RETIRE new=<agent id>`; the old one only relays its drivers' late lines.
-- Refresh: the engine, not the agent, decides when a long-lived dispatcher is replaced. Each wake after the prompt cache's life (60 minutes) re-writes the whole context into the cache, which cost more in one campaign than every driver resume.
-  - The bound is the `refresh:` key of the workflow's `dispatcher:` block: `{ idle_minutes: 60, context_tokens: 200000 }` (both default as shown, the same two thresholds as a task workflow's `resume:`); `refresh: false` turns it off.
-  - On each entry to `collect` the engine reads the dispatcher agent's last turn from its transcript.
-    - Context above `context_tokens` and a wake after `idle_minutes` of silence on the session = due, whatever the agent holds. Writes under 3 minutes apart are one wake; the idle is the silence before its first write.
-    - Context above it while warm = due only at a safe point (no parent answer to relay, no owed step).
-    - A reading it cannot make (no transcript) is never due.
-  - Due is recorded on the session (`dispatcher_refresh`) and rendered as `{{refresh}}` in bundled `collect`, and appended to the `transition` / `status` reply of a heir's own `collect`: a `REFRESH-DUE:` line and a `MESSAGE:` line the agent copies to main verbatim, then records `refresh_handed`. It keeps working until main acts.
-  - Main spawns the fresh dispatcher itself (a replacement the old one spawned would be the old one's child, and report to it), links it with role `driver` and messages the old one `RETIRE new=<id>`: the old one drives nothing from then on.
-  - Hand-backs go to whoever last spawned or resumed an agent, so the fresh dispatcher is shown a `REBIND:` list (`tasks` entries with an agent driver), keyed on `refresh_handed`.
+- The dispatcher agent is never replaced by the engine: a long-lived one auto-compacts like any agent and keeps running (checked on a recorded dispatcher run: two automatic compactions, then it went on).
+  - After a context summary it re-reads `dispatch-driver.md` and `status({session_id: <D>, key: "dispatcher_call"})` before its next transition: the summary may drop the instructions and the spawn prompt's overrides.
+  - The workflow's `dispatcher:` block takes no `refresh:` key any more; one written for an earlier release is accepted and ignored.
+- Replacing a dead or broken dispatcher is the main conversation's, by hand, and the only replacement there is:
+  - It spawns a fresh dispatcher from `dispatcher_call` itself (a replacement the old one spawned would be the old one's child, and report to it), links it with `link_agent` (role `driver`) and, when the old one still answers, messages it `RETIRE new=<id>`: the old one drives nothing from then on and only relays its drivers' late lines.
+  - Hand-backs go to whoever last spawned or resumed an agent, so `link_agent` of a different dispatcher records the old id (`dispatcher_replaced`) and the fresh dispatcher is shown a `REBIND:` list (`tasks` entries with an agent driver): rendered as `{{rebind}}` in bundled `collect`, appended to the `transition` / `status` reply of a heir's own `collect`.
     - It `SendMessage`s each driver once `DISPATCHER CHANGED: your dispatcher is now <id>; nothing to do.`.
     - The driver answers with one `REBOUND task=<ID> session=<P> dispatcher=<id>` line, never its earlier last line, so a NEEDS-PARENT already handed up is not handed again.
     - The dispatcher then records `dispatcher_rebound`, which ends the list. The task sessions already carry the new `dispatcher_agent`.
-  - Everything a fresh dispatcher needs is in the session's context keys and the queue: `tasks`, `lessons_pending`, `lessons_handed`, `lessons_lands`, `lands_done`, `asks_reminded`, `stale_reminded` (`P=<idle minutes>` of each stale session handed back), `drivers_respawned` (task ids whose driver was re-spawned once); held parent answers and owed steps are the engine's. A stray wake of the old agent can start nothing twice: `start` of a running task is refused.
+  - Everything a fresh dispatcher needs is in the session's context keys and the queue: `tasks`, `lessons_pending`, `lessons_handed`, `asks_reminded`, `stale_reminded` (`P=<idle minutes>` of each stale session handed back), `drivers_respawned` (task ids whose driver was re-spawned once); held parent answers and owed steps are the engine's. A stray wake of the old agent can start nothing twice: `start` of a running task is refused.
 
 **Switching it on mid-campaign**
 

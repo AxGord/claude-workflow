@@ -181,12 +181,4 @@ describe("the dispatcher's instructions and the bundled dispatch state", () => {
     expect(off.status).toContain("FULL RECIPE");
     expect((await reply(true)).reentered).toContain("FULL RECIPE");
   });
-
-  it("rotate=due is counted in a context key, not in the agent's memory", () => {
-    const md = read("templates/drivers/dispatch-driver.md");
-    expect(md).toContain('lands_done: "<the old value, 0 when\n  absent, plus 1>"');
-    expect(md).toContain('key: "lessons_lands"');
-    expect(md).toContain("has reached or passed a multiple of 4×N since the previous");
-    expect(md).toContain("`lands_done` (the context key, never your memory)");
-  });
 });

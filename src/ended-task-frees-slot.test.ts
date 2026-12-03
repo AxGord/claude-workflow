@@ -135,7 +135,7 @@ describe("the curator and the dispatcher's instructions hand the report as a not
   it("the dispatcher frees the slot on a REPORT itself and tells the parent as a notice", () => {
     const md = read("templates/drivers/dispatch-driver.md");
     expect(md).toContain("**`REPORT task=<ID> session=<P> see=<file>`**");
-    expect(md).toContain("the only seven things main gets");
+    expect(md).toContain("the only six things main gets");
     expect(md).not.toContain("reason=curator report ready");
     expect(md).toContain("only when D stands at `collect`, take ONE `refill`");
     expect(md).toContain("a `refill` the engine refuses is never handed back as `refill refused`");
