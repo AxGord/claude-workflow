@@ -30,6 +30,12 @@ config here → load `preferences-lint`; unavailable too → say so in the repor
   destination as a callback; pass `Point`, not `x, y`.
 - Helpers: closure over method context → local `inline function`; pure →
   `private static inline` at the class bottom, shared → global utility.
+- No runtime reflection (any language): reading fields, constructors or
+  parameters by name or index at run time almost always means a type was
+  not designed — use a typed switch, an interface or a typed hook instead. Fine
+  only at a real boundary (serialization, test discovery) and in compile-time
+  code (macros, codegen). A real boundary carries a comment saying why (user
+  2026-12-03).
 - A tool, formatter or codegen bug reported through a concrete file or selection:
   apply the fix's result to THAT file too, after checking that only the intended
   hunk changes — or say plainly that it was left stale.
