@@ -50,7 +50,7 @@ export const FOLDED_BY_DEFAULT = new Set(['failed', 'failed-older', 'dropped', '
 export type PaneAction =
   | { readonly kind: 'fold'; readonly key: string }
   | { readonly kind: 'landDay'; readonly key: string; readonly today: string }
-  | { readonly kind: 'awaitRow'; readonly key: string; readonly answered: boolean }
+  | { readonly kind: 'awaitRow'; readonly key: string }
   | { readonly kind: 'tab'; readonly id: View }
   | { readonly kind: 'expand'; readonly id: string }
   | { readonly kind: 'pane' }
@@ -255,6 +255,11 @@ export const NEXT_PICKS = 5
 /** `urgent` first, then `high`, `normal`, `low`: the picker's priority rank, for the answered waits that come back first. */
 const PRIORITY_RANK: Readonly<Record<string, number>> = { urgent: 0, high: 1, low: 3 }
 
+/** The lines the owner still has to answer: the one predicate behind the `⏸ Awaiting you` section and its count. An answered line (`answered` set) waits for a slot, not for the owner, so Next draws it (`resumePicks`) and this section never does. */
+export function awaitedOf(awaiting: readonly AwaitingLine[]): AwaitingLine[] {
+  return awaiting.filter(a => a.answered === undefined)
+}
+
 /** An answered wait is a pick: the picker resumes it before any pending line, by priority, then the longest wait; `awaiting` is oldest first, so a stable sort by rank keeps that. */
 function resumePicks(awaiting: readonly AwaitingLine[]): TreeGroup<QueueLine>[] {
   return awaiting
@@ -364,16 +369,14 @@ export function landDayToggled(foldedKeys: string[], key: string, today: string)
   return [...foldedKeys.filter(k => k !== '+' + key && k !== '-' + key), (wasOpen ? '-' : '+') + key]
 }
 
-/** An Awaiting row (`await-<id>`) is open when the person opened it, folded when they folded it, else open while it still waits and folded once answered (nothing is left to answer). As for a Done day, the fold list holds an explicit `+key` / `-key`, never a flip of the default: the answer arriving must not undo a choice the person made. */
-export function awaitRowOpen(foldedKeys: string[], key: string, answered: boolean): boolean {
-  if (foldedKeys.includes('-' + key)) return false
-  if (foldedKeys.includes('+' + key)) return true
-  return !answered
+/** An Awaiting row (`await-<id>`) is open unless the person folded it. As for a Done day, the fold list holds an explicit `+key` / `-key`: `+` is an open the person chose. */
+export function awaitRowOpen(foldedKeys: string[], key: string): boolean {
+  return !foldedKeys.includes('-' + key)
 }
 
 /** The fold list after a click on an Awaiting row: the opposite of what it showed, written explicitly. */
-export function awaitRowToggled(foldedKeys: string[], key: string, answered: boolean): string[] {
-  const wasOpen = awaitRowOpen(foldedKeys, key, answered)
+export function awaitRowToggled(foldedKeys: string[], key: string): string[] {
+  const wasOpen = awaitRowOpen(foldedKeys, key)
   return [...foldedKeys.filter(k => k !== '+' + key && k !== '-' + key), (wasOpen ? '-' : '+') + key]
 }
 
@@ -944,9 +947,9 @@ export function paneTree(input: PaneInput): PaneNode {
     const nextTwo = !fitsOneLine((nextMore ? nextGroupsAll : nextGroupsAll.slice(0, 10)).flatMap(g => g.entries).map(nextEntryText), columns)
     // the rows left for Next count lines: a two-line Running or Next row takes two
     // an Awaiting section takes its header, then per row its header line, and while the row is open its question and one line per link
-    const rowOpen = (a: { id: string; answered?: string }) => awaitRowOpen(foldedNow, 'await-' + a.id, a.answered !== undefined)
+    const rowOpen = (a: { id: string }) => awaitRowOpen(foldedNow, 'await-' + a.id)
     // a snapshot of an older engine has no `awaiting`
-    const awaiting = q.awaiting ?? []
+    const awaiting = awaitedOf(q.awaiting ?? [])
     const awaitRows = awaiting.length === 0 ? 0 : 1 + (isOpen('awaiting') ? awaiting.reduce((n, a) => n + (rowOpen(a) ? 2 + a.show.length : 1), 0) : 0)
     const spare = input.rows - 9 - q.running.length * (runTwo ? 2 : 1) - awaitRows
     const showReady = Math.max(4, Math.min(10, Math.ceil(spare / (nextTwo ? 4 : 2))))
@@ -1010,12 +1013,11 @@ export function paneTree(input: PaneInput): PaneNode {
         ? awaiting.map(a => {
             // the line (its fold glyph first), how long it has waited, then while open the question and each link indented under it
             const waited = age(now - a.since)
-            const answered = a.answered !== undefined
-            const state = answered ? `answered ${a.answered} · resumes first` : `waiting ${waited || '<1m'}`
+            const state = `waiting ${waited || '<1m'}`
             const key = 'await-' + a.id
             const open = rowOpen(a)
-            const head = button('fold-' + key, { kind: 'awaitRow', key, answered }, [
-              text({}, open ? '▾ ' : '▸ ', level(a.difficulty), ' ', kindOf(a.id), ' ', fitCells(a.id, Math.max(1, columns - 10 - cells(state))), ' ', text({ color: answered ? TONE.ok : TONE.warn }, state)),
+            const head = button('fold-' + key, { kind: 'awaitRow', key }, [
+              text({}, open ? '▾ ' : '▸ ', level(a.difficulty), ' ', kindOf(a.id), ' ', fitCells(a.id, Math.max(1, columns - 10 - cells(state))), ' ', text({ color: TONE.warn }, state)),
             ])
             return open
               ? col(

@@ -42,6 +42,12 @@ describe("engine tests with real subprocesses under host load", () => {
     expect(ms).toBeGreaterThanOrEqual(60_000);
   });
 
+  it("the suite's hook timeout is scaled the same way: an afterAll browser close outran vitest's 10 s default", () => {
+    const text = fs.readFileSync(path.join(ROOT, "vitest.config.ts"), "utf8");
+    const ms = Number(/hookTimeout:\s*([\d_]+)/.exec(text)?.[1]?.replaceAll("_", ""));
+    expect(ms).toBeGreaterThanOrEqual(60_000);
+  });
+
   it.skipIf(!REPRO)(
     "the review-class.sh case loop finishes inside the suite's fixed test timeout",
     () => {

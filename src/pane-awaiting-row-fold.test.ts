@@ -7,14 +7,14 @@ interface El {
   el: string;
   props?: unknown;
   children?: Node[];
-  action?: { kind: string; key?: string; answered?: boolean };
+  action?: { kind: string; key?: string };
 }
 type Node = El | string | null | Node[];
 interface ViewModule {
   paneTree: (input: unknown) => Node;
   nodeText: (n: Node) => string;
-  awaitRowOpen: (folded: string[], key: string, answered: boolean) => boolean;
-  awaitRowToggled: (folded: string[], key: string, answered: boolean) => string[];
+  awaitRowOpen: (folded: string[], key: string) => boolean;
+  awaitRowToggled: (folded: string[], key: string) => string[];
 }
 const view = (): Promise<ViewModule> => import("../hooks/pane-view.ts") as Promise<ViewModule>;
 
@@ -98,29 +98,34 @@ describe("ENG-PANE-AWAITING-ROW-FOLD", () => {
     expect(texts.some(t => t.includes("Which preview") || t.includes("notes.md"))).toBe(false);
   });
 
-  it("an answered row is folded by default and opens on a toggle that survives a redraw", async () => {
-    const { texts, buttons } = await draw([]);
-    expect(texts.some(t => /^▸ .*A-ONE .*answered yes · resumes first/.test(t))).toBe(true);
-    expect(texts.some(t => t.includes("Land it?"))).toBe(false);
+  it("a folded row opens on a toggle that survives a redraw", async () => {
+    const { texts, buttons } = await draw(["-await-W-ONE"]);
+    expect(texts.some(t => t.includes("Which preview"))).toBe(false);
     const { awaitRowToggled } = await view();
-    const action = awaitButton(buttons, "A-ONE")!.action!;
-    const opened = awaitRowToggled([], action.key!, action.answered!);
-    const after = await draw(opened);
-    expect(after.texts.some(t => t.includes("Land it?"))).toBe(true);
-    expect((await draw(opened)).texts.some(t => t.includes("Land it?"))).toBe(true);
-    // the other row is untouched by it
-    expect(after.texts.some(t => t.includes("Which preview do you keep?"))).toBe(true);
+    const action = awaitButton(buttons, "W-ONE")!.action!;
+    const opened = awaitRowToggled(["-await-W-ONE"], action.key!);
+    expect(opened).toEqual(["+await-W-ONE"]);
+    expect((await draw(opened)).texts.some(t => t.includes("Which preview do you keep?"))).toBe(
+      true,
+    );
+    expect((await draw(opened)).texts.some(t => t.includes("Which preview do you keep?"))).toBe(
+      true,
+    );
   });
 
-  it("the person's choice wins over the default, whichever way the row's state moves", async () => {
+  it("an answered line is no Awaiting row: the owner has nothing left to answer", async () => {
+    const { texts, buttons } = await draw([]);
+    expect(awaitButton(buttons, "A-ONE")).toBeUndefined();
+    expect(texts.some(t => t.includes("Awaiting you (1)"))).toBe(true);
+    expect(texts.some(t => t.includes("Land it?"))).toBe(false);
+  });
+
+  it("the person's choice wins over the default", async () => {
     const { awaitRowOpen, awaitRowToggled } = await view();
-    const closedWhileWaiting = awaitRowToggled([], "await-X", false);
-    expect(awaitRowOpen(closedWhileWaiting, "await-X", false)).toBe(false);
-    // the answer arrives: the folded row stays folded
-    expect(awaitRowOpen(closedWhileWaiting, "await-X", true)).toBe(false);
-    const openedWhileAnswered = awaitRowToggled([], "await-X", true);
-    expect(awaitRowOpen(openedWhileAnswered, "await-X", true)).toBe(true);
-    expect(awaitRowToggled(openedWhileAnswered, "await-X", true)).toEqual(["-await-X"]);
+    expect(awaitRowOpen([], "await-X")).toBe(true);
+    const closed = awaitRowToggled([], "await-X");
+    expect(awaitRowOpen(closed, "await-X")).toBe(false);
+    expect(awaitRowToggled(closed, "await-X")).toEqual(["+await-X"]);
   });
 
   it("a folded row's press is an awaitRow action naming its own key", async () => {
@@ -128,12 +133,6 @@ describe("ENG-PANE-AWAITING-ROW-FOLD", () => {
     expect(awaitButton(buttons, "W-ONE")?.action).toEqual({
       kind: "awaitRow",
       key: "await-W-ONE",
-      answered: false,
-    });
-    expect(awaitButton(buttons, "A-ONE")?.action).toEqual({
-      kind: "awaitRow",
-      key: "await-A-ONE",
-      answered: true,
     });
   });
 

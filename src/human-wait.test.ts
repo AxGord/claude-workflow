@@ -556,10 +556,12 @@ describe("the dashboard section lists a waiting task", () => {
       pool: null,
     });
     const text = view.nodeText(tree);
-    expect(text).toContain("⏸ Awaiting you (2)");
+    // the answered line (LOOK-1) waits for a slot, not for the owner: Next draws it, the section and its count do not
+    expect(text).toContain("⏸ Awaiting you (1)");
     expect(text).toContain("compare LOOK-2");
     expect(text).toContain("http://127.0.0.1:9/LOOK-2");
-    expect(text).toContain("answered go · resumes first");
+    expect(text).not.toContain("compare LOOK-1");
+    expect(text).toContain("answered go, resumes first");
     expect(text.indexOf("LOOK-2")).toBeLessThan(text.indexOf("LOOK-1"));
     expect(text.indexOf("Running")).toBeLessThan(text.indexOf("Awaiting you"));
     expect(text.indexOf("Awaiting you")).toBeLessThan(text.indexOf("Next ("));

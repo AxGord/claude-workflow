@@ -2,7 +2,8 @@ import { defineConfig } from "vitest/config";
 
 // The per-test timeout is a hang guard, not a speed bound: tests that run real processes (git,
 // sh, wf-run) take 5x longer on a host loaded the way a busy pool loads it, and a fixed 15 s
-// failed them there (src/test-timeout-under-load.test.ts). A hung test still ends, a minute later.
+// failed them there (src/test-timeout-under-load.test.ts). A hung test still ends, a minute later. The hook timeout
+// (default 10 s) is scaled the same way: a browser's `close()` in an `afterAll` outran it on a loaded host.
 // The setup files keep the user's global git config (which signs commits) out of every test and refuse a
 // signal to pid 0, 1 or -1 (src/test-kill-tripwire.ts).
 //
@@ -18,5 +19,6 @@ export default defineConfig({
     include: ["src/**/*.test.ts"],
     setupFiles: ["src/test-git-env.ts", "src/test-kill-tripwire.ts"],
     testTimeout: 60_000,
+    hookTimeout: 60_000,
   },
 });

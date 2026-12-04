@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
 import type { AgentSeen, AwaitingLine, BlockedLine, DaySpend, FailedLine, FailedSpend, Land, PoolCounts, PoolLine, PoolState, PoolView, QueueLine, QueueView, SessionRow, Snapshot, View } from '../types'
-import { age, awaitRowToggled, dayOf, DASHBOARD, endLine, FAILED_DAYS, foldFlipped, handBackLine, LAND_DAYS, landDayToggled, movesLine, PANE_TITLE, paneTree, roleOfRow, spawnLine, stagesOfState, statusBandTree, stepped, TONE, two } from './pane-view'
+import { age, awaitedOf, awaitRowToggled, dayOf, DASHBOARD, endLine, FAILED_DAYS, foldFlipped, handBackLine, LAND_DAYS, landDayToggled, movesLine, PANE_TITLE, paneTree, roleOfRow, spawnLine, stagesOfState, statusBandTree, stepped, TONE, two } from './pane-view'
 import type { Move, PaneAction, PaneEl, PaneNode } from './pane-view'
 
 const PANE = 'workflow-plan'
@@ -22,7 +22,7 @@ const agentsSeen = atom({ plugin: 'workflow', key: 'agentsSeen' } as const, {}, 
 const poolAtom = atom({ plugin: 'workflow', key: 'pool' } as const, null, { shape: 'pool-1' })
 /** The pool's `held`/`budget` as of the last refresh with the pane open on any tab: the `Pool <held>/<budget>` tab label (null: not read, or the dashboard did not answer). */
 const poolCountsAtom = atom({ plugin: 'workflow', key: 'poolCounts' } as const, null, { shape: 'pool-counts-1' })
-/** The Plan tab sections whose fold the person flipped (running, next, lands, failed) and the `+N more` rows whose list the person opened (`next-more`, `waiting-more`, `sessions-more`) and the Waiting tab's `Parked` group (`parked`): none by default, so all sections show but FOLDED_BY_DEFAULT ones, and every capped list stops at its cap. A Done day holds `+lands-DD.MM` (opened) or `-lands-DD.MM` (folded) instead, since its default moves with the date; an Awaiting row holds `+await-<id>` / `-await-<id>` for the same reason (its default flips when the answer arrives). */
+/** The Plan tab sections whose fold the person flipped (running, next, lands, failed) and the `+N more` rows whose list the person opened (`next-more`, `waiting-more`, `sessions-more`) and the Waiting tab's `Parked` group (`parked`): none by default, so all sections show but FOLDED_BY_DEFAULT ones, and every capped list stops at its cap. A Done day holds `+lands-DD.MM` (opened) or `-lands-DD.MM` (folded) instead, since its default moves with the date; an Awaiting row holds `+await-<id>` / `-await-<id>` for the same reason (open unless folded). */
 const folded = atom({ plugin: 'workflow', key: 'folded' } as const, [], { shape: 'folded-2' })
 /** The session whose card is open in the Sessions tab ('' none). */
 const expanded = atom({ plugin: 'workflow', key: 'expanded' } as const, '', { shape: 'expanded-1' })
@@ -910,7 +910,7 @@ async function refresh($: any): Promise<Snapshot> {
   await update($, folded, f => pruneLandFolds(f, new Set(s.lands.map(l => l.at.slice(0, 5)))))
   // an Awaiting row's fold key leaves with the wait; a snapshot with no queue read drops nothing
   const queue = s.queue
-  if (queue) await update($, folded, f => pruneAwaitFolds(f, new Set((queue.awaiting ?? []).map(a => a.id))))
+  if (queue) await update($, folded, f => pruneAwaitFolds(f, new Set(awaitedOf(queue.awaiting ?? []).map(a => a.id))))
   // remember each linked agent's slice and where it stood: its session file is gone once the pipeline ends
   const seen: Record<string, AgentSeen> = {}
   for (const r of s.sessions) {
@@ -1477,7 +1477,7 @@ function act($: any, a: PaneAction): Promise<unknown> {
     case 'landDay':
       return update($, folded, f => landDayToggled(f, a.key, a.today))
     case 'awaitRow':
-      return update($, folded, f => awaitRowToggled(f, a.key, a.answered))
+      return update($, folded, f => awaitRowToggled(f, a.key))
     case 'tab':
       return a.id === 'pool' ? openPool($) : update($, view, () => a.id)
     case 'expand':
