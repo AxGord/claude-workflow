@@ -123,6 +123,7 @@ The same admission is a CLI for shell steps and agents' own commands (`bin` of t
 ```bash
 wf-run [--threads N|budget|MIN-MAX [--wait-full SEC]] [--lock NAME]… [--priority P] [--wait-timeout SEC] [--est SEC] [--est-by-threads K:SEC,…] [--label TEXT] [--efficiency] [--fail-open] -- <cmd> [args…]
 wf-run --status    # one line per lease and waiter
+wf-run --budget-by N    # move the pool budget of config.yaml by N (negative lowers; at least 1)
 ```
 
 **The lease only counts threads — the command must actually use that many.** Compilers, test runners and optimizers take every core by default, whatever the lease says.
@@ -256,6 +257,7 @@ Size a range's `max` from a measurement of held against used (`LC_ALL=C ps`), no
   - `wait_ms` is recorded beside `duration_ms` in the history and the ledger, together with `threads_granted` and `step_key` (below).
   - `abort` withdraws a waiting exec. `resource:` is for foreground execs only (a load error on `background: true` or a fetch).
 - **`wf-run`**: the child runs in its own process group with inherited stdio; `--status` measures over a 0.6 s tick window; SIGINT/SIGTERM/SIGHUP are forwarded to the group; the exit code is the child's; the lease is released on exit.
+  - `--budget-by N` (no command) writes `budget` of `<pool dir>/config.yaml` ± N under the pool lock, keeping its other keys, and prints `budget 11 → 12`. The file is the machine's, shared by every session and project. A raise admits the waiters it now fits in the same pass and wakes them at once; a lowered budget revokes no lease and only holds new grants. The plan pane's Pool tab `−` / `+` run it.
   - `--efficiency` (macOS) runs the command under `taskpolicy -b` (efficiency cores, low priority) outside the budget — its `--lock`s still hold; elsewhere it warns and goes through the pool.
   - `--fail-open`: when the pool itself cannot be used (dir not writable or not creatable, broken `config.yaml`, lock not taken) the command runs without a lease, `WF_THREADS` = the smallest share asked, plus one stderr line — busy still waits; without it such a failure is exit 1 and the command never starts.
 

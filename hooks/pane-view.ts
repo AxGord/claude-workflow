@@ -55,6 +55,7 @@ export type PaneAction =
   | { readonly kind: 'expand'; readonly id: string }
   | { readonly kind: 'pane' }
   | { readonly kind: 'window'; readonly delta: number }
+  | { readonly kind: 'budget'; readonly delta: number }
 
 /** A text's look: a color (a `TONE` value, a theme key), dim, bold. */
 export type TextProps = { readonly color?: string; readonly dimColor?: boolean; readonly weight?: 'bold' }
@@ -455,8 +456,14 @@ function poolBody(st: PoolState | null, now: number, columns: number): PaneNode 
     )
   }
   return col(
-    text({ weight: 'bold' }, fitCells(`budget ${p.budget} · held ${p.held} · load ${p.load.toFixed(2)}`, columns)),
-    text({ dimColor: true }, fitCells(`external ${p.external.toFixed(1)} · threshold ${p.threshold}`, columns)),
+    // the budget's `−` / `+` right after the row, as the Running row's window buttons: the budget is the machine's, every project's
+    box(
+      { flexDirection: 'row', gap: 1 },
+      text({ weight: 'bold' }, fitCells(`budget ${p.budget} · held ${p.held} · load ${p.load.toFixed(2)}`, columns - 4)),
+      button('budget-dec', { kind: 'budget', delta: -1 }, [text({ dimColor: true }, '−')]),
+      button('budget-inc', { kind: 'budget', delta: 1 }, [text({ dimColor: true }, '+')]),
+    ),
+    text({ dimColor: true }, fitCells(`external ${p.external.toFixed(1)} · threshold ${p.threshold} · − / + set the budget machine-wide`, columns)),
     text({ dimColor: true }, fitCells(`locks: ${p.locks.length > 0 ? p.locks.join(', ') : 'none'}`, columns)),
     p.starvedNote !== '' ? text({ color: TONE.bad }, fitCells(p.starvedNote, columns)) : null,
     text({ color: TONE.ok, weight: 'bold' }, `▶ Leases (${p.leases.length})`),

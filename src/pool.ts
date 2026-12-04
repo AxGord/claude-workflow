@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { parseYaml, warnLeftoverJson } from "./yaml-config.js";
+import { parseYaml, warnLeftoverJson, withYamlKey } from "./yaml-config.js";
 import lockfile from "proper-lockfile";
 import { LOCK_NAME_PATTERN, LOCK_STALE_MS, PRIORITY_LEVELS, type PriorityLevel } from "./types.js";
 import { p90 } from "./estimate.js";
@@ -1073,6 +1073,34 @@ export class Pool {
       this._probes.isAlive(e.pid) ||
       (e.started !== undefined && e.pgid !== undefined && this._probes.isGroupAlive(e.pgid));
     return [...state.leases, ...state.waiting].filter(e => mine(e) && alive(e));
+  }
+
+  /**
+   * Moves `budget` of `config.yaml` by `delta` (at least 1; the file is created when absent, its other keys kept), under the
+   * pool lock, and runs the admission pass in that same lock: a raise admits the waiters it now fits and rewrites `pool.json`,
+   * which wakes every waiting process at once; a lowered budget revokes no lease, it only holds new grants. The file is the
+   * machine's, shared by every session and project. Resolves the budget before and after, and the pool as the pass left it.
+   */
+  async stepBudget(delta: number): Promise<{ from: number; to: number; view: PoolView }> {
+    if (!Number.isInteger(delta)) throw new Error(`a budget step is an integer, got ${delta}`);
+    let from = 0;
+    let to = 0;
+    const view = await this._update(state => {
+      from = this.config().budget;
+      to = Math.max(1, from + delta);
+      if (to !== from) this._writeBudget(to);
+      return state;
+    });
+    return { from, to, view };
+  }
+
+  /** `budget: n` into `config.yaml` (written beside it and renamed, so a reader never sees half a file). */
+  private _writeBudget(n: number): void {
+    const fp = path.join(this.dir, CONFIG_FILE);
+    const text = fs.existsSync(fp) ? fs.readFileSync(fp, "utf8") : "";
+    const tmp = `${fp}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, withYamlKey(text, "budget", n));
+    fs.renameSync(tmp, fp);
   }
 
   /** Reap dead entries, grant what fits, and report the pool. */

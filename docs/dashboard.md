@@ -148,6 +148,7 @@ The pane's parts:
   - The Pool tab already cuts each of its lines to the width.
 - **Pool** (`4`; its label reads `Pool <held>/<budget>`, like `Plan <running>/<window>`) — the machine-wide thread pool, as the dashboard's Pool tab shows it, fitted to the narrow pane. It reads the dashboard's `GET /api/pool` and nothing else reads the pool.
   - The header: budget, threads held, load, external load and threshold, held locks, the pool-wide `STARVED` note.
+  - The budget row carries a `−` and a `+` (keys `budget-dec`, `budget-inc`), like the window's on the Plan tab. A press runs `wf-run --budget-by ±1` (the budget is the machine's, shared by every session and project; the dim line under the row says so), the row shows the new budget at once, and a toast of one short line answers (`budget 12 → 13`, or `not changed: …`).
   - Each lease: what it holds, priority, time held, an `OVERRUN ~N` flag when its processes run well above its threads, an `UNDERUSE ~N` flag (yellow) when they have run well below them for 30 s, `N` the busy cpus it runs. Under it come project, session, step and label, cut to the pane width with `…`.
   - A lease whose label has run before also shows its time left after the age: `~45m left (typ. 3h35m, 5 runs)`, or `over typical by 12m (...)`.
   - Each waiter in admission order: what it wants, priority, wait time, a `STARVED` flag.

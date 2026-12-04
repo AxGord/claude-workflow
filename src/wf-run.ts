@@ -2,6 +2,7 @@
 // wf-run: run a heavy command under a lease from the machine-wide thread pool.
 //   wf-run [--threads N|budget|MIN-MAX [--wait-full SEC]] [--lock NAME]… [--priority P] [--wait-timeout SEC] [--est SEC] [--est-by-threads K:SEC,…] [--label TEXT] [--efficiency] [--fail-open] -- <cmd> [args…]
 //   wf-run --status
+//   wf-run --budget-by N    moves the pool budget of config.yaml by N (negative: lowers; at least 1), machine-wide, and admits what it now fits
 //   wf-run --usage [--since 90m|24h|2d]    per label over the leases that ended in the window: n, mean held, mean used, idle and overrun thread-minutes
 // The child gets WF_THREADS = the threads granted (absent for a lock-only or --efficiency run)
 // and WF_PRIORITY = this run's priority. Without --priority it is WF_PRIORITY from the environment
@@ -42,6 +43,7 @@ import {
 const USAGE =
   "usage: wf-run [--threads N|budget|MIN-MAX [--wait-full SEC]] [--lock NAME]… [--priority P] [--wait-timeout SEC] [--est SEC] [--est-by-threads K:SEC,…] [--label TEXT] [--efficiency] [--fail-open] -- <cmd> [args…]\n" +
   "       wf-run --status\n" +
+  "       wf-run --budget-by N\n" +
   "       wf-run --usage [--since 90m|24h|2d]";
 const EX_USAGE = 64;
 const EX_NOEXEC = 126;
@@ -53,6 +55,8 @@ type ThreadCount = number | typeof RESOURCE_THREADS_BUDGET;
 
 interface Options {
   readonly status: boolean;
+  /** `--budget-by N`: move the pool's `budget` by N and exit. */
+  readonly budgetBy?: number;
   /** `--usage`: print the per-label usage table over the last `sinceMs` and exit. */
   readonly usage: boolean;
   readonly sinceMs: number;
@@ -77,6 +81,7 @@ interface Options {
 
 function parseArgs(argv: readonly string[]): Options {
   let status = false;
+  let budgetBy: number | undefined;
   let usage = false;
   let sinceMs = DEFAULT_USAGE_WINDOW_MS;
   let sinceGiven = false;
@@ -126,6 +131,14 @@ function parseArgs(argv: readonly string[]): Options {
       case "--status":
         status = true;
         break;
+      case "--budget-by": {
+        const v = value(flag, inline);
+        const n = Number(v);
+        if (!Number.isInteger(n) || n === 0)
+          throw new Error(`${flag}: expected a non-zero integer, got "${v}"`);
+        budgetBy = n;
+        break;
+      }
       case "--usage":
         usage = true;
         break;
@@ -193,20 +206,22 @@ function parseArgs(argv: readonly string[]): Options {
   }
   const command = argv.slice(i);
   if (sinceGiven && !usage) throw new Error("--since needs --usage");
-  if (!status && !usage && command.length === 0) throw new Error("no command given");
+  if (!status && !usage && budgetBy === undefined && command.length === 0)
+    throw new Error("no command given");
   if (waitFullSec !== undefined && minThreads === undefined)
     throw new Error("--wait-full needs --threads MIN-MAX");
   if (estByThreads !== undefined && minThreads === undefined)
     throw new Error("--est-by-threads needs --threads MIN-MAX");
   // A session exec's own priority (its level's plus its task offset plus its step's) is the default; outside a session
   // the project's settings level is. --status and --usage queue nothing, so they read neither.
-  const queues = !status && !usage;
+  const queues = !status && !usage && budgetBy === undefined;
   const inherited =
     priority === undefined && queues
       ? (fromEnvironment() ?? fromProjectSettings(failOpen))
       : undefined;
   return {
     status,
+    ...(budgetBy !== undefined ? { budgetBy } : {}),
     usage,
     sinceMs,
     threads: threads ?? (locks.length > 0 ? 0 : 1),
@@ -314,6 +329,18 @@ async function main(argv: readonly string[]): Promise<number> {
   if (opts.status) {
     process.stdout.write(formatStatus(await pool.measuredStatus(), pool.dir) + "\n");
     return 0;
+  }
+  if (opts.budgetBy !== undefined) {
+    try {
+      const { from, to } = await pool.stepBudget(opts.budgetBy);
+      process.stdout.write(
+        to === from ? `budget ${to} (the minimum)\n` : `budget ${from} → ${to}\n`,
+      );
+      return 0;
+    } catch (err) {
+      process.stderr.write(`wf-run: ${(err as Error).message}\n`);
+      return 1;
+    }
   }
   if (opts.usage) {
     const rows = summarizeUsage(readUsage(pool.dir), Date.now(), opts.sinceMs);

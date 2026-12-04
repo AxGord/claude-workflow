@@ -12,6 +12,14 @@ export function parseYaml(text: string): unknown {
   }
 }
 
+/** A YAML mapping's text with `key` set to `value`, its other keys and comments kept; an empty text becomes the one key. */
+export function withYamlKey(text: string, key: string, value: number): string {
+  const doc = YAML.parseDocument(text);
+  if (doc.errors.length > 0) throw new Error(`not YAML: ${doc.errors[0].message.split("\n")[0]}`);
+  doc.set(key, value);
+  return doc.toString();
+}
+
 // Files already warned about by this process: the warning is one line, not one per read.
 const warned = new Set<string>();
 

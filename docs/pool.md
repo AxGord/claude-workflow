@@ -87,6 +87,7 @@ A workflow's `exec` state asks with `resource: { threads: 6, priority: 0, wait_t
 wf-run --threads 2-8 --wait-full 60 --lock land --label "build" -- make -j"$WF_THREADS"
 wf-run --status    # the pool: budget, load, every lease and waiter, in admission order
 wf-run --usage --since 24h    # per label: leases, threads held and used, idle and overrun thread-minutes
+wf-run --budget-by -1    # one thread less for the whole machine; --budget-by 2 raises it by two
 ```
 
 Agents' own heavy Bash commands go through it too, without asking: the pool gate hook rewrites the commands a project marks heavy. See [Pool gate](/action-states#pool-gate-—-agents-heavy-bash-commands-through-the-pool).
@@ -98,5 +99,7 @@ The pool lives in `~/.claude/workflow-pool` (`WF_POOL_DIR`), one directory for t
 | `budget` | threads to give out | performance cores minus 2 |
 | `load_threshold` | load below this is noise, not external work | 2 |
 | `starve_after` | seconds before a waiter is marked STARVED | 900 |
+
+The budget is the machine's: one number for every session and project. `wf-run --budget-by N`, and the `−` / `+` beside the budget on the plan pane's Pool tab, write it into `config.yaml` under the pool lock (the other keys stay). A raise admits waiting requests at once; a lowered budget revokes no lease, it only holds new grants.
 
 To look at it: the Pool tab of the plan pane (key `4`) and the dashboard's Pool tab show the same rows as the panel above, live; `wf-run --status` and the `pool_status` tool print them as text; `pool.log` in the pool directory keeps the minute-by-minute samples this page replays.

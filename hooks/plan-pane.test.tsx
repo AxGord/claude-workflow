@@ -65,6 +65,8 @@ const ran: string[] = []
 
 /** What a `wf-queue` run answers (the engine's own script, run by `/wf-window`, `/wf-reserve` and the Plan tab's buttons); undefined: the script is not stubbed (exit 1). */
 let wfQueue: ((argv: string[]) => { exitCode: number; stdout: string; stderr: string }) | undefined
+/** What a `wf-run` run answers (the Pool tab's budget buttons run `wf-run --budget-by`); undefined: the script is not stubbed (exit 1). */
+let wfRun: ((argv: string[]) => { exitCode: number; stdout: string; stderr: string }) | undefined
 /** While set, a `wf-queue` run waits for it: a slow script, so a second press comes in before the first one is done. */
 let wfQueueGate: Promise<void> | undefined
 
@@ -85,6 +87,7 @@ function engine(on: any, withQueue: boolean, landed?: { git: string | ((req: unk
   logs.splice(0)
   takenNames.clear()
   wfQueue = undefined
+  wfRun = undefined
   wfQueueGate = undefined
   sessionText = SESSION
   childText = undefined
@@ -135,6 +138,7 @@ function engine(on: any, withQueue: boolean, landed?: { git: string | ((req: unk
       await wfQueueGate
       return { value: wfQueue(argv) }
     }
+    if (argv[0]?.endsWith('/scripts/wf-run') && wfRun) return { value: wfRun(argv) }
     return { value: landed ? { exitCode: 0, stdout: typeof landed.git === 'function' ? landed.git(e) : landed.git, stderr: '' } : { exitCode: 1, stdout: '', stderr: '' } }
   })
   on('http.fetch', (_: unknown, e: { url: string }) => {
@@ -1661,7 +1665,7 @@ test('the Pool tab: budget, load, locks, the STARVED note, leases and waiters in
   await ui.press({ key: 'tab-pool' })
   const texts = async (re: RegExp) => (await ui.findAll({ type: 'Text', text: re })).map(t => t.text)
   expect((await texts(/^budget 12/))[0]).toBe('budget 12 · held 6 · load 9.09')
-  expect((await texts(/^external/))[0]).toBe('external 0.0 · threshold 2')
+  expect((await texts(/^external/))[0]).toBe('external 0.0 · threshold 2 · − / + set the budget machine-wide')
   expect(await texts(/^locks:/)).toEqual(['locks: land'])
   expect(await texts(/nothing was granted/)).toHaveLength(1)
   expect((await texts(/Leases/))[0]).toContain('Leases (2)')
@@ -1684,6 +1688,60 @@ test('the Pool tab: budget, load, locks, the STARVED note, leases and waiters in
   const who = (await texts(/bf8d7d5f/))[0] ?? ''
   expect(who.endsWith('…')).toBe(true)
   expect(cells(who)).toBeLessThanOrEqual(70)
+  await ui.unmount()
+})
+
+const WF_RUN = '/engine/scripts/wf-run'
+const budgetRuns = () => ran.map(r => JSON.parse(r) as { argv: string[] }).filter(r => r.argv[0] === WF_RUN).map(r => r.argv.slice(1))
+
+test('ENG-PANE-POOL-BUDGET-BUTTONS: the budget row of the Pool tab carries `−` / `+` by key, and the help line says the budget is machine-wide', async ($, on) => {
+  const clock = engine(on, true, undefined, true)!
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  await $.command.run({ command: 'wf-plan', args: '' })
+  await clock.advance(1)
+  const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 70 }, surface: 'terminal' })
+  await ui.press({ key: 'tab-pool' })
+  expect(await ui.find({ key: 'budget-dec' })).toBeDefined()
+  expect(await ui.find({ key: 'budget-inc' })).toBeDefined()
+  expect((await ui.find({ type: 'Text', text: /^external/ }))?.text).toContain('machine-wide')
+  // no budget button off the Pool tab
+  await ui.press({ key: 'tab-plan' })
+  expect(await ui.find({ key: 'budget-inc' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('ENG-PANE-POOL-BUDGET-BUTTONS: a budget press runs wf-run --budget-by ±1, shows the new budget at once, and toasts one short line', async ($, on) => {
+  const clock = engine(on, true, undefined, true)!
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  await $.command.run({ command: 'wf-plan', args: '' })
+  await clock.advance(1)
+  const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 70 }, surface: 'terminal' })
+  await ui.press({ key: 'tab-pool' })
+  wfRun = argv => ({ exitCode: 0, stdout: argv[2] === '1' ? 'budget 12 → 13\n' : 'budget 13 → 12\n', stderr: '' })
+  await ui.press({ key: 'budget-inc' })
+  expect((await ui.find({ type: 'Text', text: /^budget / }))?.text).toBe('budget 13 · held 6 · load 9.09')
+  expect((await ui.find({ key: 'tab-pool' }))?.text ?? '').toBe('Pool 6/13')
+  await ui.press({ key: 'budget-dec' })
+  expect((await ui.find({ type: 'Text', text: /^budget / }))?.text).toBe('budget 12 · held 6 · load 9.09')
+  expect(budgetRuns()).toEqual([['--budget-by', '1'], ['--budget-by', '-1']])
+  expect(toasts).toEqual(['budget 12 → 13', 'budget 13 → 12'])
+  await ui.unmount()
+})
+
+test('ENG-PANE-POOL-BUDGET-BUTTONS: a refused budget press toasts one line within the width and leaves the row as it was', async ($, on) => {
+  const clock = engine(on, true, undefined, true)!
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  await $.command.run({ command: 'wf-plan', args: '' })
+  await clock.advance(1)
+  const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 70 }, surface: 'terminal' })
+  await ui.press({ key: 'tab-pool' })
+  wfRun = () => ({ exitCode: 1, stdout: '', stderr: `wf-run: ${'refused '.repeat(30)}\nsecond line\n` })
+  await ui.press({ key: 'budget-dec' })
+  expect(toasts).toHaveLength(1)
+  expect(toasts[0]).not.toContain('\n')
+  expect(toasts[0]!.length).toBeLessThanOrEqual(32)
+  expect(toasts[0]).toMatch(/^not changed: wf-run: refused/)
+  expect((await ui.find({ type: 'Text', text: /^budget / }))?.text).toBe('budget 12 · held 6 · load 9.09')
   await ui.unmount()
 })
 

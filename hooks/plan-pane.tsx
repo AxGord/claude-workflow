@@ -1140,6 +1140,32 @@ function knobPress($: any, delta: number): Promise<void> {
   return knobPresses
 }
 
+/** Presses of the Pool tab's budget `−` / `+`, one after the other: each steps from the pool as the press before it left it. */
+let budgetPresses: Promise<void> = Promise.resolve()
+
+/**
+ * A press on the Pool tab's budget `−` / `+`: this engine's own `wf-run --budget-by ±1` moves `budget` of the pool's
+ * `config.yaml` under the pool lock (machine-wide: every session and project) and admits what a raise now fits. The row
+ * shows the new budget at once; the answer is a one-line toast, like the window's.
+ */
+function budgetPress($: any, delta: number): Promise<void> {
+  const step = async (): Promise<void> => {
+    const root = ((await $.process.hookEnv()) as { CLAUDE_PLUGIN_ROOT?: string } | undefined)?.CLAUDE_PLUGIN_ROOT
+    if (typeof root !== 'string' || root === '') return $.ui.toast(toastLine("not changed: no plugin root for wf-run"))
+    const res = await $.process.run([`${root}/scripts/wf-run`, '--budget-by', String(delta)], { timeoutMs: 20000 }).catch((err: unknown) => ({ exitCode: -1, stdout: '', stderr: String(err) }))
+    if (res.exitCode !== 0) return $.ui.toast(toastLine(`not changed: ${String(res.stderr || res.stdout).trim().split('\n')[0] ?? 'wf-run failed'}`))
+    const line = String(res.stdout).trim().split('\n')[0] ?? ''
+    const to = Number(/(\d+)(?: \(the minimum\))?$/.exec(line)?.[1])
+    if (Number.isInteger(to)) {
+      await update($, poolAtom, cur => (cur?.pool ? { ...cur, pool: { ...cur.pool, budget: to } } : cur))
+      await update($, poolCountsAtom, cur => (cur ? { ...cur, budget: to } : cur))
+    }
+    $.ui.toast(toastLine(line))
+  }
+  budgetPresses = budgetPresses.then(step, step)
+  return budgetPresses
+}
+
 /** Registers a command; a name a built-in holds throws, and then that command alone stays off. */
 async function registerCommand($: any, name: string, description: string, argumentHint?: string): Promise<void> {
   try {
@@ -1454,6 +1480,8 @@ function act($: any, a: PaneAction): Promise<unknown> {
       return togglePane($)
     case 'window':
       return knobPress($, a.delta)
+    case 'budget':
+      return budgetPress($, a.delta)
   }
 }
 

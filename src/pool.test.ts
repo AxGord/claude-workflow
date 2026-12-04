@@ -1143,6 +1143,72 @@ describe("Pool: flexible leases and re-ranking", () => {
     if (busy.status === "granted") await busy.lease.release();
   });
 
+  it("stepBudget: a raise admits the waiter it now fits in the same pass, at once, not at its next poll", async () => {
+    const dir = poolDir();
+    fs.writeFileSync(path.join(dir, "config.yaml"), "budget: 4\n");
+    const pool = new Pool(dir, fakeProbes());
+    const a = await pool.acquire({ threads: 4 });
+    const b = pool.acquire({ threads: 1 }, { pollMs: 60_000 });
+    await new Promise(r => setTimeout(r, 100));
+    expect(readPool(dir).waiting).toHaveLength(1);
+    const at = Date.now();
+    const step = await pool.stepBudget(1);
+    expect([step.from, step.to]).toEqual([4, 5]);
+    // the pass of the step itself granted it
+    expect(step.view.leases).toHaveLength(2);
+    expect(step.view.waiting).toEqual([]);
+    const got = await b;
+    expect(got.status).toBe("granted");
+    expect(Date.now() - at).toBeLessThan(2000);
+    expect(new Pool(dir, fakeProbes()).config().budget).toBe(5);
+    if (got.status === "granted") await got.lease.release();
+    if (a.status === "granted") await a.lease.release();
+  });
+
+  it("stepBudget: a lowered budget leaves the held leases alone and holds the new grants", async () => {
+    const dir = poolDir();
+    fs.writeFileSync(path.join(dir, "config.yaml"), "budget: 4\n");
+    const pool = new Pool(dir, fakeProbes());
+    const a = await pool.acquire({ threads: 4 });
+    const step = await pool.stepBudget(-2);
+    expect([step.from, step.to]).toEqual([4, 2]);
+    expect(step.view.leases).toHaveLength(1);
+    expect(step.view.leases[0].threads).toBe(4);
+    const held = await pool.acquire({ threads: 1 }, { waitTimeoutMs: 150, pollMs: 20 });
+    expect(held.status).toBe("timeout");
+    if (a.status === "granted") await a.lease.release();
+    // the lease is gone: 1 thread fits the lowered budget of 2
+    const c = await pool.acquire({ threads: 1 }, { waitTimeoutMs: 1000, pollMs: 20 });
+    expect(c.status).toBe("granted");
+    if (c.status === "granted") await c.lease.release();
+  });
+
+  it("stepBudget: at least 1; the other keys and comments stay; an absent file is created from the effective budget", async () => {
+    const dir = tmp("wf-pool-");
+    const pool = new Pool(dir, fakeProbes());
+    // no file: the default (12 cores − 2) is the base
+    expect(await pool.stepBudget(1)).toMatchObject({ from: 10, to: 11 });
+    expect(fs.readFileSync(path.join(dir, "config.yaml"), "utf8")).toBe("budget: 11\n");
+    fs.writeFileSync(
+      path.join(dir, "config.yaml"),
+      "# machine budget\nbudget: 2\nload_threshold: 0.5 # noise\nstarve_after: 60\n",
+    );
+    expect(await pool.stepBudget(-5)).toMatchObject({ from: 2, to: 1 });
+    expect(await pool.stepBudget(-1)).toMatchObject({ from: 1, to: 1 });
+    expect(fs.readFileSync(path.join(dir, "config.yaml"), "utf8")).toBe(
+      "# machine budget\nbudget: 1\nload_threshold: 0.5 # noise\nstarve_after: 60\n",
+    );
+    expect(pool.config()).toEqual({ budget: 1, load_threshold: 0.5, starve_after: 60 });
+    // a comments-only file takes the key too
+    fs.writeFileSync(path.join(dir, "config.yaml"), "# nothing yet\n");
+    expect(await pool.stepBudget(1)).toMatchObject({ from: 10, to: 11 });
+    expect(pool.config().budget).toBe(11);
+    // a broken config is the step's error, the file untouched
+    fs.writeFileSync(path.join(dir, "config.yaml"), "budgte: 4\n");
+    await expect(pool.stepBudget(1)).rejects.toThrow(/unknown key "budgte"/);
+    expect(fs.readFileSync(path.join(dir, "config.yaml"), "utf8")).toBe("budgte: 4\n");
+  });
+
   it("reprioritize moves only the waiters of the sessions that carry a level; leases keep theirs", async () => {
     const dir = poolDir();
     const pool = new Pool(dir, fakeProbes());
