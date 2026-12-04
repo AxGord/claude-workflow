@@ -7,6 +7,7 @@ build/
 !CLAUDE.md
 !.mcp.json
 docs/.vitepress/cache/
+docs/.vitepress/.temp/
 docs/.vitepress/dist/
 video/.venv/
 video/cache/

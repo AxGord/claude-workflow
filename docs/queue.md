@@ -759,6 +759,7 @@ The plugin ships four subagent types in `agents/`:
   - Of the workflow tools it has only `start`, `status`, `transition`, `context_set` and `link_agent`, so it cannot `abort` or `delete` a session, nor mark, edit or add a queue line.
   - Its rules are one file, `templates/drivers/dispatch-driver.md`, which its spawn prompt names.
 - `workflow:recon` (sonnet/medium) and `workflow:reviewer` (opus/high), both read-only: no Edit tool, a Write tool limited by a PreToolUse(Write) hook to the task report directory. That is an absolute path in scratch space with a `<task>.log` / `<task>-logs` directory in it, outside any git work tree, no `..`; a write inside the worktree is refused.
+  - Both also have the `Skill` tool: a spawn prompt's `Skills to load first:` line (bundled `planning` and `explore` fill it from `{{loaded_skills}}`) is loaded before any read.
 
 #### The read-only Bash gate
 

@@ -35,7 +35,9 @@ states:
       **Preferred approach:**
       - Launch parallel subagents for independent questions. Location-only
         fan-out (find files/symbols, paste back what's there, zero judgement)
-        may use flat `Explore`-type agents; any agent that returns judgement,
+        may use `workflow:recon` agents (`subagent_type: "workflow:recon"`, never the
+        bare built-in `Explore` type: it starts with no skills) whose prompt starts
+        `Skills to load first: {{loaded_skills}}.`; any agent that returns judgement,
         analysis, or a recommendation is ANALYTICAL — never spawn it flat,
         use the VERBATIM preamble below. ALWAYS pass an explicit `model`:
         `haiku` (effort low) for locate fan-out that returns places only,

@@ -178,6 +178,26 @@ function stripOptionalPrefix(s: string): string {
   return s.replace(/^\?/, "");
 }
 
+/** The context key a skill gate's `continue` carries: the skills the agent actually loaded (a selector gate declares only the selector). */
+const SKILLS_LOADED_KEY = "skills_loaded";
+
+/**
+ * What `{{loaded_skills}}` renders: the skills the agent reported at the gate (`skills_loaded`), else the
+ * gate's declared names (a selector's own name when nothing was reported); `none` when no skill is loaded
+ * at the session's current epoch (a context clear makes the earlier ones stale).
+ */
+function loadedSkillsText(session: SessionState): string {
+  const epoch = session.skill_epoch ?? 0;
+  const declared = Object.entries(session.loaded_skills ?? {})
+    .filter(([, at]) => at >= epoch)
+    .map(([name]) => name);
+  if (declared.length === 0) return "none";
+  const reported = session.context[SKILLS_LOADED_KEY];
+  return typeof reported === "string" && reported.trim() !== ""
+    ? reported.trim()
+    : declared.join(", ");
+}
+
 export interface TransitionResult {
   readonly prompt: string;
   readonly warnings: string[];
@@ -2421,7 +2441,9 @@ export class Engine {
           `Load these skills if available (skip if not found):\n${optional.map(s => `  - Skill("${s}")`).join("\n")}`,
         );
       }
-      lines.push("After loading all skills, transition to continue.");
+      lines.push(
+        `After loading all skills, transition to continue with set: {"${SKILLS_LOADED_KEY}": "<every skill you loaded, those a selector skill picked included, comma-separated>"}.`,
+      );
 
       const parts: string[] = [];
       if (actionPrompt) parts.push(actionPrompt);
@@ -2570,6 +2592,10 @@ export class Engine {
       Object.defineProperty(vars, "resume", {
         get: () => this._resumeInstruction(session),
       });
+    // the skills this session loaded (as reported at its skill gate): a state that spawns a read-only sub-agent renders them into its prompt
+    Object.defineProperty(vars, "loaded_skills", {
+      get: () => loadedSkillsText(session),
+    });
     // the parent's recorded answers the dispatcher has not relayed yet
     Object.defineProperty(vars, "parent_answers", {
       get: () => this.parentAnswerLines(session.session_id).join("\n") || "none",

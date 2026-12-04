@@ -51,6 +51,13 @@ describe("CI checks out with depth 1, so a test must not need this repo's histor
     return copy;
   }
 
+  it("VitePress's .temp build directory is git-ignored, so the snapshot never copies a file a concurrent docs build removes", () => {
+    const r = spawnChild("git", ["check-ignore", "-q", "docs/.vitepress/.temp/x.js"], {
+      cwd: ROOT,
+    });
+    expect(r.status).toBe(0);
+  });
+
   it("src/skill-rename-workflow-authoring.test.ts passes in a depth-1 clone", () => {
     const clone = singleCommitCopy();
     // one worker, and a timeout below the test's own, so a hung child fails with its own output
