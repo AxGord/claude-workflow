@@ -3204,8 +3204,8 @@ export function formatWindow(r: HeaderResult): string {
 /**
  * The header keys a tool may set besides the window (`batch_size` / `reason`): `archive_after_days`
  * a whole number ≥ 1, `reserve_slots` a whole number ≥ 0, `exclusive_hold` `yes` or `no`, `overlap` a mode, `base` and `review_base` a list of
- * `<abs repo>=<sha>`, `land_test` / `record_file` / `land_branch` one non-empty line; each removed
- * with `null`.
+ * `<abs repo>=<sha>`, `land_mode` `linear` or `merge`, `merge_driver` `<name>=<command>`, `land_test` / `record_file` /
+ * `land_branch` / `sync_build` one non-empty line; each removed with `null`.
  */
 export const SETTABLE_HEADER_KEYS: readonly string[] = [
   "archive_after_days",
@@ -3216,8 +3216,14 @@ export const SETTABLE_HEADER_KEYS: readonly string[] = [
   "land_test",
   "record_file",
   "land_branch",
+  "land_mode",
+  "merge_driver",
+  "sync_build",
   "reserve_slots",
 ];
+
+/** How bundled `batch-task` lands a branch (header `land_mode:`, absent = `linear`): one fast-forwarded commit, or `git merge --no-ff`. */
+export const LAND_MODES = ["linear", "merge"] as const;
 
 export type HeaderValue = number | string | readonly string[];
 
@@ -3243,6 +3249,16 @@ function checkHeaderValue(key: string, value: HeaderValue): void {
     if (typeof list === "number" || list.length === 0 || !list.every(b => /^\/\S*=\S+$/.test(b)))
       throw new QueueError(
         `${key} is a list of <absolute repo path>=<sha> entries (null removes it), not ${String(value)}`,
+      );
+  } else if (key === "land_mode") {
+    if (typeof value !== "string" || !(LAND_MODES as readonly string[]).includes(value))
+      throw new QueueError(
+        `${key} is one of ${LAND_MODES.join(", ")} (null removes it = linear), not ${String(value)}`,
+      );
+  } else if (key === "merge_driver") {
+    if (typeof value !== "string" || !/^[A-Za-z0-9_.-]+=[^\r\n]*\S[^\r\n]*$/.test(value))
+      throw new QueueError(
+        `${key} is <name>=<command> on one line, the git merge driver the rebase runs (null removes it), not ${String(value)}`,
       );
   } else if (key === "reserve_slots") {
     if (typeof value !== "number" || !Number.isInteger(value) || value < 0)

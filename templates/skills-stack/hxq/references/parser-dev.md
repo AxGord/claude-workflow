@@ -9,15 +9,11 @@ hxq probe 'class C { var x = a ? 1. : 2.; }' --depth 6 --spans
 # Writer iteration loop — parse + format-write
 hxq ast file.hx --writer-output           # TRIVIA pipeline (corpus harness)
 hxq ast file.hx --writer-output-plain     # PLAIN pipeline (unit-test entry)
-hxq writer-probe file.hx                  # both, labelled fences
-hxq probe '<code>' --writer-probe         # both for inline source
+hxq ast file.hx --writer-probe           # both, === trivia === / === plain === fences (.hxtest: section 1 drives both)
+hxq probe '<code>' --writer-probe         # both for inline source (forwards to ast --writer-probe)
 
 # Writer-bug AST diff (input ↔ output) — collapses whitespace noise
 hxq ast file.hx --writer-output --diff
-
-# Byte-equality check on writer output
-hxq writer-equals /tmp/probe.hx /tmp/expected.txt
-hxq writer-equals --plain /tmp/probe.hx /tmp/expected-plain.txt
 
 # Structural AST diff between two files
 hxq diff a.hx b.hx
@@ -37,7 +33,6 @@ hxq strip file.hx --replace <p> --with <r> --dry-run
 # .hxtest fixtures: section 2 auto-extracts for parse, section 3 for expected
 hxq strip /path/to/case.hxtest --replace 'final ?' --with 'final '
 hxq ast /path/to/case.hxtest --writer-output
-hxq writer-equals /path/to/case.hxtest /path/to/case.hxtest
 
 # Sweep snapshot (read-only; written as side-effect of `node bin/test.js`)
 ANYPARSE_HXFORMAT_FORK=/… node bin/test.js   # writes bin/.last-sweep.json + auto-rotates .prev-sweep.json
@@ -78,7 +73,7 @@ hxq recon --candidates 'new [A-Z]\w*<'
 # Permissive-construct field-optionalization predictor
 hxq recon --permissive-construct
 
-# Post-parser-additive-slice byte-PASS check — THE reflex BEFORE corpus sweep
+# Byte-equality of writer output (the only route; prints a byte diff on mismatch) — THE reflex BEFORE corpus sweep
 hxq recon --probe /path/to/case.hxtest --writer-equals
 hxq recon --probe /tmp/probe.hx --writer-equals --expected /tmp/expected.txt
 hxq recon --probe /path/to/case.hxtest --writer-equals-plain
@@ -89,12 +84,6 @@ hxq self-status                # walk src/
 hxq self-status test/          # walk test/
 hxq self-status --strict       # exit 1 if any file skip-parses (CI guard)
 
-# Gates — which predicate gates a ctor's `;` elision
-hxq gates                                       # default trail-opt
-hxq gates --mechanism mandatory-ref-lead-trail  # candidate inventory for a gate mechanism
-hxq gates --mechanism optional-ref-trail        # current consumers of a gate mechanism
-hxq gates --mechanism optional-ref              # all @:optional Ref precedent
-hxq gates --mechanism kw-lead                   # keyword-dispatched fields
 ```
 
 **Reflexes:**

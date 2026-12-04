@@ -5,7 +5,7 @@ description: Workflows, states, sessions, transitions, child sessions, bundled w
 
 # Concepts
 
-**Two ways to use it.** *One task:* with the CLAUDE.md snippet every conversation starts the `master` workflow, which picks a bundled one (`bug-fix`, `coding`, `new-feature`, ...) and hands the agent one prompt at a time; a named one starts with `start({ workflow: "bug-fix" })` or by asking. *A queue:* for many tasks, a queue file plus the `batch` workflow runs one task workflow per line, several at once, each under a driver agent. A workflow of your own comes from asking the agent (it loads the bundled `wf-yaml-authoring` skill) or from writing the YAML by hand. Step by step: [Getting started](/getting-started).
+**Two ways to use it.** *One task:* with the CLAUDE.md snippet every conversation starts the `master` workflow, which picks a bundled one (`bug-fix`, `coding`, `new-feature`, ...) and hands the agent one prompt at a time; a named one starts with `start({ workflow: "bug-fix" })` or by asking. *A queue:* for many tasks, a queue file plus the `batch` workflow runs one task workflow per line, several at once, each under a driver agent in its own worktree, rebased and landed as one commit. A workflow of your own comes from asking the agent (it loads the bundled `wf-yaml-authoring` skill) or from writing the YAML by hand. Step by step: [Getting started](/getting-started).
 
 ## The vocabulary
 
@@ -218,7 +218,7 @@ All tools are registered under the `wf` server. Full tool prefix: `mcp__plugin_w
 | `queue_add` | Add a task (pending or backlog) to a queue, checked as a pick reads it | `queue`, `file`, `task`, `after_id`, `before_id` |
 | `queue_add_batch` | Add several tasks in one write or none; `split` marks the running line they slice | `queue`, `file`, `lines`, `after_id`, `before_id`, `split` |
 | `queue_edit` | Set / remove a task's fields, append a note to its `notes:` | `queue`, `file`, `id`, `set`, `append_note`, `from` |
-| `queue_header` | Set a queue's `batch_size` (0 = pause) with its reason (with `until: "<TASK-ID> done"` the window is temporary: the engine restores it at that line's mark), and/or a run key, e.g. `reserve_slots` (a growing window names the session to wake) | `queue`, `file`, `batch_size`, `reason`, `until`, `archive_after_days`, `reserve_slots`, `exclusive_hold`, `overlap`, `base`, `land_test`, `record_file`, `land_branch` |
+| `queue_header` | Set a queue's `batch_size` (0 = pause) with its reason (with `until: "<TASK-ID> done"` the window is temporary: the engine restores it at that line's mark), and/or a run key, e.g. `reserve_slots` (a growing window names the session to wake) | `queue`, `file`, `batch_size`, `reason`, `until`, `archive_after_days`, `reserve_slots`, `exclusive_hold`, `overlap`, `base`, `land_test`, `record_file`, `land_branch`, `land_mode`, `merge_driver`, `sync_build` |
 
 Notes on the tools above:
 

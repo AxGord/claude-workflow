@@ -69,7 +69,7 @@ The engine's own slice workflow is a tracked file: `.claude/workflows/engine-tas
 
 - `work_check` also refuses a tree still at `reviewed_sha` when a review text exists and its verdict (read as `review_filed` reads it) is not MERGE, a non-canonical verdict line included: the driver took `check` without sending the list to the worker (exit 3; the stdout carries the review text itself, which `work_unready` forwards to the worker).
 - The refusal prints the last 8000 bytes of the review (`tail -c`: the verdict and its list close the text).
-- The bundled `templates/batch-task.yaml` `work_check` carries the same guard on `batch/<task>` against `reviewed_sha` and `review_text`, which its `review` prompt has the driver set.
+- The bundled `templates/batch-task.yaml` `work_check` carries the same guard on `batch/<task>` against `reviewed_sha` and `review_text`. Its `sync` exec records `reviewed_sha` (the branch's tip after the rebase); its `review` prompt has the driver set `review_text`.
 - `src/work-check-unamended-fixes.test.ts` and `src/work-check-unamended-fixes-followups.test.ts` pin it.
 - `review_filed` refuses a `review_text` with no verdict line (a driver's paraphrase, or empty) with exit 11 to `review_refile`, where the driver asks the reviewer for its final message verbatim and files it again; it never defaults to a fix round with no fix list. `src/review-filed-verdict-paraphrase.test.ts` pins it.
 - `review_filed` refuses a review whose body holds a FIXES line with an item (text after `FIXES:`, or a numbered or bulleted line after it) and whose verdict is MERGE (exit 12) to `review_contradiction`, a parent hand-back: it never lands and never guesses.

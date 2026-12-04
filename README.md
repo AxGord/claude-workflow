@@ -66,7 +66,8 @@ your edited copies and `learned-*` skills stay), then `/plugin uninstall workflo
 **Two ways to use it.** *One task:* with the CLAUDE.md snippet every conversation starts the `master` workflow,
 which picks a bundled one (`bug-fix`, `coding`, `new-feature`, ...) and hands the agent one prompt at a time; a
 named one starts with `start({ workflow: "bug-fix" })` or by asking. *A queue:* for many tasks, a queue file
-plus the `batch` workflow runs one task workflow per line, several at once, each under a driver agent. A
+plus the `batch` workflow runs one task workflow per line, several at once, each under a driver agent in
+its own worktree, rebased and landed as one commit. A
 workflow of your own comes from asking the agent (it loads the bundled `wf-yaml-authoring` skill) or from
 writing the YAML by hand. Step by step:
 [Getting started](https://axgord.github.io/claude-workflow/getting-started), which also covers the other
@@ -120,7 +121,7 @@ The full documentation is the site **https://axgord.github.io/claude-workflow/**
 | [Workflow YAML](https://axgord.github.io/claude-workflow/workflow-yaml) | The file format, three-tier loading, `extends:` |
 | [Action states](https://axgord.github.io/claude-workflow/action-states) | `exec`, `fetch`, routing, fan-out, guards, restart |
 | [Thread pool](https://axgord.github.io/claude-workflow/pool) | Why parallel agents queue: leases, budget, priority, `wf-run` |
-| [Task queue and dispatch](https://axgord.github.io/claude-workflow/queue) | `queue_next`, `queue_add_batch`, `wf-queue`, hand edits of a queue file refused, the model table, drivers, agent types, the curator (`wf-curator`; its hygiene rules fill or refuse a line at `queue_add`), the routing census (`wf-routing-census`) |
+| [Task queue and dispatch](https://axgord.github.io/claude-workflow/queue) | `queue_next`, `queue_add_batch`, `wf-queue`, hand edits of a queue file refused, the task's sync and its linear land, the model table, drivers, agent types, the curator (`wf-curator`; its hygiene rules fill or refuse a line at `queue_add`), the routing census (`wf-routing-census`) |
 | [Dashboard and plan pane](https://axgord.github.io/claude-workflow/dashboard) | The plan pane, the live map, the status line |
 | [How this differs from Claude Code's built-in Workflow](https://axgord.github.io/claude-workflow/vs-claude-code-workflow) | A side-by-side of the built-in Workflow tool and this plugin, and how their files coexist |
 | [FAQ](https://axgord.github.io/claude-workflow/faq) | Troubleshooting |

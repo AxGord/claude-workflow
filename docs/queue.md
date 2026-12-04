@@ -24,7 +24,10 @@ batch_size: 3                 # the window; 0 pauses
 reason: three at once         # why the window is what it is (queue_header writes both)
 base: [/abs/repo=<sha>]
 review_base: [/abs/repo=<sha>] # optional: the cross-check's diff baseline per repo (set before a refill; same shape as `base`)
-land_test: npm test           # run after each merge (batch-task's default land)
+land_test: npm test           # run after each land (batch-task's default land)
+land_mode: linear             # optional: linear (default: one fast-forwarded commit) | merge (--no-ff)
+merge_driver: mine=node bin/merge.js %O %A %B   # optional: the git merge driver batch-task's rebase runs
+sync_build: npm run build     # optional: run in the task's worktree after its branch is rebased
 record_file: records.md
 overlap: files                # optional: only FILE entries of `touches:` conflict (default `paths`)
 land_branch: integration      # optional: the branch the plan pane's Done tree reads (default: the repo's checked-out branch, else main)
@@ -111,7 +114,7 @@ The plugin's PreToolUse hook (`hooks/queue-write-gate.sh`) denies an agent's `Wr
 - A queue file is a `.yaml` / `.yml` file directly in a `.claude/batch/` directory (the queue, a named queue, `<queue>.archive.yaml`), or any other existing `.yaml` / `.yml` file with a top-level `batch_size:` and `tasks:` (a queue of another repo, named by a full path).
 - Bash: a redirect onto it, `cp` / `mv` / `rm` / `touch` / `tee` / `sed -i`, `sh -c` bodies and heredocs fed to a shell. A read (`cat`, `grep`, `wf-queue <file> --header …`) passes, so do the MCP tools and `wf-queue`: they are no Edit or Write call and carry the file only as an argument.
 - A speed bump, not a sandbox. An interpreter's inline code (`node -e`, `python -c`) is not examined, because a script that reads the queue is as common as one that writes it; a path built at run time is not seen.
-- The header keys a flow needs (`base`, `review_base`, `land_test`, `record_file`, `land_branch`, `overlap`) are set through `queue_header` / `wf-queue --header-set`; the bundled `batch` and `master` flows do so, and a pin refuses a bundled template that tells an agent to edit a queue by hand.
+- The header keys a flow needs (`base`, `review_base`, `land_test`, `record_file`, `land_branch`, `land_mode`, `merge_driver`, `sync_build`, `overlap`) are set through `queue_header` / `wf-queue --header-set`; the bundled `batch` and `master` flows do so, and a pin refuses a bundled template that tells an agent to edit a queue by hand.
 - A queue file the tools cannot read is repaired by the user in a terminal.
 - The hook needs a Claude Code restart.
 
@@ -221,7 +224,7 @@ Each admitted task is set `running` under the queue's lock (`<file>.lock`, an at
   - The fields are checked as `queue_add` checks them, so an edit that leaves a pending line (not parked, not `model: —`) with no `difficulty:` is refused, while a line written before the rule stays editable. The status stays `queue_mark`'s.
   - Setting or widening `after:` on a running line answers with a warning: `after:` gates only admission, so the line keeps running and its driver is not told. The warning names the dependencies not done; the edit is still recorded for a rerun. All dependencies done, or a pending line: no warning.
   - An edit of `text`, `touches`, `owner` or `sweep` that changes the brief, or of `repo` to another value, rewrites `base` (at the HEAD of the line's repo then) and `text_hash`; any other edit leaves them.
-- `queue_header({ queue?, file?, batch_size?, reason?, until?, archive_after_days?, reserve_slots?, exclusive_hold?, overlap?, base?, review_base?, land_test?, record_file?, land_branch? })` — header keys, under the lock:
+- `queue_header({ queue?, file?, batch_size?, reason?, until?, archive_after_days?, reserve_slots?, exclusive_hold?, overlap?, base?, review_base?, land_test?, record_file?, land_branch?, land_mode?, merge_driver?, sync_build? })` — header keys, under the lock:
   - the window: `batch_size: N` with `reason:` (`0` pauses; the two go together);
   - with `until: "<TASK-ID> done"` the window is temporary:
     - the header keeps the window and reason it replaced as `window_until:`;
@@ -231,7 +234,7 @@ Each admitted task is set `running` under the queue's lock (`<file>.lock`, an at
   - and/or `archive_after_days: N` (a whole number ≥ 1; `null` removes the key);
   - and/or `reserve_slots: N` (a whole number ≥ 0; `0` or `null` = none, § Reserve slots);
   - and/or `exclusive_hold: yes|no` (`no` turns off the hold of a waiting exclusive line, see the pick rules; `null` removes the key = on);
-  - and/or the run's own keys, each `null` removes: `base: ["<abs repo>=<sha>"]`, `review_base: ["<abs repo>=<sha>"]`, `land_test: <command>`, `record_file: <file>`, `land_branch: <branch>`, `overlap: paths|files`. A bad value (a relative `base` or `review_base` path, a multi-line command) is refused with nothing written. With the hand edit refused, this is how a flow sets them.
+  - and/or the run's own keys, each `null` removes: `base: ["<abs repo>=<sha>"]`, `review_base: ["<abs repo>=<sha>"]`, `land_test: <command>`, `record_file: <file>`, `land_branch: <branch>`, `land_mode: linear|merge`, `merge_driver: <name>=<command>`, `sync_build: <command>`, `overlap: paths|files`. A bad value (a relative `base` or `review_base` path, a multi-line command, a `merge_driver` with no `<name>=`) is refused with nothing written. With the hand edit refused, this is how a flow sets them.
     - `review_base` has the shape of `base`: the sha the cross-check reviewed up to, so its next visit diffs only the refill's delta.
     - A set replaces the whole list: give one entry per repo in ONE call.
   - A window that GROWS (`wf-queue --batch-size` too) admits nothing by itself: a dispatcher at `collect` moves only on a land's `slot_free` or main's `refill`, one at `paused` only on `retry`.
@@ -292,7 +295,7 @@ A queue write that makes a line admissible fills the free slot of a dispatcher a
   - `--add-batch <FILE|-> [--after ID|--before ID] [--split ID]` (`queue_add_batch`: a YAML list of tasks, or a mapping with `tasks:`; `-` reads stdin; exit 2 and the file untouched when any line fails);
   - `--edit <ID> [--set key=value]… [--append-note T] [--from W]` (`key=` removes);
   - `--batch-size <N> --reason T [--until "<ID> done"]` (the temporary window above);
-  - `--header-set archive_after_days=N|reserve_slots=N|exclusive_hold=yes|no|overlap=paths|files|base=/repo=sha[,…]|review_base=/repo=sha[,…]|land_test=CMD|record_file=FILE|land_branch=B [--reason T]` (`key=` removes the key; another key is refused; the reason is echoed, not written);
+  - `--header-set archive_after_days=N|reserve_slots=N|exclusive_hold=yes|no|overlap=paths|files|base=/repo=sha[,…]|review_base=/repo=sha[,…]|land_test=CMD|record_file=FILE|land_branch=B|land_mode=linear|merge|merge_driver=NAME=CMD|sync_build=CMD [--reason T]` (`key=` removes the key; another key is refused; the reason is echoed, not written);
   - `--archive --older-than <days> [--include-unended] [--dry-run]`;
   - `--restore <ID>` (an archived line back into the queue);
   - `--lessons <ID> --records FILE… [--triage FILE] [--repo DIR] [--workflow NAME]` (a landed task's lesson records as queue lines and triage rows; see "Lesson records");
@@ -375,12 +378,35 @@ The child is `batch-task`:
 1. `claim`;
 2. `project_prepare` (worktree);
 3. `work` (one worker agent, its session linked);
-4. `work_check` (exec: one clean commit on the branch; the shell-less `workflow:driver` runs no git itself);
-5. `review_scope` (exec: the diff's class);
-6. `review` (one `workflow:reviewer` agent, read-only, no session of its own; FIXES → `work`);
-7. `project_land` (merge + `land_test` under the repo's land lock). Its exit 4 prints the repo state, and a timeout goes to `land_timeout`; `stop` goes through `stop_state`, an exec that records `repo_state`;
-8. `mark_done`;
-9. `cleanup`.
+4. `work_check` (exec: one clean commit on the branch, no rebase left in progress; the shell-less `workflow:driver` runs no git itself);
+5. `sync` (exec under the land lock: the branch rebased onto the repo's branch, § Sync and the land), then `sync_rebuild` (exec: the header's `sync_build:`);
+6. `review_scope` (exec: the diff's class);
+7. `review` (one `workflow:reviewer` agent, read-only, no session of its own; FIXES → `work`);
+8. `project_land` (the land + `land_test` under the repo's land lock). Its exit 4 prints the repo state, and a timeout goes to `land_timeout`; `stop` goes through `stop_state`, an exec that records `repo_state`;
+9. `mark_done`;
+10. `cleanup` (the worktree, then the branch: an ancestor of HEAD, or found by its `Slice: <ID>` trailer on HEAD's history; neither → kept).
+
+**Sync and the land**
+
+The task's git bookkeeping is exec steps, run by `scripts/batch-sync.sh` from the repo's main checkout. No agent rebases or merges.
+
+- `sync`, after `work_check`: the branch is rebased onto the commit the repo's checkout is at. The header's `merge_driver: <name>=<command>` runs as `git -c merge.<name>.driver=<command>` (the repo's `.gitattributes` names its paths `merge=<name>`).
+- `sync` holds the repo's land lock: a land moves HEAD before its `land_test` and takes it back when red, so a rebase outside the lock could carry another task's unverified commit.
+- `sync_rebuild`, outside the lock: `sync_build:` runs in the worktree whenever the branch's tip is not the one it last passed on (context `built_sha`). A red or interrupted build runs again on the next sync.
+- The sync's stdout is the branch's tip, recorded as `reviewed_sha`: the commit the reviewer reads. A heir whose `work_check` routes around `sync` sets `reviewed_sha` itself.
+- A conflict leaves the rebase STOPPED in the worktree, not aborted (exit 7), and goes to `sync_conflict`. The driver sends the worker the conflict: resolve keeping both sides, `git rebase --continue`. Its DONE → `work_check` → `sync` → a review of the resolution. `max_visits: 3`.
+- A red `sync_build` (exit 8), a dirty worktree or a refused rebase (1) goes to `sync_failed`: `fix` is a round of `work`, `retry` runs `sync` again.
+
+The land, under the lock, by the header's `land_mode:`:
+
+| `land_mode` | The land |
+|---|---|
+| `linear` (absent) | rebased again if the repo's branch moved (a conflict: exit 7 → `sync_conflict`); its commits squashed into ONE commit with a `Slice: <ID>` trailer, made on the branch; a fast-forward |
+| `merge` | `git merge --no-ff`, as before: a merge commit per task |
+
+- The trailer is what the plan pane's Done tree reads (`git log --first-parent`), and what `cleanup` finds a branch landed as another commit by.
+- `land_test:` runs after either. Red takes the land back with `reset --keep`; the squashed commit stays on the branch for the fix round.
+- A project heir that overrides `project_land` keeps its own land. Switching it to the linear land is its own change.
 
 **From a plan.** A plan has two levels:
 
@@ -396,7 +422,7 @@ After approval master's `route_execution` reads it:
 
 A task one of whose `touches` paths cannot be checked gets no `touches` at all (it runs alone).
 
-`touches` is a claim the land does not verify: `project_land` is `git merge --no-ff` plus `land_test`, so a wrong claim is caught only as a textual conflict or a red test, and `batch`'s `cross_check` reads the seams.
+`touches` is a claim the land does not verify: `project_land` is a rebase (or `git merge --no-ff`) plus `land_test`, so a wrong claim is caught only as a textual conflict or a red test, and `batch`'s `cross_check` reads the seams.
 
 Nothing is queued before the plan is approved. A heir of `batch` (`extends: batch` in the project's workflow files) gets the lines in its own queue with its header untouched, and a pass that fails halfway parks its lines (`parked: true`) before the plan is revised.
 

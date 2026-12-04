@@ -1,5 +1,5 @@
 name: batch-task
-description: "One task of a `batch` queue — a child session a cheap DRIVER agent runs for the batch dispatcher (`driver:`): claim (the line's difficulty → model/effort by model_table) → project_prepare [exec: a worktree beside the repo] → work (one worker agent) → work_check [exec: one clean commit on the branch] → review_scope [exec: the diff's class → the reviewer's model] → review (one reviewer agent; FIXES → work) → look_route [exec: a line with `human_gate:` not yet passed → owner_look, a human wait that frees the window slot until the owner answers go / fix / close] → project_land [exec: merge --no-ff + the queue's land_test under the repo's land lock] → mark_done [exec: `[x]` + the record_file line] → lessons_file [exec: the agents' lesson records → queue lines / triage rows, never fails the land] → cleanup [exec] → done. A project overrides project_prepare / project_land through `extends: batch-task`."
+description: "One task of a `batch` queue — a child session a cheap DRIVER agent runs for the batch dispatcher (`driver:`): claim (the line's difficulty → model/effort by model_table) → project_prepare [exec: a worktree beside the repo] → work (one worker agent) → work_check [exec: one clean commit on the branch] → sync [exec under the repo's land lock: the branch rebased onto the repo's branch (the header's merge_driver); a conflict → sync_conflict, the worker resolves the stopped rebase] → sync_rebuild [exec: the header's sync_build, until it is green on the tip] → review_scope [exec: the diff's class → the reviewer's model] → review (one reviewer agent; FIXES → work) → look_route [exec: a line with `human_gate:` not yet passed → owner_look, a human wait that frees the window slot until the owner answers go / fix / close] → project_land [exec under the repo's land lock: the header's land_mode, linear (default: rebased again when the branch moved, one commit with a `Slice: <ID>` trailer, a fast-forward) or merge (--no-ff); then the queue's land_test] → mark_done [exec: `[x]` + the record_file line] → lessons_file [exec: the agents' lesson records → queue lines / triage rows, never fails the land] → cleanup [exec] → done. A project overrides project_prepare / project_land through `extends: batch-task`."
 initial: claim
 max_transitions: 60
 
@@ -57,7 +57,8 @@ driver:
 
 # Extension points (a heir replaces a state whole and keeps its routes):
 #   project_prepare — stdout = the worktree path alone (→ context.wt); on_success: work, on_error: prepare_failed
-#   project_land    — merge the task's branch and verify; "0" → mark_done, else land_failed, on_timeout: land_timeout (a heir keeps both routes)
+#   project_land    — land the task's branch and verify; "0" → mark_done, "7" → sync_conflict, else land_failed, on_timeout: land_timeout (a heir keeps these routes)
+# A heir whose work_check routes around `sync` sets `reviewed_sha` (the commit the reviewer reads) itself: `sync` records it here.
 # The session's cwd is the task's repo (the dispatcher starts it there).
 states:
   claim:
@@ -146,7 +147,7 @@ states:
 
       3. `link_agent({session_id: W, agent_id: <its id>})` (the engine records it as this visit's agent);
          context_set `worker_agent` = its id.
-      A later visit (a fix round, the cause from the review, the land or the owner's `fix` answer) arrives as "Revisit #N", and the
+      A later visit (a fix round, the cause from the review, the sync, the land or the owner's `fix` answer) arrives as "Revisit #N", and the
       values this prompt rendered are the first visit's: read each one it uses from P's context now
       (`status` with `key`) — `model_fix` / `effort_fix` (a fix round's worker; empty — no difficulty, or a
       table without a `fix` stage — = `model` / `effort`) against `worker_model` (stored as `model/effort`), and `worker_agent`, `worker_session`:
@@ -170,9 +171,16 @@ states:
   work_check:
     type: exec
     # The on-tree check of the worker's result (the driver has no shell): the branch holds a commit beyond
-    # HEAD and its worktree is clean. stdout is the repo state the next prompt shows.
+    # HEAD, no rebase is left in progress, and its worktree is clean. stdout is the repo state the next prompt shows.
     command: |-
       branch=batch/$TASK
+      for d in rebase-merge rebase-apply; do
+        if [ -d "$(git -C "$WT" rev-parse --path-format=absolute --git-path "$d" 2>/dev/null)" ]; then
+          echo "not ready: a rebase is still in progress in $WT — the worker finishes it (git add, git rebase --continue) or aborts it:"
+          git -C "$WT" diff --name-only --diff-filter=U | sed 's/^/  conflict: /'
+          exit 1
+        fi
+      done
       n=$(git log --oneline "HEAD..$branch" 2>/dev/null | wc -l | tr -d ' ')
       dirty=$(git -C "$WT" status --porcelain)
       # A fix round is open when a review text exists and its verdict is not MERGE: the worker's branch still at the
@@ -196,7 +204,7 @@ states:
       TEXT: "{{context.review_text}}"
       REVIEWED: "{{context.reviewed_sha}}"
     timeout: 60000
-    on_success: review_scope
+    on_success: sync
     on_error: work_unverified
 
   work_unverified:
@@ -209,6 +217,98 @@ states:
       would not help.
     transitions:
       fix: work
+      blocked: blocked
+
+  sync:
+    type: exec
+    # The branch rebased onto the repo's checked-out branch before the review (the plugin's batch-sync.sh, with the
+    # header's `merge_driver:`), so the reviewer reads the change on today's branch and a conflict reaches the worker
+    # now, not at the land. Under the land lock: a land moves HEAD before its land_test and takes it back when red, so a
+    # rebase outside the lock could carry another task's unverified commit into this branch. stdout = the branch's tip
+    # alone → `reviewed_sha`, the commit the reviewer reads (work_check holds a fix round against it).
+    command: |-
+      case "$TASK" in ''|*[!A-Za-z0-9._-]*) echo "refused task id: '$TASK'"; exit 2;; esac
+      out=$(sh "$WF_PLUGIN_ROOT/scripts/batch-sync.sh" "batch/$TASK" "$WT" "$QUEUE" --no-build); rc=$?
+      [ "$rc" -eq 0 ] || { printf '%s\n' "$out"; exit "$rc"; }
+      printf '%s\n' "$out" >&2
+      printf %s "$(git rev-parse "batch/$TASK")"
+    env:
+      TASK: "{{context.task}}"
+      WT: "{{context.wt}}"
+      QUEUE: "{{context.queue_file}}"
+    timeout: 600000
+    resource: { locks: ["{{context.cwd}}-land"] }
+    max_output: 16384
+    context_set:
+      reviewed_sha: "{{stdout}}"
+      sync_report: "{{stderr}}"
+    on_timeout: sync_failed
+    cases:
+      "0": sync_rebuild
+      "7": sync_conflict
+    default: sync_failed
+
+  sync_rebuild:
+    station: false
+    type: exec
+    # The header's `sync_build:` in the worktree, outside the land lock, whenever the branch's tip is not the one it last
+    # passed on (`built_sha`): a red or interrupted build is run again on the next sync, never skipped. stdout = the tip
+    # it is green on → `built_sha` (empty with no `sync_build:`).
+    command: |-
+      out=$(SYNC_BUILT="$BUILT" sh "$WF_PLUGIN_ROOT/scripts/batch-sync.sh" "batch/$TASK" "$WT" "$QUEUE" --build-only); rc=$?
+      [ "$rc" -eq 0 ] || { printf '%s\n' "$out"; exit "$rc"; }
+      printf '%s\n' "$out" >&2
+      last=$(printf '%s\n' "$out" | tail -1)
+      case "$last" in "built "*) printf %s "${last#built }";; esac
+    env:
+      TASK: "{{context.task}}"
+      WT: "{{context.wt}}"
+      QUEUE: "{{context.queue_file}}"
+      BUILT: "{{context.built_sha}}"
+    timeout: 1800000
+    max_output: 16384
+    context_set:
+      built_sha: "{{stdout}}"
+    on_timeout: sync_failed
+    cases:
+      "0": review_scope
+    default: sync_failed
+
+  sync_conflict:
+    max_visits: 3
+    on_exhausted: blocked
+    prompt: |-
+      {{stdout}}
+      The rebase of `batch/{{context.task}}` onto the repo's branch stopped on a conflict in {{context.wt}}: the rebase is
+      left STOPPED there, not aborted. Read `worker_agent` from this session's context (`status` with key) and SendMessage
+      it (gone → a fresh worker: steps 1–3 of `work`, with this as its cause) with exactly:
+
+            The rebase of your branch batch/{{context.task}} onto the repo's branch stopped on a conflict in {{context.wt}}
+            (the files: `git -C {{context.wt}} diff --name-only --diff-filter=U`). Resolve each KEEPING BOTH SIDES (the
+            repo branch's change and yours: never drop either to make it apply), `git add` it, `GIT_EDITOR=true git rebase
+            --continue`; re-read the files the branch changed under you; your checks green, a clean worktree. Answer
+            `DONE <sha> report=<your report file>`. Not resolvable inside the task → `git rebase --abort`, then
+            `BLOCKED <reason> report=<the file>`.
+
+      Then END your turn. On its DONE: `resolved` (work_check verifies the tree, the sync runs again, then a review of the
+      resolution); BLOCKED → `blocked`.
+    transitions:
+      resolved: work_check
+      blocked: blocked
+
+  sync_failed:
+    prompt: |-
+      The sync of {{context.task}} failed (exit {{exit_code}}):
+      {{stdout}}
+      {{stderr}}
+      - 8 (the header's `sync_build:` failed in {{context.wt}}): the repo's branch meeting the task's code → `fix`: the
+        lines above are the worker's cause, a fix round of `work`. The next sync builds again: a tip is never taken as built
+        until its build was green.
+      - 1 (the worktree not clean, or a rebase refused before any conflict) → `fix` with the lines above as the cause.
+      - 2 (the worktree is missing, the queue unreadable) or a timeout → `retry` once the cause is gone; `blocked` otherwise.
+    transitions:
+      fix: work
+      retry: sync
       blocked: blocked
 
   review_scope:
@@ -245,8 +345,8 @@ states:
            Lessons of your own, only when you have one: end that line with ` lessons=<compact one-line JSON>`, the worker's form, kinds and `dest` words ({"lessons":[{"id","kind","dest"?,"touches","repro","text"}]}); never the worker's own items.
            {{rules.reviewer_waits}}
 
-      2. context_set `reviewed_sha` = the sha of the worker's latest DONE (the commit the reviewer reads); END your
-         turn on this task (the reviewer has no session to `link_agent` to).
+      2. END your turn on this task (the reviewer has no session to `link_agent` to). `reviewed_sha`, the commit the
+         reviewer reads, is recorded by the `sync` step: never set it.
       On its notification: ONE `transition` by the verdict, with `set: {review_text: <its one-line handback
       verbatim (`work_check` refuses a tree still at `reviewed_sha` after a FIXES, so the list must reach the
       worker first)>, tokens_review: <the value already set ({{context.tokens_review}}, empty = 0) PLUS this
@@ -305,10 +405,13 @@ states:
 
   project_land:
     type: exec
-    # One land per repo at a time machine-wide: the merge and its tests never interleave with another
-    # task's. The test command is the queue header's `land_test:` (none → merge only); a failed test
-    # takes the merge back (`reset --keep`, never `--hard`: edits made meanwhile survive), so the repo is
-    # not left red; when that is unsafe it exits 4 and touches nothing.
+    # One land per repo at a time machine-wide: the land and its tests never interleave with another task's.
+    # The header's `land_mode:` picks how the branch lands. `linear` (absent = linear): a branch the repo's branch moved
+    # past is rebased again (batch-sync.sh; a conflict leaves the rebase stopped for the worker, exit 7), its commits
+    # become ONE commit carrying a `Slice: <ID>` trailer, made on the branch itself, and the repo's branch is
+    # fast-forwarded to it. `merge`: `git merge --no-ff`. Then the header's `land_test:` (none → no test); a failed test
+    # takes the land back (`reset --keep`, never `--hard`: edits made meanwhile survive), so the repo is not left red;
+    # when that is unsafe it exits 4 and touches nothing.
     command: |-
       case "$TASK" in ''|*[!A-Za-z0-9._-]*) echo "refused task id: '$TASK'"; exit 2;; esac
       branch=batch/$TASK
@@ -317,24 +420,59 @@ states:
         echo "refused: $(pwd) has uncommitted changes"; git status --short --untracked-files=no | head -5; exit 3
       fi
       test_cmd=$("$WF_PLUGIN_ROOT/scripts/wf-queue" "$QUEUE" --header land_test) || exit 2
+      mode=$("$WF_PLUGIN_ROOT/scripts/wf-queue" "$QUEUE" --header land_mode) || exit 2
       before=$(git rev-parse HEAD)
-      if ! out=$(git merge --no-ff --no-edit "$branch" 2>&1); then
-        echo "$out" | tail -20; git diff --name-only --diff-filter=U | head -20
-        git merge --abort 2>/dev/null || git reset -q --keep "$before" ||
-          { echo "merge of $branch failed and could not be taken back"; state; exit 4; }
-        echo "merge of $branch onto $(git rev-parse --short HEAD) failed: taken back"; exit 1
-      fi
+      case "${mode:-linear}" in
+        merge)
+          what=merge
+          if ! out=$(git merge --no-ff --no-edit "$branch" 2>&1); then
+            echo "$out" | tail -20; git diff --name-only --diff-filter=U | head -20
+            git merge --abort 2>/dev/null || git reset -q --keep "$before" ||
+              { echo "merge of $branch failed and could not be taken back"; state; exit 4; }
+            echo "merge of $branch onto $(git rev-parse --short HEAD) failed: taken back"; exit 1
+          fi;;
+        linear)
+          what=fast-forward
+          case "$WT" in /*/"$TASK") ;; *) echo "refused worktree path: '$WT'"; exit 2;; esac
+          if [ ! -d "$WT" ]; then
+            # A wiped worktree whose branch survives is attached again: the rebase and the commit need one.
+            git worktree prune; git worktree add -q "$WT" "$branch" || exit 2
+            echo "re-attached $WT to $branch"
+          fi
+          out=$(sh "$WF_PLUGIN_ROOT/scripts/batch-sync.sh" "$branch" "$WT" "$QUEUE" --no-build); rc=$?
+          printf '%s\n' "$out"
+          [ "$rc" -eq 0 ] || exit "$rc"
+          [ -z "$(git -C "$WT" status --porcelain)" ] || { echo "refused: the worktree $WT is not clean"; git -C "$WT" status --short | head -5; exit 1; }
+          n=$(git rev-list --count "HEAD..$branch")
+          [ "$n" -gt 0 ] || { echo "nothing to land: $branch has no commit over $(git rev-parse --short HEAD)"; exit 1; }
+          tip=$(git rev-parse "$branch"); msg=$(mktemp)
+          if [ "$n" -gt 1 ]; then
+            first=$(git rev-list --reverse "HEAD..$branch" | head -1)
+            git log --reverse --format=%B "HEAD..$branch" | git interpret-trailers --if-exists addIfDifferent --trailer "Slice: $TASK" >"$msg"
+            if ! { git -C "$WT" reset -q --soft "$before" &&
+              git -C "$WT" commit -q --no-verify -F "$msg" --author="$(git log -1 --format='%an <%ae>' "$first")" --date="$(git log -1 --format=%aI "$first")"; }; then
+              git -C "$WT" reset -q --soft "$tip"; rm -f "$msg"; echo "the squash of $branch failed: the branch is as it was"; exit 1
+            fi
+            echo "squashed the $n commits of $branch into one"
+          elif ! git log -1 --format='%(trailers:key=Slice,valueonly)' "$branch" | grep -Fxq "$TASK"; then
+            git log -1 --format=%B "$branch" | git interpret-trailers --trailer "Slice: $TASK" >"$msg"
+            git -C "$WT" commit -q --amend --no-verify -F "$msg" || { rm -f "$msg"; echo "the trailer of $branch could not be written"; exit 1; }
+          fi
+          rm -f "$msg"
+          git merge --ff-only -q "$branch" || { echo "the fast-forward of $(git rev-parse --short HEAD) to $branch was refused: nothing moved"; exit 1; };;
+        *) echo "refused: land_mode '$mode' is neither linear nor merge"; exit 2;;
+      esac
       merged=$(git rev-parse HEAD)
       if [ -n "$test_cmd" ]; then
         log=$(mktemp); sh -c "$test_cmd" >"$log" 2>&1; rc=$?
         if [ "$rc" -ne 0 ]; then
           tail -40 "$log"; rm -f "$log"
-          # Only the merge is taken back: --keep refuses to touch a file edited meanwhile, and a HEAD that
+          # Only the land is taken back: --keep refuses to touch a file edited meanwhile, and a HEAD that
           # moved during the test (a commit, another branch) is never reset.
           [ "$(git rev-parse HEAD)" = "$merged" ] || { echo "HEAD moved during land_test: nothing taken back"; state; exit 4; }
           git reset -q --keep "$before" ||
-            { echo "local edits on files the merge changed: the merge is left on top"; state; exit 4; }
-          echo "land_test failed (exit $rc): the merge of $branch is taken back"; exit 1
+            { echo "local edits on files the $what changed: the $what is left on top"; state; exit 4; }
+          echo "land_test failed (exit $rc): the $what of $branch is taken back"; exit 1
         fi
         tail -5 "$log"; rm -f "$log"
       fi
@@ -342,6 +480,7 @@ states:
     env:
       TASK: "{{context.task}}"
       QUEUE: "{{context.queue_file}}"
+      WT: "{{context.wt}}"
     timeout: 3600000
     resource: { locks: ["{{context.cwd}}-land"] }
     max_output: 16384
@@ -350,6 +489,7 @@ states:
     on_timeout: land_timeout
     cases:
       "0": mark_done
+      "7": sync_conflict
     default: land_failed
 
   land_timeout:
@@ -373,8 +513,12 @@ states:
       {{stderr}}
       - 3 (the repo's own tree has uncommitted changes) → never stash or reset someone's work: tell the
         user and `retry` once it is clean, or `stop`.
-      - 1 (merge conflict, or land_test failed — the merge is taken back) → `fix`: the cause goes to the
-        worker as its fix round; `close` when it cannot be fixed in the branch.
+      - 1 (land_test failed — the land is taken back; a merge conflict of `land_mode: merge`, taken back; a refused
+        rebase, the worktree not clean, nothing to land, a refused fast-forward) → `fix`: the cause goes to the worker
+        as its fix round; `close` when it cannot be fixed in the branch.
+      - 2 (a `land_mode:` that is neither linear nor merge, a worktree that could not be attached again, an unreadable
+        queue) → `retry` once the cause is gone, else `stop`.
+      (A rebase conflict of the linear land, exit 7, went to `sync_conflict` by itself: the worker resolves it.)
       - 4 (the merge could not be taken back safely: HEAD moved during land_test, or local edits on the
         merged files; the repo's state is in the output above) → `stop`.
       (A timeout goes to `land_timeout`, which retries a clean unmerged repo and stops otherwise.)
@@ -468,7 +612,15 @@ states:
       fi
       # A wiped directory leaves a prunable entry that still holds the branch; prune drops only those.
       git worktree prune
-      git branch -d "batch/$TASK" || exit 1
+      # A merged or fast-forwarded branch is an ancestor of HEAD; one landed as another commit (a squash or a pick made
+      # off the branch) is found by its `Slice: <ID>` trailer on HEAD's history. Neither: the branch is kept.
+      if git merge-base --is-ancestor "batch/$TASK" HEAD 2>/dev/null; then
+        git branch -d "batch/$TASK" || exit 1
+      elif git log -F --grep="Slice: $TASK" --format='%(trailers:key=Slice,valueonly)' HEAD | grep -Fxq "$TASK"; then
+        git branch -D "batch/$TASK" || exit 1
+      else
+        echo "kept batch/$TASK: not on $(git symbolic-ref -q --short HEAD || echo HEAD) (no ancestor, no 'Slice: $TASK' trailer)"; exit 1
+      fi
       echo "removed $WT and batch/$TASK"
     env:
       TASK: "{{context.task}}"

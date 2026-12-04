@@ -175,8 +175,8 @@ states:
            → add the `after` (dependencies first).
          - each task stands alone (testable, reviewable, landable, main green). A task that cannot
            → fold it into the task it depends on as steps. `after` ids exist and form no cycle.
-         `touches` is a claim the land does not verify. `project_land` is `git merge --no-ff` plus
-         `land_test`: it stops on a textual conflict or a red test, and two tasks that edited
+         `touches` is a claim the land does not verify. `project_land` is a rebase (or `git merge
+         --no-ff`) plus `land_test`: it stops on a textual conflict or a red test, and two tasks that edited
          different hunks of an undeclared shared file merge cleanly. The seams between tasks are
          what `batch`'s `cross_check` of the combined diff reads.
       2. **Which queue.** A project heir of `batch` = a workflow file with `extends: batch` in

@@ -93,7 +93,7 @@ Rows for `blast`, `callees`, `reach`, `clusters`, `lint-score`, `cases`, `resolv
 
 **A DOTTED PATH is ONE leaf, so a simple-name query never sees it — `mentions` included.** `import unit.FooTest;` projects as a single `ImportDecl` carrying the whole `unit.FooTest` string, so `hxq mentions FooTest <file>` reports the `new FooTest()` call and NOT the import that makes it resolve — "no import found" is the query's blind spot, not the file's state. The same leaf shape used to hide a qualified sub-module type reference `Mod.SubType` from `uses` — FIXED 2026-09-06: a simple `<type-name>` now also answers a qualified spelling of the same LAST SEGMENT (`Mod.T`, `pkg.Mod.T`) in `uses` and in the `uses` section of `mentions`/`blast`, each hit printing the path it found; a dotted query stays an exact compare, and the widening is opt-in at the API so `rename` still splices last segments through its own arithmetic. `refs`/`lit` are unchanged, so the IMPORT half of this rule stands. Ask for the path you expect to see: `hxq lit 'unit.FooTest' <file>` (or `lit 'Mod.SubType'`). Reach for this the moment a registration/import audit comes back empty — the wrong conclusion there is a build error one command later.
 
-Self-development rows (sweep, test-summary, writer-probe/writer-equals, strip, recon drills, gates): references/parser-dev.md — never needed for everyday querying.
+Self-development rows (sweep, test-summary, ast --writer-probe, recon --writer-equals, strip, recon drills): references/parser-dev.md — never needed for everyday querying.
 
 ## Common confusions — index (full text: `references/confusions.md`)
 

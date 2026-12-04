@@ -52,8 +52,8 @@ states:
          through `queue_add({queue: "<short-name>", task: {…}})` (the first add creates
          it), then ONE `queue_header` call for the window and the run's keys, before the run is
          live: `{queue, batch_size, reason, base: ["<repo-abs-path>=<sha>"], land_test: "<command>",
-         record_file: "<file>"}` (omit `land_test` / `record_file` for none; `land_branch`, `overlap`
-         set the same way). Never edit the queue file by hand: a hook refuses it. The file then
+         record_file: "<file>"}` (omit `land_test` / `record_file` for none; `land_branch`, `overlap`,
+         `land_mode` (`merge` keeps a merge commit per task), `merge_driver`, `sync_build` set the same way). Never edit the queue file by hand: a hook refuses it. The file then
          reads like this:
          ```yaml
          batch_size: 3
@@ -120,7 +120,8 @@ states:
          - `parked: true` — the task is skipped until unparked; `status: backlog`
            — kept for later, never picked (`queue_mark` `promoted` makes it pending).
          Each task runs in its OWN worktree (`<repo>/../.wt/<repo-name>/<ID>`,
-         branch `batch/<ID>`) and lands by `git merge --no-ff` + `land_test`,
+         branch `batch/<ID>`), rebased onto the repo's branch, and lands as one
+         commit (or by `git merge --no-ff` with `land_mode: merge`) + `land_test`,
          one land per repo at a time — so tasks need not avoid sharing
          infrastructure files; `touches:` is about logic that must not be
          edited twice at once. Each task is self-contained: a worker sees ONLY

@@ -119,7 +119,11 @@ describe("batch-task work_check: unamended after FIXES", () => {
 
   it("the driver prompts record reviewed_sha and review_text, and a fix round never checks on entering", () => {
     const text = readFileSync(join(here, "templates/batch-task.yaml"), "utf8");
-    expect(text).toContain("context_set `reviewed_sha` = the sha of the worker's latest DONE");
+    // The sync exec records the commit the reviewer reads (ENG-BATCH-TASK-SYNC-LINEAR-LAND): the driver never sets it.
+    expect(text).toContain('reviewed_sha: "{{stdout}}"');
+    expect(text).toContain(
+      "`reviewed_sha`, the commit the\n         reviewer reads, is recorded by the `sync` step",
+    );
     expect(text).toContain("`set: {review_text: <its one-line handback");
     expect(text).toContain("never `check` on entering this state");
   });

@@ -31,6 +31,7 @@ import {
   where,
 } from "./takeover.js";
 import {
+  LAND_MODES,
   MARK_TARGETS,
   QueueError,
   addQueueLine,
@@ -1848,7 +1849,9 @@ export function registerTools(
         "And/or `exclusive_hold: yes|no` (`no` turns off the hold of a waiting exclusive line: while a pending `exclusive: true` line waits only for running " +
         "lines of its repo, no later line of that repo is admitted; `null` removes the key = on). " +
         'And/or the run\'s own keys, each `null` removes: `base: ["<absolute repo path>=<sha>"]` (one entry per repo the tasks touch), `review_base: ["<absolute repo path>=<sha>"]` (the diff baseline of the cross-check per repo: its next visit reviews only the delta from it; one entry per repo in ONE call: a set replaces the whole list), `land_test: <command run after each merge>`, ' +
-        "`record_file: <file a landed task appends a record line to>`, `land_branch: <branch>`, `overlap: paths|files`. " +
+        "`record_file: <file a landed task appends a record line to>`, `land_branch: <branch>`, `overlap: paths|files`, " +
+        "`land_mode: linear|merge` (how bundled `batch-task` lands: linear, the default, = one fast-forwarded commit with a `Slice: <ID>` trailer; merge = `git merge --no-ff`), " +
+        "`merge_driver: <name>=<command>` (the git merge driver its rebase runs), `sync_build: <command run in the task's worktree after its branch is rebased>`. " +
         "And/or `reserve_slots: N` (a whole number ≥ 0, `0` or `null` = none: up to N lines run above the window, admitted only for an answered human wait or an `urgent` pending line; `batch_size: 0` pauses them too). " +
         '`until: "<TASK-ID> done"` with the window makes it temporary: the engine restores the window and reason it replaced at the mark of that line that leaves running (done, failed, dropped or released), so a raised window is never left raised; a plain window set meanwhile drops the pending revert. ' +
         "One call sets the window, either key or all; the other header keys are untouched. " +
@@ -1912,6 +1915,29 @@ export function registerTools(
             .nullable()
             .optional()
             .describe("The branch the lands target; null removes the key"),
+          land_mode: z
+            .enum(LAND_MODES)
+            .nullable()
+            .optional()
+            .describe(
+              "How bundled batch-task lands a branch: linear (one fast-forwarded commit) or merge (--no-ff); null removes the key = linear",
+            ),
+          merge_driver: z
+            .string()
+            .min(1)
+            .nullable()
+            .optional()
+            .describe(
+              "`<name>=<command>`: the git merge driver batch-task's rebase runs (`.gitattributes` names `merge=<name>`); null removes the key",
+            ),
+          sync_build: z
+            .string()
+            .min(1)
+            .nullable()
+            .optional()
+            .describe(
+              "The command batch-task runs in the task's worktree after a rebase moved its branch (one line); null removes the key",
+            ),
           overlap: z
             .enum(["paths", "files"])
             .nullable()
@@ -1942,7 +1968,7 @@ export function registerTools(
         const keys = HEADER_KEY_ARGS.filter(k => args[k] !== undefined);
         if (!window && keys.length === 0)
           throw new QueueError(
-            "queue_header needs batch_size + reason, a header key (archive_after_days, reserve_slots, exclusive_hold, base, review_base, land_test, record_file, land_branch, overlap), or several",
+            "queue_header needs batch_size + reason, a header key (archive_after_days, reserve_slots, exclusive_hold, base, review_base, land_test, record_file, land_branch, land_mode, merge_driver, sync_build, overlap), or several",
           );
         if (window && (args.batch_size === undefined || args.reason === undefined))
           throw new QueueError("batch_size and reason go together");
@@ -1977,6 +2003,9 @@ const HEADER_KEY_ARGS = [
   "land_test",
   "record_file",
   "land_branch",
+  "land_mode",
+  "merge_driver",
+  "sync_build",
 ] as const;
 
 /** The queue a call means: `file` (a full path), else `queue` (a name), else the project's default. */
