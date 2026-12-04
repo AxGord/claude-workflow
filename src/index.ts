@@ -66,6 +66,9 @@ registerTools(server, engine, modifier, loader, storage, executor.pool);
 // Claude Code pid, which is this server's parent).
 setContextEpochFile(path.join(STATE_DIR, `context-epoch-${process.ppid}`));
 
+// A dispatcher agent that survived a restart is watched from the start
+engine.armWatchdog();
+
 // Start dashboard
 createDashboard(storage, loader, DASHBOARD_PORT);
 

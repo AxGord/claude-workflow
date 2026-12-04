@@ -120,7 +120,9 @@ then needs nothing.
   - a worker's, reviewer's or driver's line it relays → as the next bullet.
   - `dispatch` (the engine's own wake, sent by the plan pane after a queue write, or by main when the pane is absent): the engine took the pick of a queue write itself
     (`queue_add`, `queue_edit` …) while you idled at `collect`, so D now stands at `dispatch` with the admitted lines. `status({session_id: D})`
-    and start them first, § `dispatch`; no `refill`, no transition before that. D at `collect` instead: nothing to do. A wake that finds D
+    and start them first, § `dispatch`; no `refill`, no transition before that. D at `collect` instead: `status({session_id: D})` once and
+    handle the `NEEDS-PARENT … reason=stale` lines it lists as `collect` says (the engine's watchdog sends this wake when a task session has
+    stood stale past `stale_task_after` with nobody calling the engine); no such line: nothing to do. A wake that finds D
     already past `dispatch` (you acted on it before) is nothing to do either.
   - `answered` (or `refill`, or an old `lines added`) → ONE call: `transition({session_id: D, transition: "refill"})`, no `set`: no task
     ended, so `tasks` and `lessons_pending` stay as they are. The reply is the next `dispatch` (new lines

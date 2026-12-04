@@ -154,6 +154,9 @@ const SLOT_OWED_KEY = "slot_owed";
  */
 export const WAKE_OWED_KEY = "wake_owed";
 
+/** Milliseconds between two passes of the stale watchdog (`Engine.watchdogPass`). */
+const WATCHDOG_PASS_MS = 60_000;
+
 /** What a queue write did to one dispatcher session that holds the queue (`pickOnQueueWrite`). */
 export interface QueueWriteOutcome {
   readonly session: string;
@@ -413,6 +416,9 @@ export class Engine {
   private readonly _holdChecked = new Map<string, { at: number; met: boolean }>();
   // The ledger's run times, re-read by its appended tail.
   private _estimates: Estimates | undefined;
+  /** The stale episodes (`dispatcher|task session|since`) the watchdog already woke a dispatcher for. */
+  private readonly _staleWoken = new Set<string>();
+  private _watchdog: ReturnType<typeof setInterval> | undefined;
 
   constructor(storage: Storage, loader: Loader, executor: Executor, options: EngineOptions = {}) {
     this._storage = storage;
@@ -1500,6 +1506,60 @@ export class Engine {
     return out;
   }
 
+  /**
+   * The stale watchdog: a dispatcher agent idle at `collect` learns of a task session that went stale only when
+   * something calls the engine, and with silent drivers nothing does. Each pass finds the dispatcher sessions that
+   * hold an agent, stand at `collect` and have a task session past the queue's `stale_task_after`, and owes each one
+   * a wake (`wake_owed`, the key the plan pane sends as `dispatch`; its next transition clears it). A key standing at
+   * `collect` can only be an earlier watchdog wake (a queue write's wake stands at `dispatch`, and leaving it is a
+   * transition that clears it), and the dispatcher's answer to a wake is no transition, so a fresh episode overwrites
+   * it with a new value, which the pane sends again. One wake per
+   * stale episode of a session (`since` is the time of its last write), kept in memory, so a dispatcher that already
+   * handed the line up is not woken again for it. Returns the dispatcher sessions woken.
+   */
+  public async watchdogPass(now: number = Date.now()): Promise<string[]> {
+    const woken: string[] = [];
+    for (const d of this._storage.readAll()) {
+      if (
+        d.stack.length === 0 ||
+        d.suspended_at !== undefined ||
+        d.parent_session_id !== undefined ||
+        d.pending_pop ||
+        !d.agent_id ||
+        !dispatcherHolds(d) ||
+        d.stack[d.active_frame].current_state !== "collect"
+      )
+        continue;
+      const episodes = this.staleLines(d.session_id, true, now).flatMap(line => {
+        const m =
+          /^NEEDS-PARENT task=\S+ session=(\w+) reason=stale .*no engine call since (\S+) /.exec(
+            line,
+          );
+        return m ? [`${d.session_id}|${m[1]}|${m[2]}`] : [];
+      });
+      const fresh = episodes.filter(e => !this._staleWoken.has(e));
+      if (fresh.length === 0) continue;
+      for (const e of fresh) this._staleWoken.add(e);
+      await this._storage.update(d.session_id, cur =>
+        cur && cur.stack.length > 0
+          ? this._withKey(cur, WAKE_OWED_KEY, new Date(now).toISOString(), "engine")
+          : null,
+      );
+      woken.push(d.session_id);
+    }
+    return woken;
+  }
+
+  /** Starts the stale watchdog's timer once (an unref'd interval that never keeps the process alive). */
+  public armWatchdog(): void {
+    if (this._watchdog) return;
+    this._watchdog = setInterval(
+      () => void this.watchdogPass().catch(() => undefined),
+      WATCHDOG_PASS_MS,
+    );
+    this._watchdog.unref?.();
+  }
+
   /** The dispatcher's own move answers a wake the engine owed it: the agent is awake, so the pane has nothing to send. */
   private async _clearWakeOwed(sessionId: string, actor: string | undefined): Promise<void> {
     if (actor === "engine" || this._storage.read(sessionId)?.context[WAKE_OWED_KEY] === undefined)
@@ -1948,6 +2008,7 @@ export class Engine {
       };
     });
     if (!set) throw new Error(`Session "${sessionId}" not found`);
+    if (drives && typeof set.context[DISPATCHER_CALL_KEY] === "string") this.armWatchdog();
     // A dispatcher (re)linked: its live task sessions carry the new id.
     if (drives && typeof set.context[DISPATCHER_CALL_KEY] === "string") {
       for (const c of this._storage.readAll())

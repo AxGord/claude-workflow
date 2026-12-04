@@ -215,10 +215,14 @@ dispatcher". When the key is unset (a session started before it existed, or a di
 prompt says (the transition it names, from the state you stopped at); never hand back a second NEEDS-PARENT for it. If `status` shows P has
 ended, reply with your last line again.
 A message `DISPATCHER CHANGED: your dispatcher is now <id>; nothing to do.` is the replacement of a dead or broken dispatcher
-(the new one tells you once): call no tool, change nothing, and end the turn with ONE plain line,
-`REBOUND task=<ID> session=<P> dispatcher=<id>`, whatever your last line was and whether you await an agent or stand at a
-NEEDS-PARENT: never repeat that earlier line (a NEEDS-PARENT already handed up would be handed to the parent a second time). A
-harness `[handback-send-enforce]` prompt after it is answered with the REBOUND line too. Your next line then reaches the new
+(the new one tells you once). Mid-flow, with no hand-back of yours outstanding (the message arrived with the return of your own
+exec or transition call, or you were about to take the next step): the rebind is not a stop. Write ONE plain line,
+`REBOUND task=<ID> session=<P> dispatcher=<id>`, then `status({session_id: P})` and carry on from the state it shows; the
+session may have moved past the state you last reported (a long exec that auto-advanced), and a flow ended here would
+leave the task landed and its slot held. Your LANDED / CLOSED line stays your last one. Otherwise (you await an agent, or
+stand at a NEEDS-PARENT or an AWAITING): call no tool, change nothing, and end the turn with that REBOUND line, whatever
+your last line was: never repeat that earlier line (a NEEDS-PARENT already handed up would be handed to the parent a second
+time). A harness `[handback-send-enforce]` prompt after it is answered with the REBOUND line too. Your next line then reaches the new
 dispatcher, because a hand-back goes to whoever last spawned or resumed you. Its id is also
 `status({session_id: P, key: "dispatcher_agent"})`.
 

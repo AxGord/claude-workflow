@@ -236,6 +236,10 @@ A queue write that makes a line admissible fills the free slot of a dispatcher a
 - The engine cannot message an agent, so it does not wake it. The plan pane (a mod, `$.session.send`) does.
   - At its next refresh the pane sees `wake_owed` on a session of its own conversation and sends the dispatcher agent `dispatch`, once per value.
   - The dispatcher's next transition clears the key.
+  - A stale watchdog sets the same key with no queue write: each minute the engine looks at the dispatcher agents idle at `collect`.
+    - One with a task session stale past `stale_task_after` is owed a wake once per stale episode of that session (its last write).
+    - The woken dispatcher reads `status` and hands the `NEEDS-PARENT … reason=stale` line up. That answer is no transition, so the key stands; a later stale episode at `collect` writes a new value, which the pane sends again.
+    - Without it, staleness showed only on an engine call, and a silent dispatcher with silent drivers made none.
 - Without the pane (the plugin's modules not loaded, or a send that is not delivered) nothing wakes the agent.
   - The lines are `running` and hold window slots with no task session until main sends `SendMessage({ to: "<agent id>", message: "dispatch" })`, which the answer of the write names.
   - An extra `dispatch` is harmless: the dispatcher reads `status` and finds nothing to do.
@@ -737,7 +741,7 @@ dispatcher:
   - It spawns a fresh dispatcher from `dispatcher_call` itself (a replacement the old one spawned would be the old one's child, and report to it), links it with `link_agent` (role `driver`) and, when the old one still answers, messages it `RETIRE new=<id>`: the old one drives nothing from then on and only relays its drivers' late lines.
   - Hand-backs go to whoever last spawned or resumed an agent, so `link_agent` of a different dispatcher records the old id (`dispatcher_replaced`) and the fresh dispatcher is shown a `REBIND:` list (`tasks` entries with an agent driver): rendered as `{{rebind}}` in bundled `collect`, appended to the `transition` / `status` reply of a heir's own `collect`.
     - It `SendMessage`s each driver once `DISPATCHER CHANGED: your dispatcher is now <id>; nothing to do.`.
-    - The driver answers with one `REBOUND task=<ID> session=<P> dispatcher=<id>` line, never its earlier last line, so a NEEDS-PARENT already handed up is not handed again.
+    - The driver answers with one `REBOUND task=<ID> session=<P> dispatcher=<id>` line, never its earlier last line (a driver mid-flow, with no hand-back outstanding, writes the line and then calls `status` and carries on; only one that awaits an agent or stands at a NEEDS-PARENT or AWAITING ends its turn with it), so a NEEDS-PARENT already handed up is not handed again.
     - The dispatcher then records `dispatcher_rebound`, which ends the list. The task sessions already carry the new `dispatcher_agent`.
   - Everything a fresh dispatcher needs is in the session's context keys and the queue: `tasks`, `lessons_pending`, `lessons_handed`, `asks_reminded`, `stale_reminded` (`P=<idle minutes>` of each stale session handed back), `drivers_respawned` (task ids whose driver was re-spawned once); held parent answers and owed steps are the engine's. A stray wake of the old agent can start nothing twice: `start` of a running task is refused.
 

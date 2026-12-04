@@ -246,7 +246,8 @@ describe("the engine never replaces a dispatcher; a manual replacement is reboun
     transcript(OLD, 900_000);
     const reply = await call("transition", { session_id: d, transition: "ready" });
     expect(reply).toContain("an heir's collect");
-    expect(reply).not.toContain("REBIND");
+    // the colon: the DRIVER block names the worktree path, which may carry the word
+    expect(reply).not.toContain("REBIND:");
     expect(reply).not.toContain("REFRESH");
     await engine.linkAgent(d, FRESH, "driver");
     expect(await call("status", { session_id: d })).toContain(
