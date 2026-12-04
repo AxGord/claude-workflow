@@ -15,6 +15,7 @@ description: The plan pane, the web dashboard with the live map, and the status 
 The pane's parts:
 
 - **Plan** — for a session whose root workflow has a work queue (`context.queue_file`). The `▶ Running` row holds `−` and `+` right after its count: a press sets the queue's window (`batch_size`) one step down or up through `wf-queue`. The reserve (`reserve_slots`) has no button; `/wf-window [N]` and `/wf-reserve [N]` set either from the prompt (no model turn; [Queue](queue.md), § The window and the reserve by hand). Its sections, top to bottom:
+  - The header row, `pending 315 (next 5 · waiting 294 · parked 16) · done …`, spells out the split of `pending`: the lines in Next, the lines in the Waiting tab and the parked ones add up to it (`parked` only while a line is parked; an answered wait Next resumes is no pending line and is not counted).
   - `▶ Running 3 / 3+1`: each line's pipeline state and time in it. Left of the slash every running line, right of it what is allowed: the window, plus the header's `reserve_slots` (`3 / 3` without one). A left number above the right's sum, after a window cut, is warning-coloured. The tab label, the status band and the dashboard's Plan header read the same.
   - `⏸ Awaiting you (n)`, only while lines wait for their owner (status `awaiting`, § Human waits of [Queue](queue.md#human-waits)), the oldest wait first. Per line: its id, how long it has waited (or `answered <route> · resumes first`), the question, and each link or file to show. These lines hold no slot: they are not in Running.
     - Each row folds on its own: its header line carries `▾` / `▸`, and folded the row is that one line (bar, kind, id, state), with no question or link.
@@ -136,10 +137,11 @@ The pane's parts:
   5. the current session keeps its head line last of all (`SINGLE_FOLD_ORDER` of `hooks/pane-view.ts`).
 
   A queue session keeps the tabs below.
-- **Waiting** — every pending task (not parked) that Next does not show, with the picker's own reason, from the dashboard's `/api/queue`.
+- **Waiting** — every pending task (not parked) that Next does not show, then a folded `Parked` group, with the picker's own reason, from the dashboard's `/api/queue`.
   - Next plus Waiting is every pending line that is not parked (plus the answered waits Next resumes), and no line is in both: a line Next shows (a top row or one hung under it) is not here. A ready line past Next's five is a root here with the reason `ready`.
   - It is a tree by the same rule as Next. A root is a line kept out by something outside Waiting (a ready line behind Next's five, a running line, an overlap, an owner, an exclusive hold, a manual `after:`) and shows its reason. A line kept out only by ONE pending line (after the same reduction) that is itself here hangs under it (`└ `, no reason of its own).
   - A root whose blockers shrank under the reduction shows the reduced set, `after: B (pending), C (pending) (+1 implied)`.
+  - A parked line (`parked: true`) is in neither Next nor the counted list: the tab ends in a folded `▸ Parked N` group, a click opens it, and each row shows the line and the first line of its last note (the reason a park wrote, the `⏸` dropped). `Waiting n` does not count it; the header's `parked N` does.
   - The `Waiting n` label counts every line of the tab, hung ones too. Siblings and roots keep the picker's order, so a blocked high line is above a ready normal one.
   - Roots come in the order the picker admits them (priority urgent, high, normal, low, then file order: `/api/queue` gives each pending line that place as `admitOrder`), so the top row is the line that goes next once its wait clears.
   - The id is followed by the line's priority glyph (`⇈` urgent, `↑` high, `↓` low; a normal line none), as in Next.

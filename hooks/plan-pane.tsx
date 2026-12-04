@@ -22,7 +22,7 @@ const agentsSeen = atom({ plugin: 'workflow', key: 'agentsSeen' } as const, {}, 
 const poolAtom = atom({ plugin: 'workflow', key: 'pool' } as const, null, { shape: 'pool-1' })
 /** The pool's `held`/`budget` as of the last refresh with the pane open on any tab: the `Pool <held>/<budget>` tab label (null: not read, or the dashboard did not answer). */
 const poolCountsAtom = atom({ plugin: 'workflow', key: 'poolCounts' } as const, null, { shape: 'pool-counts-1' })
-/** The Plan tab sections whose fold the person flipped (running, next, lands, failed) and the `+N more` rows whose list the person opened (`next-more`, `waiting-more`, `sessions-more`): none by default, so all sections show but FOLDED_BY_DEFAULT ones, and every capped list stops at its cap. A Done day holds `+lands-DD.MM` (opened) or `-lands-DD.MM` (folded) instead, since its default moves with the date; an Awaiting row holds `+await-<id>` / `-await-<id>` for the same reason (its default flips when the answer arrives). */
+/** The Plan tab sections whose fold the person flipped (running, next, lands, failed) and the `+N more` rows whose list the person opened (`next-more`, `waiting-more`, `sessions-more`) and the Waiting tab's `Parked` group (`parked`): none by default, so all sections show but FOLDED_BY_DEFAULT ones, and every capped list stops at its cap. A Done day holds `+lands-DD.MM` (opened) or `-lands-DD.MM` (folded) instead, since its default moves with the date; an Awaiting row holds `+await-<id>` / `-await-<id>` for the same reason (its default flips when the answer arrives). */
 const folded = atom({ plugin: 'workflow', key: 'folded' } as const, [], { shape: 'folded-2' })
 /** The session whose card is open in the Sessions tab ('' none). */
 const expanded = atom({ plugin: 'workflow', key: 'expanded' } as const, '', { shape: 'expanded-1' })
@@ -196,6 +196,7 @@ export function queueView(file: string, api: { batchSize: number; reserveSlots?:
     .filter(x => x.l.status === 'dropped')
     .sort((a, b) => endOf(b.l).localeCompare(endOf(a.l)) || b.i - a.i)
     .map(({ l }) => ({ id: l.id, difficulty: l.difficulty ?? '', date: l.lastNoteDate ?? '', reason: l.lastNote ?? '', recent: l.ended !== undefined && l.ended >= cutoff }))
+  const notesOf = new Map(api.lines.map(l => [l.id, l.lastNote ?? '']))
   const strip = ({ reason: _r, ...l }: QueueLine & { reason: string }): QueueLine => l
   const pending = lines.filter(l => l.status === 'pending')
   // the pending blockers the picker names for a line (`after: A (pending), B (pending)`), reduced transitively: a blocker another of them already waits on, directly or through a chain of `after:`, is implied and dropped. Any other reason (prose, an unknown id, a running line) is not a plain list of pending blockers and stays as the picker words it.
@@ -251,6 +252,11 @@ export function queueView(file: string, api: { batchSize: number; reserveSlots?:
       .filter(l => l.reason !== 'ready' && !l.isParked)
       .sort((a, b) => (admitOrder.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (admitOrder.get(b.id) ?? Number.MAX_SAFE_INTEGER))
       .map(l => ({ id: l.id, why: whyOf(l), difficulty: l.difficulty, priority: l.priority ?? '' })),
+    // the parked pending lines, the ones Next and Waiting never hold: the Waiting tab's `Parked` group, the reason being the last note's first line (a park writes `⏸ why` there)
+    parked: pending
+      .filter(l => l.isParked)
+      .sort((a, b) => (admitOrder.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (admitOrder.get(b.id) ?? Number.MAX_SAFE_INTEGER))
+      .map(l => ({ id: l.id, why: (notesOf.get(l.id) ?? '').replace(/^⏸\s*/, ''), difficulty: l.difficulty, priority: l.priority ?? '' })),
     // every pending, unparked line (ready ones too) by the same order: where the pane places a ready line that Next, cut at the window, leaves out
     admitIds: pending
       .filter(l => !l.isParked)

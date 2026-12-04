@@ -43,8 +43,8 @@ export const REPORT_MARK = '✎ report'
 export const LAND_DAYS = 14
 /** The Failed section lists the lines that ended within this many days; the rest fold under `+N older`. */
 export const FAILED_DAYS = 2
-/** Sections that start folded: a click on one unfolds it. Each `+N more` fold row of the pane is one (`next-more`, `waiting-more`, `sessions-more`): closed, the list stops at its cap; open, it lists every row. A day of the Done tree other than today starts folded too (`lands-DD.MM`). */
-export const FOLDED_BY_DEFAULT = new Set(['failed', 'failed-older', 'dropped', 'dropped-older', 'next-more', 'waiting-more', 'sessions-more'])
+/** Sections that start folded: a click on one unfolds it. The Waiting tab's `Parked N` group (`parked`) is one, and so is each `+N more` fold row of the pane (`next-more`, `waiting-more`, `sessions-more`): closed, the list stops at its cap; open, it lists every row. A day of the Done tree other than today starts folded too (`lands-DD.MM`). */
+export const FOLDED_BY_DEFAULT = new Set(['failed', 'failed-older', 'dropped', 'dropped-older', 'next-more', 'waiting-more', 'sessions-more', 'parked'])
 
 /** What a press on a button of the pane asks for: the drawer owns the state and applies it. */
 export type PaneAction =
@@ -247,7 +247,7 @@ function foldedUnder(id: string, under: ReadonlyMap<string, readonly { id: strin
 export type WaitingLine = QueueView['waiting'][number]
 
 /** What the Plan and Waiting tabs draw: Next's groups (the first `NEXT_PICKS` picks), Waiting's groups, each tab's count in lines. */
-export type PlanLayout = { next: TreeGroup<QueueLine>[]; nextCount: number; waiting: TreeGroup<WaitingLine>[]; waitingCount: number }
+export type PlanLayout = { next: TreeGroup<QueueLine>[]; nextCount: number; nextPending: number; waiting: TreeGroup<WaitingLine>[]; waitingCount: number }
 
 /** How many picks Next holds: the next five top rows in the picker's order, whatever the window is. */
 export const NEXT_PICKS = 5
@@ -282,7 +282,8 @@ function resumePicks(awaiting: readonly AwaitingLine[]): TreeGroup<QueueLine>[] 
  * hangs under it), never tied to the window or the pane's height; an answered wait, which the picker resumes before any pending line,
  * is a pick at the head of them. Every other pending, unparked line is in Waiting, once, in the picker's order (`admitIds`),
  * as a tree by the same rule: a line kept out only by one pending line that is itself in Waiting hangs under it, any other waits as a root
- * with its reason (a ready line past the five says `ready`). Next + Waiting is every pending line that is not parked, plus the answered waits Next resumes.
+ * with its reason (a ready line past the five says `ready`). Next + Waiting is every pending line that is not parked, plus the answered waits Next resumes;
+ * `nextPending` leaves those out, so `nextPending + waitingCount + parked` is `pending`.
  */
 export function planLayout(q: QueueView): PlanLayout {
   const top = q.ready.length > 0 ? q.ready : q.unblocked
@@ -314,7 +315,17 @@ export function planLayout(q: QueueView): PlanLayout {
     waiting = nextGroups(lines.filter(l => roots.has(l.id)), hung)
   }
   const count = (gs: readonly { lines: number }[]) => gs.reduce((n, g) => n + g.lines, 0)
-  return { next, nextCount: count(next), waiting, waitingCount: count(waiting) }
+  // an answered wait Next resumes is not a pending line: the header's split counts the pending ones only
+  const resumed = new Set((q.awaiting ?? []).filter(a => a.answered !== undefined).map(a => a.id))
+  const nextPending = next.flatMap(g => g.ids).filter(id => !resumed.has(id)).length
+  return { next, nextCount: count(next), nextPending, waiting, waitingCount: count(waiting) }
+}
+
+/** The header's split of `pending`: `(next 5 · waiting 294 · parked 16)`, so the parts add up on screen; `parked` only while a line is parked, nothing while none is pending. */
+export function pendingSplit(q: QueueView, layout: PlanLayout): string {
+  if (q.pending === 0) return ''
+  const parked = q.parked?.length ?? 0
+  return ` (next ${layout.nextPending} · waiting ${layout.waitingCount}${parked > 0 ? ` · parked ${parked}` : ''})`
 }
 
 /** What leads a Next row of level `depth`: two cells per level, the hung ones ending in `└ `. */
@@ -872,6 +883,10 @@ export function paneTree(input: PaneInput): PaneNode {
     let shownWait = 0
     for (let rows = 0; shownWait < wait.length && (shownWait === 0 || rows + wait[shownWait]!.lines <= waitCap); shownWait++) rows += wait[shownWait]!.lines
     const waitHidden = wait.slice(shownWait).reduce((n, g) => n + g.lines, 0)
+    // the parked lines, in no other tab: a folded group at the end, its rows (id, then the reason a park noted) once opened
+    const parked = q.parked ?? []
+    const parkedText = (p: { id: string; why: string }) => `  ${BAR_W} ${markOf(p.id)} ${p.id}${p.why === '' ? '' : ` ${p.why}`}`
+    const parkedTwo = !fitsOneLine(parked.map(parkedText), columns)
     body = col(
       layout!.waitingCount === 0 ? text({ dimColor: true }, 'Nothing waits.') : null,
       [...wait.slice(0, shownWait).flatMap(g => g.entries), null, ...(isOpen('waiting-more') ? wait.slice(shownWait).flatMap(g => g.entries) : [])].map(e => {
@@ -889,6 +904,18 @@ export function paneTree(input: PaneInput): PaneNode {
             )
           : text({}, lead, level(w.difficulty), ' ', kindOf(w.id), ' ', w.id, glyph ? ' ' : '', glyph ? prioCell(w.priority) : '', why === '' ? null : text({ dimColor: true }, ` ${why}`))
       }),
+      parked.length > 0 ? moreRow('parked', `Parked ${parked.length}`) : null,
+      parked.length > 0 && isOpen('parked')
+        ? parked.map(p => {
+            const glyph = prioGlyph(p.priority)
+            return parkedTwo
+              ? col(
+                  text({}, '  ', level(p.difficulty), ' ', kindOf(p.id), ' ', fitCells(p.id, Math.max(1, columns - (glyph ? 12 : 10))), glyph ? ' ' : '', glyph ? prioCell(p.priority) : ''),
+                  p.why === '' ? null : text({ dimColor: true }, '  ', TAB, fitCells(p.why, Math.max(1, columns - 2 - TAB.length))),
+                )
+              : text({}, '  ', level(p.difficulty), ' ', kindOf(p.id), ' ', p.id, glyph ? ' ' : '', glyph ? prioCell(p.priority) : '', p.why === '' ? null : text({ dimColor: true }, ` ${p.why}`))
+          })
+        : null,
     )
   } else {
     // Next shows up to 10, fitted to the pane; Done lists the whole day (the pane scrolls) and folds on a click
@@ -960,7 +987,7 @@ export function paneTree(input: PaneInput): PaneNode {
     const reasonOf = (l: FailedLine) => (l.reason === '' ? 'no note' : l.reason)
     const failTwo = !fitsOneLine(shownFailed.map(l => `    ${BAR_W} ${markOf(l.id)} ${failCost.text(l)} ${l.id} ${stampOf(l.date)} ${reasonOf(l)}`), columns)
     body = col(
-      text({}, text({ weight: 'bold' }, q.file.replace(/^.*\//, '')), text({ dimColor: true }, `  pending ${q.pending} · done ${q.done}${q.failed > 0 ? ` · failed ${q.failed}` : ''}`)),
+      text({}, text({ weight: 'bold' }, q.file.replace(/^.*\//, '')), text({ dimColor: true }, `  pending ${q.pending}${pendingSplit(q, layout!)} · done ${q.done}${q.failed > 0 ? ` · failed ${q.failed}` : ''}`)),
       runningHeader(runningOverAllowed(q) ? TONE.warn : TONE.ok, `▶ Running ${runningOfWindow(q)}`),
       isOpen('running') && q.running.length === 0 ? text({ dimColor: true }, '  nothing') : null,
       isOpen('running')

@@ -1,7 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 
 import { parseSession, agentIdOf, countOf, wakesOf, wakesOwed, daySpends, failedSpend, landedUsd, ledgerClosedOf, ledgerLandedOf, ledgerParentOf, ledgerRunsOf, ledgerSpendOf, ledgerTotalsOf, landMs, parentUsd, projectDirOf, modelOf, movedTo, poolView, queueView, recentLand, spawnOf, startText } from './plan-pane'
-import { SINGLE_FOLD_LEVELS, SINGLE_FOLD_ORDER, TAB_LINKS, cells, dayOf, dayText, execDeadlineMs, failedHeading, fitCells, foldFlipped, nextGroups, planLayout, nodeText, paneTree, prioGlyph, doneHeading, spanText, statusBandTree, stepped, usdText } from './pane-view'
+import { SINGLE_FOLD_LEVELS, SINGLE_FOLD_ORDER, TAB_LINKS, cells, dayOf, dayText, execDeadlineMs, failedHeading, fitCells, foldFlipped, nextGroups, pendingSplit, planLayout, nodeText, paneTree, prioGlyph, doneHeading, spanText, statusBandTree, stepped, usdText } from './pane-view'
 import type { PaneEl, PaneNode } from './pane-view'
 import type { PoolState, SessionRow, Snapshot, View } from '../types'
 import { API_POOL } from './fixtures/api-pool'
@@ -1565,6 +1565,53 @@ test('Waiting: the `+N more` row folds out the same way, every waiting line in t
     expect(closed.some(t => /^▸ \+6 more$/.test(t))).toBe(true)
   } finally {
     API_QUEUE.lines.splice(-30)
+  }
+})
+
+// ENG-PANE-PENDING-BREAKDOWN: the queue header's `pending` is the sum of Next, Waiting and Parked, and a parked line is drawn on the Waiting tab
+/** windowQueue's PARK line with a park note, the way the picker's `⏸` mark writes one. */
+const parkedQueue = () => {
+  const api = windowQueue()
+  return { ...api, lines: (api.lines as { id: string }[]).map(l => (l.id === 'PARK' ? { ...l, lastNote: '⏸ waits for the owner call' } : l)) as never }
+}
+
+test('ENG-PANE-PENDING-BREAKDOWN: queueView.parked holds the parked pending lines with their note; the header split adds up to `pending`, in both Next modes', () => {
+  const view = queueView('/q.yaml', parkedQueue())
+  expect(view.parked).toEqual([{ id: 'PARK', why: 'waits for the owner call', difficulty: expect.any(String), priority: '' }])
+  const layout = planLayout(view)
+  expect(layout.nextPending + layout.waitingCount + (view.parked?.length ?? 0)).toBe(view.pending)
+  expect(pendingSplit(view, layout)).toBe(` (next 6 · waiting ${layout.waitingCount} · parked 1)`)
+  // nothing running, nothing ready: Next lists what a running line unblocks; the answered wait Next resumes is no pending line
+  const wait = { ...TREE_BASE, id: 'ANS', status: 'awaiting', humanWait: { since: '2026-12-01T10:00:00Z', session: 's-ANS', state: 'ask', question: 'q', show: [], answered: 'a', route: 'ok' }, admitOrder: undefined, reason: undefined }
+  const mixed = queueView('/q.yaml', { ...parkedQueue(), lines: [wait, ...(parkedQueue().lines as never[])] as never })
+  const mixedLayout = planLayout(mixed)
+  expect(mixedLayout.nextCount).toBe(mixedLayout.nextPending + 1)
+  expect(mixedLayout.nextPending + mixedLayout.waitingCount + 1).toBe(mixed.pending)
+  // no parked line: no `parked` part; no pending line: no split at all
+  const none = queueView('/q.yaml', { batchSize: 1, lines: treeQueue([{ id: 'P1', ready: true }]) as never })
+  expect(none.parked).toEqual([])
+  expect(pendingSplit(none, planLayout(none))).toBe(' (next 1 · waiting 0)')
+  const empty = queueView('/q.yaml', { batchSize: 1, lines: [] })
+  expect(pendingSplit(empty, planLayout(empty))).toBe('')
+})
+
+test('ENG-PANE-PENDING-BREAKDOWN: the Plan header spells out `pending N (next · waiting · parked)`; the Waiting tab ends in a folded `Parked N` group whose rows carry the reason', async ($, on) => {
+  engine(on, true)
+  const saved = API_QUEUE.lines.splice(0, API_QUEUE.lines.length)
+  API_QUEUE.lines.push(...(parkedQueue().lines as never[]))
+  try {
+    const plan = await paneTexts($, 100, [])
+    expect(plan.some(t => /pending 11 \(next 6 · waiting 4 · parked 1\)/.test(t))).toBe(true)
+    // folded: the group row only
+    const closed = await paneTexts($, 100, ['tab-waiting'])
+    expect(closed.some(t => /^▸ Parked 1$/.test(t))).toBe(true)
+    expect(closed.some(t => /waits for the owner call/.test(t))).toBe(false)
+    // opened: the parked line and its reason are drawn
+    const open = await paneTexts($, 100, ['tab-waiting', 'fold-parked'])
+    expect(open.some(t => /^▾ Parked 1$/.test(t))).toBe(true)
+    expect(open.some(t => /◆ PARK waits for the owner call$/.test(t))).toBe(true)
+  } finally {
+    API_QUEUE.lines.splice(0, API_QUEUE.lines.length, ...saved)
   }
 })
 
