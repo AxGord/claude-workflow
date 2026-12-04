@@ -399,6 +399,20 @@ With it on, the PreToolUse hook `hooks/agent-cap-gate.sh` refuses an `Agent` cal
 
 The hook decides only and never rewrites the call. Without node or a build, or on an unreadable settings file, the call passes with one stderr line. A new hook needs a Claude Code restart.
 
+### hxq read gate (automatic with hxq)
+
+In a project whose language menu marks `hx` as `hxq OK` (it holds `.hx` files and `hxq probe` runs; `scripts/scan-project.sh` prints the menu), a parseable `.hx` is read through hxq, never through `grep` or a text viewer. Nothing to set up and nothing to switch on: without `hxq` on the PATH, or in a project with no `.hx`, the hook does nothing.
+
+The PreToolUse hook `hooks/hxq-gate.sh` covers the main session and every sub-agent alike (Bash and the Grep tool). It refuses, and names the hxq command that answers:
+
+- `grep`, `rg`, `ack`, `ag` and `git grep` that reach a `.hx`: a named file, a glob, or a recursive search into a directory holding one. `--include`, `--exclude`, `-g` and `-t` count: `grep -rn x --include='*.md' .` reads no `.hx` and passes;
+- `sed`, `cat`, `awk`, `head`, `tail`, `nl`, `less` and `rtk read` on a `.hx`, `find … -exec` or `| xargs` over `.hx`, and a `for`/`while` loop that feeds one a `.hx`;
+- a grep over a project JSON document (`hxq get <file> <path>` reads it). Scratch output in `/tmp` or a `-logs` directory is exempt.
+
+`git diff|show|log|blame` is never gated. A reader after an hxq stage that names a `.hx` (`hxq show F.hx | head`) is only nudged toward `--limit N`. In the command line, `# HXQ_OK:prose` excuses a grep string search (never a viewer); plain `# HXQ_OK` passes only when `hxq ast <file> --depth 0` cannot parse every named `.hx`, never for a glob or a directory.
+
+At SubagentStart the hook also tells the new agent that `.hx` is read through hxq and to load Skill `hxq` first. The hook decides only; without node or a build the call passes with one stderr line. A new hook needs a Claude Code restart.
+
 ## Heavy commands share one thread pool
 
 Builds and test suites from every session on the machine go through one thread pool, so several agents working at once queue for threads instead of choking the machine:
