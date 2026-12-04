@@ -33,6 +33,8 @@ import {
 import {
   type Plan,
   applyPlan,
+  applyHygieneFills,
+  doneLine,
   applyQueueAdds,
   mergeApplied,
   needsVerify,
@@ -150,13 +152,7 @@ function present(
     "",
     "## Done",
     "",
-    ...(applied.applied.length === 0
-      ? ["nothing applied"]
-      : applied.applied.map(a =>
-          a.queued !== undefined
-            ? `- ${a.id} (${a.job}) queued ${a.queued} in ${a.target}; undo: \`queue_mark\` it \`dropped\` with a reason`
-            : `- ${a.id} (${a.job}) in ${a.target}: commit ${a.commit ?? "none"}; undo: \`wf-curator history revert --target ${a.target} --rev ${a.commit ?? ""}\``,
-        )),
+    ...(applied.applied.length === 0 ? ["nothing applied"] : applied.applied.map(doneLine)),
     "",
     "## Proposed",
     "",
@@ -361,8 +357,11 @@ async function mainAsync(args: string[]): Promise<number> {
   const verifyText = readText(path.join(dir, "verify.json"));
   const verdicts = verifyText === undefined ? {} : (parseVerify(verifyText, parsed).verdicts ?? {});
   const r = mergeApplied(
-    applyPlan(parsed, verdicts, ctx.config, targetsOf(ctx), meta.run),
-    await applyQueueAdds(parsed, ctx.config, meta.queue, meta.run),
+    mergeApplied(
+      applyPlan(parsed, verdicts, ctx.config, targetsOf(ctx), meta.run),
+      await applyQueueAdds(parsed, ctx.config, meta.queue, meta.run),
+    ),
+    await applyHygieneFills(ctx.config, meta.queue, meta.run, meta.jobs),
   );
   fs.writeFileSync(path.join(dir, "applied.json"), `${JSON.stringify(r, null, 2)}\n`);
   process.stdout.write(

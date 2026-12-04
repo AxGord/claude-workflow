@@ -10,7 +10,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { CuratorConfig } from "./curator.js";
 import { historyEdit, historyFiles, historyRevert } from "./curator-history.js";
-import { type NewTask, addQueueLine, today } from "./queue.js";
+import { type NewTask, addQueueLine, editQueueLine, EDIT_KEYS, readQueue, today } from "./queue.js";
+import { describeFills, fillSingleValues, subjectOfLine } from "./queue-hygiene.js";
+import { isCuratorLineId } from "./curator.js";
 
 export const OPS = ["move-index", "move-file", "replace", "revert", "queue-add"] as const;
 export type OpName = (typeof OPS)[number];
@@ -178,6 +180,8 @@ export interface Applied {
   readonly commit: string | null;
   /** queue-add: the id of the line the run added to the queue `target` (there is no commit). */
   readonly queued?: string;
+  /** hygiene fill: the keys the run filled in on the line `queued`-style `target`, as `<id>: <key>: <value> (<rule>)`. */
+  readonly filled?: string;
 }
 
 export interface Proposed {
@@ -471,6 +475,79 @@ export async function applyQueueAdds(
     }
   }
   return { applied, proposed };
+}
+
+/**
+ * Under `edits: direct` the hygiene job fills in what its rules leave one value for: a pending or backlog line
+ * missing a key whose rule pattern admits exactly one value gets it through `queue_edit`'s path (the lock, the
+ * line's checks), noted with the run. A judgment-carrying finding is not touched here; it is the judge's proposal.
+ */
+export async function applyHygieneFills(
+  config: CuratorConfig,
+  queueFile: string | undefined,
+  run: string,
+  jobs: readonly string[],
+): Promise<ApplyResult> {
+  const applied: Applied[] = [];
+  const proposed: Proposed[] = [];
+  const job = config.jobs.find(j => j.name === "hygiene");
+  if (config.edits !== "direct" || queueFile === undefined || job === undefined)
+    return { applied, proposed };
+  if (!jobs.includes("hygiene")) return { applied, proposed };
+  for (const l of readQueue(queueFile).lines) {
+    if (isCuratorLineId(l.id)) continue;
+    const fills = fillSingleValues(subjectOfLine(l), job.options, EDIT_KEYS);
+    if (fills.length === 0) continue;
+    const id = `hygiene-fill-${l.id}`;
+    try {
+      // the fills go in `set` explicitly: the queue was read before the lock, and a key a concurrent write already
+      // filled is then left unchanged and not reported
+      const r = await editQueueLine(
+        queueFile,
+        l.id,
+        Object.fromEntries(fills.map(f => [f.key, f.value])),
+      );
+      const done = fills.filter(f => r.changed?.includes(f.key));
+      if (done.length === 0) continue;
+      const what = describeFills(done).join(", ");
+      await editQueueLine(
+        queueFile,
+        l.id,
+        {},
+        `hygiene fill by curator run ${run}: ${what}`,
+        "curator",
+      );
+      applied.push({
+        id,
+        job: "hygiene",
+        target: queueFile,
+        commit: null,
+        filled: `${l.id}: ${what}`,
+      });
+    } catch (err) {
+      proposed.push({
+        id,
+        job: "hygiene",
+        why: `not filled: ${(err as Error).message}`,
+        op: {
+          id,
+          job: "hygiene",
+          op: "queue-add",
+          reason: `fill ${describeFills(fills).join(", ")} on ${l.id}`,
+        },
+      });
+    }
+  }
+  return { applied, proposed };
+}
+
+/** One applied op as a line of `present.md`'s Done list, with its undo. */
+export function doneLine(a: Applied): string {
+  if (a.filled !== undefined)
+    return `- ${a.id} (${a.job}) filled ${a.filled} in ${a.target}; undo: \`queue_edit\` the key back`;
+  if (a.queued !== undefined)
+    return `- ${a.id} (${a.job}) queued ${a.queued} in ${a.target}; undo: \`queue_mark\` it \`dropped\` with a reason`;
+  return `- ${a.id} (${a.job}) in ${a.target}: commit ${a.commit ?? "none"}; undo: \`wf-curator history revert --target ${a.target} --rev ${a.commit ?? ""}\``;
 }
 
 /** The results of two apply passes as one. */

@@ -171,6 +171,11 @@ A pick fills the window (`batch_size` minus the running tasks) in `priority:` or
   - `queue_add` / `queue_edit` say `runs workflow <name>` for it, and warn when a research line names a workflow with no `research` in its name, or when neither has a `research-task`;
 - carry, in `difficulty:` if any, a whole number 1..10 (`-` = none): what the task workflow's `model_table` turns into the agents' model and effort (below);
 - carry, in `kind:` if any, `bug`, `feature` or `research` (`-` or absent = `feature`): the task's type. The pick reports it (`queue_next`'s admitted line, the exec form's last column) and, for `research`, chooses the workflow (above); a task workflow reads it as `kind` the way it reads `difficulty`.
+- pass the project's hygiene rules, when its curator config has a `hygiene` job (`require`, `rules`, `forbid_words`: see the curator below). A write is judged by them, not only a curator run:
+  - a rule whose `require` pattern admits exactly one value (`^research-task$`; `\.` and the like stand for themselves) FILLS a pending or backlog line's missing key, and the answer says `filled by the project's hygiene rules: workflow: research-task (matches {...})`;
+  - any other violation (a missing `require` key, a forbidden word, a wrong or non-literal value) refuses the write and names the rule;
+  - `queue_edit` refuses only what the edit makes worse: a violation the line already had stays editable, and a forbidden word is looked for in the text the edit writes;
+  - a project with no `hygiene` job, or a config that does not read, is not judged.
 
 Each admitted task is set `running` under the queue's lock (`<file>.lock`, an atomic mkdir), so two picks — two tools, two processes — never admit one task. `batch_size: 0` is the pause: nothing new is admitted, running tasks finish; the pick answers `window 0 — paused: <the reason>`.
 
@@ -936,6 +941,9 @@ A job's options other than these are its own: a `notes:` text is guidance the ju
 - `edits: propose` applies nothing: every op is a proposal.
 - `edits: direct` applies moves, and a verified `replace` of a tool skill. A `preferences-*` skill stays a proposal.
 - A memory edit that changes a rule's meaning stays a proposal too, unless the config says `memory_meaning_edits: direct` (default `propose`): then a verified one applies. Creating a new memory file is always a proposal (a `replace` of a file that does not exist, or with an empty `old`).
+- The hygiene job's single-value fills (a rule pattern with one admissible value, see `queue_add`) apply under `edits: direct`, on pending and backlog lines, through `queue_edit`'s path with a `from: curator` note.
+  - `present.md` lists each under Done as `filled <id>: <key>: <value>`; a key a concurrent write had already set is not reported.
+  - Only those findings carry a `fill` and get no proposal. Any other finding, under `edits: propose` or on a running line included, stays a proposal.
 - A tool fix is a `queue-add` op: `task` is the queue line as `queue_add` takes it. `check-plan` refuses one without `id`, `difficulty` 1..10, `touches` and `text`, or an `engine-task` one without `repo`.
   - Under `edits: direct` the apply step adds the line to the run's queue through the `queue_add` path (the queue lock, the line's checks), with a `from: curator` note naming the run and the op.
   - `present.md` lists it under Done as `queued <id>`; undo is `queue_mark` `dropped`.

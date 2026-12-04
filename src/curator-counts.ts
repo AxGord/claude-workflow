@@ -30,7 +30,16 @@ import {
 } from "./curator-tuning.js";
 import { historyGitDir, historyLog } from "./curator-history.js";
 import type { LedgerEntry } from "./ledger.js";
-import { owedDueLines, type Queue } from "./queue.js";
+import { EDIT_KEYS, owedDueLines, type Queue } from "./queue.js";
+import {
+  type HygieneFill,
+  type HygieneViolation,
+  fillSingleValues,
+  requireViolations,
+  ruleViolations,
+  subjectOfLine,
+  wordViolations,
+} from "./queue-hygiene.js";
 
 // `](file.md)`, and `](file)` (a memory index may say «targets omit .md»); `#heading` is cut, a URL, a path and a non-memory file are none.
 const LINK_RE = /\]\(([^)\s]+)\)/g;
@@ -232,52 +241,51 @@ export interface HygieneFinding {
   readonly id: string;
   readonly check: string;
   readonly detail: string;
+  /** The key the apply step fills in (`edits: direct`): its pattern admits exactly one value. */
+  readonly fill?: HygieneFill;
 }
 
 const norm = (t: string): string => t.toLowerCase().replace(/\s+/g, " ").trim().slice(0, 200);
-
-function matches(value: string | undefined, pattern: unknown): boolean {
-  if (typeof pattern !== "string") return false;
-  try {
-    return new RegExp(pattern).test(value ?? "");
-  } catch {
-    return false;
-  }
-}
 
 /**
  * The queue's lines that break a check: a pending line without a required key (`require:`, default workflow and
  * touches), a research line whose workflow is no research workflow, a running line no live session runs, a
  * duplicate text, a project rule (`rules: [{match: {key: regex}, require: [key] | {key: regex}}]`), a forbidden word.
+ * A rule whose missing key has one admissible value carries a `fill`.
  */
 export function hygieneFindings(
   queue: Queue,
   job: JobConfig,
   project: string,
   liveTasks: ReadonlySet<string>,
+  fillsApplied = false,
 ): HygieneFinding[] {
   const out: HygieneFinding[] = [];
-  const require = Array.isArray(job.options.require)
-    ? job.options.require.map(String)
-    : ["workflow", "touches"];
-  const rules = Array.isArray(job.options.rules) ? job.options.rules : [];
-  const words = Array.isArray(job.options.forbid_words) ? job.options.forbid_words.map(String) : [];
   const research = ["yaml", "yml"].some(x =>
     fs.existsSync(path.join(project, ".claude", "workflows", `research-task.${x}`)),
   );
   const texts = new Map<string, string>();
-  const field = (l: Queue["lines"][number], k: string): string | undefined =>
-    k === "id" ? l.id : k === "status" ? l.status : k === "text" ? l.text : l.meta[k];
+  // a finding carries `fill` only when the apply step will fill it (`edits: direct`, a pending or backlog line, a settable key)
+  let fillable: readonly HygieneFill[] = [];
+  const found = (id: string, v: HygieneViolation): number =>
+    out.push({
+      id,
+      check: v.check,
+      detail: v.detail,
+      ...(v.fill !== undefined && fillable.some(f => f.key === v.fill?.key)
+        ? { fill: v.fill }
+        : {}),
+    });
   for (const l of queue.lines) {
     if (isCuratorLineId(l.id)) continue;
+    const subject = subjectOfLine(l);
+    fillable = fillsApplied ? fillSingleValues(subject, job.options, EDIT_KEYS) : [];
     const open =
       l.status === "pending" ||
       l.status === "backlog" ||
       l.status === "running" ||
       l.status === "awaiting";
-    if (l.status === "pending")
-      for (const k of require)
-        if (field(l, k) === undefined) out.push({ id: l.id, check: "require", detail: `no ${k}:` });
+    for (const v of requireViolations(subject, job.options)) found(l.id, v);
     if (open && l.meta.kind === "research") {
       const wf = l.meta.workflow;
       if (wf !== undefined ? !wf.includes("research") : !research)
@@ -301,35 +309,8 @@ export function hygieneFindings(
         out.push({ id: l.id, check: "duplicate", detail: `same text as ${first}` });
       else texts.set(key, l.id);
     }
-    if (open)
-      for (const r of rules) {
-        if (typeof r !== "object" || r === null) continue;
-        const rule = r as { match?: Record<string, unknown>; require?: unknown };
-        const when = Object.entries(rule.match ?? {});
-        if (when.length === 0 || !when.every(([k, p]) => matches(field(l, k), p))) continue;
-        const req = rule.require;
-        if (Array.isArray(req)) {
-          for (const k of req.map(String))
-            if (field(l, k) === undefined)
-              out.push({
-                id: l.id,
-                check: "rule",
-                detail: `matches ${JSON.stringify(rule.match)}: no ${k}:`,
-              });
-        } else if (typeof req === "object" && req !== null) {
-          for (const [k, p] of Object.entries(req))
-            if (!matches(field(l, k), p))
-              out.push({
-                id: l.id,
-                check: "rule",
-                detail: `matches ${JSON.stringify(rule.match)}: ${k} is ${JSON.stringify(field(l, k) ?? null)}, wants /${String(p)}/`,
-              });
-        }
-      }
-    const all = [l.id, l.text, ...l.notes.map(n => n.text)].join("\n").toLowerCase();
-    for (const w of words)
-      if (w !== "" && all.includes(w.toLowerCase()))
-        out.push({ id: l.id, check: "forbidden-word", detail: `holds "${w}"` });
+    for (const v of ruleViolations(subject, job.options)) found(l.id, v);
+    for (const v of wordViolations(subject, job.options)) found(l.id, v);
   }
   return out;
 }
@@ -804,7 +785,13 @@ export function countJob(input: CountInput): { readonly json: unknown; readonly 
           json: { job: job.name, findings: [], note: "no queue" },
           summary: "hygiene: no queue",
         };
-      const findings = hygieneFindings(input.queue, job, project, input.liveTasks);
+      const findings = hygieneFindings(
+        input.queue,
+        job,
+        project,
+        input.liveTasks,
+        ctx.config.edits === "direct",
+      );
       return {
         json: { job: job.name, queue: input.queue.file, findings },
         summary: `hygiene: ${findings.length} finding(s)`,

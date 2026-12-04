@@ -30,11 +30,30 @@ import fs from "node:fs";
 import path from "node:path";
 import lockfile from "proper-lockfile";
 import YAML, { type Document, isMap, isScalar, isSeq, Scalar, type YAMLMap, YAMLSeq } from "yaml";
-import { CURATOR_WORKFLOW, curatorAdmission } from "./curator.js";
+import {
+  CURATOR_WORKFLOW,
+  curatorAdmission,
+  curatorConfigFile,
+  isCuratorLineId,
+  type JobConfig,
+  queueProject,
+  readCuratorConfig,
+} from "./curator.js";
 import { PRIORITIES, type Priority } from "./priority.js";
 import { projectRoot } from "./pool.js";
 import { kindMark } from "./map-layout.js";
 import { difficultyError, parseDifficulty } from "./model-table.js";
+import {
+  describeFills,
+  fillSingleValues,
+  type HygieneFill,
+  type HygieneViolation,
+  requireViolations,
+  ruleViolations,
+  subjectOfLine,
+  subjectOfRecord,
+  wordViolations,
+} from "./queue-hygiene.js";
 import { waitTail } from "./queue-wait.js";
 import { DIFFICULTY_MAX, TASK_PRIORITY_OFFSETS } from "./types.js";
 
@@ -2569,6 +2588,8 @@ export interface AddResult {
   readonly runs?: string;
   /** Notes on the written line (`touches:` entries the picker cannot run in a worktree; a research line on a non-research workflow). */
   readonly warnings?: readonly string[];
+  /** The keys the project's hygiene rules filled in, as `key: value (rule)`. */
+  readonly filled?: readonly string[];
 }
 
 /** A new queue file's content: the minimal header a pick reads. */
@@ -2620,6 +2641,59 @@ function refuseNewTask(task: NewTask): { readonly id: string; readonly status: s
   return { id, status };
 }
 
+/** The queue project's hygiene rules (`jobs.hygiene` of its curator config) and the file that holds them; null when it has none or the config does not read (the curator reports that). */
+function hygieneOf(queue: Queue): { readonly job: JobConfig; readonly file: string } | null {
+  try {
+    const project = queueProject(queue.file);
+    const file = curatorConfigFile({ project, queueFile: queue.file, header: queue.header });
+    if (file === null) return null;
+    const job = readCuratorConfig(file, project).jobs.find(j => j.name === "hygiene");
+    return job === undefined ? null : { job, file };
+  } catch {
+    return null;
+  }
+}
+
+/** The refusal of a line that breaks the project's hygiene rules, naming each rule. */
+function hygieneRefusal(
+  id: string,
+  file: string,
+  violations: readonly HygieneViolation[],
+): QueueError | null {
+  if (violations.length === 0) return null;
+  return new QueueError(
+    `${id}: refused by the hygiene rules of ${file} (jobs.hygiene): ${violations.map(v => v.detail).join("; ")}`,
+  );
+}
+
+/** What a write that filled keys in tells: `filled <key>: <value> (<rule>)`, one per key. */
+export const filledNote = (filled: readonly string[]): string =>
+  filled.length === 0 ? "" : `; filled by the project's hygiene rules: ${filled.join(", ")}`;
+
+/** A new task with the keys its project's single-value rules ask for filled in, and what was filled. */
+function filledTask(
+  task: NewTask,
+  status: string,
+  hygiene: { readonly job: JobConfig } | null,
+): { readonly task: NewTask; readonly fills: readonly HygieneFill[] } {
+  const id = typeof task.id === "string" ? task.id.trim() : "";
+  if (hygiene === null || isCuratorLineId(id)) return { task, fills: [] };
+  const fills = fillSingleValues(subjectOfRecord(task, status), hygiene.job.options, EDIT_KEYS);
+  return { task: { ...task, ...Object.fromEntries(fills.map(f => [f.key, f.value])) }, fills };
+}
+
+/** The refusal of a written line that still breaks the rules after the fills (the checks `addQueueLine` and `addQueueLines` share). */
+function hygieneCheck(line: QueueLine, hygiene: { job: JobConfig; file: string } | null): void {
+  if (hygiene === null || isCuratorLineId(line.id)) return;
+  const s = subjectOfLine(line);
+  const err = hygieneRefusal(line.id, hygiene.file, [
+    ...requireViolations(s, hygiene.job.options),
+    ...ruleViolations(s, hygiene.job.options),
+    ...wordViolations(s, hygiene.job.options),
+  ]);
+  if (err !== null) throw err;
+}
+
 /** The refusal of an id the queue or its archive already holds. */
 function refuseTakenId(queue: Queue, id: string): void {
   if (queue.lines.some(l => l.id === id)) throw new QueueError(`${id} is already in ${queue.file}`);
@@ -2661,6 +2735,8 @@ export async function addQueueLine(
   const { id, status } = refuseNewTask(task);
   if (pos.after !== undefined && pos.before !== undefined)
     throw new QueueError("after_id and before_id exclude each other");
+  let hygiene: ReturnType<typeof hygieneOf> = null;
+  let fills: readonly HygieneFill[] = [];
   const place = (e: Editable): number => {
     refuseTakenId(e.queue, id);
     const at =
@@ -2669,7 +2745,10 @@ export async function addQueueLine(
         : pos.before !== undefined
           ? lineOf(e.queue, pos.before).index
           : e.tasks.items.length;
-    e.tasks.items.splice(at, 0, newTaskNode(e, task, id, status));
+    hygiene = hygieneOf(e.queue);
+    const filled = filledTask(task, status, hygiene);
+    fills = filled.fills;
+    e.tasks.items.splice(at, 0, newTaskNode(e, filled.task, id, status));
     return at;
   };
   const check = (next: Queue): void => {
@@ -2677,6 +2756,7 @@ export async function addQueueLine(
     checkFields(next, line);
     const why = difficultyRequired(line);
     if (why !== null) throw new QueueError(why);
+    hygieneCheck(line, hygiene);
   };
   const abs = path.resolve(file);
   let created = false;
@@ -2717,6 +2797,7 @@ export async function addQueueLine(
     ...(created ? { created: true as const } : {}),
     ...(runs !== undefined ? { runs } : {}),
     ...(warnings.length > 0 ? { warnings } : {}),
+    ...(fills.length > 0 ? { filled: describeFills(fills) } : {}),
   };
 }
 
@@ -2731,6 +2812,8 @@ export interface AddBatchResult {
   readonly runs: readonly { readonly id: string; readonly runs: string }[];
   /** Notes on the written lines, as AddResult.warnings. */
   readonly warnings: readonly { readonly id: string; readonly warning: string }[];
+  /** The keys the project's hygiene rules filled in, per line, as AddResult.filled. */
+  readonly filled: readonly { readonly id: string; readonly filled: readonly string[] }[];
 }
 
 /**
@@ -2790,9 +2873,13 @@ export async function addQueueLines(
   });
   let errs: { n: number; text: string }[] = [];
   const placed: { id: string; n: number }[] = [];
+  let hygiene: ReturnType<typeof hygieneOf> = null;
+  const filledBy = new Map<string, readonly HygieneFill[]>();
   const change = (e: Editable): number => {
     errs = [...early];
     placed.length = 0;
+    filledBy.clear();
+    hygiene = hygieneOf(e.queue);
     const at =
       opts.after !== undefined
         ? lineOf(e.queue, opts.after).index + 1
@@ -2804,7 +2891,9 @@ export async function addQueueLines(
       if (h === null) return;
       try {
         refuseTakenId(e.queue, h.id);
-        nodes.push(newTaskNode(e, h.task, h.id, h.status));
+        const filled = filledTask(h.task, h.status, hygiene);
+        filledBy.set(h.id, filled.fills);
+        nodes.push(newTaskNode(e, filled.task, h.id, h.status));
         placed.push({ id: h.id, n });
       } catch (err) {
         fail(errs, n, h.id, err);
@@ -2843,6 +2932,7 @@ export async function addQueueLines(
         checkFields(next, line);
         const why = difficultyRequired(line);
         if (why !== null) throw new QueueError(why);
+        hygieneCheck(line, hygiene);
       } catch (err) {
         fail(errs, p.n, p.id, err);
       }
@@ -2871,6 +2961,9 @@ export async function addQueueLines(
     ...(split !== undefined ? { split } : {}),
     runs,
     warnings,
+    filled: ids
+      .filter(id => (filledBy.get(id) ?? []).length > 0)
+      .map(id => ({ id, filled: describeFills(filledBy.get(id) ?? []) })),
   };
 }
 
@@ -2882,7 +2975,8 @@ export function formatAddBatch(r: AddBatchResult): string {
       ? `; ${r.split} marked split (failed, split_into: ${r.ids.join(", ")})`
       : "";
   const runs = r.runs.map(x => `; ${x.id}: ${x.runs}`).join("");
-  return `${head}${split}${runs}${r.warnings.map(w => `\nwarning: ${w.id}: ${w.warning}`).join("")}`;
+  const filled = r.filled.map(x => `${filledNote(x.filled).replace(/^; /, `; ${x.id} `)}`).join("");
+  return `${head}${split}${runs}${filled}${r.warnings.map(w => `\nwarning: ${w.id}: ${w.warning}`).join("")}`;
 }
 
 export interface EditResult {
@@ -2893,6 +2987,10 @@ export interface EditResult {
   readonly runs?: string;
   /** Notes on the written line, as AddResult.warnings. */
   readonly warnings?: readonly string[];
+  /** The keys the project's hygiene rules filled in, as AddResult.filled. */
+  readonly filled?: readonly string[];
+  /** The keys of `set` whose value this write changed (a key set to the value it already held is not one). */
+  readonly changed?: readonly string[];
 }
 
 /**
@@ -2930,6 +3028,9 @@ export async function editQueueLine(
     throw new QueueError("nothing to edit: give fields to set or a note");
   let wasMissing = false;
   let waitedBefore: ReturnType<typeof blockedBy> = null;
+  let hygiene: ReturnType<typeof hygieneOf> = null;
+  let fills: readonly HygieneFill[] = [];
+  let hadViolations = new Set<string>();
   const done = await writing(
     file,
     e => {
@@ -2942,6 +3043,21 @@ export async function editQueueLine(
         if (v === null) node.delete(k);
         else setOrdered(e, node, k, v);
       }
+      // the project's single-value rules fill what the line still lacks; a violation the line already had is no new one
+      hygiene = isCuratorLineId(id) ? null : hygieneOf(e.queue);
+      fills = [];
+      if (hygiene !== null) {
+        const was = subjectOfLine(line);
+        hadViolations = new Set(
+          [
+            ...requireViolations(was, hygiene.job.options),
+            ...ruleViolations(was, hygiene.job.options),
+          ].map(v => v.detail),
+        );
+        const now = subjectOfRecord(node.toJSON() as Record<string, unknown>, line.status);
+        fills = fillSingleValues(now, hygiene.job.options, EDIT_KEYS);
+        for (const f of fills) setOrdered(e, node, f.key, fieldValue(e, f.key, f.value));
+      }
       // the brief or the repo changed: it was written now, at this HEAD of its repo (an edit that leaves both equal keeps both)
       if (
         nodeTextHash(node) !== lineTextHash(line) ||
@@ -2949,7 +3065,15 @@ export async function editQueueLine(
       )
         stampBase(e, node);
       if (note !== undefined) addNote(e, node, note, noteFrom);
-      return { id, task: new YAML.Document(node).toString(YAML_OUT).trimEnd() };
+      const after = subjectOfRecord(node.toJSON() as Record<string, unknown>, line.status);
+      const changed = Object.keys(set).filter(k =>
+        k === "text"
+          ? after.text !== line.text
+          : BOOL_KEYS.has(k)
+            ? (after.fields[k] !== undefined) !== (line.meta[k] !== undefined)
+            : after.fields[k] !== line.meta[k],
+      );
+      return { id, task: new YAML.Document(node).toString(YAML_OUT).trimEnd(), changed };
     },
     next => {
       const line = lineOf(next, id);
@@ -2957,11 +3081,26 @@ export async function editQueueLine(
       // an edit is refused only when it MAKES the line lack a difficulty: a line written before the rule stays editable
       const why = wasMissing ? null : difficultyRequired(line);
       if (why !== null) throw new QueueError(why);
+      if (hygiene !== null) {
+        const s = subjectOfLine(line);
+        const written = [...Object.values(set).map(String), ...(note === undefined ? [] : [note])];
+        const err = hygieneRefusal(
+          id,
+          hygiene.file,
+          [...requireViolations(s, hygiene.job.options), ...ruleViolations(s, hygiene.job.options)]
+            .filter(v => !hadViolations.has(v.detail))
+            .concat(wordViolations(s, hygiene.job.options, written.join("\n"))),
+        );
+        if (err !== null) throw err;
+      }
     },
   );
-  const reads = ["touches", "repo", "kind", "workflow", "text", "human_gate"].some(k => k in set);
+  const fillKeys = new Set(fills.map(f => f.key));
+  const touched = (k: string): boolean => k in set || fillKeys.has(k);
+  const filled = fills.length > 0 ? { filled: describeFills(fills) } : {};
+  const reads = ["touches", "repo", "kind", "workflow", "text", "human_gate"].some(touched);
   const afterEdited = "after" in set;
-  if (!reads && !afterEdited) return done;
+  if (!reads && !afterEdited) return { ...done, ...filled };
   const q = readQueue(file);
   const line = lineOf(q, id);
   const warnings = [
@@ -2971,9 +3110,10 @@ export async function editQueueLine(
     ...(afterEdited ? afterRunningWarnings(q, line, waitedBefore) : []),
   ];
   const runs =
-    "kind" in set || "workflow" in set || "repo" in set ? runsNote(q, line)[0] : undefined;
+    touched("kind") || touched("workflow") || touched("repo") ? runsNote(q, line)[0] : undefined;
   return {
     ...done,
+    ...filled,
     ...(runs !== undefined ? { runs } : {}),
     ...(warnings.length > 0 ? { warnings } : {}),
   };

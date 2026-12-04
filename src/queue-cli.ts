@@ -41,6 +41,7 @@ import {
   QueueError,
   addQueueLine,
   addQueueLines,
+  filledNote,
   formatAddBatch,
   gateDue,
   archiveQueue,
@@ -255,7 +256,7 @@ async function main(args: string[]): Promise<number> {
       { create: sel.file === undefined },
     );
     process.stdout.write(
-      `${r.id}: added at line ${r.lineNo}${r.created ? `; the queue did not exist — created ${file}` : ""}${r.runs !== undefined ? `; ${r.runs}` : ""}\n`,
+      `${r.id}: added at line ${r.lineNo}${r.created ? `; the queue did not exist — created ${file}` : ""}${r.runs !== undefined ? `; ${r.runs}` : ""}${filledNote(r.filled ?? [])}\n`,
     );
     for (const w of r.warnings ?? []) process.stderr.write(`warning: ${w}\n`);
     return 0;
@@ -302,6 +303,7 @@ async function main(args: string[]): Promise<number> {
     );
     process.stdout.write(`${r.task}\n`);
     if (r.runs !== undefined) process.stderr.write(`${r.runs}\n`);
+    if (r.filled !== undefined) process.stderr.write(`${filledNote(r.filled).slice(2)}\n`);
     for (const w of r.warnings ?? []) process.stderr.write(`warning: ${w}\n`);
     return 0;
   }
