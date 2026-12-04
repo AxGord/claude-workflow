@@ -156,6 +156,16 @@ function unshownOwed(engine: Engine, sessionId: string, body: string): string[] 
   }
 }
 
+/** The `DEAD-AFTER-DUE:` lines a dispatching session holds, unless `body` already shows them. */
+function unshownDeadAfter(engine: Engine, sessionId: string, body: string): string[] {
+  try {
+    return engine.deadAfterLines(sessionId).filter(line => !body.includes(line));
+  } catch {
+    // a notice never fails the call it rides on
+    return [];
+  }
+}
+
 /** The `CURATOR-DUE:` line of a task session that just ended with no dispatcher above it: the main session starts the run. */
 function curatorDue(engine: Engine, sessionId: string): string[] {
   try {
@@ -844,6 +854,7 @@ export function registerTools(
           ...unansweredNotice(engine, sid),
           ...unshownParentAnswers(engine, sid, body),
           ...unshownOwed(engine, sid, body),
+          ...unshownDeadAfter(engine, sid, body),
           ...unshownRebind(engine, sid, body),
         ];
         const ask = engine.askStandingLine(sid);
@@ -947,6 +958,7 @@ export function registerTools(
             ...unansweredNotice(engine, sid),
             ...unshownParentAnswers(engine, sid, body),
             ...unshownOwed(engine, sid, body),
+            ...unshownDeadAfter(engine, sid, body),
             ...unshownRebind(engine, sid, body),
             ...curatorDue(engine, sid),
           ];
@@ -1618,7 +1630,8 @@ export function registerTools(
         "failed→running, a failed task run again; its `difficulty: N` becomes N+1, at most 10, so the new session starts a row up), done running→done, failed running→failed, released running→pending " +
         "(nothing of the task was made), promoted backlog→pending (refused for a line with no `difficulty:`), shelved pending→backlog, dropped any open status (pending, running, awaiting, backlog) or failed→dropped: a line closed by the parent's decision without running (or any more), not a failure; it needs a `note` (the reason), takes no force and writes `ended:`. Refuses any other current status. " +
         '`running` also refuses a pending line the picker would not admit (overlap, after, exclusive, breaking, parked) and names why; `force: "<reason>"` marks it anyway and notes the reason. ' +
-        "`note` is appended to the task's `notes:` as `{from, date, text}` (`from` defaults to `mark`).",
+        "`note` is appended to the task's `notes:` as `{from, date, text}` (`from` defaults to `mark`). " +
+        "A mark to failed or dropped that leaves pending or backlog lines with an `after:` on it (no `split_into`: they can never be admitted) answers with a line naming them and the fix: drop the after, or retarget it to the requeued or split line.",
       inputSchema: z
         .object({
           ...QUEUE_SEL,
@@ -1681,7 +1694,7 @@ export function registerTools(
         "is lost to a concurrent write): `task` is `{id, status?: pending|backlog, difficulty, kind: bug|feature|research (absent = feature; any other value is refused), priority: urgent|high|normal|low (the pick admits higher first, then file order; any other value is refused), model, effort, repo, workflow, after: [ids], touches: [paths], split_from (the id of the line this one is a slice of; a task of the queue or its archive), owner, sweep, on_end_tell_parent (one line: the step the parent owes when the line ends; the dispatcher hands it back once as `OWED task=<ID> status=<done|failed> sha=<sha>: <text>`), exclusive, breaking, parked, text, notes: [{from, date, text}]}`; `ended` (the day a line reached done or failed) is queue_mark's: a new task cannot set it. " +
         "The line records where it was written: `base` (HEAD of the line's repo — `repo:` or the queue's project; left out when that is not a git repo) and `text_hash` (short sha256 of text + touches + owner (+ sweep when set)), both set by queue_add / queue_edit only; `ended` (queue_mark's) and `restored` (the archive restore's) are never set on a new line. " +
         "Refused unless it reads as a pick reads it: a new id, known keys only, every id in `after:` a task of the queue " +
-        "(no cycle), a one-word `workflow:`, a `repo:` that resolves, a `difficulty:` of 1..10 (REQUIRED on a pending line: `difficulty: <1-10> is required on a pending line`; backlog, `parked` and `model: —` lines need none), a `kind:` of bug|feature|research (a research line without `workflow:` runs `research-task` when its repo or the queue's project has one; the answer says `runs workflow <name>` and warns on a research line with a non-research workflow). Goes after `after_id`, before `before_id`, " +
+        "(none a failed or dropped line with no `split_into`: it could never be admitted; no cycle), a one-word `workflow:`, a `repo:` that resolves, a `difficulty:` of 1..10 (REQUIRED on a pending line: `difficulty: <1-10> is required on a pending line`; backlog, `parked` and `model: —` lines need none), a `kind:` of bug|feature|research (a research line without `workflow:` runs `research-task` when its repo or the queue's project has one; the answer says `runs workflow <name>` and warns on a research line with a non-research workflow). Goes after `after_id`, before `before_id`, " +
         "else last. A queue addressed by `queue` or by default that does not exist yet is CREATED (`batch_size: 1`, `tasks: []`) and the answer says so (a full `file` path that does not exist is an error, never created). A write that makes a line admissible while a slot is free is picked by the engine for a dispatcher agent's session; the plan pane wakes its agent, and the answer names the `SendMessage` `dispatch` for a conversation without the pane.",
       inputSchema: z
         .object({

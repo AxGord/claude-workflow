@@ -1435,7 +1435,7 @@ describe("wf-queue CLI", () => {
     const added = await cli(
       file,
       "--add",
-      "{id: B, difficulty: 3, after: [A], touches: [b], text: x}",
+      "{id: B, difficulty: 3, touches: [b], text: x}",
       "--before",
       "A",
     );

@@ -101,6 +101,7 @@ export const TASK_KEYS = [
   "sweep",
   "on_end_tell_parent",
   "owed_handed",
+  "dead_after_handed",
   "human_gate",
   "human_passed",
   "human_wait",
@@ -115,10 +116,11 @@ export const TASK_KEYS = [
   "text",
   "notes",
 ] as const;
-/** Known state the engine writes (`ended` by the mark, `restored` by a restore, `owed_handed` by the engine once the owed step is handed to the parent, `added` by add, `base` / `text_hash` by add and edit, `human_wait` / `human_passed` by a human wait state, `split_into` by the batch add's split mark): never set by a caller. */
+/** Known state the engine writes (`ended` by the mark, `restored` by a restore, `owed_handed` by the engine once the owed step is handed to the parent, `dead_after_handed` once a dead `after:` is, `added` by add, `base` / `text_hash` by add and edit, `human_wait` / `human_passed` by a human wait state, `split_into` by the batch add's split mark): never set by a caller. */
 const STATE_KEYS: ReadonlySet<string> = new Set([
   "split_into",
   "owed_handed",
+  "dead_after_handed",
   "human_passed",
   "human_wait",
   "ended",
@@ -265,6 +267,8 @@ export interface PickResult {
   readonly awaiting?: readonly string[];
   /** Admitted lines whose text asks for an owner's look or approval while the line has no `human_gate:` (`humanGateHint`). */
   readonly gateHints?: readonly string[];
+  /** Pending lines whose `after:` names a failed or dropped line with no `split_into`: they can never be admitted. */
+  readonly deadAfter?: readonly { readonly id: string; readonly dead: readonly string[] }[];
 }
 
 /** `unknown key priority on X: ignored by this server` — one line per task with unknown keys. */
@@ -332,6 +336,7 @@ function parseTask(raw: unknown, index: number, file: string): QueueLine {
     "sweep",
     "on_end_tell_parent",
     "owed_handed",
+    "dead_after_handed",
     "human_gate",
     "human_passed",
     "after",
@@ -838,6 +843,8 @@ function conflict(
 export interface PickBlock {
   readonly after: readonly string[];
   readonly stuck: boolean;
+  /** The ids in `after` that ended `failed` or `dropped` with no `split_into`: the line can never be admitted. */
+  readonly dead?: readonly string[];
   readonly against?: {
     readonly how: "overlap" | "hold" | "runs-alone" | "window-not-empty";
     readonly id: string;
@@ -897,7 +904,12 @@ function blockedBy(
   line: QueueLine,
   byId: ReadonlyMap<string, QueueLine>,
   archived: ReadonlyMap<string, Status>,
-): { readonly why: string; readonly ids: readonly string[]; readonly stuck: boolean } | null {
+): {
+  readonly why: string;
+  readonly ids: readonly string[];
+  readonly stuck: boolean;
+  readonly dead: readonly string[];
+} | null {
   const v = line.meta.after;
   if (v === undefined) return null;
   const waits: string[] = [];
@@ -936,8 +948,33 @@ function blockedBy(
     waits.push(`manual: "${stripParens(v).trim()}"`);
     stuck = true;
   }
-  return waits.length === 0 ? null : { why: waits.join(", "), ids, stuck };
+  const dead = ids.filter(i => isDeadAfter(byId.get(i)));
+  return waits.length === 0 ? null : { why: waits.join(", "), ids, stuck, dead };
 }
+
+/** A line an `after:` can never wait out: ended `failed` or `dropped` and not split (a split line's slices are what a dependent waits for). */
+function isDeadAfter(l: QueueLine | undefined): boolean {
+  return (
+    l !== undefined &&
+    (l.status === "failed" || l.status === "dropped") &&
+    splitIntoOf(l).length === 0
+  );
+}
+
+/** A line still waiting for admission, so its `after:` is a wait that matters (running and awaiting lines were admitted past it). */
+const waitsOnAfter = (l: QueueLine): boolean => l.status === "pending" || l.status === "backlog";
+
+/** The waiting lines whose `after:` names `id`, in file order. */
+function dependentsOf(queue: Queue, id: string): QueueLine[] {
+  const byId = new Map(queue.lines.map(l => [l.id, l]));
+  return queue.lines.filter(
+    l => l.id !== id && waitsOnAfter(l) && afterIdsOf(l.meta.after, byId).includes(id),
+  );
+}
+
+/** What to do about a dead `after:`: the one instruction every surface repeats. */
+export const DEAD_AFTER_FIX =
+  "queue_edit its after: — drop it when the premise was already met, or retarget it to the requeued or split line";
 
 /**
  * The repo a line works in, absolute: `repo:` as an absolute path; a name = the `base:` repo of
@@ -988,6 +1025,7 @@ export function planPick(
   const admitted: AdmittedTask[] = [];
   const reasons: { id: string; why: string; index: number }[] = [];
   const overtakes: string[] = [];
+  const deadAfter: { id: string; dead: readonly string[] }[] = [];
   const prio = (x: QueueLine): string => priorityOf(x) ?? "normal";
   // the ordinary window first; above it up to `reserve_slots` more lines run, an answered wait or an `urgent` pending line only
   const count = (): number => running.length + admitted.length;
@@ -1055,6 +1093,10 @@ export function planPick(
     let repo: string | null = null;
     let block: PickBlock | undefined;
     // above the ordinary window: a reserve slot takes an `urgent` line only, every other rule applying unchanged
+    // a dead after: is counted whatever else keeps the line out (a full window, a pause)
+    const afterBlock = blockedBy(l, byId, queue.archived);
+    if (afterBlock !== null && afterBlock.dead.length > 0)
+      deadAfter.push({ id: l.id, dead: afterBlock.dead });
     const above = !hand && opts.ignoreWindow !== true && count() >= queue.batchSize;
     const viaReserve = above && reserveOpen() && priorityOf(l) === "urgent";
     if (!hand && queue.batchSize === 0) why = "paused (batch_size 0)";
@@ -1062,10 +1104,14 @@ export function planPick(
     else if (!hand && (l.meta.model ?? "").startsWith("—")) why = "parent-run (model —)";
     else if (l.paused) why = "parked";
     else {
-      const after = blockedBy(l, byId, queue.archived);
+      const after = afterBlock;
       if (after !== null) {
         why = `after: ${after.why}`;
-        block = { after: after.ids, stuck: after.stuck };
+        block = {
+          after: after.ids,
+          stuck: after.stuck,
+          ...(after.dead.length > 0 ? { dead: after.dead } : {}),
+        };
       } else {
         repo = resolveRepo(queue, l);
         if (repo === null) why = `repo: "${l.meta.repo}" resolves to no directory`;
@@ -1178,6 +1224,7 @@ export function planPick(
     ...(overtakes.length > 0 ? { overtakes } : {}),
     ...(waitingLeft.length > 0 ? { awaiting: waitingLeft } : {}),
     ...(gateHints.length > 0 ? { gateHints } : {}),
+    ...(deadAfter.length > 0 ? { deadAfter } : {}),
     reasons: reasons.sort((a, b) => a.index - b.index).map(({ id, why }) => ({ id, why })),
     unknownKeys: queue.lines
       .filter(l => l.unknownKeys.length > 0)
@@ -1935,6 +1982,8 @@ export interface MarkResult {
   readonly skipped?: true;
   /** The temporary window (`queue_header` `until`) this mark ended: the header is back to what it was before. */
   readonly windowRestored?: WindowRestored;
+  /** The open lines whose `after:` names the line this mark ended `failed` or `dropped` (no `split_into`): they can never be admitted. */
+  readonly deadDependents?: readonly string[];
 }
 
 /** A temporary window that ended with its line's mark. */
@@ -1959,7 +2008,11 @@ export function formatMark(r: MarkResult): string {
   const restored = w
     ? `\nbatch_size ${w.from} → ${w.to}${w.reason ? `  # ${w.reason}` : ""}  (the window set until ${w.task} done ends with it)`
     : "";
-  return `${r.id}: ${r.from} → ${r.to}${bump}${extra}${restored}`;
+  const dead =
+    r.deadDependents !== undefined && r.deadDependents.length > 0
+      ? `\nafter: on ${r.id} can never be met (${r.to}, no split_into) by ${r.deadDependents.join(", ")}: ${DEAD_AFTER_FIX}`
+      : "";
+  return `${r.id}: ${r.from} → ${r.to}${bump}${extra}${restored}${dead}`;
 }
 
 /** Today as `YYYY-MM-DD` (local time): a note's date. */
@@ -2137,6 +2190,9 @@ export async function markQueue(
       );
     const node = taskNode(e, line);
     node.set("status", status);
+    // a retry (or any mark out of failed / dropped) revives the line: a later death is a new episode the parent is told again
+    if (isDeadAfter(line) && status !== "failed" && status !== "dropped")
+      for (const w of dependentsOf(e.queue, id)) taskNode(e, w).delete("dead_after_handed");
     if (line.status === "awaiting") node.delete("human_wait");
     if (isClosedStatus(status)) setOrdered(e, node, "ended", today());
     else {
@@ -2154,10 +2210,15 @@ export async function markQueue(
     }
     const windowRestored =
       line.status === "running" || status === "dropped" ? endWindow(e, id) : undefined;
+    const deadDependents =
+      (status === "failed" || status === "dropped") && splitIntoOf(line).length === 0
+        ? dependentsOf(e.queue, id).map(l => l.id)
+        : [];
     return {
       id,
       from: line.status,
       to: status,
+      ...(deadDependents.length > 0 ? { deadDependents } : {}),
       ...(difficulty ? { difficulty } : {}),
       ...(line.unknownKeys.length > 0 ? { unknownKeys: line.unknownKeys } : {}),
       ...(windowRestored ? { windowRestored } : {}),
@@ -2259,6 +2320,11 @@ function checkFields(queue: Queue, line: QueueLine, keys?: ReadonlySet<string>):
     const unknown = unknownAfterIds(line.meta.after, byId, queue.archived);
     if (unknown.length > 0)
       throw new QueueError(`${line.id}: after: ${unknown.join(", ")} — no such task in the queue`);
+    const dead = afterIdsOf(line.meta.after, byId).filter(i => isDeadAfter(byId.get(i)));
+    if (dead.length > 0)
+      throw new QueueError(
+        `${line.id}: after: ${dead.map(i => `${i} (${byId.get(i)?.status})`).join(", ")} ended without a split_into: the line could never be admitted. Drop that after, or name the requeued or split line that replaces it`,
+      );
     const cycle = afterCycle(queue, line.id);
     if (cycle) throw new QueueError(`${line.id}: after: closes a cycle ${cycle.join(" → ")}`);
   }
@@ -2308,6 +2374,25 @@ export function owedDueLines(queue: Queue): string[] {
     const text = owedTextOf(l);
     if (text === null) continue;
     out.push(`OWED-DUE: task=${l.id} status=${l.status} sha=${landedShaOf(l) ?? "none"}: ${text}`);
+  }
+  return out;
+}
+
+/**
+ * The `DEAD-AFTER-DUE:` lines of `queue`: an open line whose `after:` names a failed or dropped line with no
+ * `split_into` (it can never be admitted) and whose `dead_after_handed:` does not already hold exactly those ids,
+ * so a later dispatcher session repeats nothing, and a retarget to another dead line is told again.
+ */
+export function deadAfterDueLines(queue: Queue): string[] {
+  const byId = new Map(queue.lines.map(l => [l.id, l]));
+  const out: string[] = [];
+  for (const l of queue.lines) {
+    if (!waitsOnAfter(l)) continue;
+    const dead = afterIdsOf(l.meta.after, byId).filter(i => isDeadAfter(byId.get(i)));
+    if (dead.length === 0 || l.meta.dead_after_handed === dead.join(",")) continue;
+    out.push(
+      `DEAD-AFTER-DUE: task=${l.id} after=${dead.map(i => `${i} (${byId.get(i)?.status})`).join(", ")}: ${DEAD_AFTER_FIX}`,
+    );
   }
   return out;
 }
@@ -2416,6 +2501,19 @@ export async function markOwedHanded(file: string, id: string): Promise<boolean>
   });
 }
 
+/** Records on the line, under the queue lock, that its dead `after:` was handed to the parent (`dead_after_handed: <the dead ids>`); a line with no dead after, or already recorded, is left as it is. */
+export async function markDeadAfterHanded(file: string, id: string): Promise<boolean> {
+  if (!ID_RE.test(id)) throw new QueueError(`refused task id "${id}"`);
+  return writing(file, e => {
+    const line = lineOf(e.queue, id);
+    const byId = new Map(e.queue.lines.map(l => [l.id, l]));
+    const dead = afterIdsOf(line.meta.after, byId).filter(i => isDeadAfter(byId.get(i)));
+    if (dead.length === 0 || line.meta.dead_after_handed === dead.join(",")) return false;
+    setOrdered(e, taskNode(e, line), "dead_after_handed", dead.join(","));
+    return true;
+  });
+}
+
 /** Splits a list given as one string on its top-level commas (a `(…)` keeps its commas). */
 export function splitList(v: string): string[] {
   const out: string[] = [];
@@ -2506,7 +2604,7 @@ function refuseNewTask(task: NewTask): { readonly id: string; readonly status: s
     throw new QueueError(
       `${id}: restored is written by the archive restore, not set on a new line`,
     );
-  for (const k of ["added", "base", "text_hash", "owed_handed"])
+  for (const k of ["added", "base", "text_hash", "owed_handed", "dead_after_handed"])
     if (task[k] !== undefined)
       throw new QueueError(`${id}: ${k} is written by queue_add / queue_edit, not set`);
   for (const k of ["human_wait", "human_passed"])
@@ -2815,7 +2913,13 @@ export async function editQueueLine(
     if (k === "ended") throw new QueueError(`${id}: ended is written by queue_mark, not set`);
     else if (k === "restored")
       throw new QueueError(`${id}: restored is written by the archive restore, not set`);
-    else if (k === "added" || k === "base" || k === "text_hash" || k === "owed_handed")
+    else if (
+      k === "added" ||
+      k === "base" ||
+      k === "text_hash" ||
+      k === "owed_handed" ||
+      k === "dead_after_handed"
+    )
       throw new QueueError(`${id}: ${k} is written by queue_add / queue_edit, not set`);
     else if (k === "human_wait" || k === "human_passed")
       throw new QueueError(`${id}: ${k} is written by the engine's human wait, not set`);
@@ -3100,6 +3204,10 @@ export function formatPickSummary(r: PickResult, explain: boolean | "all"): stri
         : r.code === QUEUE_EXIT.PAUSED
           ? "nothing admitted and nothing runs: paused"
           : "nothing admitted and nothing runs: the queue is done (what stays pending is blocked)",
+    );
+  if (r.deadAfter !== undefined && r.deadAfter.length > 0)
+    out.push(
+      `${r.deadAfter.length} line(s) blocked by a dead after: (the line it names failed or was dropped, with no split_into): ${r.deadAfter.map(d => `${d.id} → ${d.dead.join(", ")}`).join("; ")} — ${DEAD_AFTER_FIX}`,
     );
   if (r.archived !== undefined && r.archived.length > 0)
     out.push(`archived ${r.archived.length} old line(s) (archive_after_days)`);

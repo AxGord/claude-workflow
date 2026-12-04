@@ -54,7 +54,7 @@ The window is not the agent cap. A project's `agents.max_live` ([Agent cap](/get
 
 **Task keys**
 
-`id, status, difficulty, kind, priority, model, effort, repo, workflow, after, touches, owner, sweep, on_end_tell_parent, owed_handed,
+`id, status, difficulty, kind, priority, model, effort, repo, workflow, after, touches, owner, sweep, on_end_tell_parent, owed_handed, dead_after_handed,
 human_gate, human_passed, human_wait, exclusive, breaking, parked, ended, restored, added, base, text_hash, text, notes`, and `split_from`, `split_into` after `touches`.
 
 - `human_gate: <kind>` (one lower-case word, e.g. `look`): the line lands only after its task passed a human wait (§ Human waits). `human_passed` and `human_wait` are the engine's.
@@ -64,6 +64,17 @@ human_gate, human_passed, human_wait, exclusive, breaking, parked, ended, restor
   - The dispatcher hands the parent one `OWED task=… status=… sha=…: <text>` message and then sets its context key `owed_handed` to the id; the engine writes `owed_handed: <date>` on the queue line (engine-written, refused as input).
   - The record is on the line, so a later dispatcher session on the same queue does not hand it again. Send-then-record makes it at least once: a crash between the two hands it again. A line without the field yields none.
   - `GET /api/queue` carries it as `onEndTellParent`; the pick ignores it. Without a dispatcher agent, the `collect` prompt tells the main conversation to do the step.
+
+**A dead `after:`**
+
+An `after:` that names a line which ended `failed` or `dropped` with no `split_into` can never be met. Four surfaces say so:
+- `queue_mark` to `failed` or `dropped` answers with one extra line naming every pending or backlog line whose `after:` names it, and the fix: drop the `after:` when the premise was already met, or retarget it to the requeued or split line.
+- `queue_add` and `queue_edit` refuse an `after:` that names such a line, with the same fix. A split line (`split_into` set) is still accepted: the dependent waits for its slices.
+- The pick's summary (`queue_next`, `wf-queue`) counts the lines blocked this way under their own reason, `N line(s) blocked by a dead after:`, after the `nothing admitted` line.
+- Dispatcher mode: the `collect` prompt and the next `transition` / `status` reply show `DEAD-AFTER-DUE: task=<ID> after=<dead ids>: <fix>`.
+  - The dispatcher hands the parent one `DEAD-AFTER task=… after=…: <fix>` message, then sets its context key `dead_after_handed` to the id.
+  - The engine writes `dead_after_handed: <dead ids>` on the queue line (engine-written, refused as input), so the line is told once.
+  - It is told again when its `after:` names another dead line, or when the named line is retried and fails again (a retry clears the record).
 - `sweep` is the command a line runs over a whole tree (a lint rule's `--fix` over many files): one non-empty line, e.g. `sweep: hxq lint --rule r --fix src test`.
   - It is data for the project's workflow: the engine gives it no meaning, so it implies no `exclusive` and the pick ignores it. `queue_next` prints it as `| sweep: <command>` on the admitted line; `GET /api/queue` carries it as `sweep`.
   - A value that is empty or spans lines is refused with the key named; `""` / null removes it.
@@ -181,12 +192,14 @@ Each admitted task is set `running` under the queue's lock (`<file>.lock`, an at
     - a `done` or `dropped` line is refused. Nothing rewrites an existing `failed` line by itself: the parent re-marks one `dropped` with a note when it was closed by decision (failed→dropped, `ended:` becomes today);
   - any other current status is refused.
 
+  A mark to `failed` or `dropped` that leaves pending or backlog lines with an `after:` on it adds a line naming them (§ A dead `after:`).
+
   `note` is appended to the task's `notes:` as `{from, date, text}` (`from` default `mark`). A write lands only while the file still reads as the pick read it — a hand edit in between makes it plan again, never lost.
 - An unknown task key this server does not know (written by newer code) is kept on write and inert for the pick. `queue_next` / `queue_mark` name it (`unknown key priority on X: ignored by this server`); `queue_add` / `queue_edit` still refuse it in their input.
 - `queue_add({ queue?, file?, task, after_id? | before_id? })` — a new task (`{id, status?: pending|backlog, …}`) after / before a task, else last. It writes the line's `added`, `base` and `text_hash` (see the task keys above). It is refused unless a pick reads it as meant:
   - a new id;
   - known keys only;
-  - every id in `after:` a task of the queue and no cycle (prose beside the ids stays a manual condition);
+  - every id in `after:` a task of the queue, none of them a `failed` or `dropped` line with no `split_into` (it could never be admitted), and no cycle (prose beside the ids stays a manual condition);
   - a one-word `workflow:`;
   - a `repo:` that resolves;
   - a `difficulty:` of 1..10, **required on a pending line** (`B: difficulty: <1-10> is required on a pending line`; `backlog`, `parked`, finished and `model: —` lines need none);

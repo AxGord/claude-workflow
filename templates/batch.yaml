@@ -8,7 +8,7 @@ max_transitions: 100000
 # Claude Code process, `start` of this workflow answers with a DRIVER block for a cheap dispatcher agent
 # (`workflow:dispatcher`) that drives `dispatch` and `collect` from the moment the session leaves `plan_queue`;
 # the main conversation then gets only the task drivers' NEEDS-PARENT lines, a LESSONS block per
-# `lessons_every` lands (a queue header key, default 5), an OWED message per ended line that carries `on_end_tell_parent:`, and a HANDOVER at a state the agent does not drive.
+# `lessons_every` lands (a queue header key, default 5), an OWED message per ended line that carries `on_end_tell_parent:`, a DEAD-AFTER message per waiting line whose `after:` can never be met, and a HANDOVER at a state the agent does not drive.
 # The agent auto-compacts like any agent; the engine never replaces it (main replaces a dead or broken one itself, docs/queue.md).
 # Unset, nothing here applies: the main conversation dispatches as the prompts below say. An environment
 # variable, not a queue header key: `start` answers before a queue file is known, and the nesting depth the
@@ -290,6 +290,13 @@ states:
       {{owed_steps}}
       Each `OWED-DUE: task=<ID> status=<s> sha=<sha>: <text>` line is the user's / the parent's own step: do it (a main-driven
       dispatcher: tell the user), then `context_set` `owed_handed` to `<ID>`. Never twice.
+
+      Dead afters (a waiting queue line whose `after:` names a line that failed or was dropped with no `split_into`: it can
+      never be admitted; the engine writes `dead_after_handed:` on the queue line when you `context_set` the key
+      `dead_after_handed` to its id):
+      {{dead_afters}}
+      Each `DEAD-AFTER-DUE: task=<ID> after=<dead ids>: <instruction>` line is the user's / the parent's own call: hand it
+      back like an owed step (a main-driven dispatcher: tell the user), then `context_set` `dead_after_handed` to `<ID>`. Never twice.
 
       Parent answers the engine holds (the parent's answer to a task's NEEDS-PARENT, recorded as the task session's `parent_answer`
       key; `slot_free` and `stalled` are refused while one stands):

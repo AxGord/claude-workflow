@@ -86,9 +86,11 @@ import {
   failAwaiting,
   markAwaiting,
   markHumanPassed,
+  markDeadAfterHanded,
   markOwedHanded,
   takeAwaiting,
   markQueue,
+  deadAfterDueLines,
   owedDueLines,
   planPick,
   readQueue,
@@ -1655,6 +1657,22 @@ export class Engine {
   }
 
   /**
+   * One `DEAD-AFTER-DUE:` line per waiting queue line of the session's `queue_file` whose `after:` names a failed or
+   * dropped line with no `split_into` and that the dispatcher has not handed to the parent yet: the record is
+   * `dead_after_handed:` on the queue line (written by `setContext` of `dead_after_handed`), so it is told once.
+   */
+  public deadAfterLines(sessionId: string): string[] {
+    const ctx = this._storage.read(sessionId)?.context;
+    const file = ctx?.queue_file;
+    if (typeof file !== "string" || typeof ctx?.task_workflow !== "string") return [];
+    try {
+      return deadAfterDueLines(readQueue(file));
+    } catch {
+      return [];
+    }
+  }
+
+  /**
    * The `CURATOR-DUE:` line of a task session that has ended with no dispatching session above it (under a
    * dispatcher the pick admits the run itself): the project's due jobs and the exact `start`. None when no job is
    * due, the project has no config, or the session is a curator run.
@@ -2128,6 +2146,9 @@ export class Engine {
     if (key === "owed_handed" && typeof value === "string" && typeof queueFile === "string")
       for (const id of value.split(/\s+/).filter(Boolean))
         await markOwedHanded(queueFile, id).catch(() => false);
+    if (key === "dead_after_handed" && typeof value === "string" && typeof queueFile === "string")
+      for (const id of value.split(/\s+/).filter(Boolean))
+        await markDeadAfterHanded(queueFile, id).catch(() => false);
     const last = keyed.history[keyed.history.length - 1];
     return {
       derived: last.event === "model" ? last.detail : undefined,
@@ -2668,6 +2689,10 @@ export class Engine {
     // the owed steps of lines that ended, not yet handed to the parent
     Object.defineProperty(vars, "owed_steps", {
       get: () => this.owedLines(session.session_id).join("\n") || "none",
+    });
+    // the waiting lines whose after: names a failed or dropped line, not yet handed to the parent
+    Object.defineProperty(vars, "dead_afters", {
+      get: () => this.deadAfterLines(session.session_id).join("\n") || "none",
     });
     const ar = session.last_action_result;
     if (ar) {

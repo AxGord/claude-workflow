@@ -61,7 +61,7 @@ describe("planPick reports what keeps each waiting line out, as ids", () => {
       against: { how: "overlap", id: "R" },
     });
     expect(blocks.get("M")).toMatchObject({ after: [], stuck: true });
-    expect(blocks.get("G")).toEqual({ after: ["F"], stuck: false });
+    expect(blocks.get("G")).toEqual({ after: ["F"], stuck: false, dead: ["F"] });
     expect(blocks.has("R")).toBe(false);
     // the contract of `reasons` is unchanged: the reason text, nothing more
     expect(plan.reasons.find(r => r.id === "B")).toEqual({

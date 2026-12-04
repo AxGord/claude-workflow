@@ -110,6 +110,10 @@ then needs nothing.
   `context_set({session_id: D, key: "owed_handed", value: "<ID>"})`: the engine writes `owed_handed:` on that queue line and the
   line stops being listed, in this session and in any later one on the queue. Send first, record second: a crash between the two
   hands it again (at least once), never loses it. A line without the field yields none.
+- **`DEAD-AFTER-DUE: task=<ID> after=<dead ids>: <instruction>`** lines, listed the same way (`{{dead_afters}}` in `collect`): a
+  waiting queue line whose `after:` names a line that failed or was dropped with no `split_into` can never be admitted. Hand each
+  back (§ Hand-backs) FIRST, then `context_set({session_id: D, key: "dead_after_handed", value: "<ID>"})`; the engine writes
+  `dead_after_handed:` on that queue line, so it is told once, and told again only when its `after:` names another dead line.
 - **A message from main**:
   Main's answer to a NEEDS-PARENT is the `parent_answer` key above, not a message. A decision that still reaches you
   in the old form is relayed:
@@ -220,7 +224,8 @@ anywhere in this file means this `SendMessage`.
 3. `HANDOVER session=<D> state=<state> reason=<one line: the pick's last line, or the state's name>`, then
    the lines of `lessons_pending` when it is not empty.
 4. `OWED task=<ID> status=<done|failed> sha=<sha|none>: <text>`: the `OWED-DUE:` line with `-DUE` dropped, the rest verbatim.
-   Main does the step; nothing to answer.
+   Main does the step; nothing to answer. A `DEAD-AFTER-DUE:` line (§ `collect`) goes the same way as
+   `DEAD-AFTER task=<ID> after=<dead ids>: <instruction>`, `-DUE` dropped, the rest verbatim.
 5. An `AWAITING task=<ID> session=<P> question=…` line, a driver's, verbatim. Main asks the user and records the answer with
    `answer({session_id: P, route, text})`; it then messages you `answered`.
 6. A `REPORT task=<ID> session=<P> see=<file>` line, a driver's, verbatim. Main reads the file; nothing to answer.
