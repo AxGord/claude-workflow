@@ -1067,21 +1067,29 @@ function knobsText(q: QueueView): string {
  * Sets the window (`batch_size`) or the reserve (`reserve_slots`) of the queue the pane shows through this engine's own
  * `wf-queue`: no model turn, nothing in any context. A window that grew also wakes the dispatcher agent that holds the
  * queue (the call `wf-queue` names, sent with `$.session.send`); without one, or for the reserve, it takes effect at the
- * next land. Returns the line to show.
+ * next land. Returns the command's text and the toast of a button press: the toast is ONE short line, no newline, since
+ * `$.ui.toast` shows a single clipped line and draws a `\n` as `�`; its reason stays in the queue header.
  */
-async function setKnob($: any, knob: 'window' | 'reserve', n: number, why: string): Promise<string> {
+async function setKnob($: any, knob: 'window' | 'reserve', n: number, why: string): Promise<{ text: string; toast: string }> {
+  const both = (line: string): { text: string; toast: string } => ({ text: line, toast: toastLine(line) })
   const q = await queueNow($)
-  if (!q) return 'No work queue in this session.'
+  if (!q) return both('No work queue in this session.')
   const root = ((await $.process.hookEnv()) as { CLAUDE_PLUGIN_ROOT?: string } | undefined)?.CLAUDE_PLUGIN_ROOT
-  if (typeof root !== 'string' || root === '') return "This engine's wf-queue is not found (no plugin root): run wf-queue by hand."
-  const grew = n > (knob === 'window' ? q.window : (q.reserve ?? 0))
+  if (typeof root !== 'string' || root === '') return both("This engine's wf-queue is not found (no plugin root): run wf-queue by hand.")
+  const was = knob === 'window' ? q.window : (q.reserve ?? 0)
+  const grew = n > was
+  const label = knob === 'window' ? 'window' : 'reserve'
   const argv = [`${root}/scripts/wf-queue`, q.file, ...(knob === 'window' ? ['--batch-size', String(n), '--reason', why] : ['--header-set', `reserve_slots=${n}`])]
   const res = await $.process.run(argv, { timeoutMs: 20000 }).catch((err: unknown) => ({ exitCode: -1, stdout: '', stderr: String(err) }))
-  if (res.exitCode !== 0) return `${knob === 'window' ? 'batch_size' : 'reserve_slots'} not changed: ${String(res.stderr || res.stdout).trim().split('\n')[0] ?? 'wf-queue failed'}`
+  if (res.exitCode !== 0) {
+    const why1 = String(res.stderr || res.stdout).trim().split('\n')[0] ?? 'wf-queue failed'
+    return { text: `${knob === 'window' ? 'batch_size' : 'reserve_slots'} not changed: ${why1}`, toast: toastLine(`not changed: ${why1}`) }
+  }
   // the number shows at once, so the next press (run after this one: see `knobPress`) steps from it
   await update($, snap, cur => (cur?.queue ? { ...cur, queue: knob === 'window' ? { ...cur.queue, window: n } : withReserve(cur.queue, n) } : cur))
   const head = String(res.stdout).trim().split('\n')[0] ?? ''
-  if (!grew) return head
+  const moved = `${label} ${was} → ${n}`
+  if (!grew) return { text: head, toast: moved }
   let woken = 0
   if (knob === 'window') {
     for (const w of wakesOf(String(res.stdout))) {
@@ -1089,7 +1097,19 @@ async function setKnob($: any, knob: 'window' | 'reserve', n: number, why: strin
       if (sent?.isDelivered === true) woken++
     }
   }
-  return `${head}\n${woken > 0 ? 'the dispatcher is woken: the grown window admits at once' : 'takes effect at the next land (a window that grows admits nothing by itself)'}`
+  return {
+    text: `${head}\n${woken > 0 ? 'the dispatcher is woken: the grown window admits at once' : 'takes effect at the next land (a window that grows admits nothing by itself)'}`,
+    toast: `${moved} · ${woken > 0 ? 'woken' : 'next land'}`,
+  }
+}
+
+/** The widest a toast line goes: `$.ui.toast` showed about 35 columns of a 40-character line (the owner's report) and clips what is longer, from both ends. */
+const TOAST_WIDTH = 32
+
+/** A text as a toast: its first line only, cut with `…` at `TOAST_WIDTH`. */
+function toastLine(text: string): string {
+  const line = text.trim().split('\n')[0] ?? ''
+  return line.length <= TOAST_WIDTH ? line : `${line.slice(0, TOAST_WIDTH - 1)}…`
 }
 
 /** A `/wf-window` or `/wf-reserve` run: no N prints the header's numbers, a bad N is refused, else the header is set. */
@@ -1101,7 +1121,7 @@ async function knobCommand($: any, knob: 'window' | 'reserve', args: string): Pr
   }
   const n = countOf(args)
   if (n === undefined) return { text: `${name} N: N is a whole number ≥ 0, not "${args.trim()}".`, isTextDisplayOnly: true }
-  return { text: await setKnob($, knob, n, `owner, ${name}`), isTextDisplayOnly: true }
+  return { text: (await setKnob($, knob, n, `owner, ${name}`)).text, isTextDisplayOnly: true }
 }
 
 /** Presses of the Running row's `−` / `+`, one after the other: each steps from the result of the press before it, not from the last refresh. */
@@ -1114,7 +1134,7 @@ function knobPress($: any, delta: number): Promise<void> {
     if (!q) return
     const n = stepped(q.window, delta)
     if (n === undefined) return
-    $.ui.toast(await setKnob($, 'window', n, 'owner, plan pane'))
+    $.ui.toast((await setKnob($, 'window', n, 'owner, plan pane')).toast)
   }
   knobPresses = knobPresses.then(step, step)
   return knobPresses

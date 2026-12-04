@@ -2399,6 +2399,33 @@ test('a built-in that holds a command name keeps that command off and the others
   expect((await $.command.run({ command: 'wf-map', args: '' })).text).toContain('/map')
 })
 
+test('ENG-PANE-KNOB-TOAST-ONE-LINE: the window button toast is one short line with no newline: woken, next land, shrunk, and the error', async ($, on) => {
+  engine(on, true)
+  const nudge = 'note: batch_size 2 → 3; dispatcher session S1 (a @ collect) holds this queue and picks only on a land; a pick would admit 1 line(s) now: SendMessage({ to: "agent-9", message: "lines added" }) (`refill` at collect).'
+  const toastsOf = async (key: string, run: NonNullable<typeof wfQueue>): Promise<string[]> => {
+    wfQueue = run
+    toasts.splice(0)
+    await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    await ui.press({ key })
+    await ui.unmount()
+    return [...toasts]
+  }
+  const woken = await toastsOf('window-inc', () => ({ exitCode: 0, stdout: `batch_size 2 → 3  # owner, plan pane\n${nudge}\n`, stderr: '' }))
+  const land = await toastsOf('window-inc', () => ({ exitCode: 0, stdout: 'batch_size 2 → 3  # owner, plan pane\n', stderr: '' }))
+  const shrunk = await toastsOf('window-dec', () => ({ exitCode: 0, stdout: 'batch_size 2 → 1  # owner, plan pane\n', stderr: '' }))
+  const failed = await toastsOf('window-inc', () => ({ exitCode: 1, stdout: '', stderr: `wf-queue: ${'refused '.repeat(30)}\nsecond line\n` }))
+  expect(woken).toEqual(['window 2 → 3 · woken'])
+  expect(land).toEqual(['window 2 → 3 · next land'])
+  expect(shrunk).toEqual(['window 2 → 1'])
+  expect(failed).toHaveLength(1)
+  expect(failed[0]).toBe('not changed: wf-queue: refused …')
+  for (const t of [...woken, ...land, ...shrunk, ...failed]) {
+    expect(t).not.toContain('\n')
+    expect(t.length).toBeLessThanOrEqual(32)
+  }
+})
+
 test('two quick presses of `+` step from the press before them: --batch-size 3, then 4', async ($, on) => {
   engine(on, true)
   wfQueue = () => ({ exitCode: 0, stdout: 'ok\n', stderr: '' })
