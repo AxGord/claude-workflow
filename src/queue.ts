@@ -2488,19 +2488,36 @@ export async function markAnswered(
   });
 }
 
-/** The answer was taken by a move out of the wait before a pick resumed the line: awaiting (this session) → running. */
-export async function takeAwaiting(file: string, id: string, session: string): Promise<boolean> {
+/** What `takeAwaiting` found: the line is taken (running again), is not awaiting this session, or has no free slot. */
+export type TakeAwaiting = "taken" | "none" | "full";
+
+/**
+ * The answer is being taken by a move out of the wait before a pick resumed the line: awaiting (this session) →
+ * running, but only where the pick would admit it, the ordinary window first and then the reserve; a full window
+ * leaves the line awaiting (`full`), so the move is refused and the pick resumes it on a free slot. A queue that cannot
+ * be written now (lock held, unreadable, changing under every try) throws: the slot is not known to be free.
+ */
+export async function takeAwaiting(
+  file: string,
+  id: string,
+  session: string,
+): Promise<TakeAwaiting> {
   if (!ID_RE.test(id)) throw new QueueError(`refused task id "${id}"`);
-  // `writing` reads a `false` answer as a failed write: the answer is wrapped
-  const r = await writing(file, e => {
-    const line = lineOf(e.queue, id);
-    if (line.status !== "awaiting" || line.humanWait?.session !== session) return { taken: false };
+  // no queue file and no such line are `none`; a held lock, a queue that keeps changing and one that does not parse throw
+  if (!fs.existsSync(path.resolve(file))) return "none";
+  const r = await writing(file, (e): { got: TakeAwaiting } => {
+    const line = e.queue.lines.find(l => l.id === id);
+    if (line === undefined || line.status !== "awaiting" || line.humanWait?.session !== session)
+      return { got: "none" };
+    const running = e.queue.lines.filter(l => l.status === "running").length;
+    const { batchSize, reserveSlots } = e.queue;
+    if (batchSize === 0 || running >= batchSize + reserveSlots) return { got: "full" };
     const node = taskNode(e, line);
     node.set("status", "running");
     node.delete("human_wait");
-    return { taken: true };
+    return { got: "taken" };
   });
-  return r.taken;
+  return r.got;
 }
 
 /** A passing answer was taken: `human_passed: <time>` on a line that carries `human_gate:`; any other line is left as it is. */

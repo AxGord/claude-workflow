@@ -317,7 +317,9 @@ A task that needs its owner's look (a preview to compare, a decision only the us
 
 - `answer({session_id, route, text?})` (or the dashboard's form) records the owner's answer on the session and `answered:` / `route:` on the line's `human_wait:`. Its reply names the call that wakes the dispatcher (`answered` to its agent, else `refill`).
 - The next pick admits answered lines first, before any pending line, by priority, then the longest wait. Each is a row with an eighth column `resume=<session>` (`queue_next`: `resume: <session>`): the line goes `running` and its `human_wait:` goes.
-- With the window full the answer waits for a free slot, unless the header sets `reserve_slots` (§ Reserve slots below). A session that leaves its wait takes the urgent task offset (+20) of its pool priority, so its gate does not queue behind ordinary tasks.
+- With the window full the answer waits for a free slot, unless the header sets `reserve_slots` (§ Reserve slots below).
+- A driver that takes the route before any pick is held to the same rule: while the window and the reserve are full the move is refused, nothing is written and the line stays `awaiting`. It succeeds once a slot frees.
+- A session that leaves its wait takes the urgent task offset (+20) of its pool priority, so its gate does not queue behind ordinary tasks.
 - The dispatcher starts nothing for that row (`queue_next` prints it `RESUMED (running)`): it spawns the session's driver from `driver_call`. The driver stands at the wait, sees `HUMAN-ANSWER route=<r>`, and takes `<r>`.
 
 **The gate**

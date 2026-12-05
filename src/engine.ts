@@ -89,6 +89,7 @@ import {
   markHumanPassed,
   markDeadAfterHanded,
   markOwedHanded,
+  type TakeAwaiting,
   takeAwaiting,
   markQueue,
   deadAfterDueLines,
@@ -920,6 +921,8 @@ export class Engine {
       global_state_visits: { ...prevGlobal, [globalKey]: (prevGlobal[globalKey] ?? 0) + 1 },
     });
 
+    // the answered line takes a slot where the pick would admit it, or the move is refused before anything is written
+    if (leaving !== undefined) await this._claimSlot(updated);
     await this._storage.write(sessionId, updated);
     if (leaving !== undefined) await this._takeHuman(updated, leaving.passes);
 
@@ -1066,16 +1069,36 @@ export class Engine {
   }
 
   /**
-   * The answer was taken: a line still `awaiting` (the move came before a pick resumed it) runs again, and a passing
-   * answer is recorded on it (`human_passed:`) when it carries `human_gate:`. Never throws.
+   * The move out of a human wait whose queue line is still `awaiting` (no pick resumed it): the line runs again only
+   * where the pick would admit it, the window then the reserve; a full window refuses the move, so an answered wait
+   * never runs outside both. A queue that cannot be written refuses it too. A line already resumed, no queue file and no
+   * such line let the move stand.
    */
-  private async _takeHuman(session: SessionState, passes: boolean): Promise<void> {
+  private async _claimSlot(session: SessionState): Promise<void> {
     const file = session.context.queue_file;
     const task = session.context.task;
     if (typeof file !== "string" || typeof task !== "string") return;
+    let got: TakeAwaiting;
     try {
-      await takeAwaiting(file, task, session.session_id);
-      if (passes) await markHumanPassed(file, task);
+      got = await takeAwaiting(file, task, session.session_id);
+    } catch (err) {
+      throw new Error(
+        `The move out of the human wait is refused: the queue ${file} could not be written to claim a slot for ${task} (${(err as Error).message}); the line stays \`awaiting\` with its answer and nothing was written. Take the same route again`,
+      );
+    }
+    if (got === "full")
+      throw new Error(
+        `The move out of the human wait is refused: the window of ${file} is full (batch_size plus reserve_slots lines run), and the line ${task} stays \`awaiting\` with its answer. The pick resumes it on the next free slot, ahead of every pending line: hand back the AWAITING line and stop; nothing was written`,
+      );
+  }
+
+  /** A passing answer was taken: it is recorded on a line that carries `human_gate:`. Never throws. */
+  private async _takeHuman(session: SessionState, passes: boolean): Promise<void> {
+    const file = session.context.queue_file;
+    const task = session.context.task;
+    if (typeof file !== "string" || typeof task !== "string" || !passes) return;
+    try {
+      await markHumanPassed(file, task);
     } catch {
       // no queue, no line: the move stands; a land of a gated line is refused at its done mark
     }

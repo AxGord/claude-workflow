@@ -1,7 +1,8 @@
 // A human wait state (`human:`): the task stops for its owner's answer without holding a window slot. The engine
 // records the wait on the session (`human_wait`) and on its queue line (`awaiting`, `human_wait:`); the answer comes
 // from the main conversation (`answer`) or the dashboard and is held on both until the pick resumes the line, ahead of
-// every pending one, and a fresh driver takes the answer's route. Shared by the engine, the tool and the dashboard.
+// every pending one, and a fresh driver takes the answer's route. A driver that takes the route before the pick does
+// gets a slot only where the pick would give one. Shared by the engine, the tool and the dashboard.
 import { spawnSync } from "node:child_process";
 import { markAnswered, QueueError } from "./queue.js";
 import type { Storage } from "./storage.js";

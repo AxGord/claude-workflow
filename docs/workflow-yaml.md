@@ -67,6 +67,7 @@ owner_look:
 - For a queue task (context `queue_file` and `task`) its line goes `awaiting`: the window slot is free, the line keeps its `touches:` claim, and nothing else takes it ([Queue](queue.md#human-waits)).
 - Each transition is an answer. The owner answers with the `answer` tool or from the dashboard. A move out without that answer, or by another route, is refused.
 - The move writes the answer's text into `answer_key`. `set` may not ride it.
+- A queue task's move out takes a slot as the pick would, the window and then `reserve_slots`: with both full the move is refused and the line stays `awaiting` until a slot frees.
 
 Rounds and holds:
 
