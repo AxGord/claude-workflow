@@ -59,7 +59,7 @@ Agent                       Engine                          Storage
 | `web-research` | Check existing knowledge, then delegate to web subagents |
 | `reflection` | Self-reflection after significant tasks — evaluate, classify, act |
 | `subagent` | Lightweight routing for sub-agents (no chat/plan/reflect) |
-| `file-code` | Per-file coding — spawned by coding/bug-fix for each file |
+| `file-code` | Per-unit coding (one file or a coupled group) — spawned by coding/bug-fix for each unit |
 | `file-review` | Per-file deep review — spawned by code-review for each file |
 | `lint-review` | Trivial-diff review — engine-run lint, act on findings, one intent re-read |
 | `batch` | Long-running task queue: the engine admits lines into the window (`after:` / `touches:` / `owner:` / pause), one `batch-task` child per task, one fresh-eyes review of the combined diff; experimental opt-in `WF_DISPATCHER`: a dispatcher agent launches the tasks |

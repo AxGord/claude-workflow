@@ -395,7 +395,7 @@ With it on, the PreToolUse hook `hooks/agent-cap-gate.sh` refuses an `Agent` cal
 - **Live:** an agent counts from the moment its spawn passed the hook until its SubagentStop. Background agents count. The count is per session: an agent's own spawns share its session, so they count toward the same cap.
 - **No leaks:** an agent that died with no stop event stops counting after an hour of silence (its own transcript not written); a spawn that another hook or a permission prompt refused, after two minutes.
 - **Counted from the setting on:** agents started before the key was set are not counted.
-- **Bundled workflows:** `coding`, `bug-fix` and `code-review` launch at most the room left under the cap per wave (the agent running the state holds a slot; 4 file agents or 8 review batches when it is unset). A refused spawn goes into the next wave, never skipped.
+- **Bundled workflows:** `coding`, `bug-fix` and `code-review` launch at most the room left under the cap per wave (the agent running the state holds a slot; 4 unit agents, one per independent file or coupled group, or 8 review batches when it is unset). A refused spawn goes into the next wave, never skipped.
 
 The hook decides only and never rewrites the call. Without node or a build, or on an unreadable settings file, the call passes with one stderr line. A new hook needs a Claude Code restart.
 

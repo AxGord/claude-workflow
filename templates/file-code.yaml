@@ -1,5 +1,5 @@
 name: file-code
-description: "Per-file coding — spawned as an agent by coding/bug-fix for each file, or run inline as a sub-workflow for a single file"
+description: "Per-unit coding (one file or a small coupled group) — spawned as an agent by coding/bug-fix for each unit, or run inline as a sub-workflow for a single file"
 initial: load_skills
 max_transitions: 25
 
@@ -14,9 +14,12 @@ states:
   understand:
     task: "Understand file context"
     prompt: |
-      You are implementing changes in a single file as part of a larger task.
-      The file path, plan, and interface contracts come from your task prompt
-      (spawned agent) or from the conversation so far (inline sub-workflow).
+      You are implementing changes in ONE file or a COUPLED group of files as
+      part of a larger task. The file list, plan, and interface contracts come
+      from your task prompt (spawned agent) or from the conversation so far
+      (inline sub-workflow). Every "this file" below means "each file in your
+      group"; for a group, read the shared context (imports, siblings) once and
+      keep the contracts between the group's files consistent.
 
       1. Read the existing file (if it exists) to understand current structure.
       2. Read related files: imports, callers, siblings in the same module.
@@ -65,7 +68,7 @@ states:
   report:
     task: "Write implementation report"
     prompt: |
-      Write a structured report for this file:
+      Write a structured report with one section per file (a single file: one section):
 
       **File**: <path>
       **What was done**: <one-paragraph summary of changes>

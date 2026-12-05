@@ -187,7 +187,8 @@ states:
       - 1 file → `single` (top-tier session AND >~30 lines → treat as a
         coupled set of one: route `multi_coupled`, which delegates)
       - 2+ files, tightly coupled (one logical chain, shared context) → `multi_coupled`
-      - 2+ files, independent (can be done in parallel with clear interfaces) → `multi_independent`
+      - 2+ files splitting into independent units (single files or coupled groups; can be done
+        in parallel with clear interfaces between units) → `multi_independent`
       - root cause still unclear → `unclear` (add diagnostic logging and retry)
     transitions:
       single: fix_single
@@ -211,7 +212,7 @@ states:
       After analyzing, assess the fix scope (same as diagnose):
       - 1 file → `single`
       - 2+ files, tightly coupled → `multi_coupled`
-      - 2+ files, independent → `multi_independent`
+      - 2+ files splitting into independent units (single files or coupled groups) → `multi_independent`
       - still no root cause → `still_unclear` (escalate to the user)
     transitions:
       single: fix_single
@@ -260,10 +261,14 @@ states:
       continue: fix_delegate
 
   fix_delegate:
-    task: "Delegate per-file fixes to agents"
+    task: "Delegate per-unit fixes to agents"
     prompt: |
-      The fix spans multiple files. Produce a per-file plan with interface contracts,
-      then spawn one Agent per file for parallel implementation.
+      The fix spans multiple files that split into independent UNITS: a single
+      independent file, or a coupled group (files sharing one logical chain).
+      Produce a per-file plan with interface contracts, group the files into units,
+      then spawn one Agent per UNIT for parallel implementation: one agent per
+      INDEPENDENT file; a coupled group goes to ONE agent carrying the whole group
+      plan + contracts — never fan a coupled group out per-file (interface drift).
       Use `subagent_type="general-purpose"`. ALWAYS pass an explicit `model`
       (task-delegation's model table): `opus` for non-trivial fix logic,
       `sonnet` for mechanical edits from the plan. Never silent session-model inheritance;
@@ -271,7 +276,7 @@ states:
       With a difficulty set: `model` {{context.model_execute}}, `effort` {{context.effort_execute}}
       (empty = no difficulty: the rule above); on a later visit read them with `status` + `key`.
 
-      For each file, include in the agent prompt VERBATIM:
+      For each unit, include in the agent prompt VERBATIM:
       ---
       IMPORTANT: Override the default CLAUDE.md rule about start().
       Do NOT call start() without arguments.
@@ -282,19 +287,19 @@ states:
       start() returns `SESSION: <id>` — pass that session_id explicitly in every subsequent workflow tool call (transition, context_set); parallel siblings share the same ppid.
       ---
       Also include:
-      - The file path
+      - The file path (a coupled group: every file of the group)
       - The diagnosis and root cause
-      - The per-file fix plan
-      - Interface contracts with other files
+      - The per-file fix plan (a coupled group: the whole group plan)
+      - Interface contracts with other files and other units
 
-      Launch the file agents in ONE message per wave, at most N of them
+      Launch the unit agents in ONE message per wave, at most N of them
       (N = the room left under the project's `agents.max_live`
       (`.claude/workflows/settings.json`): the cap counts EVERY live agent of
       the session tree, the agent running this state included; unset = 4.
-      A hook refuses a spawn past it, and a refused file goes into the next
-      wave, never skipped: integrate only after every file has run), each
+      A hook refuses a spawn past it, and a refused unit goes into the next
+      wave, never skipped: integrate only after every unit has run), each
       as a foreground spawn — their reports gate integration; a "batch"
-      of ONE file is still a gating single, never a background spawn. More files
+      of ONE unit is still a gating single, never a background spawn. More units
       → next wave after the current one completes.
       Wait for all to complete. Collect reports.
 
