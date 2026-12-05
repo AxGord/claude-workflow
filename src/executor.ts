@@ -13,6 +13,7 @@ import {
 } from "./types.js";
 import { render } from "./template.js";
 import { bootTimeMs, isGroupAlive, killProcessGroup, sameBoot } from "./process.js";
+import { OWNER_PID_ENV, ownerPid } from "./owner-pid.js";
 import {
   EX_TEMPFAIL,
   Pool,
@@ -610,7 +611,8 @@ export class Executor {
    * Spawn env for exec states: process env + injected WF_PLUGIN_ROOT,
    * WF_PROJECT_ROOT (the session's `{{project_root}}`, when its vars carry one), the
    * session ids (WF_SESSION_ID, WF_PARENT_SESSION_ID — empty at the root,
-   * WF_ROOT_SESSION_ID, WF_PRIORITY = the session level's priority plus the
+   * WF_ROOT_SESSION_ID, WF_OWNER_PID = the Claude Code process the server acts for (`owner-pid.ts`: a
+   * delegated worker's own server, e.g. wf-codex's, acts for it too), WF_PRIORITY = the session level's priority plus the
    * task offset plus the step's, WF_PRIORITY_LEVEL = that level) and, under a lease with threads,
    * WF_THREADS (and a fanout shard's WF_SHARD or WF_ITEM) and AGENT_CONTEXT (the
    * context tokens of the session's linked agent's last turn; empty when none
@@ -653,6 +655,7 @@ export class Executor {
     return {
       ...base,
       WF_PLUGIN_ROOT: PLUGIN_ROOT,
+      [OWNER_PID_ENV]: String(ownerPid()),
       ...(typeof vars.project_root === "string" ? { WF_PROJECT_ROOT: vars.project_root } : {}),
       ...ids,
       ...leased,

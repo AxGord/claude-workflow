@@ -13,6 +13,7 @@
   "main": "build/index.js",
   "bin": {
     "wf-run": "build/wf-run.js",
+    "wf-codex": "build/codex-cli.js",
     "wf-queue": "build/queue-cli.js",
     "wf-trust": "build/trust-cli.js",
     "wf-validate": "build/validate-cli.js",

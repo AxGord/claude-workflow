@@ -1,11 +1,12 @@
 // A project's own engine settings: `.claude/workflows/settings.json` at its root (a worktree
 // counts as its main checkout, like the queue and the pool's project). Keys: `priority`,
-// `memory_write_gate`, `agents` (`max_live`).
+// `memory_write_gate`, `agents` (`max_live`), `codex` (`accounts`: the CODEX_HOME of each account a
+// model_table Codex row names).
 import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import { projectRoot } from "./pool.js";
-import { PriorityLevelSchema, type PriorityLevel } from "./types.js";
+import { CodexAccountSchema, PriorityLevelSchema, type PriorityLevel } from "./types.js";
 
 export const PROJECT_SETTINGS_FILE = "settings.json";
 
@@ -18,6 +19,11 @@ const AgentsSettingsSchema = z.strictObject({
   max_live: z.number().int().positive(),
 });
 
+/** Codex: each account a model_table row names → its `CODEX_HOME` directory (absolute, or `~/…`). */
+const CodexSettingsSchema = z.strictObject({
+  accounts: z.record(CodexAccountSchema, z.string().min(1)),
+});
+
 const ProjectSettingsSchema = z.strictObject({
   /** The level of a session or a bare `wf-run` in the project that names no priority and has no parent. */
   priority: PriorityLevelSchema.optional(),
@@ -25,6 +31,8 @@ const ProjectSettingsSchema = z.strictObject({
   memory_write_gate: MemoryWriteGateSchema.optional(),
   /** Opt-in: absent = no cap, a spawn is nobody's business. */
   agents: AgentsSettingsSchema.optional(),
+  /** Opt-in: absent = no Codex account, and a Codex row's stage cannot run on Codex. */
+  codex: CodexSettingsSchema.optional(),
 });
 type ProjectSettings = z.infer<typeof ProjectSettingsSchema>;
 
@@ -71,4 +79,9 @@ export function projectMemoryWriteGate(cwd: string): MemoryWriteGateMode | undef
 /** The project's `agents.max_live`, or undefined (no cap) when the file names none. */
 export function projectAgentCap(cwd: string): number | undefined {
   return readProjectSettings(cwd).agents?.max_live;
+}
+
+/** The project's Codex accounts (name → `CODEX_HOME` as written), `{}` when the file names none. */
+export function projectCodexAccounts(cwd: string): Readonly<Record<string, string>> {
+  return readProjectSettings(cwd).codex?.accounts ?? {};
 }

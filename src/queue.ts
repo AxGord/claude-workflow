@@ -1,9 +1,9 @@
 // A task queue in a YAML file, shared by every project: the top-level keys are the header —
 // `batch_size: N` (the window; `0` = paused) with `reason:` (why it is that), `overlap:`, `base:`,
 // `archive_after_days: N` (a pick first archives the done / failed / dropped lines that ended over N days ago),
-// `reserve_slots: N` (extra slots above the window for an answered or `urgent` line, `0` / absent = none)
-// and any other `key: value` a workflow reads (`--header`) — and `tasks:`, a list of
-// `{id, status, difficulty, kind, priority, model, effort, repo, workflow, after, touches, owner, sweep, on_end_tell_parent, exclusive,
+// `reserve_slots: N` (extra slots above the window for an answered or `urgent` line, `0` / absent = none),
+// `executor: claude|codex` (the default of a line without its own) and any other `key: value` a workflow reads (`--header`) — and `tasks:`, a list of
+// `{id, status, difficulty, kind, priority, model, effort, executor, repo, workflow, after, touches, owner, sweep, on_end_tell_parent, exclusive,
 // breaking, parked, split_from, split_into, ended, restored, added, base, text_hash, text, notes}`. The file is the only truth: every write (pick, mark, add, edit, header) re-reads it
 // under a lock beside it, edits the parsed document in place (key order and comments kept) and
 // writes it only while the file still reads as it did.
@@ -22,7 +22,7 @@
 // nothing. A bad `overlap:` refuses the pick only; marks and edits still work. `workflow:` names the
 // task's own task workflow (the dispatcher's default otherwise; a `kind: research` line without one runs the repo's `research-task` when it has one); `difficulty:` (1..10) is what a
 // task workflow's `model_table` maps to model/effort; `kind:` (`bug|feature|research`, absent = feature) is the
-// task's type, reported by the pick. `backlog` tasks are never picked. A write that leaves a pending
+// task's type, reported by the pick; `executor: codex` (the line's, else the header's) runs its table's Codex rows as Codex. `backlog` tasks are never picked. A write that leaves a pending
 // line (not parked, not `model: —`) with no `difficulty:` is refused; lines already without one stay.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -110,6 +110,7 @@ export const TASK_KEYS = [
   "priority",
   "model",
   "effort",
+  "executor",
   "repo",
   "workflow",
   "after",
@@ -251,6 +252,8 @@ export interface AdmittedTask {
   readonly priority?: Priority;
   /** The task's `sweep:` when set: the command a sweep line runs over its tree. Data for the project's workflow; the pick gives it no meaning. */
   readonly sweep?: string;
+  /** The line's `executor:`, else the header's: `codex` runs the task workflow's model_table Codex rows as Codex (its `context.executor`). */
+  readonly executor?: Executor;
   /** An answered `awaiting` line the pick resumes: its session, which keeps its state; no new session is started. */
   readonly resume?: string;
   /** Admitted into a reserve slot (`reserve_slots:`): the ordinary window was full. */
@@ -349,6 +352,7 @@ function parseTask(raw: unknown, index: number, file: string): QueueLine {
     "priority",
     "model",
     "effort",
+    "executor",
     "repo",
     "workflow",
     "owner",
@@ -664,6 +668,21 @@ function ownerOf(line: QueueLine): string | null {
 export function owedTextOf(line: QueueLine): string | null {
   const v = line.meta.on_end_tell_parent?.trim();
   return v === undefined || v === "" ? null : v;
+}
+
+/** The executors a line or the header may name: `codex` opts the task in to its table's Codex rows. */
+export const EXECUTORS = ["claude", "codex"] as const;
+export type Executor = (typeof EXECUTORS)[number];
+
+/** `v` as an executor; null when it is not one. */
+function executorValue(v: string | undefined): Executor | null {
+  const t = v?.trim();
+  return (EXECUTORS as readonly string[]).includes(t ?? "") ? (t as Executor) : null;
+}
+
+/** The task's executor: the line's `executor:`, else the header's; undefined when neither names a valid one. */
+function executorOf(queue: Queue, line: QueueLine): Executor | undefined {
+  return executorValue(line.meta.executor) ?? executorValue(queue.header.executor) ?? undefined;
 }
 
 /** The line's `sweep:` command, trimmed; null when absent or blank. Carried as data: no pick rule reads it. */
@@ -1079,6 +1098,7 @@ export function planPick(
     const workflow = repo === "" ? undefined : effectiveWorkflow(queue, l, repo);
     const difficulty = difficultyOf(l) ?? undefined;
     const priority = priorityOf(l);
+    const executor = executorOf(queue, l);
     admitted.push({
       id: l.id,
       model: l.meta.model ?? "opus",
@@ -1086,6 +1106,7 @@ export function planPick(
       repo,
       ...(workflow ? { workflow } : {}),
       ...(difficulty !== undefined ? { difficulty } : {}),
+      ...(executor !== undefined ? { executor } : {}),
       kind: kindOf(l) ?? "feature",
       ...(priority !== null && priority !== "normal" ? { priority } : {}),
       resume: w.session,
@@ -1198,6 +1219,7 @@ export function planPick(
       const priority = priorityOf(l);
       const kind = kindOf(l) ?? "feature";
       const sweep = sweepOf(l) ?? undefined;
+      const executor = executorOf(queue, l);
       admitted.push({
         id: l.id,
         model: l.meta.model ?? "opus",
@@ -1205,6 +1227,7 @@ export function planPick(
         repo,
         ...(workflow ? { workflow } : {}),
         ...(difficulty !== undefined ? { difficulty } : {}),
+        ...(executor !== undefined ? { executor } : {}),
         kind,
         ...(priority !== null && priority !== "normal" ? { priority } : {}),
         ...(sweep !== undefined ? { sweep } : {}),
@@ -2329,7 +2352,7 @@ function afterCycle(queue: Queue, id: string): string[] | null {
  * Checks the fields `keys` of `line` (every field when `keys` is undefined) as a pick would read
  * them in `queue` (which holds the task): `after:` names only tasks of the queue and closes no
  * cycle, `workflow:` is one word, `repo:` resolves, `difficulty:` is 1..10,
- * `kind:` and `priority:` are one of theirs, `sweep:` is one non-empty line.
+ * `kind:` and `priority:` are one of theirs, `executor:` is claude or codex, `sweep:` is one non-empty line.
  */
 function checkFields(queue: Queue, line: QueueLine, keys?: ReadonlySet<string>): void {
   const has = (k: string): boolean =>
@@ -2368,6 +2391,10 @@ function checkFields(queue: Queue, line: QueueLine, keys?: ReadonlySet<string>):
   if (has("human_gate") && !HUMAN_GATE_RE.test(line.meta.human_gate ?? ""))
     throw new QueueError(
       `${line.id}: human_gate: is one lower-case word, the kind of look the owner gives (\`look\`, \`approve\`)`,
+    );
+  if (has("executor") && executorValue(line.meta.executor) === null)
+    throw new QueueError(
+      `${line.id}: executor: "${line.meta.executor}" is not one of ${EXECUTORS.join(", ")}`,
     );
   if (has("sweep") && (sweepOf(line) === null || /[\n\r]/.test(line.meta.sweep ?? "")))
     throw new QueueError(`${line.id}: sweep: is one non-empty line (the command)`);
@@ -3204,7 +3231,8 @@ export function formatWindow(r: HeaderResult): string {
 /**
  * The header keys a tool may set besides the window (`batch_size` / `reason`): `archive_after_days`
  * a whole number ≥ 1, `reserve_slots` a whole number ≥ 0, `exclusive_hold` `yes` or `no`, `overlap` a mode, `base` and `review_base` a list of
- * `<abs repo>=<sha>`, `land_mode` `linear` or `merge`, `merge_driver` `<name>=<command>`, `land_test` / `record_file` /
+ * `<abs repo>=<sha>`, `land_mode` `linear` or `merge`, `executor` `claude` or `codex` (the default of a line without one),
+ * `merge_driver` `<name>=<command>`, `land_test` / `record_file` /
  * `land_branch` / `sync_build` one non-empty line; each removed with `null`.
  */
 export const SETTABLE_HEADER_KEYS: readonly string[] = [
@@ -3220,6 +3248,7 @@ export const SETTABLE_HEADER_KEYS: readonly string[] = [
   "merge_driver",
   "sync_build",
   "reserve_slots",
+  "executor",
 ];
 
 /** How bundled `batch-task` lands a branch (header `land_mode:`, absent = `linear`): one fast-forwarded commit, or `git merge --no-ff`. */
@@ -3259,6 +3288,11 @@ function checkHeaderValue(key: string, value: HeaderValue): void {
     if (typeof value !== "string" || !/^[A-Za-z0-9_.-]+=[^\r\n]*\S[^\r\n]*$/.test(value))
       throw new QueueError(
         `${key} is <name>=<command> on one line, the git merge driver the rebase runs (null removes it), not ${String(value)}`,
+      );
+  } else if (key === "executor") {
+    if (typeof value !== "string" || executorValue(value) === null)
+      throw new QueueError(
+        `${key} is one of ${EXECUTORS.join(", ")} (null removes it = claude), not ${String(value)}`,
       );
   } else if (key === "reserve_slots") {
     if (typeof value !== "number" || !Number.isInteger(value) || value < 0)
@@ -3384,5 +3418,6 @@ export function formatTask(a: AdmittedTask): string {
   const row = [a.id, a.model, a.effort, a.repo, a.workflow ?? "-", a.difficulty ?? "-", a.kind];
   if (a.resume !== undefined) row.push(`resume=${a.resume}`);
   if (a.reserve === true) row.push("reserve");
+  if (a.executor !== undefined) row.push(`executor=${a.executor}`);
   return row.join("\t");
 }

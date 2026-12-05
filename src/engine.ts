@@ -54,6 +54,7 @@ import type { ExecContext } from "./executor.js";
 import type { ExecPhase } from "./progress.js";
 import { EXIT_CODE_TIMEOUT, Executor } from "./executor.js";
 import { OWNER_START_KEY, killProcessGroup, ownerAlive, processStart } from "./process.js";
+import { otherServerAlive, ownerPid, thisServer } from "./owner-pid.js";
 import { ledgerEntry, rootSessionIdOf, type LedgerEntry, type LedgerSpend } from "./ledger.js";
 import {
   agentContextOf,
@@ -367,7 +368,7 @@ function ackedNote(s: SessionState, now: number): string {
 
 /** `{ claude_code_pid_start }` of this session's Claude Code process; empty when `ps` cannot tell. */
 function ownerStartEntry(): Record<string, string> {
-  const start = processStart(process.ppid);
+  const start = processStart(ownerPid());
   return start === undefined ? {} : { [OWNER_START_KEY]: start };
 }
 
@@ -442,7 +443,7 @@ export class Engine {
     if (!this._options.stateDir) return undefined;
     try {
       const id = fs
-        .readFileSync(path.join(this._options.stateDir, `claude-session-${process.ppid}`), "utf8")
+        .readFileSync(path.join(this._options.stateDir, `claude-session-${ownerPid()}`), "utf8")
         .trim();
       return id || undefined;
     } catch {
@@ -458,7 +459,7 @@ export class Engine {
    */
   public resolveSessionId(sessionId?: string): string {
     if (sessionId) return sessionId;
-    const pid = process.ppid;
+    const pid = ownerPid();
     const active = this._storage
       .readAll()
       .filter(s => s.context.claude_code_pid === pid && s.stack.length > 0);
@@ -489,16 +490,16 @@ export class Engine {
   public assertOwnership(sessionId: string, force?: boolean): string | undefined {
     const session = this._storage.read(sessionId);
     if (!session) throw new Error(`Session "${sessionId}" not found`);
-    const ownerPid = session.context.claude_code_pid;
-    const currentPid = process.ppid;
-    if (ownerPid !== undefined && ownerPid !== currentPid) {
+    const owner = session.context.claude_code_pid as number | undefined;
+    const currentPid = ownerPid();
+    if (owner !== undefined && owner !== currentPid) {
       if (!force) {
         throw new Error(
-          `Session "${sessionId}" belongs to PID ${ownerPid} (current: ${currentPid}). Use force: true to override.`,
+          `Session "${sessionId}" belongs to PID ${owner} (current: ${currentPid}). Use force: true to override.`,
         );
       }
       if (ownerAlive(session.context)) {
-        return `Warning: session "${sessionId}" belongs to PID ${ownerPid} which is still alive. Proceeding due to force: true.`;
+        return `Warning: session "${sessionId}" belongs to PID ${owner} which is still alive. Proceeding due to force: true.`;
       }
     }
   }
@@ -545,11 +546,11 @@ export class Engine {
     // A parentless start while this process holds an active root is refused: the old idempotent
     // reply handed the root's id to whoever asked (a sub-agent that then aborted it).
     if (!parentSessionId) {
-      const refusal = secondRootRefusal(this._storage, process.ppid, forceReason);
+      const refusal = secondRootRefusal(this._storage, ownerPid(), forceReason);
       if (refusal) throw new Error(refusal);
       if (forceReason?.trim())
         console.error(
-          `start: a second root session on purpose in PID ${process.ppid}: ${forceReason.trim()}`,
+          `start: a second root session on purpose in PID ${ownerPid()}: ${forceReason.trim()}`,
         );
     }
 
@@ -628,7 +629,7 @@ export class Engine {
       overrides: {},
       context: {
         ...initial,
-        claude_code_pid: process.ppid,
+        claude_code_pid: ownerPid(),
         // told apart from a program that later gets the same PID (`ownerAlive`)
         ...ownerStartEntry(),
         cwd: cwd ?? process.cwd(),
@@ -1868,7 +1869,7 @@ export class Engine {
     if (!session) throw new Error(`Session "${sessionId}" not found`);
     if (session.stack.length === 0)
       throw new Error(`Session "${sessionId}" has ended (${session.outcome ?? "completed"})`);
-    const pid = process.ppid;
+    const pid = ownerPid();
     const owner = session.context.claude_code_pid;
     if (
       !session.suspended_at &&
@@ -1952,12 +1953,14 @@ export class Engine {
   ): { state: StateDefinition; run?: RunningExec } | undefined {
     if (!session || session.stack.length === 0 || session.suspended_at) return undefined;
     if (session.pending_pop || this._inFlight.has(session.session_id)) return undefined;
-    if (session.context.claude_code_pid !== process.ppid) return undefined;
+    if (session.context.claude_code_pid !== ownerPid()) return undefined;
     const frame = session.stack[session.active_frame];
     const here = (at?: { frame: number; state: string }): boolean =>
       at?.frame === session.active_frame && at.state === frame?.current_state;
     const run = here(session.running_exec) ? session.running_exec : undefined;
     if (!run && !here(session.pending_action)) return undefined;
+    // another live server of the same owner runs it (a delegate's beside the owner's own): not orphaned
+    if (otherServerAlive(run?.server ?? session.pending_action?.server)) return undefined;
     const state = this._resolveState(session, frame.workflow, frame.current_state);
     return state && this._isActionState(state) ? { state, run } : undefined;
   }
@@ -2817,7 +2820,12 @@ export class Engine {
       },
       onDetached: async detached => {
         run = detached;
-        const record: RunningExec = { ...detached, frame: frameIndex, state: stateName };
+        const record: RunningExec = {
+          ...detached,
+          frame: frameIndex,
+          state: stateName,
+          server: thisServer(),
+        };
         await this._storage.update(session.session_id, cur =>
           cur && cur.stack.length > 0 ? { ...cur, running_exec: record } : null,
         );
@@ -2833,19 +2841,37 @@ export class Engine {
         frame: frameIndex,
         state: stateName,
         at: new Date().toISOString(),
+        server: thisServer(),
       };
       await this._storage.update(session.session_id, cur =>
         cur && cur.stack.length > 0 ? { ...cur, pending_action: pending } : null,
       );
-    } else if (mark.run_at !== undefined && !own) {
-      // a step run again waits for its own lease: its clock starts at that lease, not the old run's
+    } else if ((mark.run_at !== undefined && !own) || mark.server?.pid !== process.pid) {
+      // a step run again waits for its own lease: its clock starts at that lease, not the old run's;
+      // and the step is this server's now, so no other server of its owner takes it while it runs
       await this._storage.update(session.session_id, cur => {
         const p = cur?.pending_action;
         if (!cur || cur.stack.length === 0 || p?.frame !== frameIndex || p.state !== stateName)
           return null;
-        return { ...cur, pending_action: { frame: p.frame, state: p.state, at: p.at } };
+        const runAt = own && p.run_at !== undefined ? { run_at: p.run_at } : {};
+        return {
+          ...cur,
+          pending_action: {
+            frame: p.frame,
+            state: p.state,
+            at: p.at,
+            ...runAt,
+            server: thisServer(),
+          },
+        };
       });
     }
+    if (own && own.server?.pid !== process.pid)
+      await this._storage.update(session.session_id, cur =>
+        cur?.running_exec?.frame === frameIndex && cur.running_exec.state === stateName
+          ? { ...cur, running_exec: { ...cur.running_exec, server: thisServer() } }
+          : null,
+      );
     let result: ActionResult | null;
     // tells the waiting tool call's client the exec is alive (only when it asked for progress)
     const beat = startHeartbeat(currentProgress(), stateName);
@@ -3666,10 +3692,15 @@ export class Engine {
       at?.frame === session.active_frame && at.state === frame.current_state;
     const owner = session.context.claude_code_pid;
     if (here(session.running_exec) || here(session.pending_action)) {
+      const server = here(session.running_exec)
+        ? session.running_exec?.server
+        : session.pending_action?.server;
+      if (!session.suspended_at && otherServerAlive(server))
+        return `${head}: running in another server of this owner (server PID ${server!.pid})]`;
       if (
         !session.suspended_at &&
         typeof owner === "number" &&
-        owner !== process.ppid &&
+        owner !== ownerPid() &&
         ownerAlive(session.context)
       )
         return `${head}: running in PID ${owner}]`;

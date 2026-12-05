@@ -173,6 +173,7 @@ A pick fills the window (`batch_size` minus the running tasks) in `priority:` or
   - a `kind: research` line with none runs `research-task` when `.claude/workflows/research-task.yaml` (or `.yml`) exists in its repo or in the queue's project;
   - `queue_add` / `queue_edit` say `runs workflow <name>` for it, and warn when a research line names a workflow with no `research` in its name, or when neither has a `research-task`;
 - carry, in `difficulty:` if any, a whole number 1..10 (`-` = none): what the task workflow's `model_table` turns into the agents' model and effort (below);
+- carry, in `executor:` if any, `claude` or `codex` (absent = the header's `executor:`, else `claude`): `codex` opts the task in to its table's Codex rows (below). The pick passes it on (`executor=codex` at the end of the exec form's row, `| executor: codex` in `queue_next`), and the dispatcher starts the task with it as `context.executor`;
 - carry, in `kind:` if any, `bug`, `feature` or `research` (`-` or absent = `feature`): the task's type. The pick reports it (`queue_next`'s admitted line, the exec form's last column) and, for `research`, chooses the workflow (above); a task workflow reads it as `kind` the way it reads `difficulty`.
 - pass the project's hygiene rules, when its curator config has a `hygiene` job (`require`, `rules`, `forbid_words`: see the curator below). A write is judged by them, not only a curator run:
   - a rule whose `require` pattern admits exactly one value (`^research-task$`; `\.` and the like stand for themselves) FILLS a pending or backlog line's missing key, and the answer says `filled by the project's hygiene rules: workflow: research-task (matches {...})`;
@@ -184,7 +185,7 @@ Each admitted task is set `running` under the queue's lock (`<file>.lock`, an at
 
 **The tools**
 
-- `queue_next({ queue?, file?, dry_run?, explain? })` — the admitted tasks (id, model, effort, repo, workflow, difficulty, kind, priority when not normal, text). `kind` is `feature` when the task has none.
+- `queue_next({ queue?, file?, dry_run?, explain? })` — the admitted tasks (id, model, effort, repo, workflow, difficulty, executor when set, kind, priority when not normal, text). `kind` is `feature` when the task has none.
   - `explain` adds why each other pending task waits (`window full` ones fold into one summary line).
   - `explain: "all"` lists every one.
 - `queue_mark({ queue?, file?, id, to, note?, from?, retry?, force? })` — the target status is:
@@ -514,6 +515,90 @@ model_table:
   - A line without `difficulty:` is retried unchanged.
 - The table is the nearest one down the session's stack, so a sub-workflow without one runs under its caller's; a heir inherits its base's table unless it sets its own whole.
 - These fail the load: rows out of order, a last row short of 10 (in `rows` or any stage), a malformed or reserved stage name, an `escalate` state that does not exist, an unknown effort (`low`, `medium`, `high`, `xhigh`, `max`).
+
+#### A stage on Codex (`codex:` rows)
+
+A row may run its stage on OpenAI Codex CLI (`codex exec`, signed in with a ChatGPT plan) instead of a Claude agent. The engine, the gates, the land and the driver stay in Claude Code.
+
+```yaml
+model_table:
+  stages:
+    execute:
+      - { upto: 3, model: codex:gpt-6.1-terra, effort: high, account: codex-w1, fallback: { model: opus, effort: high } }
+      - { upto: 10, model: opus, effort: high }
+```
+
+- A Codex row names its `account` and a Claude `fallback`; its effort may also be Codex's `ultra`. A Claude row with `account`, `fallback` or `ultra` fails the load.
+- `account` is a name the project maps to a `CODEX_HOME` directory in `.claude/workflows/settings.json`: `{ "codex": { "accounts": { "codex-w1": "~/.codex-w1" } } }`. The interactive default `~/.codex` is refused.
+- The row runs as Codex only for a task whose `context.executor` is `codex` (the line's or the header's `executor:`). Any other task runs the fallback, so a trial opts lines in one by one.
+- Taken as Codex, the stage's keys are `model_<stage>` = `codex:<id>`, `effort_<stage>`, and `account_<stage>` (`account` for the execute row). A fallback writes no account key.
+- `executor_fallback` set (non-empty) puts every Codex row of the task back on its fallback; the `model` history line names the reason.
+
+**Running the stage: `wf-codex`.** A workflow routes a stage whose model starts with `codex:` to an exec instead of the Agent spawn:
+
+```bash
+"$WF_PLUGIN_ROOT/scripts/wf-codex" --account "$ACCOUNT" --model "$MODEL" --effort "$EFFORT" \
+  --cwd "$WT" [--add-dir DIR]… [--agent-type TYPE] --prompt "$BRIEF"     # or --prompt-file FILE
+```
+
+- The brief is the Claude worker's own: Codex drives the worker's session through the engine's MCP server (`wf`), which `wf-codex` configures for it.
+- That server acts for the Claude Code process that runs the exec (`WF_OWNER_PID`, in every exec's env), so the worker's calls own the session as a Claude worker's do. It runs no dashboard, watchdog or reaper of its own.
+- Codex runs in the `workspace-write` sandbox in `--cwd`, network on, no approvals. The writable roots add the git dir and the common dir (a commit writes there), the pool dir and each `--add-dir`.
+- The run holds the pool lock `codex:<account>` through `wf-run`: one Codex worker per account at a time; `--wait-timeout SEC` gives up with 75.
+- stdout is Codex's total tokens for the thread (digits); stderr ends with one usage line (tokens and each rate window's use and reset). `--result FILE` writes the same as JSON, with `executor: codex`.
+- Exit: Codex's own; 76 = the account's usage limit.
+
+**The usage limit.** Codex's own records give the reset: the rate window it names as reached, else every window at 100%. Nothing is guessed.
+
+- The limit is kept in `<pool dir>/codex/<account>.limit.json` until that reset. A later run of the account exits 76 at once, without Codex.
+- stdout on 76 is the limit line. `wf-codex --limit <account>` prints it again for the fallback step's `context_set`.
+- A limit whose reset Codex did not report falls back this once and blocks no later run.
+
+**The wiring**, for each stage on Codex (here `execute`):
+
+```yaml
+  execute_route:                       # entered where the Agent spawn was
+    type: exec
+    command: 'case "$MODEL" in codex:*) exit 10;; esac'
+    env: { MODEL: "{{context.model_execute}}" }
+    timeout: 5000
+    cases: { "10": execute_codex }
+    default: execute_spawn              # the Agent spawn, unchanged
+  execute_codex:
+    type: exec
+    command: '"$WF_PLUGIN_ROOT/scripts/wf-codex" --account "$A" --model "$M" --effort "$E" --cwd "$WT" --prompt "$BRIEF"'
+    env: { A: "{{context.account_execute}}", M: "{{context.model_execute}}", E: "{{context.effort_execute}}", WT: "{{context.wt}}", BRIEF: "<the Agent prompt>" }
+    timeout: 10800000
+    context_set: { tokens_worker: "{{stdout}}", executor_worker: "{{context.model_execute}}@{{context.account_execute}}" }
+    cases: { "0": worker_end, "76": execute_limited }
+    default: worker_end                 # a failed run: the worker session's own outcome routes
+  execute_limited:
+    type: exec
+    command: '"$WF_PLUGIN_ROOT/scripts/wf-codex" --limit "$A" --cwd "$WT"'
+    env: { A: "{{context.account_execute}}", WT: "{{context.wt}}" }
+    timeout: 10000
+    context_set: { executor_fallback: "{{stdout}}" }
+    on_success: execute_spawn           # the stage reruns on its Claude row
+    on_error: execute_spawn
+```
+
+- `tokens_worker` and `executor_worker` are context keys for the workflow's own LANDED or record line to name; the engine adds them to no line. `tokens_worker` is then Codex's total for the thread, not a context size as a Claude worker's is.
+- A fix round on Codex runs `wf-codex` again: a Codex worker takes no `SendMessage`.
+
+**The gates hold for Codex.** `wf-codex` points Codex's `hooks.PreToolUse` at `hooks/codex-gate.sh`. Codex sends Claude Code's payload shape with its own tools:
+
+| Codex call | Gates it meets |
+| --- | --- |
+| `Bash` | pool (deny, `wf-run` rewrite), read-only, hxq, trust-write, knowledge-write, queue-write |
+| `apply_patch` | each added, updated, deleted or moved file as a Claude `Write` / `Edit`: read-only, trust-write, knowledge-write, queue-write |
+
+What Codex cannot hold the same way:
+
+- An `ask` (trust-write, knowledge-write `ask`) has no human in `codex exec`: it is a deny.
+- A rewrite needs an explicit allow in Codex, so every rewrite carries one.
+- The agent cap counts Claude agents only.
+- Inside Codex's sandbox `wf-run` cannot read the boot time, so a lease records no process group: it lives by `wf-run`'s pid, and a `wf-run` killed first leaves its command running.
+- MCP calls (`wf`) meet no gate, as in Claude Code.
 
 **The bundled `batch-task` table**
 

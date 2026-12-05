@@ -8,6 +8,7 @@ import { Modifier } from "./modifier.js";
 import { registerTools, setContextEpochFile } from "./tools.js";
 import { createDashboard } from "./dashboard.js";
 import { stateDir, workflowLoader } from "./workflow-dirs.js";
+import { delegatedOwnerPid, ownerPid } from "./owner-pid.js";
 
 const STATE_DIR = stateDir();
 const DASHBOARD_PORT = parseInt(process.env["DASHBOARD_PORT"] ?? "3100", 10);
@@ -63,24 +64,29 @@ const server = new McpServer({
 // Register all tools
 registerTools(server, engine, modifier, loader, storage, executor.pool);
 // Written by hooks/workflow-start.sh on /clear and /compact (keyed by the
-// Claude Code pid, which is this server's parent).
-setContextEpochFile(path.join(STATE_DIR, `context-epoch-${process.ppid}`));
+// Claude Code pid this server acts for).
+setContextEpochFile(path.join(STATE_DIR, `context-epoch-${ownerPid()}`));
 
-// A dispatcher agent that survived a restart is watched from the start
-engine.armWatchdog();
+// A delegate server (another host's worker, `WF_OWNER_PID`) steps its worker's session only: the owner's
+// own server keeps the watchdog, the dashboard and the startup reaper.
+if (delegatedOwnerPid() === undefined) {
+  // A dispatcher agent that survived a restart is watched from the start
+  engine.armWatchdog();
 
-// Start dashboard
-createDashboard(storage, loader, DASHBOARD_PORT);
+  // Start dashboard
+  createDashboard(storage, loader, DASHBOARD_PORT);
 
-// On startup: suspend sessions of dead processes, abandon long-suspended ones
-engine
-  .reapOrphanedSessions()
-  .then(({ suspended, expired }) => {
-    if (suspended.length > 0) console.error(`Suspended orphaned sessions: ${suspended.join(", ")}`);
-    if (expired.length > 0)
-      console.error(`Abandoned expired suspended sessions: ${expired.join(", ")}`);
-  })
-  .catch(err => console.error("Reap failed:", err));
+  // On startup: suspend sessions of dead processes, abandon long-suspended ones
+  engine
+    .reapOrphanedSessions()
+    .then(({ suspended, expired }) => {
+      if (suspended.length > 0)
+        console.error(`Suspended orphaned sessions: ${suspended.join(", ")}`);
+      if (expired.length > 0)
+        console.error(`Abandoned expired suspended sessions: ${expired.join(", ")}`);
+    })
+    .catch(err => console.error("Reap failed:", err));
+}
 
 // Connect via stdio
 async function main(): Promise<void> {

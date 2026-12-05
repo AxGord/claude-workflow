@@ -21,6 +21,7 @@ import { withProgress, type ProgressSink } from "./progress.js";
 import { dispatcherSessionsOf, windowNudge } from "./window-nudge.js";
 import { activeParents, askStanding, askStandingNote, staleNote } from "./stale.js";
 import { scopeVerdict } from "./session-scope.js";
+import { ownerPid } from "./owner-pid.js";
 import {
   RESUME_TOOL,
   activeSubtree,
@@ -526,6 +527,7 @@ export function formatQueueNext(r: PickResult, explain: boolean | "all"): string
       `${r.dryRun ? "WOULD ADMIT" : a.resume !== undefined ? "RESUMED (running)" : "ADMITTED (running)"} ${a.id} | model: ${a.model} | effort: ${a.effort} | repo: ${a.repo}` +
         (a.workflow ? ` | workflow: ${a.workflow}` : "") +
         (a.difficulty !== undefined ? ` | difficulty: ${a.difficulty}` : "") +
+        (a.executor !== undefined ? ` | executor: ${a.executor}` : "") +
         ` | kind: ${a.kind}` +
         (a.priority !== undefined ? ` | priority: ${a.priority}` : "") +
         (a.sweep !== undefined ? ` | sweep: ${a.sweep}` : "") +
@@ -1254,7 +1256,7 @@ export function registerTools(
         .strict(),
     },
     async args => {
-      const pid = process.ppid;
+      const pid = ownerPid();
       const allSessions = storage.readAll();
       const sessions = args.all
         ? allSessions
@@ -1579,13 +1581,13 @@ export function registerTools(
     "queue_next",
     {
       description:
-        "Admit the next tasks of a YAML task queue (header `batch_size:`, `tasks:` of `{id, status, difficulty, kind, priority, model, effort, repo, workflow, after, touches, split_from, split_into, owner, sweep, on_end_tell_parent, exclusive, breaking, parked, ended, restored, base, text_hash, text, notes}`): " +
+        "Admit the next tasks of a YAML task queue (header `batch_size:`, `tasks:` of `{id, status, difficulty, kind, priority, model, effort, executor, repo, workflow, after, touches, split_from, split_into, owner, sweep, on_end_tell_parent, exclusive, breaking, parked, ended, restored, base, text_hash, text, notes}`): " +
         "fills the window (batch_size minus the running tasks) in `priority:` order (urgent, high, normal, low; file order within one) with pending tasks whose `after:` ids are all done, " +
         "that are not `parked`, and whose `touches:` / `owner:` overlap no running or just-admitted task (`touches:` within " +
         "one repo only, where no `touches:` = overlaps every task; `exclusive: true` = overlaps every task of its own repo (another repo is unaffected), and while it waits only for running lines of its repo, no later line of that repo is admitted (`held for exclusive <ID>`; header `exclusive_hold: no` turns that off); `breaking: true` = admitted only into an empty window, nothing else admitted while it runs; " +
         "header `overlap: files` = only file entries conflict, a directory or glob is a hint); sets each admitted task running under the queue's lock, so two calls never admit one task. `backlog` tasks are never admitted. Returns id, " +
         "model, effort, repo (absolute), workflow (when set: the line's own, else `research-task` for a research line whose repo or queue project has it), difficulty (1..10, when set: " +
-        "the task workflow's model_table maps it to model/effort), kind (bug|feature|research; feature when the task has none), sweep (when set: the line's command, data for the project's workflow, no pick rule reads it) and text per admitted task. `batch_size: 0` = paused: nothing is admitted. " +
+        "the task workflow's model_table maps it to model/effort), kind (bug|feature|research; feature when the task has none), sweep (when set: the line's command, data for the project's workflow, no pick rule reads it), executor (when the line or the header names one: `codex` = the task's context `executor`, which runs its model_table Codex rows as Codex) and text per admitted task. `batch_size: 0` = paused: nothing is admitted. " +
         "With the header's `reserve_slots: N` an answered human wait or an `urgent` pending line is also admitted into up to N slots above a full window (marked `reserve`); every other line waits. " +
         "When the project's curator config (`.claude/curator.yaml`, or the header's `curator:`) has a job due and a slot is free, the pick first adds a `CURATOR-<date>-<n>` line (workflow `curator`, priority high unless the config's `priority:` says otherwise, `touches: []`) and admits it like any line. " +
         "The exec form is `$WF_PLUGIN_ROOT/scripts/wf-queue`.",
@@ -1693,7 +1695,7 @@ export function registerTools(
     {
       description:
         "Add a task to a YAML task queue under its lock (the lock queue_next / queue_mark take, so no status " +
-        "is lost to a concurrent write): `task` is `{id, status?: pending|backlog, difficulty, kind: bug|feature|research (absent = feature; any other value is refused), priority: urgent|high|normal|low (the pick admits higher first, then file order; any other value is refused), model, effort, repo, workflow, after: [ids], touches: [paths], split_from (the id of the line this one is a slice of; a task of the queue or its archive), owner, sweep, on_end_tell_parent (one line: the step the parent owes when the line ends; the dispatcher hands it back once as `OWED task=<ID> status=<done|failed> sha=<sha>: <text>`), exclusive, breaking, parked, text, notes: [{from, date, text}]}`; `ended` (the day a line reached done or failed) is queue_mark's: a new task cannot set it. " +
+        "is lost to a concurrent write): `task` is `{id, status?: pending|backlog, difficulty, kind: bug|feature|research (absent = feature; any other value is refused), priority: urgent|high|normal|low (the pick admits higher first, then file order; any other value is refused), model, effort, executor: claude|codex (codex runs the task workflow's model_table Codex rows as Codex; absent = the header's `executor:`), repo, workflow, after: [ids], touches: [paths], split_from (the id of the line this one is a slice of; a task of the queue or its archive), owner, sweep, on_end_tell_parent (one line: the step the parent owes when the line ends; the dispatcher hands it back once as `OWED task=<ID> status=<done|failed> sha=<sha>: <text>`), exclusive, breaking, parked, text, notes: [{from, date, text}]}`; `ended` (the day a line reached done or failed) is queue_mark's: a new task cannot set it. " +
         "The line records where it was written: `base` (HEAD of the line's repo — `repo:` or the queue's project; left out when that is not a git repo) and `text_hash` (short sha256 of text + touches + owner (+ sweep when set)), both set by queue_add / queue_edit only; `ended` (queue_mark's) and `restored` (the archive restore's) are never set on a new line. " +
         "Refused unless it reads as a pick reads it: a new id, known keys only, every id in `after:` a task of the queue " +
         "(none a failed or dropped line with no `split_into`: it could never be admitted; no cycle), a one-word `workflow:`, a `repo:` that resolves, a `difficulty:` of 1..10 (REQUIRED on a pending line: `difficulty: <1-10> is required on a pending line`; backlog, `parked` and `model: —` lines need none), a `kind:` of bug|feature|research (a research line without `workflow:` runs `research-task` when its repo or the queue's project has one; the answer says `runs workflow <name>` and warns on a research line with a non-research workflow). The project's hygiene rules (its curator config's `hygiene` job: `require`, `rules`, `forbid_words`) apply too: a rule whose pattern admits exactly one value (`^research-task$`) FILLS a missing key and the answer says `filled by the project's hygiene rules: …`; any other violation refuses the write and names the rule. Goes after `after_id`, before `before_id`, " +
@@ -1794,7 +1796,7 @@ export function registerTools(
     {
       description:
         "Change one task's fields in a YAML task queue under the queue's lock: `set: { field: value }` " +
-        '(difficulty, kind: bug|feature|research — anything else is refused, priority: urgent|high|normal|low — anything else is refused, model, effort, repo, workflow, after, touches, split_from, owner, sweep (one non-empty line: a command for the workflow of the project, no pick rule), on_end_tell_parent (one non-empty line: the step the parent owes when the line ends; the dispatcher hands it back once as `OWED …`), exclusive, breaking, parked, text (`ended` is set by queue_mark only, read-only here; so is `restored` (written by the archive restore); so are `base` / `text_hash`: an edit that changes text, touches, owner, sweep or repo rewrites both — base = HEAD of its repo now — and any other edit leaves them); `""` or null removes the field; `after`/`touches` a list or a comma-separated string) and/or `append_note` ' +
+        '(difficulty, kind: bug|feature|research — anything else is refused, priority: urgent|high|normal|low — anything else is refused, model, effort, executor: claude|codex — anything else is refused, repo, workflow, after, touches, split_from, owner, sweep (one non-empty line: a command for the workflow of the project, no pick rule), on_end_tell_parent (one non-empty line: the step the parent owes when the line ends; the dispatcher hands it back once as `OWED …`), exclusive, breaking, parked, text (`ended` is set by queue_mark only, read-only here; so is `restored` (written by the archive restore); so are `base` / `text_hash`: an edit that changes text, touches, owner, sweep or repo rewrites both — base = HEAD of its repo now — and any other edit leaves them); `""` or null removes the field; `after`/`touches` a list or a comma-separated string) and/or `append_note` ' +
         "(appended to `notes:` as `{from, date, text}`, `from` default `parent`). The status is queue_mark's. " +
         "A set field keeps its place; values are checked as queue_add checks them (the project's hygiene rules too: a missing key with one admissible value is filled in and the answer says so; an edit is refused only for a violation it makes), so an edit that leaves a pending line (not parked, not `model: —`) with no `difficulty:` is refused (a line already without one stays editable). Setting or widening `after` on a RUNNING line adds a warning: `after` gates only admission, so the line keeps running and its driver is not told (the edit is still recorded for a rerun). Returns the task as written (YAML). A write that makes a line admissible while a slot is free is picked by the engine for a dispatcher agent's session; the plan pane wakes its agent, and the answer names the `SendMessage` `dispatch` for a conversation without the pane.",
       inputSchema: z
@@ -1851,7 +1853,7 @@ export function registerTools(
         'And/or the run\'s own keys, each `null` removes: `base: ["<absolute repo path>=<sha>"]` (one entry per repo the tasks touch), `review_base: ["<absolute repo path>=<sha>"]` (the diff baseline of the cross-check per repo: its next visit reviews only the delta from it; one entry per repo in ONE call: a set replaces the whole list), `land_test: <command run after each merge>`, ' +
         "`record_file: <file a landed task appends a record line to>`, `land_branch: <branch>`, `overlap: paths|files`, " +
         "`land_mode: linear|merge` (how bundled `batch-task` lands: linear, the default, = one fast-forwarded commit with a `Slice: <ID>` trailer; merge = `git merge --no-ff`), " +
-        "`merge_driver: <name>=<command>` (the git merge driver its rebase runs), `sync_build: <command run in the task's worktree after its branch is rebased>`. " +
+        "`merge_driver: <name>=<command>` (the git merge driver its rebase runs), `sync_build: <command run in the task's worktree after its branch is rebased>`, `executor: claude|codex` (the executor of a line without its own: codex runs the task workflow's model_table Codex rows as Codex). " +
         "And/or `reserve_slots: N` (a whole number ≥ 0, `0` or `null` = none: up to N lines run above the window, admitted only for an answered human wait or an `urgent` pending line; `batch_size: 0` pauses them too). " +
         '`until: "<TASK-ID> done"` with the window makes it temporary: the engine restores the window and reason it replaced at the mark of that line that leaves running (done, failed, dropped or released), so a raised window is never left raised; a plain window set meanwhile drops the pending revert. ' +
         "One call sets the window, either key or all; the other header keys are untouched. " +
@@ -1943,6 +1945,13 @@ export function registerTools(
             .nullable()
             .optional()
             .describe("`files`: only FILE entries of `touches:` conflict; null removes the key"),
+          executor: z
+            .enum(["claude", "codex"])
+            .nullable()
+            .optional()
+            .describe(
+              "The executor of a line without its own `executor:`: `codex` runs the task workflow's model_table Codex rows as Codex; null removes the key (= claude)",
+            ),
           reserve_slots: z
             .number()
             .int()
@@ -1968,7 +1977,7 @@ export function registerTools(
         const keys = HEADER_KEY_ARGS.filter(k => args[k] !== undefined);
         if (!window && keys.length === 0)
           throw new QueueError(
-            "queue_header needs batch_size + reason, a header key (archive_after_days, reserve_slots, exclusive_hold, base, review_base, land_test, record_file, land_branch, land_mode, merge_driver, sync_build, overlap), or several",
+            "queue_header needs batch_size + reason, a header key (archive_after_days, reserve_slots, exclusive_hold, base, review_base, land_test, record_file, land_branch, land_mode, merge_driver, sync_build, overlap, executor), or several",
           );
         if (window && (args.batch_size === undefined || args.reason === undefined))
           throw new QueueError("batch_size and reason go together");
@@ -2006,6 +2015,7 @@ const HEADER_KEY_ARGS = [
   "land_mode",
   "merge_driver",
   "sync_build",
+  "executor",
 ] as const;
 
 /** The queue a call means: `file` (a full path), else `queue` (a name), else the project's default. */

@@ -1,0 +1,521 @@
+// ENG-CODEX-EXECUTOR-BACKEND: a model_table row may run its stage on OpenAI Codex CLI (`codex:<id>` with an
+// `account` and a Claude `fallback`), only for a task that opted in (`executor: codex`); `wf-codex` runs it
+// under the account's pool lock, and a usage limit falls the task back to the Claude rows with the reset
+// Codex reported.
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { EventEmitter } from "node:events";
+import { build } from "esbuild";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import {
+  codexExecArgs,
+  limitResetsAt,
+  mcpEnvOf,
+  parseExecEvents,
+  usageLimitMessage,
+} from "./codex.js";
+import { codexGateOutput, mergeOutputs, patchFiles } from "./codex-gate.js";
+import { applyModelTable, modelTableErrors } from "./model-table.js";
+import { ownerPid } from "./owner-pid.js";
+import { Pool } from "./pool.js";
+import { processStart } from "./process.js";
+import { editQueueLine, formatTask, planPick, readQueue, setQueueHeaderKey } from "./queue.js";
+import { cleanupDir, createTestEngine } from "./test-helpers.js";
+import { ModelTableObjectSchema, type ModelTable } from "./types.js";
+
+const SRC = path.dirname(fileURLToPath(import.meta.url));
+
+const dirs: string[] = [];
+afterEach(() => {
+  for (const d of dirs.splice(0)) cleanupDir(d);
+});
+const tmp = (tag: string): string => {
+  const d = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `wf-codex-${tag}-`)));
+  dirs.push(d);
+  return d;
+};
+
+const CODEX_ROW = {
+  upto: 10,
+  model: "codex:gpt-6.1-terra",
+  effort: "high",
+  account: "w1",
+  fallback: { model: "opus", effort: "high" },
+} as const;
+
+const TABLE: ModelTable = {
+  stages: {
+    plan: [{ ...CODEX_ROW }],
+    execute: [{ ...CODEX_ROW }],
+    review: [{ upto: 10, model: "opus", effort: "high" }],
+  },
+};
+
+describe("model_table Codex rows", () => {
+  it("parses a Codex row and names what it lacks or a Claude row carries", () => {
+    expect(ModelTableObjectSchema.parse({ stages: { plan: [CODEX_ROW] } })).toBeTruthy();
+    expect(
+      modelTableErrors(
+        {
+          stages: {
+            plan: [{ upto: 10, model: "codex:x", effort: "high" }],
+            fix: [{ upto: 10, model: "opus", effort: "ultra", account: "w1" }],
+            execute: [
+              {
+                upto: 10,
+                model: "codex:y",
+                effort: "high",
+                account: "w1",
+                fallback: { model: "codex:z", effort: "high" },
+              },
+            ],
+          },
+        },
+        new Set(),
+      ),
+    ).toEqual([
+      'model_table stage "plan" row 1: a Codex row needs `account` (a name settings.json `codex.accounts` maps)',
+      'model_table stage "plan" row 1: a Codex row needs `fallback: { model, effort }` (the Claude row the stage runs on without Codex)',
+      'model_table stage "fix" row 1: `account`, effort `ultra` belong(s) to a Codex row (model `codex:<id>`)',
+      'model_table stage "execute" row 1: a Codex row\'s `fallback` is a Claude model, not another Codex one',
+    ]);
+    expect(modelTableErrors(TABLE, new Set())).toEqual([]);
+  });
+
+  it("runs the fallback unless the task opted in; executor_fallback puts it back on Claude", () => {
+    const set = (ctx: Record<string, unknown>, ...keys: string[]) =>
+      applyModelTable(ctx, TABLE, {}, new Set(keys))!.context;
+    const plain = set({ difficulty: 2 }, "difficulty");
+    expect([plain.model_plan, plain.effort_plan, plain.account_plan]).toEqual([
+      "opus",
+      "high",
+      undefined,
+    ]);
+    const codex = set({ ...plain, executor: "codex" }, "executor");
+    expect([codex.model_plan, codex.effort_plan, codex.account_plan]).toEqual([
+      "codex:gpt-6.1-terra",
+      "high",
+      "w1",
+    ]);
+    expect([codex.model, codex.account, codex.model_review]).toEqual([
+      "codex:gpt-6.1-terra",
+      "w1",
+      "opus",
+    ]);
+    const r = applyModelTable(
+      { ...codex, executor_fallback: "codex w1 usage limit until 2026-12-05T23:33:03.000Z" },
+      TABLE,
+      {},
+      new Set(["executor_fallback"]),
+    )!;
+    expect([r.context.model_plan, r.context.account_plan, r.context.account]).toEqual([
+      "opus",
+      undefined,
+      undefined,
+    ]);
+    expect(r.note).toContain("executor fallback (codex w1 usage limit until");
+  });
+
+  it("an engine write of executor / executor_fallback re-derives the stage rows", async () => {
+    const { engine, storage } = createTestEngine({
+      task: {
+        initial: "work",
+        model_table: TABLE,
+        states: {
+          work: { prompt: "{{context.model_plan}}", transitions: { done: "end" } },
+          end: { terminal: true, outcome: "complete" },
+        },
+      },
+    });
+    const s = await engine.start("task");
+    await engine.setContext(s.sessionId, "difficulty", 3);
+    await engine.setContext(s.sessionId, "executor", "codex");
+    expect(storage.read(s.sessionId)!.context.model_plan).toBe("codex:gpt-6.1-terra");
+    await engine.setContext(s.sessionId, "executor_fallback", "codex w1 usage limit");
+    expect(storage.read(s.sessionId)!.context.model_plan).toBe("opus");
+  });
+});
+
+describe("owner pid", () => {
+  it("WF_OWNER_PID names the Claude Code process a delegate server acts for", () => {
+    expect(ownerPid({})).toBe(process.ppid);
+    expect(ownerPid({ WF_OWNER_PID: "4242" })).toBe(4242);
+    expect(ownerPid({ WF_OWNER_PID: "x" })).toBe(process.ppid);
+    expect(mcpEnvOf({ STATE_DIR: "/s", WF_THREADS: "4", PATH: "/bin" }, 77)).toEqual({
+      STATE_DIR: "/s",
+      WF_OWNER_PID: "77",
+    });
+  });
+});
+
+describe("two servers of one owner (the owner's own and wf-codex's delegate)", () => {
+  const WF = {
+    task: {
+      initial: "a",
+      states: {
+        a: { prompt: "A", transitions: { go: "gate" } },
+        gate: { type: "exec", command: "sleep 1", on_success: "end", on_error: "end" },
+        end: { terminal: true, outcome: "complete" },
+      },
+    },
+  };
+
+  it("a step this server runs names it; another live server's step is never adopted, a dead one's is", async () => {
+    const { engine, storage } = createTestEngine(WF);
+    const mine = await engine.start("task");
+    const moving = engine.transition(mine.sessionId, "go");
+    let server: unknown;
+    for (let i = 0; i < 100 && server === undefined; i++) {
+      await new Promise(r => setTimeout(r, 10));
+      const cur = storage.read(mine.sessionId);
+      server = cur?.running_exec?.server ?? cur?.pending_action?.server;
+    }
+    expect(server).toMatchObject({ pid: process.pid });
+    await moving;
+
+    // the other server: a live process of its own, acting for the same owner
+    const other = spawn("sleep", ["30"], { stdio: "ignore" });
+    try {
+      const s = await engine.start("task");
+      const cur = storage.read(s.sessionId)!;
+      await storage.write(s.sessionId, {
+        ...cur,
+        stack: [{ ...cur.stack[0], current_state: "gate" }],
+        pending_action: {
+          frame: 0,
+          state: "gate",
+          at: new Date().toISOString(),
+          server: { pid: other.pid!, start: processStart(other.pid!) },
+        },
+      });
+      expect(storage.read(s.sessionId)!.context.claude_code_pid).toBe(ownerPid());
+      expect(engine.orphanedStep(s.sessionId)).toBeUndefined();
+      expect(engine.getStatus(s.sessionId).prompt).toContain(
+        `running in another server of this owner (server PID ${other.pid})`,
+      );
+      const gone = new Promise(r => other.once("exit", r));
+      other.kill("SIGKILL");
+      await gone;
+      expect(engine.orphanedStep(s.sessionId)).toBe("rerun");
+    } finally {
+      other.kill("SIGKILL");
+    }
+  });
+});
+
+describe("pool waiter", () => {
+  it("a watcher that errors while a waiter waits closes; the waiter is still granted by its poll", async () => {
+    const dir = tmp("pool");
+    const pool = new Pool(dir);
+    const closed = vi.fn();
+    const spy = vi.spyOn(fs, "watch").mockImplementation((() => {
+      const w = Object.assign(new EventEmitter(), { close: closed });
+      setTimeout(() => w.emit("error", Object.assign(new Error("EMFILE"), { code: "EMFILE" })), 30);
+      return w;
+    }) as unknown as typeof fs.watch);
+    try {
+      const a = await pool.acquire({ threads: 0, locks: ["L"] });
+      const b = pool.acquire({ threads: 0, locks: ["L"] }, { pollMs: 100 });
+      await new Promise(r => setTimeout(r, 120));
+      if (a.status === "granted") await a.lease.release();
+      const got = await b;
+      expect(got.status).toBe("granted");
+      expect(closed).toHaveBeenCalled();
+      if (got.status === "granted") await got.lease.release();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
+
+describe("codex exec argv and events", () => {
+  it("runs workspace-write with the engine's MCP server and gate, the prompt on stdin", () => {
+    const args = codexExecArgs({
+      model: "codex:gpt-6-luna",
+      effort: "low",
+      cwd: "/w",
+      addDirs: ["/g", "/p"],
+      pluginRoot: "/plug",
+      mcpEnv: { WF_OWNER_PID: "9" },
+      toolTimeoutSec: 7200,
+    });
+    expect(args.slice(0, 4)).toEqual(["exec", "--json", "-m", "gpt-6-luna"]);
+    expect(args).toContain("workspace-write");
+    expect(args).toContain(
+      'hooks.PreToolUse=[{matcher="*",hooks=[{type="command",command="/plug/hooks/codex-gate.sh"}]}]',
+    );
+    expect(args).toContain('mcp_servers.wf.env={WF_OWNER_PID="9"}');
+    expect(args.join(" ")).toContain("--add-dir /g --add-dir /p");
+    expect(args[args.length - 1]).toBe("-");
+  });
+
+  it("reads the thread, the usage and a limit's reset from Codex's own records", () => {
+    const ev = parseExecEvents(
+      [
+        '{"type":"thread.started","thread_id":"t1"}',
+        '{"type":"turn.completed","usage":{"input_tokens":100,"cached_input_tokens":40,"output_tokens":5}}',
+        '{"type":"turn.failed","error":{"message":"You\'ve hit your usage limit. Try again at 9:05 PM."}}',
+      ].join("\n"),
+    );
+    expect(ev).toEqual({
+      threadId: "t1",
+      usage: { input: 100, cached: 40, output: 5, reasoning: 0, total: 105 },
+      failures: ["You've hit your usage limit. Try again at 9:05 PM."],
+      errors: [],
+    });
+    expect(
+      limitResetsAt({ primary: { usedPercent: 100, resetsAt: 50 }, secondary: { usedPercent: 4 } }),
+    ).toBe(50);
+    // the limit's words in a run that succeeded are no limit; an error event counts only beside a failed exit
+    const words = parseExecEvents(
+      '{"type":"error","message":"You\'ve hit your usage limit."}\n{"type":"turn.completed","usage":{}}',
+    );
+    expect(usageLimitMessage(words, 0)).toBeUndefined();
+    expect(usageLimitMessage(words, 1)).toBe("You've hit your usage limit.");
+    expect(usageLimitMessage(ev, 0)).toBe("You've hit your usage limit. Try again at 9:05 PM.");
+    // nothing exhausted and no window named: no reset is guessed
+    expect(limitResetsAt({ primary: { usedPercent: 99, resetsAt: 50 } })).toBeUndefined();
+  });
+});
+
+describe("codex gate", () => {
+  it("reads a patch's files; an ask becomes a deny; a rewrite carries an allow", () => {
+    expect(
+      patchFiles(
+        "*** Begin Patch\n*** Add File: /a/x.md\n+hi\n+there\n*** Update File: /a/y\n@@\n-a\n+b\n*** Delete File: /a/z\n*** End Patch",
+      ),
+    ).toEqual([
+      { path: "/a/x.md", op: "add", content: "hi\nthere" },
+      { path: "/a/y", op: "edit" },
+      { path: "/a/z", op: "edit" },
+    ]);
+    expect(
+      mergeOutputs([{ permissionDecision: "ask", permissionDecisionReason: "trust" }], []),
+    ).toMatchObject({ permissionDecision: "deny" });
+    expect(mergeOutputs([{ updatedInput: { command: "wf-run -- x" } }], [])).toEqual({
+      permissionDecision: "allow",
+      permissionDecisionReason: "rewritten by a gate",
+      updatedInput: { command: "wf-run -- x" },
+    });
+  });
+
+  it("a Codex Bash call meets the project's pool gate: a deny refuses, a heavy command is wrapped", () => {
+    const repo = tmp("gate");
+    fs.mkdirSync(path.join(repo, ".git"));
+    fs.mkdirSync(path.join(repo, ".claude", "workflows"), { recursive: true });
+    fs.writeFileSync(
+      path.join(repo, ".claude", "workflows", "pool-gate.yaml"),
+      'rules:\n  - match: /^git\\s+stash\\b/\n    deny: "no stash"\n  - match: /^sh\\s+heavy\\.sh\\b/\n    threads: 1\n',
+    );
+    const call = (command: string) =>
+      codexGateOutput(
+        { tool_name: "Bash", tool_input: { command }, cwd: repo },
+        { PATH: process.env.PATH, HOME: repo },
+        () => {},
+      );
+    expect(call("git stash list")).toMatchObject({
+      permissionDecision: "deny",
+      permissionDecisionReason: "pool-gate: no stash",
+    });
+    const heavy = call("sh heavy.sh") as {
+      permissionDecision: string;
+      updatedInput: { command: string };
+    };
+    expect(heavy.permissionDecision).toBe("allow");
+    expect(heavy.updatedInput.command).toContain("wf-run");
+    expect(call("ls")).toBeUndefined();
+  });
+});
+
+describe("queue executor", () => {
+  it("a line's executor, else the header's, rides on the admitted task; another value is refused", async () => {
+    const d = tmp("queue");
+    const file = path.join(d, "queue.yaml");
+    fs.writeFileSync(
+      file,
+      "batch_size: 3\nreason: t\ntasks:\n" +
+        "  - id: A\n    status: pending\n    difficulty: 3\n    executor: codex\n    touches: src/a\n    text: x\n" +
+        "  - id: B\n    status: pending\n    difficulty: 3\n    touches: src/b\n    text: x\n",
+    );
+    const admitted = planPick(readQueue(file)).admitted;
+    expect(admitted.map(a => [a.id, a.executor])).toEqual([
+      ["A", "codex"],
+      ["B", undefined],
+    ]);
+    expect(formatTask(admitted[0])).toMatch(/\texecutor=codex$/);
+    await setQueueHeaderKey(file, "executor", "codex");
+    expect(planPick(readQueue(file)).admitted.map(a => a.executor)).toEqual(["codex", "codex"]);
+    await expect(setQueueHeaderKey(file, "executor", "gemini")).rejects.toThrow(
+      "executor is one of claude, codex",
+    );
+    await expect(editQueueLine(file, "B", { executor: "gemini" })).rejects.toThrow(
+      'B: executor: "gemini" is not one of claude, codex',
+    );
+  });
+});
+
+/** A stand-in for `codex`: records each run's span, prints the events `FAKE_MODE` asks for, writes a rollout. */
+const FAKE_CODEX = `#!/usr/bin/env node
+const fs = require("fs"), path = require("path");
+const start = Date.now();
+fs.readFileSync(0, "utf8");
+const home = process.env.CODEX_HOME, mode = process.env.FAKE_MODE || "ok";
+const thread = "th-" + process.pid;
+const day = path.join(home, "sessions", "2026", "12", "05");
+fs.mkdirSync(day, { recursive: true });
+const limits = mode === "limit"
+  ? { primary: { used_percent: 100, window_minutes: 300, resets_at: 4102444800 }, secondary: { used_percent: 10, window_minutes: 10080, resets_at: 4103000000 } }
+  : { primary: { used_percent: 3, window_minutes: 300, resets_at: 4102444800 } };
+fs.writeFileSync(path.join(day, "rollout-x-" + thread + ".jsonl"), JSON.stringify({ type: "event_msg", payload: { type: "token_count",
+  info: { total_token_usage: { input_tokens: 1000, cached_input_tokens: 600, output_tokens: 50, reasoning_output_tokens: 7, total_tokens: 1050 } },
+  rate_limits: limits } }) + "\\n");
+console.log(JSON.stringify({ type: "thread.started", thread_id: thread }));
+const end = () => {
+  fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({ start, end: Date.now(), args: process.argv.slice(2) }) + "\\n");
+  if (mode === "limit") {
+    console.log(JSON.stringify({ type: "turn.failed", error: { message: "You've hit your usage limit. Try again at 9:05 PM." } }));
+    process.exit(1);
+  }
+  if (mode === "words")
+    console.log(JSON.stringify({ type: "error", message: "You've hit your usage limit. Reconnecting..." }));
+  console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 1000, cached_input_tokens: 600, output_tokens: 50 } }));
+  process.exit(0);
+};
+setTimeout(end, Number(process.env.FAKE_SLEEP_MS || 0));
+`;
+
+describe("wf-codex", () => {
+  const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "wf-codex-cli-")));
+  const plugin = path.join(scratch, "plugin");
+  const repo = path.join(scratch, "repo");
+  const home = path.join(scratch, "codex-home");
+  const pool = path.join(scratch, "pool");
+  const fake = path.join(scratch, "codex");
+  const log = path.join(scratch, "fake.log");
+  beforeAll(async () => {
+    for (const d of [path.join(repo, ".git"), path.join(repo, ".claude", "workflows"), home])
+      fs.mkdirSync(d, { recursive: true });
+    fs.writeFileSync(
+      path.join(repo, ".claude", "workflows", "settings.json"),
+      JSON.stringify({ codex: { accounts: { w1: home, w2: home } } }),
+    );
+    fs.writeFileSync(fake, FAKE_CODEX, { mode: 0o755 });
+    fs.mkdirSync(plugin, { recursive: true });
+    fs.writeFileSync(path.join(plugin, "package.json"), '{"type":"module"}');
+    for (const entry of ["codex-cli", "wf-run"])
+      await build({
+        entryPoints: [path.join(SRC, `${entry}.ts`)],
+        bundle: true,
+        platform: "node",
+        format: "esm",
+        target: "node18",
+        banner: {
+          js: 'import { createRequire as __cr } from "node:module"; const require = __cr(import.meta.url);',
+        },
+        outfile: path.join(plugin, "build", `${entry}.js`),
+        logLevel: "silent",
+      });
+  });
+  afterAll(() => cleanupDir(scratch));
+  afterEach(() => {
+    fs.rmSync(pool, { recursive: true, force: true });
+    fs.rmSync(log, { force: true });
+  });
+
+  const run = (
+    account: string,
+    env: Record<string, string> = {},
+    extra: string[] = [],
+  ): Promise<{ code: number | null; out: string; err: string }> =>
+    new Promise(resolve => {
+      const child = spawn(
+        process.execPath,
+        [
+          path.join(plugin, "build", "codex-cli.js"),
+          ...(extra[0] === "--limit"
+            ? extra
+            : [
+                "--account",
+                account,
+                "--model",
+                "codex:m1",
+                "--effort",
+                "high",
+                "--prompt",
+                "brief",
+                ...extra,
+              ]),
+          "--cwd",
+          repo,
+        ],
+        {
+          cwd: repo,
+          env: {
+            PATH: process.env.PATH,
+            HOME: scratch,
+            WF_POOL_DIR: pool,
+            WF_CODEX_BIN: fake,
+            FAKE_LOG: log,
+            WF_OWNER_PID: "4242",
+            ...env,
+          },
+        },
+      );
+      let out = "";
+      let err = "";
+      child.stdout.on("data", (b: Buffer) => (out += b.toString()));
+      child.stderr.on("data", (b: Buffer) => (err += b.toString()));
+      child.on("close", code => resolve({ code, out, err }));
+    });
+  const runs = (): { start: number; end: number; args: string[] }[] =>
+    fs.existsSync(log)
+      ? fs
+          .readFileSync(log, "utf8")
+          .trim()
+          .split("\n")
+          .map(l => JSON.parse(l) as { start: number; end: number; args: string[] })
+      : [];
+
+  it("a run prints Codex's total tokens and passes the model, effort and owner on", async () => {
+    const r = await run("w1");
+    expect(r.code).toBe(0);
+    expect(r.out).toBe("1050\n");
+    expect(r.err).toContain("codex:m1/high@w1 exit 0; tokens total=1050");
+    const args = runs()[0].args.join(" ");
+    expect(args).toContain("-m m1");
+    expect(args).toContain('model_reasoning_effort="high"');
+    expect(args).toContain('WF_OWNER_PID="4242"');
+  });
+
+  it("a usage limit exits 76 with the reset Codex reported, and a later run waits it out without Codex", async () => {
+    const hit = await run("w1", { FAKE_MODE: "limit" });
+    expect(hit.code).toBe(76);
+    expect(hit.out.trim()).toBe(
+      "codex w1 usage limit until 2100-01-01T00:00:00.000Z: You've hit your usage limit. Try again at 9:05 PM.",
+    );
+    const again = await run("w1");
+    expect(again.code).toBe(76);
+    expect(runs()).toHaveLength(1);
+    expect((await run("w1", {}, ["--limit", "w1"])).out.trim()).toBe(hit.out.trim());
+    // another account is not held by w1's limit
+    expect((await run("w2")).code).toBe(0);
+  });
+
+  it("the limit's words in a run Codex ended 0 are no limit: tokens, exit 0, nothing recorded", async () => {
+    const r = await run("w1", { FAKE_MODE: "words" });
+    expect([r.code, r.out]).toEqual([0, "1050\n"]);
+    expect(fs.existsSync(path.join(pool, "codex", "w1.limit.json"))).toBe(false);
+    expect((await run("w1")).code).toBe(0);
+  });
+
+  it("one account runs one Codex worker at a time (its pool lock)", async () => {
+    const env = { FAKE_SLEEP_MS: "700" };
+    const [a, b] = await Promise.all([run("w1", env), run("w1", env)]);
+    expect([a.code, b.code]).toEqual([0, 0]);
+    const [x, y] = runs().sort((p, q) => p.start - q.start);
+    expect(y.start).toBeGreaterThanOrEqual(x.end);
+  });
+});

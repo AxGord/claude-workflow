@@ -203,7 +203,7 @@ states:
       1. `start({workflow: <its workflow column; `-` → "{{context.task_workflow}}">, parent_session_id:
          "{{session_id}}", cwd: "<its repo>", context: {task: "<ID>", queue_file: "{{context.queue_file}}",
          difficulty: "<its difficulty column>"}}; add `memory_index: "{{context.memory_index}}"` to
-         that context when it is not empty)` — for a line whose difficulty is `-` pass instead
+         that context when it is not empty, and `executor: "<X>"` when the line ends with `executor=<X>`)` — for a line whose difficulty is `-` pass instead
          `model: "<its model column>", effort: "<its effort column>"` (a `-` column: leave that key out) → session P (the repo's own
          workflows are found from that cwd).
       2. A task workflow with a `driver:` (bundled `batch-task`) — `start`'s answer ends with a DRIVER block:

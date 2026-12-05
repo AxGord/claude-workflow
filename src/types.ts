@@ -94,12 +94,27 @@ export const ModelChoiceObjectSchema = z
   .object({ model: z.string().min(1), effort: EffortSchema })
   .strict();
 
-/** A `model_table` row: the difficulties up to `upto` (after the previous row's) take this model and effort. */
+/** The prefix of a row's `model` that runs the stage on OpenAI Codex CLI (`codex:<model id>`), not a Claude agent. */
+export const CODEX_MODEL_PREFIX = "codex:";
+
+/** A Codex account: the name `.claude/workflows/settings.json` `codex.accounts` maps to a `CODEX_HOME` directory. */
+export const CodexAccountSchema = z
+  .string()
+  .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/, "an account name is letters, digits, `.`, `_` or `-`");
+
+/**
+ * A `model_table` row: the difficulties up to `upto` (after the previous row's) take this model and effort.
+ * A Codex row (`model: codex:<id>`) also names its `account` and the Claude `fallback` the stage runs on
+ * when the task did not opt in (`context.executor` is not `codex`) or Codex hit its usage limit; its
+ * effort may be Codex's `ultra` too.
+ */
 export const ModelRowObjectSchema = z
   .object({
     upto: z.number().int().min(DIFFICULTY_MIN).max(DIFFICULTY_MAX),
     model: z.string().min(1),
-    effort: EffortSchema,
+    effort: z.union([EffortSchema, z.literal("ultra")]),
+    account: CodexAccountSchema.optional(),
+    fallback: ModelChoiceObjectSchema.optional(),
   })
   .strict();
 
@@ -567,10 +582,18 @@ export interface Delivery extends AgentStep {
   readonly tokens?: { readonly key: string; readonly base: number; readonly value: number };
 }
 
+/** The engine server process that runs a step: its pid and start time (`ps -o lstart`, absent when unread). */
+export interface ServerRef {
+  readonly pid: number;
+  readonly start?: string;
+}
+
 /** A session's foreground exec in flight, recorded so a resume can take it over. */
 export interface RunningExec extends DetachedRun {
   readonly frame: number;
   readonly state: string;
+  /** The server that runs it: while that server lives, no other server of the same owner adopts it. */
+  readonly server?: ServerRef;
 }
 
 export interface SessionState {
@@ -664,6 +687,8 @@ export interface PendingAction {
   readonly at: string;
   /** When a `resource:` / `fanout:` exec's run began (its first lease granted): its stall clock starts there. */
   readonly run_at?: string;
+  /** The server that runs the step: while that server lives, no other server of the same owner runs it again. */
+  readonly server?: ServerRef;
 }
 
 export interface WorkflowOverrides {

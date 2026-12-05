@@ -37,21 +37,9 @@
   },
   {
     "file": "src/engine.ts",
-    "rule": "@typescript-eslint/no-base-to-string",
-    "message": "'ownerPid' may use Object's default stringification format ('[object Object]') when stringified.",
-    "count": 2
-  },
-  {
-    "file": "src/engine.ts",
     "rule": "@typescript-eslint/no-unused-vars",
     "message": "'parentWf' is assigned a value but never used.",
     "count": 1
-  },
-  {
-    "file": "src/engine.ts",
-    "rule": "@typescript-eslint/restrict-template-expressions",
-    "message": "Invalid type \"{} | null\" of template literal expression.",
-    "count": 2
   },
   {
     "file": "src/engine.ts",

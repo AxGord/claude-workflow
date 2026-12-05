@@ -1221,12 +1221,18 @@ export class Pool {
     }
   }
 
-  /** Call `onChange` whenever pool.json is replaced; polling stays the fallback. */
+  /**
+   * Call `onChange` whenever pool.json is replaced; polling stays the fallback. A watcher that fails
+   * later (a sandbox that refuses file events answers EMFILE) closes itself: its unhandled `error`
+   * would kill the waiting process.
+   */
   private _watch(onChange: () => void): fs.FSWatcher | undefined {
     try {
-      return fs.watch(this.dir, (_event, filename) => {
+      const watcher = fs.watch(this.dir, (_event, filename) => {
         if (filename === POOL_FILE) onChange();
       });
+      watcher.on("error", () => watcher.close());
+      return watcher;
     } catch {
       return undefined;
     }
