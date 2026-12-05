@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, afterEach } from "vitest";
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -1816,10 +1816,17 @@ describe("wf-run CLI (real processes)", () => {
     for (let i = 0; i < 200 && !fs.existsSync(ready); i++)
       await new Promise(r => setTimeout(r, 25));
     const grandchild = Number(fs.readFileSync(ready, "utf8"));
-    groups.push(grandchild);
     for (let i = 0; i < 100 && readPool(dir).leases[0]?.pgid === undefined; i++)
       await new Promise(r => setTimeout(r, 20));
-    expect(readPool(dir).leases[0]).toMatchObject({ pgid: grandchild, owns_group: true });
+    // the command runs under the measuring shell, which leads the group: the recorded group holds the command
+    const group = readPool(dir).leases[0].pgid!;
+    groups.push(group);
+    expect(readPool(dir).leases[0]).toMatchObject({ owns_group: true });
+    expect(
+      spawnSync("ps", ["-o", "pgid=", "-p", String(grandchild)], {
+        encoding: "utf8",
+      }).stdout.trim(),
+    ).toBe(String(group));
     // the grandchild holds the stdio pipes open: wait for the exit, not the close
     const exited = new Promise(r => child.on("exit", r));
     child.kill("SIGKILL");
@@ -1831,7 +1838,7 @@ describe("wf-run CLI (real processes)", () => {
     const orphaned = readPool(dir).leases[0].orphaned!;
     expect(orphaned).toBeGreaterThan(0);
     await new Promise(r => setTimeout(r, 100));
-    expect(isGroupAlive(grandchild)).toBe(true);
+    expect(isGroupAlive(group)).toBe(true);
     expect((await pool.status()).leases).toHaveLength(1);
     // past the grace: SIGKILL
     const state = readPool(dir);
@@ -1843,13 +1850,12 @@ describe("wf-run CLI (real processes)", () => {
       }),
     );
     await pool.status();
-    for (let i = 0; i < 100 && isGroupAlive(grandchild); i++)
-      await new Promise(r => setTimeout(r, 20));
-    expect(isGroupAlive(grandchild)).toBe(false);
+    for (let i = 0; i < 100 && isGroupAlive(group); i++) await new Promise(r => setTimeout(r, 20));
+    expect(isGroupAlive(group)).toBe(false);
     expect((await pool.status()).leases).toEqual([]);
     expect(readPool(dir)).toEqual({ leases: [], waiting: [] });
     expect(fs.readFileSync(path.join(dir, "pool.log"), "utf8")).toMatch(
-      new RegExp(`orphan: pid ${child.pid} is dead, SIGTERM its group ${grandchild} — `),
+      new RegExp(`orphan: pid ${child.pid} is dead, SIGTERM its group ${group} — `),
     );
   });
 

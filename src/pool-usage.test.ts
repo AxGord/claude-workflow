@@ -9,7 +9,9 @@ import { Pool, formatStatus, type PoolProbes } from "./pool.js";
 import {
   advanceMeter,
   appendUsage,
+  CPU_MEASURE_SCRIPT,
   formatUsage,
+  parseChildCpuMs,
   parseSince,
   readUsage,
   summarizeUsage,
@@ -254,8 +256,75 @@ describe("the per-label usage", () => {
     expect(rows[1]).toMatchObject({ n: 1, held: 3, used: 6, idleThreadMin: 0, overThreadMin: 1 });
     const text = formatUsage(rows, 3_600_000, "/pool");
     expect(text).toMatch(/idle thr-min/);
-    expect(text).toMatch(/2 +3\.0 +1\.0 +4\.0 +0\.0 +100% +slice-gate infra\*/);
-    expect(formatUsage([], 3_600_000, "/pool")).toMatch(/none: no measured lease/);
+    expect(text).toMatch(/2 +3\.0 +1\.0 +4\.0 +0\.0 +100% +- +- +slice-gate infra\*/);
+    expect(formatUsage([], 3_600_000, "/pool")).toMatch(/none: no lease ended/);
+  });
+
+  it("adds the cpu minutes of the runs that were measured and the p90 queue wait, and shows a row with neither as -", () => {
+    const now = 10_000_000;
+    const waits = [10, 20, 30, 40, 50, 60, 70, 80, 90, 1000].map(s => s * 1000);
+    const rows = summarizeUsage(
+      [
+        ...waits.map((w, i) =>
+          rec({ at: now - 1000 * (i + 1), waited_ms: w, ...(i < 2 ? { cpu_ms: 90_000 } : {}) }),
+        ),
+        rec({ at: now - 500, label: "old format" }),
+      ],
+      now,
+      3_600_000,
+    );
+    const [measured, old] = rows;
+    expect(measured.label).toBe("slice-gate infra*");
+    expect(measured.cpuMin).toBe(3);
+    // nearest rank: the 9th of 10 sorted waits
+    expect(measured.waitP90Ms).toBe(90_000);
+    expect(old.cpuMin).toBeUndefined();
+    expect(old.waitP90Ms).toBeUndefined();
+    const text = formatUsage(rows, 3_600_000, "/pool");
+    expect(text).toMatch(/cpu-min +wait p90 +label/);
+    expect(text).toMatch(/100% +3\.0 +1m30s +slice-gate infra\*/);
+    expect(text).toMatch(/100% +- +- +old format/);
+  });
+
+  it("reads the cpu of the children off the second line of times, in any locale", () => {
+    expect(parseChildCpuMs("0m0.001s 0m0.003s\n0m1.482s 0m0.064s\n")).toBe(1546);
+    expect(parseChildCpuMs("0m0,001s 0m0,003s\n2m3,5s 0m0,5s\n")).toBe(124_000);
+    expect(parseChildCpuMs("")).toBeUndefined();
+    expect(parseChildCpuMs("0m0.001s 0m0.003s\n")).toBeUndefined();
+  });
+
+  it("a lease records how long it queued and the cpu its runner measured, even when nothing sampled it", async () => {
+    const dir = poolDir();
+    const pool = new Pool(
+      dir,
+      probesRunning(() => 1),
+    );
+    const first = await pool.acquire({ threads: 10, label: "slice-gate ENG-ONE infra4" });
+    if (first.status !== "granted") throw new Error("not granted");
+    const t0 = Date.now();
+    const queued = pool.acquire({ threads: 4, label: "slice-gate ENG-TWO infra4" });
+    await new Promise(res => setTimeout(res, 150));
+    await first.lease.release();
+    const second = await queued;
+    if (second.status !== "granted") throw new Error("not granted");
+    await second.lease.release({ cpuMs: 1234.4 });
+    const [one, two] = readUsage(dir);
+    expect(one.waited_ms).toBeLessThanOrEqual(first.waitMs);
+    expect(one.cpu_ms).toBeUndefined();
+    expect(two.waited_ms).toBeGreaterThanOrEqual(100);
+    expect(two.waited_ms).toBeLessThanOrEqual(Date.now() - t0);
+    expect(two.cpu_ms).toBe(1234);
+    expect(two.measured_ms).toBe(0);
+  });
+
+  it("a record written before the columns is still read; a bad column drops the line", () => {
+    const dir = poolDir();
+    appendUsage(dir, rec({ label: "old" }));
+    fs.appendFileSync(
+      path.join(dir, "usage.jsonl"),
+      `${JSON.stringify({ ...rec({ label: "bad" }), cpu_ms: "x" })}\n`,
+    );
+    expect(readUsage(dir).map(r => r.label)).toEqual(["old"]);
   });
 
   it("reads both files, skips a damaged line, and parses a window", () => {
@@ -294,5 +363,75 @@ describe("the per-label usage", () => {
     expect(ok.stdout).toMatch(/idle thr-min/);
     expect(run(["--since", "2h", "--", "true"]).status).toBe(64);
     expect(run(["--usage", "--since", "yesterday"]).status).toBe(64);
+  });
+});
+
+describe("wf-run measures the cpu of its command", () => {
+  const out = path.join(os.tmpdir(), `wf-run-cpu-${process.pid}`, "wf-run.cjs");
+  afterAll(() => cleanupDir(path.dirname(out)));
+  const wfRun = async (dir: string, args: string[]) => {
+    if (!fs.existsSync(out))
+      await build({
+        entryPoints: [path.join(SRC, "wf-run.ts")],
+        bundle: true,
+        platform: "node",
+        format: "cjs",
+        target: "node18",
+        outfile: out,
+        logLevel: "silent",
+      });
+    return spawnSync(process.execPath, [out, ...args], {
+      env: { ...process.env, WF_POOL_DIR: dir },
+      encoding: "utf8",
+    });
+  };
+
+  it("records the cpu_ms of a busy child and its grandchildren, and keeps the child's exit code", async () => {
+    const dir = poolDir();
+    // 2 children each burning 300 ms of cpu (not wall): the total is the children's, not wf-run's
+    const spin = "while(process.cpuUsage().user<300000);";
+    const run = await wfRun(dir, [
+      "--threads",
+      "2",
+      "--label",
+      "cpu probe",
+      "--",
+      "sh",
+      "-c",
+      `node -e '${spin}' & node -e '${spin}' & wait; exit 7`,
+    ]);
+    expect(run.status).toBe(7);
+    const [rec1] = readUsage(dir);
+    expect(rec1.label).toBe("cpu probe");
+    expect(rec1.cpu_ms).toBeGreaterThanOrEqual(550);
+    expect(rec1.cpu_ms).toBeLessThan(5000);
+    expect(rec1.waited_ms).toBeLessThan(5000);
+  });
+
+  it("a killed command exits 128+signal and a missing one 127, as without the measuring shell", async () => {
+    const dir = poolDir();
+    const killed = await wfRun(dir, ["--threads", "1", "--", "sh", "-c", "kill -TERM $$"]);
+    expect(killed.status).toBe(143);
+    const missing = await wfRun(dir, ["--threads", "1", "--", "wf-no-such-command-xyz"]);
+    expect(missing.status).toBe(127);
+  });
+
+  it("a command named like a shell builtin runs as the program: echo -n x prints x", async () => {
+    const run = await wfRun(poolDir(), ["--threads", "1", "--", "echo", "-n", "x"]);
+    expect(run.status).toBe(0);
+    expect(run.stdout).toBe("x");
+  });
+
+  it("the measuring shell hands the command no fd 3", () => {
+    expect(CPU_MEASURE_SCRIPT).toMatch(/\(exec "\$@"\) 3>&-/);
+    const r = spawnSync(
+      "sh",
+      ["-c", CPU_MEASURE_SCRIPT, "t", "sh", "-c", "echo x >&3 || echo closed"],
+      {
+        stdio: ["ignore", "pipe", "ignore", "ignore"],
+        encoding: "utf8",
+      },
+    );
+    expect(r.stdout).toBe("closed\n");
   });
 });

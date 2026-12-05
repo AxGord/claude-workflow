@@ -217,7 +217,7 @@ A test that needs built files compiles into its own temp dir (`tempPlugin()` in 
 | `src/executor.ts` | Action state execution — shell commands (`exec`, a `resource:` exec under a pool lease) and HTTP requests (`fetch`) |
 | `src/pool.ts` | Machine-wide thread pool: config, admission pass, lease acquire/release under a file lock |
 | `src/wf-run.ts` | The `wf-run` CLI over the pool (`--status`, `--usage`, `--budget-by`) |
-| `src/pool-usage.ts` | What each lease held against what its tree ran: the meter, `usage.jsonl`, `wf-run --usage`'s per-label table |
+| `src/pool-usage.ts` | What each lease held against what its tree ran: the meter, `usage.jsonl` (with each lease's queue wait and run cpu), `wf-run --usage`'s per-label table |
 | `src/queue.ts` | Task queue files: parse, admission (`after:` / `touches:` / `owner:` / pause), `[.]` marks under the queue's lock |
 | `src/queue-cli.ts` | The `wf-queue` CLI over `queue.ts` (exec form of `queue_next` / `queue_mark`) |
 | `src/lessons-file.ts` | `wf-queue --lessons`: a landed task's lesson records as queue lines (unverified → backlog, arm-rot-on-base → pending) or triage-file rows, rerun-safe; an optional `dest` word is validated and written into the triage row |

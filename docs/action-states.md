@@ -166,13 +166,15 @@ Size a range's `max` from a measurement of held against used (`LC_ALL=C ps`), no
   - The size of a lease is its caller's declaration — a command that holds one parallel lease across a serial phase is the caller's defect; the pool makes it visible. Admission, priority and order are unchanged.
 - **Usage**: each lease carries a meter in `pool.json` (what it held and what its tree ran, as thread-ms over the time it was sampled).
   - The meter is advanced at most every 10 s by any pass, and every 5 s by the lease's holder while its command runs, so a lease nobody polls is still sampled; a gap over 30 s is credited to nobody.
-  - A lease that ends through `release` appends one line to `<pool dir>/usage.jsonl` (rotated to `.1` past 1 MiB): its label key, threads, wall ms and the meter.
+  - A lease that ends through `release` appends one line to `<pool dir>/usage.jsonl` (rotated to `.1` past 1 MiB): its label key, threads, wall ms, the meter, `waited_ms` (arrival to grant) and, for a `wf-run` lease, `cpu_ms` (user + system cpu of the command and everything it waited for, the `time(1)` total, from `sh`'s `times`; absent for an exec state's lease or a run whose shell died before it).
   - `wf-run --usage [--since 90m|24h|2d]` (default 24h) prints, per label key (slice ids and hashes as `*`), over the leases that ended in the window, most idle first:
     - `n`,
     - mean `held` and `used` threads weighted by the sampled time,
     - `idle thr-min` (threads held above what the tree ran),
     - `over thr-min` (what it ran above its threads),
-    - `sampled` (the share of the leases' wall time that was sampled).
+    - `sampled` (the share of the leases' wall time that was sampled),
+    - `cpu-min` (the cpu minutes of the leases that carry `cpu_ms`; `-` for none),
+    - `wait p90` (the nearest-rank p90 of `waited_ms`; `-` for none).
   - A lease reaped as an orphan or dropped dead leaves no record.
 - **Starvation**: a waiter queued `starve_after` or longer is STARVED, and so is a pool with waiters that granted nothing that long.
   - `--status` / `pool_status` mark the waiter (`since … (Ns, STARVED)`) and print `STARVED: nothing granted for 2h10m, 7 waiting (held 4/10, external 7.8; over-running: pid … holds 4, runs ~12)` under the header.

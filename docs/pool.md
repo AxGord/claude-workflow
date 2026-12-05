@@ -79,7 +79,8 @@ The 30 seconds are real time: a lease nobody sampled for longer than a meter cre
 - Each finished run records its thread-time (threads held x time held, from the grant, whatever the exit status) under its label key.
 - Left is (typical thread-time, the p90, minus the thread-time used) over the threads held now, so a lease granted fewer threads shows more left. Past the typical time the row reads `over typical by 12m`.
 - The pool only reports it: the size of a lease is its caller's declaration, and the caller fixes it.
-- `wf-run --usage` adds up the leases that ended, per label, so a project can right-size its own callers.
+- `wf-run --usage` adds up the leases that ended, per label, so a project can right-size its own callers: besides held and used it shows `cpu-min` (the cpu the runs consumed, from the run's own rusage) and `wait p90` (how long the label's leases queued).
+- `runs` is the process table's recent %cpu average: a tree of many short processes (a test suite) reads about one cpu below its time(1) total, so UNDERUSE overstates idle for such labels; `wf-run --usage` shows the sampled figure.
 
 ## Using it
 
@@ -88,7 +89,7 @@ A workflow's `exec` state asks with `resource: { threads: 6, priority: 0, wait_t
 ```bash
 wf-run --threads 2-8 --wait-full 60 --lock land --label "build" -- make -j"$WF_THREADS"
 wf-run --status    # the pool: budget, load, every lease and waiter, in admission order
-wf-run --usage --since 24h    # per label: leases, threads held and used, idle and overrun thread-minutes
+wf-run --usage --since 24h    # per label: leases, threads held and used, idle and overrun thread-minutes, cpu minutes, p90 queue wait
 wf-run --budget-by -1    # one thread less for the whole machine; --budget-by 2 raises it by two
 ```
 

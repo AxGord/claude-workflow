@@ -3,7 +3,7 @@
 //   wf-run [--threads N|budget|MIN-MAX [--wait-full SEC]] [--lock NAME]… [--priority P] [--wait-timeout SEC] [--est SEC] [--est-by-threads K:SEC,…] [--label TEXT] [--efficiency] [--fail-open] -- <cmd> [args…]
 //   wf-run --status
 //   wf-run --budget-by N    moves the pool budget of config.yaml by N (negative: lowers; at least 1), machine-wide, and admits what it now fits
-//   wf-run --usage [--since 90m|24h|2d]    per label over the leases that ended in the window: n, mean held, mean used, idle and overrun thread-minutes
+//   wf-run --usage [--since 90m|24h|2d]    per label over the leases that ended in the window: n, mean held, mean used, idle and overrun thread-minutes, cpu minutes, p90 queue wait
 // The child gets WF_THREADS = the threads granted (absent for a lock-only or --efficiency run)
 // and WF_PRIORITY = this run's priority. Without --priority it is WF_PRIORITY from the environment
 // (a session exec's), else the project's `.claude/workflows/settings.json` `priority` level, else 0 (--status and --usage read neither);
@@ -13,7 +13,9 @@
 // --fail-open: a pool that cannot be used (unwritable dir, broken config) runs the command
 // without a lease (one stderr line) instead of failing it; busy is still a wait.
 import { spawn } from "node:child_process";
+import fs from "node:fs";
 import os from "node:os";
+import path from "node:path";
 import {
   EX_TEMPFAIL,
   Pool,
@@ -24,8 +26,10 @@ import {
 } from "./pool.js";
 import { curveOf } from "./estimate.js";
 import {
+  CPU_MEASURE_SCRIPT,
   DEFAULT_USAGE_WINDOW_MS,
   formatUsage,
+  parseChildCpuMs,
   parseSince,
   readUsage,
   summarizeUsage,
@@ -267,11 +271,18 @@ function fromEnvironment(): { priority: number; level?: PriorityLevel } | undefi
   return { priority, ...(level.success ? { level: level.data } : {}) };
 }
 
+interface RunResult {
+  readonly code: number;
+  readonly cpuMs?: number;
+}
+
 /**
  * Run the child in its own process group, forwarding signals to the group;
  * resolves its exit code. `onSpawn` gets the group id once the child exists.
  * WF_THREADS describes this run's own lease: `threads` when it has threads,
  * never one inherited from an outer lease; WF_PRIORITY is this run's priority.
+ * `measure`: the command runs through `sh` and `times`, and the result carries its cpu ms
+ * (what `time(1)` totals); a run that was killed before `times` ran has none.
  */
 function run(
   cmd: string,
@@ -279,7 +290,8 @@ function run(
   opts: Pick<Options, "priority" | "level">,
   threads?: number,
   onSpawn?: (pgid: number) => Promise<void>,
-): Promise<number> {
+  measure = false,
+): Promise<RunResult> {
   const {
     WF_THREADS: _threads,
     WF_PRIORITY: _priority,
@@ -289,9 +301,30 @@ function run(
   if (threads !== undefined && threads > 0) env.WF_THREADS = String(threads);
   env.WF_PRIORITY = String(opts.priority);
   if (opts.level) env.WF_PRIORITY_LEVEL = opts.level;
+  const scratch = measure ? fs.mkdtempSync(path.join(os.tmpdir(), "wf-run-")) : undefined;
+  const timesFile = scratch === undefined ? undefined : path.join(scratch, "times");
+  const timesFd = timesFile === undefined ? undefined : fs.openSync(timesFile, "w");
+  const cpuMs = (): number | undefined => {
+    if (timesFile === undefined) return undefined;
+    try {
+      return parseChildCpuMs(fs.readFileSync(timesFile, "utf8"));
+    } catch {
+      return undefined;
+    } finally {
+      fs.rmSync(scratch!, { recursive: true, force: true });
+    }
+  };
   // ast-grep-ignore: promise-without-reject -- the executor is synchronous, so a throw in it (spawn) rejects; the child's error/exit always settle
   return new Promise(resolve => {
-    const child = spawn(cmd, args, { stdio: "inherit", detached: true, env });
+    const child =
+      timesFd === undefined
+        ? spawn(cmd, args, { stdio: "inherit", detached: true, env })
+        : spawn("sh", ["-c", CPU_MEASURE_SCRIPT, "wf-run", cmd, ...args], {
+            stdio: ["inherit", "inherit", "inherit", timesFd],
+            detached: true,
+            env,
+          });
+    if (timesFd !== undefined) fs.closeSync(timesFd);
     if (child.pid && onSpawn) {
       onSpawn(child.pid).catch(err =>
         process.stderr.write(
@@ -305,7 +338,8 @@ function run(
     for (const s of FORWARDED) process.on(s, forward);
     const done = (code: number): void => {
       for (const s of FORWARDED) process.off(s, forward);
-      resolve(code);
+      const cpu = cpuMs();
+      resolve({ code, ...(cpu !== undefined ? { cpuMs: cpu } : {}) });
     };
     child.on("error", err => {
       process.stderr.write(`wf-run: ${cmd}: ${err.message}\n`);
@@ -357,7 +391,7 @@ async function main(argv: readonly string[]): Promise<number> {
   if (efficient) {
     args = ["-b", cmd, ...args];
     cmd = "taskpolicy";
-    if (opts.locks.length === 0) return run(cmd, args, opts);
+    if (opts.locks.length === 0) return (await run(cmd, args, opts)).code;
   }
 
   // A signal while waiting withdraws from the queue and exits as that signal would.
@@ -426,7 +460,7 @@ async function main(argv: readonly string[]): Promise<number> {
     process.stderr.write(
       `wf-run: pool unavailable (${(err as Error).message}) — running without a lease\n`,
     );
-    return run(cmd, args, opts, share);
+    return (await run(cmd, args, opts, share)).code;
   } finally {
     for (const s of FORWARDED) process.off(s, onSignal);
   }
@@ -443,14 +477,17 @@ async function main(argv: readonly string[]): Promise<number> {
   const { lease } = result;
   // A SIGKILLed wf-run cannot release: the next pool pass kills the child's group, then frees the lease.
   let code = 1;
+  let cpuMs: number | undefined;
   try {
-    code = await run(cmd, args, opts, lease.threads, pgid => lease.attach(pgid));
+    ({ code, cpuMs } = await run(cmd, args, opts, lease.threads, pgid => lease.attach(pgid), true));
     return code;
   } finally {
-    await lease.release({ failed: code !== 0 }).catch((err: unknown) => {
-      if (!opts.failOpen) throw err;
-      process.stderr.write(`wf-run: could not release the lease: ${(err as Error).message}\n`);
-    });
+    await lease
+      .release({ failed: code !== 0, ...(cpuMs !== undefined ? { cpuMs } : {}) })
+      .catch((err: unknown) => {
+        if (!opts.failOpen) throw err;
+        process.stderr.write(`wf-run: could not release the lease: ${(err as Error).message}\n`);
+      });
   }
 }
 

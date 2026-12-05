@@ -926,9 +926,10 @@ export interface Lease {
    * Idempotent; also grants the waiters the freed threads now fit. The lease's run time goes
    * into the pool's `history` of its label unless the run `failed` (a failed run's time says
    * nothing about a good one's); its thread-time goes into `work` either way, so the time left
-   * of a label whose runs end non-zero is still known.
+   * of a label whose runs end non-zero is still known. `cpuMs` (the run's own user + system
+   * cpu, when its runner measured it) goes into the lease's `usage.jsonl` record.
    */
-  release(opts?: { readonly failed?: boolean }): Promise<void>;
+  release(opts?: { readonly failed?: boolean; readonly cpuMs?: number }): Promise<void>;
 }
 
 export type AcquireResult =
@@ -1265,7 +1266,7 @@ export class Pool {
         if (released) return;
         released = true;
         clearInterval(pulse);
-        await this._remove(self.id, opts.failed === true);
+        await this._remove(self.id, opts.failed === true, opts.cpuMs);
       },
     };
     return { status: "granted", waitMs: Date.now() - arrived, lease };
@@ -1319,7 +1320,7 @@ export class Pool {
     return this._pass();
   }
 
-  private _remove(id: string, failed: boolean): Promise<PoolView> {
+  private _remove(id: string, failed: boolean, cpuMs?: number): Promise<PoolView> {
     return this._update(state => {
       const lease = state.leases.find(e => e.id === id);
       const ran = lease?.started !== undefined && lease.threads > 0;
@@ -1330,6 +1331,7 @@ export class Pool {
           lease.started,
           Date.now(),
           lease.meter,
+          { waitedMs: lease.started - lease.arrived, ...(cpuMs !== undefined ? { cpuMs } : {}) },
         );
         if (used) appendUsage(this.dir, used);
         // a failed run stays out of `history`: the log says why a label has none

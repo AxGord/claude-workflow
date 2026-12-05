@@ -1,6 +1,8 @@
 // What each finished lease held against what its process tree ran, kept per label so a caller can
 // right-size its own leases: `wf-run --usage`. A lease carries a running `LeaseMeter` in `pool.json`;
-// its end appends one `UsageRecord` line to `usage.jsonl`. Pure apart from the file functions.
+// its end appends one `UsageRecord` line to `usage.jsonl`: besides the meter, how long the lease queued
+// (`waited_ms`) and, when its runner measured it, the cpu time of the run (`cpu_ms`, its own rusage).
+// Pure apart from the file functions.
 import fs from "node:fs";
 import path from "node:path";
 
@@ -27,7 +29,7 @@ export interface LeaseMeter {
   readonly over: number;
 }
 
-/** One finished lease: its label key, threads, wall ms, and its meter without the clock. */
+/** One finished lease: its label key, threads, wall ms, its queue wait and run cpu, and its meter without the clock. */
 export interface UsageRecord {
   readonly at: number;
   readonly label: string;
@@ -37,6 +39,10 @@ export interface UsageRecord {
   readonly used: number;
   readonly idle: number;
   readonly over: number;
+  /** Queue wait of the lease: its arrival to its grant. Absent: a record from before the column. */
+  readonly waited_ms?: number;
+  /** User + system cpu ms of the leased command and everything it waited for (what `time(1)` totals). Absent: the runner did not measure it. */
+  readonly cpu_ms?: number;
 }
 
 export interface UsageRow {
@@ -50,6 +56,10 @@ export interface UsageRow {
   readonly overThreadMin: number;
   /** Share of the leases' wall time that was sampled. */
   readonly coverage: number;
+  /** Cpu minutes the measured runs used; undefined when no lease of the label carries `cpu_ms`. */
+  readonly cpuMin?: number;
+  /** The p90 (nearest rank) queue wait in ms over the leases that carry `waited_ms`; undefined when none does. */
+  readonly waitP90Ms?: number;
 }
 
 /**
@@ -78,25 +88,61 @@ export function advanceMeter(
   };
 }
 
-/** The record of a lease that ended, or undefined when nothing was sampled. */
+/** What a finished lease adds to its record besides the meter. */
+export interface UsageExtras {
+  readonly waitedMs?: number;
+  readonly cpuMs?: number;
+}
+
+/** The record of a lease that ended; a lease nobody sampled still records its wait. */
 export function usageRecord(
   label: string,
   threads: number,
   started: number,
   now: number,
   meter: LeaseMeter | undefined,
+  extras: UsageExtras = {},
 ): UsageRecord | undefined {
-  if (meter === undefined || meter.ms <= 0 || threads <= 0) return undefined;
+  if (threads <= 0) return undefined;
   return {
     at: now,
     label,
     threads,
     ms: Math.max(0, now - started),
-    measured_ms: meter.ms,
-    used: Math.round(meter.used),
-    idle: Math.round(meter.idle),
-    over: Math.round(meter.over),
+    measured_ms: meter?.ms ?? 0,
+    used: Math.round(meter?.used ?? 0),
+    idle: Math.round(meter?.idle ?? 0),
+    over: Math.round(meter?.over ?? 0),
+    ...(extras.waitedMs !== undefined
+      ? { waited_ms: Math.max(0, Math.round(extras.waitedMs)) }
+      : {}),
+    ...(extras.cpuMs !== undefined ? { cpu_ms: Math.max(0, Math.round(extras.cpuMs)) } : {}),
   };
+}
+
+/**
+ * The shell a measured `wf-run` runs its command through: the command, then `times` (the POSIX
+ * builtin: user and system cpu of the shell and, on its second line, of every child it waited
+ * for) written to fd 3, the exit code kept. The command does not inherit fd 3. The shell traps the
+ * signals `wf-run` forwards to the group (a handler, not ignoring: the command still gets them with
+ * their default action) so it outlives the command and the command's own exit code, not 128+signal
+ * of the shell, is the result.
+ */
+export const CPU_MEASURE_SCRIPT =
+  'trap : TERM INT HUP; (exec "$@") 3>&-; c=$?; times >&3 2>/dev/null; exit $c';
+
+/**
+ * The cpu ms (user + system) of the children on the second line of `times` output
+ * (`0m1.482s 0m0.064s`; a locale may write the point as a comma), or undefined when it is absent.
+ */
+export function parseChildCpuMs(times: string): number | undefined {
+  const line = times.split("\n")[1];
+  if (line === undefined) return undefined;
+  const parts = [...line.matchAll(/(\d+)m(\d+(?:[.,]\d+)?)s/g)];
+  if (parts.length !== 2) return undefined;
+  return Math.round(
+    parts.reduce((a, m) => a + (Number(m[1]) * 60 + Number(m[2].replace(",", "."))) * 1000, 0),
+  );
 }
 
 /** One line to `usage.jsonl`; a file that cannot be written is not the pool's failure. */
@@ -117,6 +163,9 @@ function isRecord(v: unknown): v is UsageRecord {
     typeof r.label === "string" &&
     ["at", "threads", "ms", "measured_ms", "used", "idle", "over"].every(
       k => typeof r[k] === "number" && Number.isFinite(r[k]),
+    ) &&
+    ["waited_ms", "cpu_ms"].every(
+      k => r[k] === undefined || (typeof r[k] === "number" && Number.isFinite(r[k])),
     )
   );
 }
@@ -155,6 +204,23 @@ export function parseSince(text: string): number | undefined {
   return ms > 0 ? ms : undefined;
 }
 
+/** The nearest-rank p90 of `values`, undefined when empty. */
+function percentile90(values: readonly number[]): number | undefined {
+  if (values.length === 0) return undefined;
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.ceil(0.9 * sorted.length) - 1];
+}
+
+/** `45s`, `1m20s`, `2h10m`; `-` for none. */
+function formatWait(ms: number | undefined): string {
+  if (ms === undefined) return "-";
+  const s = Math.round(ms / 1000);
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m${String(s % 60).padStart(2, "0")}s`;
+  return `${Math.floor(m / 60)}h${String(m % 60).padStart(2, "0")}m`;
+}
+
 /** Per label: the leases that ended in the window, most idle thread-minutes first. */
 export function summarizeUsage(
   records: readonly UsageRecord[],
@@ -172,6 +238,8 @@ export function summarizeUsage(
     .map(([label, rs]): UsageRow => {
       const sampled = sum(rs, r => r.measured_ms);
       const wall = sum(rs, r => r.ms);
+      const cpu = rs.filter(r => r.cpu_ms !== undefined);
+      const waits = rs.flatMap(r => (r.waited_ms === undefined ? [] : [r.waited_ms]));
       return {
         label,
         n: rs.length,
@@ -180,6 +248,8 @@ export function summarizeUsage(
         idleThreadMin: sum(rs, r => r.idle) / MS_PER_MIN,
         overThreadMin: sum(rs, r => r.over) / MS_PER_MIN,
         coverage: wall > 0 ? Math.min(1, sampled / wall) : 0,
+        ...(cpu.length > 0 ? { cpuMin: sum(cpu, r => r.cpu_ms ?? 0) / MS_PER_MIN } : {}),
+        ...(waits.length > 0 ? { waitP90Ms: percentile90(waits) } : {}),
       };
     })
     .sort((a, b) => b.idleThreadMin - a.idleThreadMin || (a.label < b.label ? -1 : 1));
@@ -189,7 +259,7 @@ export function summarizeUsage(
 export function formatUsage(rows: readonly UsageRow[], windowMs: number, dir: string): string {
   const hours = windowMs / (60 * MS_PER_MIN);
   const head = `pool usage ${dir}: leases ended in the last ${hours >= 48 ? `${Math.round(hours / 24)}d` : `${Math.round(hours * 10) / 10}h`}, per label (slice ids and commit hashes shown as *)`;
-  if (rows.length === 0) return `${head}\nnone: no measured lease ended in the window`;
+  if (rows.length === 0) return `${head}\nnone: no lease ended in the window`;
   const cells = rows.map(r => [
     String(r.n),
     r.held.toFixed(1),
@@ -197,9 +267,21 @@ export function formatUsage(rows: readonly UsageRow[], windowMs: number, dir: st
     r.idleThreadMin.toFixed(1),
     r.overThreadMin.toFixed(1),
     `${Math.round(r.coverage * 100)}%`,
+    r.cpuMin === undefined ? "-" : r.cpuMin.toFixed(1),
+    formatWait(r.waitP90Ms),
     r.label,
   ]);
-  const titles = ["n", "held", "used", "idle thr-min", "over thr-min", "sampled", "label"];
+  const titles = [
+    "n",
+    "held",
+    "used",
+    "idle thr-min",
+    "over thr-min",
+    "sampled",
+    "cpu-min",
+    "wait p90",
+    "label",
+  ];
   const width = titles.map((t, i) => Math.max(t.length, ...cells.map(c => c[i].length)));
   const line = (c: readonly string[]): string =>
     c.map((v, i) => (i === c.length - 1 ? v : v.padStart(width[i]))).join("  ");
