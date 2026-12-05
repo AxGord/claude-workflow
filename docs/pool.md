@@ -95,14 +95,17 @@ wf-run --budget-by -1    # one thread less for the whole machine; --budget-by 2 
 
 Agents' own heavy Bash commands go through it too, without asking: the pool gate hook rewrites the commands a project marks heavy. See [Pool gate](/action-states#pool-gate-—-agents-heavy-bash-commands-through-the-pool).
 
-The pool lives in `~/.claude/workflow-pool` (`WF_POOL_DIR`), one directory for the machine. Its optional `config.yaml` takes three keys:
+The pool lives in `~/.claude/workflow-pool` (`WF_POOL_DIR`), one directory for the machine. Its optional `config.yaml` takes four keys:
 
 | Key | Meaning | Default |
 | --- | --- | --- |
 | `budget` | threads to give out | performance cores minus 2 |
 | `load_threshold` | load below this is noise, not external work | 2 |
 | `starve_after` | seconds before a waiter is marked STARVED | 900 |
+| `budget_ask_share` | share of the budget a `threads: budget` ask gets, above 0 and at most 1 | 0.75 |
 
 The budget is the machine's: one number for every session and project. `wf-run --budget-by N`, and the `−` / `+` beside the budget on the plan pane's Pool tab, write it into `config.yaml` under the pool lock (the other keys stay). A raise admits waiting requests at once; a lowered budget revokes no lease, it only holds new grants.
+
+A `threads: budget` ask (a step's `resource:`, `wf-run --threads budget`, the `max` of a range) gets `budget_ask_share` of the budget, rounded down, so a raise does not go whole to one long run: on a budget of 14, 10 threads. A number you write is not clamped; `budget_ask_share: 1` gives the old whole-budget ask.
 
 To look at it: the Pool tab of the plan pane (key `4`) and the dashboard's Pool tab show the same rows as the panel above, live; `wf-run --status` and the `pool_status` tool print them as text; `pool.log` in the pool directory keeps the minute-by-minute samples this page replays.

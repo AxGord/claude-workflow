@@ -46,6 +46,8 @@ export const UNDERUSE_GRACE_MS = 30_000;
 const METER_PASS_MS = 5000;
 // A waiter queued this long (or a pool that granted nothing this long) is starved (config `starve_after`, seconds).
 const DEFAULT_STARVE_AFTER_SEC = 900;
+// A `budget` ask is clamped to this share of the budget (config `budget_ask_share`): a raise of the budget does not go whole to one requester.
+export const DEFAULT_BUDGET_ASK_SHARE = 0.75;
 // An orphaned group that survives its SIGTERM this long gets SIGKILL.
 export const ORPHAN_KILL_GRACE_MS = 3000;
 // The process table is sampled at most this often per pool (a `ps` per pass of every waiter is wasted work),
@@ -180,6 +182,17 @@ export interface PoolConfig {
   readonly load_threshold: number;
   /** Seconds: a waiter queued this long, or a pool with waiters that granted nothing this long, is starved. */
   readonly starve_after: number;
+  /** The share of `budget` a `threads: budget` ask gets, in (0, 1]; absent: `DEFAULT_BUDGET_ASK_SHARE`. */
+  readonly budget_ask_share?: number;
+}
+
+/**
+ * The threads a `budget` ask (`threads: budget`, `--threads budget`) resolves to: `budget_ask_share`
+ * of the budget, rounded down, at least 1. An explicit number is never clamped here.
+ */
+export function budgetAsk(config: Pick<PoolConfig, "budget" | "budget_ask_share">): number {
+  const share = config.budget_ask_share ?? DEFAULT_BUDGET_ASK_SHARE;
+  return Math.max(1, Math.min(config.budget, Math.floor(config.budget * share)));
 }
 
 /** A lease (granted, `started` set) or a waiter (queued since `arrived`). */
@@ -995,7 +1008,7 @@ export class Pool {
     this._probes = probes;
   }
 
-  /** `config.yaml` (optional): `budget` (default: performance cores − 2, at least 1), `load_threshold`, `starve_after` (seconds, default 900). */
+  /** `config.yaml` (optional): `budget` (default: performance cores − 2, at least 1), `load_threshold`, `starve_after` (seconds, default 900), `budget_ask_share` (default 0.75). */
   config(): PoolConfig {
     const fp = path.join(this.dir, CONFIG_FILE);
     warnLeftoverJson(fp);
@@ -1009,20 +1022,33 @@ export class Pool {
       throw new Error(`${fp}: expected a mapping`);
     const obj = raw as Record<string, unknown>;
     for (const key of Object.keys(obj))
-      if (key !== "budget" && key !== "load_threshold" && key !== "starve_after")
+      if (
+        key !== "budget" &&
+        key !== "load_threshold" &&
+        key !== "starve_after" &&
+        key !== "budget_ask_share"
+      )
         throw new Error(`${fp}: unknown key "${key}"`);
-    const { budget, load_threshold: threshold, starve_after: starve } = obj;
+    const {
+      budget,
+      load_threshold: threshold,
+      starve_after: starve,
+      budget_ask_share: askShare,
+    } = obj;
     if (budget !== undefined && !(Number.isInteger(budget) && (budget as number) > 0))
       throw new Error(`${fp}: budget must be a positive integer`);
     if (threshold !== undefined && !(typeof threshold === "number" && threshold >= 0))
       throw new Error(`${fp}: load_threshold must be a non-negative number`);
     if (starve !== undefined && !(typeof starve === "number" && starve > 0))
       throw new Error(`${fp}: starve_after must be a positive number of seconds`);
+    if (askShare !== undefined && !(typeof askShare === "number" && askShare > 0 && askShare <= 1))
+      throw new Error(`${fp}: budget_ask_share must be a number above 0 and at most 1`);
     return {
       budget:
         (budget as number | undefined) ?? Math.max(1, this._probes.perfCores() - RESERVED_CORES),
       load_threshold: threshold ?? RESERVED_CORES,
       starve_after: (starve as number | undefined) ?? DEFAULT_STARVE_AFTER_SEC,
+      budget_ask_share: askShare ?? DEFAULT_BUDGET_ASK_SHARE,
     };
   }
 

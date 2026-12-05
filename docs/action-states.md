@@ -107,7 +107,7 @@ run_suite:
 test_wide:
   type: exec
   command: 'vitest run --maxWorkers="$WF_THREADS"'
-  resource: { threads: { min: 2, max: budget }, wait_full: 60 }   # flexible: 2..budget threads
+  resource: { threads: { min: 2, max: budget }, wait_full: 60 }   # flexible: 2..the budget ask
   on_success: done
   on_error: fix
 
@@ -129,7 +129,7 @@ wf-run --budget-by N    # move the pool budget of config.yaml by N (negative low
 
 **The lease only counts threads — the command must actually use that many.** Compilers, test runners and optimizers take every core by default, whatever the lease says.
 
-The leased command gets `WF_THREADS` = the threads granted (after `budget` and the clamp to the budget); pass it on: `make -j"$WF_THREADS"`, `vitest --maxWorkers="$WF_THREADS"`, `HXCPP_COMPILE_THREADS="$WF_THREADS" haxe build.hxml`, `oxipng -t "$WF_THREADS"`, `APQ_ORACLE_PARALLEL="$WF_THREADS"`.
+The leased command gets `WF_THREADS` = the threads granted (after `budget` and its clamp, and the clamp to the budget); pass it on: `make -j"$WF_THREADS"`, `vitest --maxWorkers="$WF_THREADS"`, `HXCPP_COMPILE_THREADS="$WF_THREADS" haxe build.hxml`, `oxipng -t "$WF_THREADS"`, `APQ_ORACLE_PARALLEL="$WF_THREADS"`.
 
 It is set only for a lease with threads — never for a light exec, a lock-only lease or `--efficiency` (an inherited value is dropped).
 
@@ -148,7 +148,8 @@ Size a range's `max` from a measurement of held against used (`LC_ALL=C ps`), no
   - `<pool dir>/config.yaml` (optional) takes:
     - `budget`: default performance cores − 2 — `hw.perflevel0.physicalcpu` on macOS, else `os.cpus().length` − 2, at least 1;
     - `load_threshold`: default 2, the noise floor of light work;
-    - `starve_after`: seconds, default 900 — below.
+    - `starve_after`: seconds, default 900 — below;
+    - `budget_ask_share`: default 0.75, in (0, 1] — the share of `budget` a `threads: budget` ask gets (rounded down, at least 1); `1` asks for the whole budget.
 - **A lease's own load**: a lease records its command's process group (`wf-run`'s child, an exec's `sh -c`).
   - Each pass reads the process table (`ps`, at most once a second per process, outside the pool lock; a failed read is not retried for 30 s and leaves the trees unmeasured) and sums the busy cpus of the group's members and their descendants. Another lease's group is excluded, so a `wf-run` nested in a leased exec counts once, as its own lease.
   - That tree is the lease's own load, never `external`. A lease of 4 threads whose command spawns twelve busy compilers no longer reads as 8 cores of foreign load that admits nobody (the incident behind this: `budget 10, held 4, load 13.77 (external 7.8)`, seven waiters for two hours).
@@ -197,7 +198,7 @@ Size a range's `max` from a measurement of held against used (`LC_ALL=C ps`), no
   - A lease backfilled past a head that runs twice its estimate stops backfill past that head (`backfill off:` in `pool.log`; each backfill is a `backfill:` line). Nothing is preempted.
   - A waiter blocked by a held lock claims no threads, so a long-held lock (a dev server) does not stall the rest of the queue.
   - `N` above the budget counts as the budget: it waits for an empty machine and runs alone.
-  - `threads: budget` / `--threads budget` asks for the whole budget as `config.yaml` sets it when the request is made — no hardcoded core count in a workflow.
+  - `threads: budget` / `--threads budget` asks for `budget_ask_share` of the budget (default 0.75: 10 of 14) as `config.yaml` sets it when the request is made — no hardcoded core count in a workflow. The ask is clamped so a raise of the budget does not go whole to one requester for a long run; an explicit `N` is not clamped (above the budget it still counts as the budget), and `budget_ask_share: 1` restores the whole budget.
 - **Run history**: every lease that ends cleanly adds its run time to `history` in `pool.json`, by the lease's **label key**.
   - Cleanly: `wf-run` command exits 0, exec step succeeds; a lock-only lease, a failed or aborted run does not.
   - The label key is the label with a slice or task id (`ENG-POOL-FLEX`, `S201`) and commit hashes replaced by `*`, so one command is one key across slices; the last 10 runs of at most 200 keys are kept.

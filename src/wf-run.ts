@@ -19,6 +19,7 @@ import path from "node:path";
 import {
   EX_TEMPFAIL,
   Pool,
+  budgetAsk,
   describeRequest,
   describeWait,
   formatStatus,
@@ -409,7 +410,7 @@ async function main(argv: readonly string[]): Promise<number> {
     threads = efficient
       ? 0
       : opts.threads === RESOURCE_THREADS_BUDGET
-        ? pool.config().budget
+        ? budgetAsk(pool.config())
         : opts.threads;
     // A max the budget clamps below the min still runs: the min clamps with it.
     minThreads =

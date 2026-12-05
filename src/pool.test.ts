@@ -522,6 +522,7 @@ describe("Pool", () => {
       budget: 10,
       load_threshold: 2,
       starve_after: 900,
+      budget_ask_share: 0.75,
     });
     expect(new Pool(dir, { ...fakeProbes(), perfCores: () => 2 }).config().budget).toBe(1);
     fs.writeFileSync(
@@ -532,6 +533,7 @@ describe("Pool", () => {
       budget: 4,
       load_threshold: 0.5,
       starve_after: 60,
+      budget_ask_share: 0.75,
     });
     fs.writeFileSync(path.join(dir, "config.yaml"), JSON.stringify({ starve_after: 0 }));
     expect(() => new Pool(dir, fakeProbes()).config()).toThrow(/starve_after must be/);
@@ -955,7 +957,7 @@ describe("Executor resource:", () => {
     try {
       expect(await threadsOf({ threads: 3 })).toBe("3");
       expect(await threadsOf({ threads: 20 })).toBe("7");
-      expect(await threadsOf({ threads: "budget" })).toBe("7");
+      expect(await threadsOf({ threads: "budget" })).toBe("5");
       expect(await threadsOf({ locks: ["L"] })).toBe("unset");
       expect(await threadsOf()).toBe("unset");
     } finally {
@@ -994,7 +996,7 @@ describe("Executor resource:", () => {
     if (holder.status === "granted") await holder.lease.release();
   });
 
-  it('threads: "budget" leases the configured budget', async () => {
+  it('threads: "budget" leases the budget ask: a share of the configured budget', async () => {
     const dir = poolDir({ budget: 7, load_threshold: 0 });
     const executor = new Executor(new Pool(dir, fakeProbes()));
     const seen = path.join(dir, "seen");
@@ -1009,7 +1011,7 @@ describe("Executor resource:", () => {
     expect(r.exit_code).toBe(0);
     expect(
       (JSON.parse(fs.readFileSync(seen, "utf8")) as PoolState).leases.map(l => l.threads),
-    ).toEqual([7]);
+    ).toEqual([5]);
     expect(readPool(dir)).toEqual({ leases: [], waiting: [] });
   });
 
@@ -1203,7 +1205,12 @@ describe("Pool: flexible leases and re-ranking", () => {
     expect(fs.readFileSync(path.join(dir, "config.yaml"), "utf8")).toBe(
       "# machine budget\nbudget: 1\nload_threshold: 0.5 # noise\nstarve_after: 60\n",
     );
-    expect(pool.config()).toEqual({ budget: 1, load_threshold: 0.5, starve_after: 60 });
+    expect(pool.config()).toEqual({
+      budget: 1,
+      load_threshold: 0.5,
+      starve_after: 60,
+      budget_ask_share: 0.75,
+    });
     // a comments-only file takes the key too
     fs.writeFileSync(path.join(dir, "config.yaml"), "# nothing yet\n");
     expect(await pool.stepBudget(1)).toMatchObject({ from: 10, to: 11 });
@@ -1760,7 +1767,7 @@ describe("wf-run CLI (real processes)", () => {
     expect(readPool(dir)).toEqual({ leases: [], waiting: [] });
   });
 
-  it("--threads budget leases the configured budget", async () => {
+  it("--threads budget leases the budget ask: a share of the configured budget", async () => {
     const dir = poolDir({ budget: 5, load_threshold: 1000 });
     const seen = path.join(dir, "seen");
     const r = await wfRun(dir, [
@@ -1774,7 +1781,7 @@ describe("wf-run CLI (real processes)", () => {
     expect(r.code).toBe(0);
     expect(
       (JSON.parse(fs.readFileSync(seen, "utf8")) as PoolState).leases.map(l => l.threads),
-    ).toEqual([5]);
+    ).toEqual([3]);
     expect((await wfRun(dir, ["--threads", "all", "--", "true"]).done).code).toBe(64);
   });
 
@@ -1926,12 +1933,12 @@ describe("wf-run CLI (real processes)", () => {
     const late = await wfRun(dir, ["--threads", "2-8", "--wait-full", "0.5", ...threads]).done;
     expect([late.code, late.stdout]).toEqual([0, "4"]);
     expect(Date.now() - t0).toBeGreaterThanOrEqual(500);
-    // the holder ends inside the window: the full max (here the whole budget)
+    // the holder ends inside the window: the full max (here the budget ask, 7 of 10)
     setTimeout(() => {
       if (holder.status === "granted") void holder.lease.release();
     }, 300);
     const full = await wfRun(dir, ["--threads", "2-budget", "--wait-full", "10", ...threads]).done;
-    expect([full.code, full.stdout]).toEqual([0, "10"]);
+    expect([full.code, full.stdout]).toEqual([0, "7"]);
     // a min above the budget clamps with the max: it runs on an empty pool instead of waiting forever
     const clamped = await wfRun(dir, ["--threads", "11-20", "--wait-timeout", "2", ...threads])
       .done;

@@ -2,7 +2,7 @@ import { z } from "zod";
 
 // --- Workflow Definition (parsed from YAML) ---
 
-/** `threads: "budget"` asks for the pool's whole budget as configured when the request is made; a later raise of `budget` does not grow a waiting or held lease. */
+/** `threads: "budget"` asks for `budget_ask_share` of the pool's budget (`budgetAsk()` in `pool.ts`, default 0.75) as configured when the request is made; a later raise of `budget` does not grow a waiting or held lease. */
 export const RESOURCE_THREADS_BUDGET = "budget";
 
 /** An exec's deadline stretches by its command's pool wait, up to this many times its `timeout`. */

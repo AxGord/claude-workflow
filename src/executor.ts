@@ -17,6 +17,7 @@ import { OWNER_PID_ENV, ownerPid } from "./owner-pid.js";
 import {
   EX_TEMPFAIL,
   Pool,
+  budgetAsk,
   describeRequest,
   levelPriority,
   resolvePoolDir,
@@ -308,7 +309,7 @@ export class Executor {
   ): Promise<ActionResult> {
     const resource = state.resource!;
     const budget = (n: number | typeof RESOURCE_THREADS_BUDGET): number =>
-      n === RESOURCE_THREADS_BUDGET ? this.pool.config().budget : n;
+      n === RESOURCE_THREADS_BUDGET ? budgetAsk(this.pool.config()) : n;
     const asked = resource.threads;
     const flexible = typeof asked === "object" ? asked : undefined;
     const threads =
