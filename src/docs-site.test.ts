@@ -151,6 +151,27 @@ describe("docs site: page links with an anchor point at a heading of that page",
   }
 });
 
+describe("docs site: the landing's task-isolation feature card", () => {
+  it("is a card whose link points at a heading of the queue page", () => {
+    const front = YAML.parse(/^---\n([\s\S]*?)\n---/.exec(read("docs/index.md"))![1]) as {
+      features: { title: string; details: string; link: string }[];
+    };
+    const card = front.features.find(f => /worktree/i.test(f.title));
+    expect(card, "a feature card names the worktree").toBeDefined();
+    expect(card!.details).toMatch(/rebases/);
+    expect(card!.details).toMatch(/lock/);
+    const [page, anchor] = card!.link.replace(/^\//, "").split("#");
+    expect(
+      headings(`docs/${page}.md`).map(h =>
+        h
+          .replace(/^#+\s+/, "")
+          .toLowerCase()
+          .replace(/[\s]+/g, "-"),
+      ),
+    ).toContain(anchor);
+  });
+});
+
 /** The README's lines outside code fences, with their 1-based numbers. */
 const readmeProse = (): { n: number; text: string }[] => {
   let fence = false;

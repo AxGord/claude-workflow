@@ -386,6 +386,13 @@ The child is `batch-task`:
 9. `mark_done`;
 10. `cleanup` (the worktree, then the branch: an ancestor of HEAD, or found by its `Slice: <ID>` trailer on HEAD's history; neither → kept).
 
+#### One worktree per task
+
+Every task runs in its own git worktree, made by the engine's `project_prepare` exec step. Parallel agents never touch one checkout.
+
+- The branch is rebased onto the repo's checked-out branch and landed under one lock, as one commit: a clean, linear history (the default `land_mode: linear`; `merge` lands a `--no-ff` merge).
+- `cleanup` removes the worktree and the branch. No agent does git bookkeeping; every step is a deterministic exec.
+
 **Sync and the land**
 
 The task's git bookkeeping is exec steps, run by `scripts/batch-sync.sh` from the repo's main checkout. No agent rebases or merges.

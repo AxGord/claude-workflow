@@ -26,6 +26,10 @@ features:
     details: A queue file, a picker that admits lines by priority, overlap and dependencies, and a driver per task, with the model and effort chosen by difficulty.
     link: /queue
     linkText: Task queue
+  - title: Every task in its own worktree
+    details: The engine makes a git worktree per task, rebases it onto main, lands it under one lock as a clean linear history and removes it. Exec steps do the git, so parallel agents never touch one checkout.
+    link: /queue#one-worktree-per-task
+    linkText: Task isolation
   - title: A universal default, a stack pack on request
     details: A new machine gets 15 universal skills; the 16 for a language, domain or tool (Haxe, Python, Pixi, CMake...) ship in the same plugin and are installed by name, offered when the task needs one.
     link: /concepts#bundled-skills
