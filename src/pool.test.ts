@@ -1017,9 +1017,13 @@ describe("Executor resource:", () => {
     const dir = poolDir();
     const pool = new Pool(dir, fakeProbes());
     const holder = await pool.acquire({ threads: 10 });
-    setTimeout(() => {
-      if (holder.status === "granted") void holder.lease.release();
-    }, 150);
+    // The holder releases 150 ms after the exec's acquire is queued, not after the test began: how long the
+    // loader and engine take to set up depends on the load, and the wait must be at least the 150 ms at any load.
+    const released = (async () => {
+      while (readPool(dir).waiting.length === 0) await new Promise(r => setTimeout(r, 5));
+      await new Promise(r => setTimeout(r, 150));
+      if (holder.status === "granted") await holder.lease.release();
+    })();
     const { loader, dir: wfDir } = createTestLoader({
       e: {
         initial: "run",
@@ -1051,6 +1055,7 @@ describe("Executor resource:", () => {
     const waited = storage.read(sessionId)!.history.find(h => h.from === "run")!.wait_ms!;
     expect(waited).toBeGreaterThanOrEqual(100);
     expect(prompt.trim()).toBe(String(waited));
+    await released;
   });
 
   it("the engine routes 75 through cases and records wait_ms in history and the ledger", async () => {

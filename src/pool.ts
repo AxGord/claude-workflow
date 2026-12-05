@@ -56,6 +56,8 @@ const PROCESS_BACKOFF_MS = 30_000;
 // load up to the same amount is noise, not external heavy work.
 export const RESERVED_CORES = 2;
 const DEFAULT_POLL_MS = 1000;
+// A waiting process checks pool.json's stamp this often: the wake that cannot be lost when fs.watch misses an event.
+const STAMP_POLL_MS = 100;
 // The run times kept per label key, and how many keys: the pool file stays small.
 export const HISTORY_SAMPLES = 10;
 const HISTORY_KEYS = 200;
@@ -1162,14 +1164,20 @@ export class Pool {
     };
     const progressMs = opts.progressMs ?? DEFAULT_PROGRESS_MS;
     let lastProgress: number | undefined;
-    // A release or a grant rewrites pool.json: wake at once instead of at the next poll.
+    // A release or a grant rewrites pool.json: wake at once instead of at the next poll. fs.watch alone loses
+    // events: it reports nothing for a rewrite in the first moments after it is armed (a stream that starts late
+    // under load), and an event that arrives while a pass runs finds no wake set (it is set only during the sleep)
+    // and is dropped. So the file's stamp is read BEFORE each pass and compared
+    // after it and during the sleep: any rewrite since is a wake, whether the watch saw it or not. Our own rewrite
+    // counts too: one extra pass, since an unchanged pool is not rewritten.
     let wake: (() => void) | undefined;
-    let watcher: fs.FSWatcher | undefined;
+    const watcher = this._watch(() => wake?.());
     try {
       for (;;) {
         if (opts.signal?.aborted) return await this._giveUp(self, "aborted", arrived);
         // The clock before the pass: the pass judged the waiter at some instant after it.
         const beforePass = Date.now();
+        const stamp = this._stamp();
         const view = await this._pass(self);
         if (view.leases.some(e => e.id === self.id)) return this._granted(self, arrived, view);
         const now = Date.now();
@@ -1180,19 +1188,36 @@ export class Pool {
         const left =
           opts.waitTimeoutMs === undefined ? Infinity : arrived + opts.waitTimeoutMs - now;
         if (left <= 0) return await this._giveUp(self, "timeout", arrived);
-        watcher ??= this._watch(() => wake?.());
+        if (this._stamp() !== stamp) continue;
         // A flexible waiter's window ending changes what it accepts: pass again right then.
         const until = view.waiting.find(e => e.id === self.id)?.full_until;
         // A window that ended after the pass began may have been judged still open: pass again at once (the next
         // pass starts after it, so this cannot repeat); one over before it began was judged over: nothing to wait for.
         const window =
           until === undefined || until <= beforePass ? Infinity : Math.max(0, until - now);
-        await sleep(Math.min(opts.pollMs ?? DEFAULT_POLL_MS, left, window), opts.signal, w => {
-          wake = w;
-        });
+        const watch = setInterval(() => {
+          if (this._stamp() !== stamp) wake?.();
+        }, STAMP_POLL_MS);
+        try {
+          await sleep(Math.min(opts.pollMs ?? DEFAULT_POLL_MS, left, window), opts.signal, w => {
+            wake = w;
+          });
+        } finally {
+          clearInterval(watch);
+        }
       }
     } finally {
       watcher?.close();
+    }
+  }
+
+  /** Identity of the current pool.json (every rewrite renames a new file in, so inode and mtime move). */
+  private _stamp(): string {
+    try {
+      const st = fs.statSync(path.join(this.dir, POOL_FILE));
+      return `${st.ino}:${st.mtimeMs}:${st.size}`;
+    } catch {
+      return "";
     }
   }
 

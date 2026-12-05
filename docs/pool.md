@@ -66,6 +66,8 @@ The log keeps no priority and no age for a lease, so the rows here show none; th
 
 **Backfill.** When the first in line needs more threads than are free, the pool does not leave them idle. A later, smaller job starts ahead of it only if it is expected to finish before the head's threads would be free, so it can never delay the head. The estimates come from the command's own past runs. A job that runs past twice its estimate switches backfill off for that head.
 
+**Wake.** A release rewrites the pool file and wakes every waiter at once, not at its next poll. The file watch alone loses events: none comes in the first moments after it is armed, and one that arrives while the waiter's pass runs is ignored, as the waiter is not asleep. So each waiter also compares the file's stamp, taken before its pass, a few times a second, and a rewrite it missed still wakes it, even under load.
+
 **Overrun.** A lease counts threads, but a command can run more processes than that. The pool reads the process table and flags a lease whose tree runs well above its threads as OVERRUN (`OVERRUN ~12` in the tab), and counts what the tree runs as the lease's own load, never as foreign load.
 
 **Underuse.** The other way round is just as visible: a lease asks for threads the caller says it will use. A lease whose tree runs at least half its threads (and at least one cpu) below them for 30 seconds is logged as UNDERUSE in `pool.log` and marked `(UNDERUSE)` in `wf-run --status`, `pool_status` and the dashboard's Pool tab (an `UNDERUSE ~N` plaque).
