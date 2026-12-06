@@ -28,6 +28,7 @@ import {
   limitReason,
   limitResetsAt,
   mcpEnvOf,
+  mcpEnvVarsOf,
   parseExecEvents,
   readRollout,
   recordLimit,
@@ -199,13 +200,15 @@ async function run(opts: CodexCliOptions): Promise<number> {
   const addDirs = [...new Set([...gitWriteDirs(opts.cwd), poolDir, ...opts.addDirs])];
   const pluginRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const model = codexModelId(opts.model!);
+  const mcpEnv = mcpEnvOf(env, owner ?? process.ppid);
   const args = codexExecArgs({
     model,
     effort: opts.effort!,
     cwd: opts.cwd,
     addDirs,
     pluginRoot,
-    mcpEnv: mcpEnvOf(env, owner ?? process.ppid),
+    mcpEnv,
+    mcpEnvVars: mcpEnvVarsOf(env, mcpEnv),
     toolTimeoutSec: opts.toolTimeoutSec,
   });
   const codexBin = env.WF_CODEX_BIN || "codex";

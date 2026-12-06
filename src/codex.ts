@@ -58,6 +58,11 @@ export interface CodexRunSpec {
   readonly pluginRoot: string;
   /** The env of the engine's MCP server inside Codex (`WF_OWNER_PID` and the engine's dirs). */
   readonly mcpEnv: Readonly<Record<string, string>>;
+  /**
+   * Names Codex copies from its own environment into the server's: the launching environment's variables
+   * (a project's gate switches), by name so no value lands in argv. See `mcpEnvVarsOf`.
+   */
+  readonly mcpEnvVars?: readonly string[];
   /** The longest one MCP call may take: a `transition` runs the worker session's exec states. */
   readonly toolTimeoutSec: number;
   readonly lastMessageFile?: string;
@@ -94,6 +99,12 @@ export function codexExecArgs(spec: CodexRunSpec): string[] {
     "-c",
     `mcp_servers.wf.env={${env}}`,
     "-c",
+    `mcp_servers.wf.env_vars=[${(spec.mcpEnvVars ?? []).map(tomlString).join(",")}]`,
+    // approval_policy=never refuses a tool call that needs approval, and only a `readOnlyHint` tool skips it:
+    // the engine's own tools run without a prompt (values: auto, prompt, writes, approve).
+    "-c",
+    'mcp_servers.wf.default_tools_approval_mode="approve"',
+    "-c",
     `mcp_servers.wf.tool_timeout_sec=${spec.toolTimeoutSec}`,
     "-c",
     "mcp_servers.wf.startup_timeout_sec=60",
@@ -105,13 +116,16 @@ export function codexExecArgs(spec: CodexRunSpec): string[] {
   ];
 }
 
+/** The engine's per-agent keys: they describe one launch, so the worker's server never inherits them. */
+const PER_AGENT_KEYS = new Set(["WF_THREADS", "WF_AGENT_TYPE"]);
+
 /** The env names a delegate MCP server needs from its launcher: the engine's dirs and switches. */
 export function mcpEnvOf(env: NodeJS.ProcessEnv, owner: number): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(env)) {
     if (v === undefined) continue;
     if (
-      (k.startsWith("WF_") && k !== "WF_THREADS" && k !== "WF_AGENT_TYPE") ||
+      (k.startsWith("WF_") && !PER_AGENT_KEYS.has(k)) ||
       k === "STATE_DIR" ||
       k === "WORKFLOW_DIR" ||
       k === "CLAUDE_CONFIG_DIR" ||
@@ -121,6 +135,28 @@ export function mcpEnvOf(env: NodeJS.ProcessEnv, owner: number): Record<string, 
   }
   out.WF_OWNER_PID = String(owner);
   return out;
+}
+
+/**
+ * The rest of the launching environment, by name: a gate run by the worker's `wf` server sees what a
+ * Claude-run gate sees (a project's own switches). Left out: the per-agent keys, `CODEX_HOME` (the account's
+ * home, the launcher's own), what `mcpEnvOf` already sets, and a name TOML or a shell would not take.
+ */
+export function mcpEnvVarsOf(
+  env: NodeJS.ProcessEnv,
+  mcpEnv: Readonly<Record<string, string>>,
+): string[] {
+  return Object.entries(env)
+    .filter(
+      ([k, v]) =>
+        v !== undefined &&
+        /^[A-Za-z_][A-Za-z0-9_]*$/.test(k) &&
+        !PER_AGENT_KEYS.has(k) &&
+        k !== "CODEX_HOME" &&
+        !(k in mcpEnv),
+    )
+    .map(([k]) => k)
+    .sort();
 }
 
 /** What the prompt says before the stage's brief: the tools' names and the unattended run. */

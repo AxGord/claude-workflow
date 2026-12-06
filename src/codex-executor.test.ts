@@ -14,6 +14,7 @@ import {
   codexExecArgs,
   limitResetsAt,
   mcpEnvOf,
+  mcpEnvVarsOf,
   parseExecEvents,
   usageLimitMessage,
 } from "./codex.js";
@@ -151,6 +152,22 @@ describe("owner pid", () => {
   });
 });
 
+describe("the launching env a worker's wf server inherits", () => {
+  it("every variable by name, minus the per-agent keys, CODEX_HOME, the engine's own table and odd names", () => {
+    const env = {
+      ANYPARSE_HXFORMAT_FORK: "/f",
+      PATH: "/bin",
+      WF_THREADS: "4",
+      WF_AGENT_TYPE: "worker",
+      WF_OWNER_PID: "1",
+      STATE_DIR: "/s",
+      CODEX_HOME: "/home",
+      "BASH_FUNC_x%%": "() { :; }",
+    };
+    expect(mcpEnvVarsOf(env, mcpEnvOf(env, 77))).toEqual(["ANYPARSE_HXFORMAT_FORK", "PATH"]);
+  });
+});
+
 describe("two servers of one owner (the owner's own and wf-codex's delegate)", () => {
   const WF = {
     task: {
@@ -240,6 +257,7 @@ describe("codex exec argv and events", () => {
       addDirs: ["/g", "/p"],
       pluginRoot: "/plug",
       mcpEnv: { WF_OWNER_PID: "9" },
+      mcpEnvVars: ["ANYPARSE_X", "FOO"],
       toolTimeoutSec: 7200,
     });
     expect(args.slice(0, 4)).toEqual(["exec", "--json", "-m", "gpt-6-luna"]);
@@ -248,6 +266,8 @@ describe("codex exec argv and events", () => {
       'hooks.PreToolUse=[{matcher="*",hooks=[{type="command",command="/plug/hooks/codex-gate.sh"}]}]',
     );
     expect(args).toContain('mcp_servers.wf.env={WF_OWNER_PID="9"}');
+    expect(args).toContain('mcp_servers.wf.env_vars=["ANYPARSE_X","FOO"]');
+    expect(args).toContain('mcp_servers.wf.default_tools_approval_mode="approve"');
     expect(args.join(" ")).toContain("--add-dir /g --add-dir /p");
     expect(args[args.length - 1]).toBe("-");
   });
