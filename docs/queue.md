@@ -546,9 +546,24 @@ A Codex row's `account`, and `codex.default_account`, may be an ordered list: `[
 - Only when every account of the chain is limited does the stage run its Claude `fallback`. The engine reads the limit records on every move into a state, so the stage's keys follow them: the `model` history line says `codex account limits` and lists each limited account with its reset. No `executor_fallback` is set for it: the next stage after a reset goes back to the first usable account.
 - A limit whose reset Codex did not report leaves no record, and blocks no later run: `engine-task` still sets the task-wide `executor_fallback` for it.
 
+#### When every account is limited
+
+`codex.when_all_limited` in the settings: `claude` (the default, as above) or `wait`. Any other word is refused, naming the file.
+
+- `wait`: a Codex row whose every account is limited does not run its Claude `fallback`. The stage keeps its Codex model, `account_<stage>` names the account that resets first and `wait_until_<stage>` (`wait_until` for execute) holds that reset, ISO. The `model` history line says `waits for Codex until <reset>`, and a stage prompt may print `{{context.wait_until_<stage>}}`. After the reset the keys name the first usable account again and the wait keys go.
+- `engine-task` holds it: a limit (exit 76) goes to `codex_limit_mode` (`wf-codex --limit-mode` prints the mode), and in `wait` to `codex_wait`, which runs `wf-codex --wait-reset A`. Then the stage runs again. No `executor_fallback` is set and no Claude run happens for a limit.
+- `--wait-reset` sleeps to the earliest recorded reset of the chain in one call, however far. The state's timeout covers a weekly window, so a hold costs the same few transitions whatever the distance; `--max-wait` cuts it.
+- A chain with an account that has no recorded reset waits 900 s, or the earliest recorded reset when that is sooner, and the stage runs again.
+- The pick admits no new `executor: codex` line while every account the default rows run on (else every mapped account) is limited; the line's reason says `codex: every account is at its usage limit until <reset>`. Lines of other executors, and answered waits resuming, are not held.
+- A failed run or one with no final message still takes the `executor_fallback` route in either mode; only a usage limit is held.
+
+#### Which stages ran where
+
+`status` prints `CODEX STAGES: on Codex: <stages>; ON CLAUDE: <stages> (executor_fallback: <why>)` for a task that opted in. The engine records, per stage, each executor a state that spawns it ran on (`stages_executors`), so a stage that ran on Codex and then on its Claude rerun is in both lists. With `executor_fallback` set the line says `ON CLAUDE` whatever was recorded, since every later run is Claude.
+
 #### The engine's default Codex rows
 
-A task that opted in (`executor: codex`) whose workflow's table has no Codex row of its own gets the engine's default Codex rows laid over it, so a workflow needs no Codex rows to run on Codex.
+A task that opted in (`executor: codex`) whose workflow's table has no Codex row of its own gets the engine's default Codex rows laid over EVERY stage of its table, so a workflow needs no Codex rows to run on Codex.
 
 | Difficulty | Model |
 |------------|-------|
@@ -556,7 +571,8 @@ A task that opted in (`executor: codex`) whose workflow's table has no Codex row
 | 4 to 6 | `codex:gpt-6.2-sol`, effort `high` |
 | 7 to 10 | `codex:gpt-6.2-astra`, effort `high` |
 
-- The stages are `plan`, `execute`, `fix` and `review`, those the table has. `review_verify`, `recon` and the `review_class` entries stay Claude.
+- The stages are every stage the table has, whatever its name (`plan`, `execute`, `fix`, `review`, `review_verify`, `recon`, `split` and any other), and `rows` for a table without stages. Only the `review_class` entries stay Claude: a class entry is a Claude choice. No stage is exempt: a stage whose agent could not run as Codex would be named, with the reason, in `CLAUDE_ONLY_STAGES` (`model-table.ts`), which is empty.
+- Drivers and the dispatcher are not stages of a `model_table` and stay Claude.
 - The table's own row for each band is the row's `fallback`, so a stage that falls back, or a task that did not opt in, runs exactly the Claude rows it ran before.
 - A table with any Codex row of its own (in any stage) gets no default.
 - The account is never part of the default. It is `codex.default_account` of the settings (a name or an [account chain](#an-account-chain)), else the only account `codex.accounts` maps.

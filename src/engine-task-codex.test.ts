@@ -67,6 +67,10 @@ const CODEX_STATES = [
   "work_codex_end",
   "review_codex_end",
   "review_codex_lessons",
+  "review_verify_codex",
+  "review_verify_claude",
+  "codex_limit_mode",
+  "codex_wait",
 ];
 
 describe("engine-task's Codex path: wiring", () => {
@@ -105,7 +109,7 @@ describe("engine-task's Codex path: wiring", () => {
     expect(codex.execute).toMatchObject({ model: "codex:gpt-6.2-sol", account: "acct" });
     expect(codex.review).toMatchObject({ model: "codex:gpt-6.2-sol" });
     expect(codex.fix).toMatchObject({ model: "codex:gpt-6.2-sol" });
-    expect(codex.review_verify.model).toBe("sonnet");
+    expect(codex.review_verify).toMatchObject({ model: "codex:gpt-6.2-sol", account: "acct" });
   });
 
   it("the local settings file (the Codex account) is git-ignored, the workflow itself is tracked", () => {
@@ -222,9 +226,10 @@ describe("engine-task's Codex path: codex_run", () => {
       "10": "repro_claude",
       "11": "work_claude",
       "12": "review_claude",
+      "13": "review_verify_claude",
     });
     // each Claude rerun hands the Codex brief to a fresh agent and leaves by the route its stage's own state takes
-    for (const name of ["repro_claude", "work_claude", "review_claude"])
+    for (const name of ["repro_claude", "work_claude", "review_claude", "review_verify_claude"])
       expect(states[name].prompt).toContain("{{context.codex_brief}}");
     expect(states.work_claude.transitions).toEqual({ check: "work_check", blocked: "blocked" });
     expect(states.review_claude.transitions).toEqual({ filed: "review_filed" });

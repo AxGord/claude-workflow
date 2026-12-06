@@ -42,6 +42,7 @@ import { activeLimit } from "./codex.js";
 import { projectNameOf, projectRoot, resolvePoolDir } from "./pool.js";
 import {
   projectCodexDefaults,
+  projectCodexWhenAllLimited,
   projectDefaultPriority,
   modelTableSources,
   projectModelTable,
@@ -74,6 +75,7 @@ import {
 import {
   MODEL_KEYS,
   applyModelTable,
+  codexStagesLine,
   codexOn,
   difficultyError,
   parseDifficulty,
@@ -240,6 +242,8 @@ export interface StatusResult {
   readonly forcePrompt?: boolean;
   /** Set when the active frame is within 5% of its workflow's `max_transitions`. */
   readonly capWarning?: string;
+  /** A task that opted in to Codex: the stages that ran on Codex and those that ran on Claude (`codexStagesLine`). */
+  readonly codexStages?: string;
   /** `revisit_prompt` of the state, rendered with the same variables as `prompt`. */
   readonly revisitPrompt?: string;
   /** One line per non-empty var the state's `signal_vars` names: what a short-form reply must still carry. */
@@ -2410,6 +2414,7 @@ export class Engine {
       changed,
       found.notice,
       account => activeLimit(poolDir, account),
+      projectCodexWhenAllLimited(Engine._cwdOf(session) ?? process.cwd()),
     );
     const derived: SessionState = r
       ? {
@@ -3881,6 +3886,7 @@ export class Engine {
       // a human wait's block (the answer, or what to do without one) is new on every visit
       forcePrompt: actionPrompt !== undefined || wait !== undefined,
       capWarning: this._capWarning(session, frame),
+      codexStages: codexStagesLine(session.context),
       revisitPrompt:
         state?.revisit_prompt === undefined ? undefined : render(state.revisit_prompt, vars),
       signalNotices: signalNoticeLines(state?.signal_vars, vars),

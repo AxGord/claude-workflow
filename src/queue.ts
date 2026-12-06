@@ -54,6 +54,7 @@ import {
   subjectOfRecord,
   wordViolations,
 } from "./queue-hygiene.js";
+import { codexAdmissionHold } from "./project-settings.js";
 import { waitTail } from "./queue-wait.js";
 import { DIFFICULTY_MAX, TASK_PRIORITY_OFFSETS } from "./types.js";
 
@@ -1051,6 +1052,8 @@ export function planPick(
     readonly only?: string;
     /** filled with what keeps each line out that waits on other lines (not a parked, paused or malformed one) */
     readonly blocks?: Map<string, PickBlock>;
+    /** why no `executor: codex` line may start now (every Codex account limited, `codex.when_all_limited: wait`); null = none, absent = read from the settings and the pool */
+    readonly codexHold?: string | null;
   } = {},
 ): Omit<PickResult, "dryRun"> {
   if (opts.only === undefined && queue.overlapError !== undefined)
@@ -1070,6 +1073,15 @@ export function planPick(
   const reserve = queue.batchSize > 0 ? queue.reserveSlots : 0;
   const reserveOpen = (): boolean => count() < queue.batchSize + reserve;
   const holdOn = exclusiveHoldOn(queue);
+  let codexHoldRead = opts.codexHold !== undefined;
+  let codexHold: string | null = opts.codexHold ?? null;
+  const codexHeld = (): string | null => {
+    if (!codexHoldRead) {
+      codexHold = codexAdmissionHold(path.dirname(queue.file)) ?? null;
+      codexHoldRead = true;
+    }
+    return codexHold;
+  };
   /** The pending exclusive lines waiting only for running lines of their repo: the repo key each holds. */
   const holds: { readonly id: string; readonly key: string | null }[] = [];
   const repoKeys = new Map<QueueLine, string | null>(
@@ -1213,6 +1225,8 @@ export function planPick(
         }
       }
     }
+    // no new Codex task while every account of the Codex chain is limited and the project waits for a reset
+    if (why === null && !hand && executorOf(queue, l) === "codex") why = codexHeld();
     if (why === null && repo !== null) {
       const workflow = effectiveWorkflow(queue, l, repo);
       const difficulty = difficultyOf(l) ?? undefined;

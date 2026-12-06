@@ -40,7 +40,7 @@ export function captureReplayQueue(
     }),
   };
   const blocks = new Map<string, PickBlock>();
-  const plan = planPick(rolled, { ignoreWindow: true, blocks });
+  const plan = planPick(rolled, { ignoreWindow: true, blocks, codexHold: null });
   const why = new Map(plan.reasons.map(r => [r.id, r.why]));
   const admitted = new Set(plan.admitted.map(a => a.id));
   const view = new Map(describeQueue(rolled).lines.map(l => [l.id, l]));

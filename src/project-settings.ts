@@ -13,10 +13,13 @@ import {
   defaultCodexStagesOf,
   modelTableErrors,
   stagesSpawned,
+  WHEN_ALL_LIMITED_MODES,
+  type WhenAllLimited,
   withDefaultCodexRows,
   withStageOverrides,
 } from "./model-table.js";
-import { projectRoot } from "./pool.js";
+import { activeLimit, type LimitRecord } from "./codex.js";
+import { projectRoot, resolvePoolDir } from "./pool.js";
 import {
   CodexAccountSchema,
   CodexAccountsSchema,
@@ -44,11 +47,14 @@ const AgentsSettingsSchema = z.strictObject({
 /**
  * Codex: each account a model_table row names → its `CODEX_HOME` directory (absolute, or `~/…`);
  * `default_account` = the account of the engine's default Codex rows, or an ordered chain of accounts (a
- * stage runs on the first whose usage limit is not ahead; absent: the one account there is).
+ * stage runs on the first whose usage limit is not ahead; absent: the one account there is);
+ * `when_all_limited` = what a Codex stage does when every account of its chain is limited: `claude` (default) runs its
+ * Claude fallback, `wait` holds it until the earliest reset and admits no new Codex task meanwhile.
  */
 const CodexSettingsSchema = z.strictObject({
   accounts: z.record(CodexAccountSchema, z.string().min(1)),
   default_account: CodexAccountsSchema.optional(),
+  when_all_limited: z.enum(WHEN_ALL_LIMITED_MODES).optional(),
 });
 
 /**
@@ -153,6 +159,37 @@ export function projectAgentCap(cwd: string): number | undefined {
 /** The project's Codex accounts (name → `CODEX_HOME` as written), `{}` when the file names none. */
 export function projectCodexAccounts(cwd: string): Readonly<Record<string, string>> {
   return readProjectSettings(cwd).codex?.accounts ?? {};
+}
+
+/** `codex.when_all_limited` of the settings: `claude` unless the project says `wait`. */
+export function projectCodexWhenAllLimited(cwd: string): WhenAllLimited {
+  return readProjectSettings(cwd).codex?.when_all_limited ?? "claude";
+}
+
+/**
+ * Why no new Codex task may start: with `codex.when_all_limited: wait`, every account the default rows run on (else
+ * every mapped one) has a usage limit still ahead. undefined otherwise, and for a settings file that throws (the
+ * session start names that error).
+ */
+export function codexAdmissionHold(
+  cwd: string,
+  poolDir: string = resolvePoolDir(),
+  now: number = Date.now(),
+): string | undefined {
+  try {
+    const codex = readProjectSettings(cwd).codex;
+    if (codex?.when_all_limited !== "wait") return undefined;
+    const accounts = projectDefaultCodexAccounts(cwd) ?? Object.keys(codex.accounts);
+    const limits = accounts.map(a => activeLimit(poolDir, a, now));
+    const held = limits.filter((l): l is LimitRecord => l !== undefined);
+    if (accounts.length === 0 || held.length < accounts.length) return undefined;
+    const soonest = held.reduce((a, b) =>
+      Date.parse(b.resets_at) < Date.parse(a.resets_at) ? b : a,
+    );
+    return `codex: every account is at its usage limit until ${soonest.resets_at} (codex.when_all_limited: wait)`;
+  } catch {
+    return undefined;
+  }
 }
 
 /**

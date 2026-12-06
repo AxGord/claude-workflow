@@ -442,6 +442,11 @@ export function formatStatus(status: StatusResult, opts: Partial<FormatOptions> 
     parts.push(`WARNING: ${status.capWarning}`);
   }
 
+  if (status.codexStages) {
+    parts.push("");
+    parts.push(status.codexStages);
+  }
+
   const transitionNames = Object.keys(status.availableTransitions);
   if (transitionNames.length > 0) {
     parts.push("");

@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  CLAUDE_ONLY_STAGES,
   DEFAULT_CODEX_BANDS,
   chooseModel,
   chooseStages,
@@ -17,8 +18,8 @@ import { projectCodexDefaults, projectDefaultCodexAccounts } from "./project-set
 import { cleanupDir, createTestEngine, isolatePoolDir } from "./test-helpers.js";
 import type { ModelTable } from "./types.js";
 
-// ENG-ENGINE-TASK-CODEX-ROWS: the engine ships a default Codex table (by difficulty band, over the stages plan,
-// execute, fix and review) for a task that opted in with `executor: codex` whose workflow's table has no Codex row
+// ENG-ENGINE-TASK-CODEX-ROWS, ENG-CODEX-ALL-STAGES: the engine ships a default Codex table (by difficulty band, over
+// EVERY stage of the workflow's table) for a task that opted in with `executor: codex` whose workflow's table has no Codex row
 // of its own. The account is never a default: settings name it, and without one the stages run their Claude rows.
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const BATCH = (
@@ -26,7 +27,7 @@ const BATCH = (
     model_table: ModelTable;
   }
 ).model_table;
-const STAGES = ["plan", "execute", "fix", "review"] as const;
+const STAGES = ["plan", "execute", "fix", "review", "review_verify"] as const;
 const DIFFICULTIES = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 
 // The engine reads a Codex account's usage limit from the pool: never the machine's real one.
@@ -58,7 +59,7 @@ function project(local?: object): string {
 const ACCOUNT = { codex: { accounts: { "codex-w1": "~/.codex-w1" } } };
 
 describe("the engine's default Codex rows", () => {
-  it("lays Codex rows by band over plan, execute, fix and review, the table's own row as each fallback", () => {
+  it("lays Codex rows by band over every stage, the table's own row as each fallback", () => {
     const t = withDefaultCodexRows(BATCH, "codex-w1");
     expect(t.stages!.execute).toEqual([
       {
@@ -90,8 +91,8 @@ describe("the engine's default Codex rows", () => {
         fallback: { model: "opus", effort: "xhigh" },
       },
     ]);
-    // the stages the default does not cover, `escalate` and the review classes stay the table's
-    expect(t.stages!.review_verify).toEqual(BATCH.stages!.review_verify);
+    // `escalate` and the review classes stay the table's: a class entry is a Claude choice
+    expect(Object.keys(t.stages!)).toEqual(Object.keys(BATCH.stages!));
     expect(t.escalate).toEqual(BATCH.escalate);
     expect(t.review).toEqual(BATCH.review);
     expect(modelTableErrors(t, new Set(["work"]))).toEqual([]);
@@ -112,7 +113,6 @@ describe("the engine's default Codex rows", () => {
         expect(codex[s].account).toBe("codex-w1");
       }
       expect(chooseModel(over, d, {}, true).model).toContain(expected[d]);
-      expect(codex.review_verify.model).toBe("sonnet");
     }
     for (const d of DIFFICULTIES) {
       const plain = chooseStages(BATCH, d, {});
@@ -146,9 +146,11 @@ describe("the engine's default Codex rows", () => {
     const own = withDefaultCodexRows(BATCH, "a");
     expect(hasCodexRows(own)).toBe(true);
     expect(withDefaultCodexRows(own, "b")).toBe(own);
+    // a stage name no engine list knows gets its Codex row too; no stage is Claude-only
     expect(
       defaultCodexStagesOf({ stages: { recon: [{ upto: 10, model: "opus", effort: "high" }] } }),
-    ).toEqual([]);
+    ).toEqual(["recon"]);
+    expect(CLAUDE_ONLY_STAGES.size).toBe(0);
   });
 
   it("names the default account: `codex.default_account`, else the only account, else none", () => {
@@ -230,7 +232,7 @@ describe("a session under the default Codex rows", () => {
       execute: "codex:gpt-6.1-terra/high@codex-w1",
       fix: "codex:gpt-6.1-terra/high@codex-w1",
       review: "codex:gpt-6.1-terra/high@codex-w1",
-      review_verify: "sonnet/high",
+      review_verify: "codex:gpt-6.1-terra/high@codex-w1",
     });
     expect((await resolved(dir, 5, { executor: "codex" })).rows.execute).toBe(
       "codex:gpt-6.2-sol/high@codex-w1",
