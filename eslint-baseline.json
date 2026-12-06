@@ -286,23 +286,5 @@
     "rule": "@typescript-eslint/restrict-template-expressions",
     "message": "Invalid type \"{} | null\" of template literal expression.",
     "count": 1
-  },
-  {
-    "file": "src/wf-run.ts",
-    "rule": "@typescript-eslint/no-unused-vars",
-    "message": "'_level' is assigned a value but never used.",
-    "count": 1
-  },
-  {
-    "file": "src/wf-run.ts",
-    "rule": "@typescript-eslint/no-unused-vars",
-    "message": "'_priority' is assigned a value but never used.",
-    "count": 1
-  },
-  {
-    "file": "src/wf-run.ts",
-    "rule": "@typescript-eslint/no-unused-vars",
-    "message": "'_threads' is assigned a value but never used.",
-    "count": 1
   }
 ]

@@ -323,6 +323,43 @@ describe("Loader strict schema", () => {
     expect(errors).toContain('state "a" stale_after is never read on a sub_workflow state');
   });
 
+  it("recheck_on_resume: a single foreground exec only", () => {
+    const wf = (extra: object) => ({
+      initial: "x",
+      states: {
+        x: {
+          type: "exec",
+          command: "true",
+          recheck_on_resume: true,
+          ...extra,
+          on_success: "e",
+          on_error: "e",
+        },
+        e: { terminal: true },
+      },
+    });
+    const { loader, errors } = loadWithErrors({
+      ok: wf({}),
+      bg: wf({ background: true }),
+      fetch: {
+        initial: "x",
+        states: {
+          x: {
+            type: "fetch",
+            url: "http://localhost/",
+            recheck_on_resume: true,
+            on_success: "e",
+            on_error: "e",
+          },
+          e: { terminal: true },
+        },
+      },
+    });
+    expect(loader.get("ok")!.states.x.recheck_on_resume).toBe(true);
+    for (const name of ["bg", "fetch"]) expect(loader.get(name)).toBeUndefined();
+    expect(errors).toContain('state "x" recheck_on_resume requires a single foreground exec');
+  });
+
   it("resource: threads { min, max } with wait_full; wait_full only beside it", () => {
     const exec = (resource: object) => ({
       initial: "r",

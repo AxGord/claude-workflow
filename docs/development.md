@@ -64,12 +64,13 @@ The engine's own slice workflow is a tracked file: `.claude/workflows/engine-tas
 **`executor: codex` on an engine line**
 
 - A line (or queue header) with `executor: codex` runs every model_table stage of `engine-task` (repro, work, fix, review, review_verify) on Codex; the verify-only round has its own path (`review_verify_codex`, `review_verify_claude`). The rows are the engine's default Codex rows (see queue.md) over `batch-task`'s Claude table. The YAML names no model and no account.
-- The account is in the gitignored `.claude/workflows/settings.local.json` of the main checkout: `{ "codex": { "accounts": { "<name>": "~/.codex-<name>" } } }`. Without it the line runs its Claude rows and says so in its `model` history line.
+- The account is in the gitignored `.claude/workflows/settings.local.json` of the main checkout: `{ "codex": { "accounts": { "<name>": "~/.codex-<name>" } } }`. Without an account, `claude` mode uses the Claude rows and logs why. `wait` mode blocks with the account error.
 - Each stage is a light exec that writes the brief, `codex_run` (`wf-codex --last-message`), and an exec that reads the final message as the driver would: the reproducer's last line, the worker's `LESSONS:` line, the reviewer's text as `review_text`.
 - A Codex worker or reviewer has no session and no `SendMessage`. A fix round is a fresh run whose brief carries the cause (`fix_cause`), a review round one whose brief carries the previous review.
 - A failed run and a run with no final message (or no verdict line, for a review) set `executor_fallback`, and the stage reruns on its Claude row in `repro_claude`, `work_claude` or `review_claude`, which count no visit of the stage's own state.
 - A usage limit of every account of the stage's chain reruns the stage the same way without `executor_fallback`: the engine's account keys give it its Claude row while the limits last. A limit whose reset Codex did not report leaves no record, so it still sets `executor_fallback`. `tokens_codex` and `codex-runs-<session>.txt` in the log directory record each run.
-- With settings `codex.when_all_limited: wait` that limit goes to `codex_limit_mode` and `codex_wait` instead: the stage waits for the earliest reset and never runs on Claude.
+- In `codex.on_failure: wait`, `codex_wait` holds for the earliest eligible reset. The CLI skips unsupported accounts and retries transient failures twice per account. Configuration errors and exhausted chains reach `blocked` with a `NEEDS-PARENT` reason.
+- A wait-mode line needs `difficulty` so the engine can choose its Codex stage rows. A line with no difficulty blocks before its first stage.
 
 **The base the checks list against**
 

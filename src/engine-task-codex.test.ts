@@ -22,6 +22,7 @@ type State = {
   transitions?: Record<string, string>;
   cases?: Record<string, string>;
   default?: string;
+  timeout?: number;
   on_success?: string;
   on_error?: string;
   on_timeout?: string;
@@ -55,9 +56,12 @@ const CODEX_STATES = [
   "fix_codex",
   "rebase_codex",
   "review_codex",
+  "codex_run_mode",
+  "codex_run_wait",
   "codex_run",
   "codex_result",
   "codex_limited",
+  "codex_failure_policy",
   "codex_fallback",
   "codex_back",
   "repro_claude",
@@ -185,6 +189,19 @@ describe("engine-task's Codex path: codex_run", () => {
     expect(runs(crash.env)).toContain("exit=77");
   });
 
+  it("gives only wait mode the extended retry budget and keeps the three-hour Claude fallback deadline", () => {
+    for (const [mode, name, deadline] of [
+      ["claude", "codex_run", 10800000],
+      ["wait", "codex_run_wait", 2147483647],
+    ] as const) {
+      const p = plugin(`echo ${mode}`);
+      const route = sh("codex_run_mode", p.env);
+      expect(states.codex_run_mode.cases![String(route.status)]).toBe(name);
+      expect(states[name].timeout).toBe(deadline);
+    }
+    expect(states.codex_run.command).not.toMatch(/--(?:attempt|wait)-timeout/);
+  });
+
   it("a review run is the read-only reviewer type, a worker's is not", () => {
     const args = plugin(
       'printf "%s\\n" "$@" > "$0.args"; while [ $# -gt 0 ]; do case "$1" in --last-message) f=$2;; esac; shift; done; echo x > "$f"; echo 1',
@@ -194,6 +211,19 @@ describe("engine-task's Codex path: codex_run", () => {
     expect(fs.readFileSync(log, "utf8")).toContain("--agent-type\nworkflow:reviewer");
     sh("codex_run", args.env);
     expect(fs.readFileSync(log, "utf8")).not.toContain("workflow:reviewer");
+  });
+
+  it("waits only for the limited accounts reported by the chain runner", () => {
+    const p = plugin(`
+      if [ "$1" = --wait-reset ]; then printf '%s\\n' "$2"; exit 0; fi
+      while [ $# -gt 0 ] && [ "$1" != --result ]; do shift; done
+      printf '%s\\n' '{"limited_accounts":["held"],"tokens":{"total":3}}' > "$2"
+      exit 76
+    `);
+    const env = { ...p.env, A: "unsupported,held" };
+    expect(sh("codex_run", env).out.trim()).toBe("3");
+    expect(sh("codex_wait", env).out.trim()).toBe("held");
+    expect(runs(env)).toContain("wait: held");
   });
 
   it("the run's writable roots hold the wait-marker and browsers directories its brief names", () => {
@@ -220,7 +250,8 @@ describe("engine-task's Codex path: codex_run", () => {
     expect(fs.readFileSync(env.RUNS, "utf8")).toBe(
       "execute m@a tokens=? exit=killed\nfallback: why\n",
     );
-    const back = (S: string): number | null => sh("codex_back", { S }).status;
+    const mode = plugin("echo claude");
+    const back = (S: string): number | null => sh("codex_back", { ...mode.env, S }).status;
     expect([back("repro"), back("execute"), back("fix"), back("review")]).toEqual([10, 11, 11, 12]);
     expect(states.codex_back.cases).toEqual({
       "10": "repro_claude",

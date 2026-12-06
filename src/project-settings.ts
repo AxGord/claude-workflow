@@ -3,7 +3,7 @@
 // `settings.local.json` beside it deep-merged over it (objects merge key by key; a scalar or an
 // array of the local file replaces). Keys: `priority`, `memory_write_gate`, `agents` (`max_live`),
 // `codex` (`accounts`: the CODEX_HOME of each account a model_table Codex row names; `default_account`:
-// the account, or the ordered chain of accounts, the engine's default Codex rows run on) and
+// the default account chain, `on_failure`: whether to allow Claude fallback) and
 // `model_table` (per workflow, per stage: rows that replace the workflow's own rows of that stage).
 import fs from "node:fs";
 import path from "node:path";
@@ -18,7 +18,7 @@ import {
   withDefaultCodexRows,
   withStageOverrides,
 } from "./model-table.js";
-import { activeLimit, type LimitRecord } from "./codex.js";
+import { accountHome, activeLimit, type LimitRecord } from "./codex.js";
 import { projectRoot, resolvePoolDir } from "./pool.js";
 import {
   CodexAccountSchema,
@@ -48,13 +48,14 @@ const AgentsSettingsSchema = z.strictObject({
  * Codex: each account a model_table row names → its `CODEX_HOME` directory (absolute, or `~/…`);
  * `default_account` = the account of the engine's default Codex rows, or an ordered chain of accounts (a
  * stage runs on the first whose usage limit is not ahead; absent: the one account there is);
- * `when_all_limited` = what a Codex stage does when every account of its chain is limited: `claude` (default) runs its
- * Claude fallback, `wait` holds it until the earliest reset and admits no new Codex task meanwhile.
+ * `on_failure` = allow Claude fallback (default) or stay on Codex (`wait`).
+ * `when_all_limited` is the old spelling. The local layer wins under either spelling.
  */
 const CodexSettingsSchema = z.strictObject({
-  accounts: z.record(CodexAccountSchema, z.string().min(1)),
+  accounts: z.record(CodexAccountSchema, z.string().min(1)).optional(),
   default_account: CodexAccountsSchema.optional(),
   when_all_limited: z.enum(WHEN_ALL_LIMITED_MODES).optional(),
+  on_failure: z.enum(WHEN_ALL_LIMITED_MODES).optional(),
 });
 
 /**
@@ -103,7 +104,10 @@ function readSettingsFile(file: string): ProjectSettings {
     throw new Error(`${file}: ${(err as Error).message}`);
   }
   try {
-    return ProjectSettingsSchema.parse(JSON.parse(text));
+    const settings = ProjectSettingsSchema.parse(JSON.parse(text));
+    const codex = settings.codex;
+    if (codex?.when_all_limited !== undefined) codex.on_failure ??= codex.when_all_limited;
+    return settings;
   } catch (err) {
     const why =
       err instanceof z.ZodError
@@ -161,13 +165,13 @@ export function projectCodexAccounts(cwd: string): Readonly<Record<string, strin
   return readProjectSettings(cwd).codex?.accounts ?? {};
 }
 
-/** `codex.when_all_limited` of the settings: `claude` unless the project says `wait`. */
+/** `codex.on_failure` of the settings: `claude` unless the project says `wait`. */
 export function projectCodexWhenAllLimited(cwd: string): WhenAllLimited {
-  return readProjectSettings(cwd).codex?.when_all_limited ?? "claude";
+  return readProjectSettings(cwd).codex?.on_failure ?? "claude";
 }
 
 /**
- * Why no new Codex task may start: with `codex.when_all_limited: wait`, every account the default rows run on (else
+ * Why no new Codex task may start: with `codex.on_failure: wait`, every account the default rows run on (else
  * every mapped one) has a usage limit still ahead. undefined otherwise, and for a settings file that throws (the
  * session start names that error).
  */
@@ -178,15 +182,17 @@ export function codexAdmissionHold(
 ): string | undefined {
   try {
     const codex = readProjectSettings(cwd).codex;
-    if (codex?.when_all_limited !== "wait") return undefined;
-    const accounts = projectDefaultCodexAccounts(cwd) ?? Object.keys(codex.accounts);
+    if (codex?.on_failure !== "wait") return undefined;
+    const homes = codex.accounts ?? {};
+    const accounts = projectDefaultCodexAccounts(cwd) ?? Object.keys(homes);
+    for (const account of accounts) accountHome(account, homes);
     const limits = accounts.map(a => activeLimit(poolDir, a, now));
     const held = limits.filter((l): l is LimitRecord => l !== undefined);
     if (accounts.length === 0 || held.length < accounts.length) return undefined;
     const soonest = held.reduce((a, b) =>
       Date.parse(b.resets_at) < Date.parse(a.resets_at) ? b : a,
     );
-    return `codex: every account is at its usage limit until ${soonest.resets_at} (codex.when_all_limited: wait)`;
+    return `codex: every account is at its usage limit until ${soonest.resets_at} (codex.on_failure: wait)`;
   } catch {
     return undefined;
   }
@@ -197,14 +203,17 @@ export function codexAdmissionHold(
  * list), else the only account `codex.accounts` maps; undefined when there is none or several and none
  * is named. A `default_account` name the accounts do not map throws, naming it.
  */
-export function projectDefaultCodexAccounts(cwd: string): [string, ...string[]] | undefined {
+export function projectDefaultCodexAccounts(
+  cwd: string,
+  validate = true,
+): [string, ...string[]] | undefined {
   const codex = readProjectSettings(cwd).codex;
   if (codex === undefined) return undefined;
-  const names = Object.keys(codex.accounts);
+  const names = Object.keys(codex.accounts ?? {});
   if (codex.default_account !== undefined) {
     const chain = accountChain(codex.default_account);
     for (const name of chain)
-      if (!names.includes(name))
+      if (validate && !names.includes(name))
         throw new Error(
           `settings codex.default_account "${name}" is not in codex.accounts (${names.join(", ") || "none"})`,
         );
@@ -216,22 +225,25 @@ export function projectDefaultCodexAccounts(cwd: string): [string, ...string[]] 
 /**
  * `table` for a task that opted in to Codex (`context.executor` is `codex`): the engine's default Codex
  * rows laid over it when it has no Codex row of its own (`withDefaultCodexRows`), on the project's
- * default account chain. Without an account the table stays Claude and `notice` says why, for the history
- * line of the executor change; a table the default does not cover is returned as it is, no notice.
+ * default account chain. In claude mode a missing chain leaves the table on Claude and adds a
+ * notice. In wait mode the Codex rows remain selectable so the stage can report the missing chain.
  */
 export function projectCodexDefaults(
   cwd: string,
   table: ModelTable,
+  wait = false,
 ): { table: ModelTable; notice?: string } {
-  if (defaultCodexStagesOf(table).length === 0) return { table };
-  const chain = projectDefaultCodexAccounts(cwd);
-  if (chain === undefined)
+  if (defaultCodexStagesOf(table, wait).length === 0) return { table };
+  // In wait mode keep the Codex route even with a missing mapping. The stage launcher
+  // checks its entire chain and reports the configuration error before starting Codex.
+  const chain = projectDefaultCodexAccounts(cwd, !wait);
+  if (chain === undefined && !wait)
     return {
       table,
       notice:
         "no Codex account: settings codex.accounts maps none (or several and no codex.default_account), so every stage runs its Claude row",
     };
-  return { table: withDefaultCodexRows(table, chain.length === 1 ? chain[0] : chain) };
+  return { table: withDefaultCodexRows(table, chain?.length === 1 ? chain[0] : chain, wait) };
 }
 
 /** The settings files that carry `model_table` rows for the workflow `name`, for an error to name. */

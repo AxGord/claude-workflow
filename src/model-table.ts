@@ -22,13 +22,13 @@ export const MODEL_KEYS = {
   stagesExecutors: "stages_executors",
   /** Input: `codex` opts the task in to the table's Codex rows; anything else runs their Claude `fallback`. */
   executor: "executor",
-  /** Input: why the task's Codex rows run their fallback after all (a usage limit); non-empty = off. */
+  /** Input: why the task's Codex rows fall back in claude mode. */
   executorFallback: "executor_fallback",
   /** Output: the Codex account the execute row runs on (`account_<stage>` per stage): the first of its chain whose limit is not ahead; absent on a Claude row. */
   account: "account",
   /** Output: the row's whole account chain, comma-joined, in order (`accounts_<stage>` per stage): what `wf-codex --account` takes. */
   accounts: "accounts",
-  /** Output: when the row's Codex accounts are all limited and the project waits (`codex.when_all_limited: wait`), the earliest reset (`wait_until_<stage>` per stage); absent otherwise. */
+  /** Output: when the row's Codex accounts are all limited and the project waits (`codex.on_failure: wait`), the earliest reset (`wait_until_<stage>` per stage); absent otherwise. */
   waitUntil: "wait_until",
 } as const;
 
@@ -41,11 +41,11 @@ export function isCodexModel(model: unknown): boolean {
 }
 
 /** Whether the task's context runs the table's Codex rows: opted in and not fallen back. */
-export function codexOn(context: Readonly<Record<string, unknown>>): boolean {
+export function codexOn(context: Readonly<Record<string, unknown>>, wait = false): boolean {
   const fallback = context[MODEL_KEYS.executorFallback];
   return (
     context[MODEL_KEYS.executor] === CODEX_EXECUTOR &&
-    !(typeof fallback === "string" && fallback.trim() !== "")
+    (wait || !(typeof fallback === "string" && fallback.trim() !== ""))
   );
 }
 
@@ -303,9 +303,9 @@ export function hasCodexRows(t: ModelTable): boolean {
   );
 }
 
-/** The stages of `t` that `withDefaultCodexRows` would give Codex rows: every stage it has (`execute` is `rows` when no stage holds it) bar `CLAUDE_ONLY_STAGES`. */
-export function defaultCodexStagesOf(t: ModelTable): string[] {
-  if (hasCodexRows(t)) return [];
+/** Stages eligible for default Codex rows. Wait mode fills Claude bands even in tables with explicit Codex rows. */
+export function defaultCodexStagesOf(t: ModelTable, wait = false): string[] {
+  if (!wait && hasCodexRows(t)) return [];
   const names = [
     ...(executeRows(t).length > 0 ? ["execute"] : []),
     ...Object.keys(t.stages ?? {}).filter(n => n !== "execute"),
@@ -317,12 +317,17 @@ export function defaultCodexStagesOf(t: ModelTable): string[] {
  * `claude` (a stage's own rows) with the default Codex band laid over it: the bands split where either
  * table does, so each resulting row has one Codex model and one Claude fallback (the table's own row there).
  */
-function codexRowsOver(claude: Rows, account: NonNullable<Rows[number]["account"]>): Rows {
+function codexRowsOver(claude: Rows, account: Rows[number]["account"]): Rows {
+  const ownAt = (upto: number) => claude.find(r => upto <= r.upto) ?? claude[claude.length - 1];
   const ups = [
-    ...new Set([...DEFAULT_CODEX_BANDS.map(b => b.upto), ...claude.map(r => r.upto)]),
+    ...new Set([
+      ...DEFAULT_CODEX_BANDS.map(b => b.upto).filter(upto => !isCodexModel(ownAt(upto).model)),
+      ...claude.map(r => r.upto),
+    ]),
   ].sort((a, b) => a - b);
   return ups.map(upto => {
-    const own = claude.find(r => upto <= r.upto) ?? claude[claude.length - 1];
+    const own = ownAt(upto);
+    if (isCodexModel(own.model)) return { ...own, upto };
     const band = DEFAULT_CODEX_BANDS.find(b => upto <= b.upto) ?? DEFAULT_CODEX_BANDS[2];
     return {
       upto,
@@ -335,15 +340,15 @@ function codexRowsOver(claude: Rows, account: NonNullable<Rows[number]["account"
 }
 
 /**
- * `t` with the engine's default Codex rows (account `account`, or its chain in order) laid over every stage of
- * `defaultCodexStagesOf`; `t` itself when its own rows already name a Codex model or it has no such
- * stage. `escalate` and `review` stay the table's: a `review_class` entry is still a Claude choice.
+ * Fill default Codex rows using the configured account chain. Wait mode keeps explicit Codex rows
+ * and permits an unconfigured chain, so the launcher can name that error on the Codex route.
  */
 export function withDefaultCodexRows(
   t: ModelTable,
-  account: NonNullable<Rows[number]["account"]>,
+  account: Rows[number]["account"],
+  wait = false,
 ): ModelTable {
-  const stages = defaultCodexStagesOf(t);
+  const stages = defaultCodexStagesOf(t, wait);
   if (stages.length === 0) return t;
   const over: Record<string, Rows> = {};
   for (const s of stages)
@@ -357,7 +362,7 @@ export interface AccountLimit {
   readonly resets_at: string;
 }
 
-/** What a Codex row does when every account of its chain is at its usage limit: run its Claude `fallback`, or hold the stage until the earliest reset. */
+/** How Codex stages handle failure: allow Claude fallback, or stay on Codex. */
 export const WHEN_ALL_LIMITED_MODES = ["claude", "wait"] as const;
 export type WhenAllLimited = (typeof WHEN_ALL_LIMITED_MODES)[number];
 
@@ -418,7 +423,10 @@ function pickRow(
       ? limited.reduce((a, b) => (Date.parse(b.resets_at) < Date.parse(a.resets_at) ? b : a))
       : undefined;
   if (soonest !== undefined) account = soonest.account;
-  const ran = !isCodexModel(row.model) || account !== undefined ? row : (row.fallback ?? row);
+  const ran =
+    !isCodexModel(row.model) || account !== undefined || (wait && codex)
+      ? row
+      : (row.fallback ?? row);
   return {
     model: ran.model,
     effort: ran.effort,
@@ -508,9 +516,8 @@ function accountsMoved(
  * still ahead: a limit that moves a stage to another account or to its fallback re-derives the rows too, so
  * the keys name the account the next run uses and the line names every limit. `whenAllLimited` `wait`: a Codex row whose
  * every account is limited stays on Codex (no fallback), names the account that resets first and writes `wait_until` /
- * `wait_until_<stage>` = that reset. review_model/review_effort follow the review stage, and the
- * `review` entry of a `review_class` overrides it (without a stage: the task's own model and effort,
- * written when `review_class` was set).
+ * `wait_until_<stage>` = that reset. review_model/review_effort follow the review stage (or the
+ * task's own row). A `review_class` entry can override them outside a Codex-only task.
  */
 export function applyModelTable(
   context: Readonly<Record<string, unknown>>,
@@ -525,8 +532,11 @@ export function applyModelTable(
   const out: Record<string, unknown> = { ...context };
   const notes: string[] = [];
   const d = parseDifficulty(context[K.difficulty]);
-  const codex = codexOn(context);
   const wait = whenAllLimited === "wait";
+  const codex = codexOn(context, wait);
+  const review = wait && codex ? undefined : t.review;
+  const clearFallback = wait && codex && K.executorFallback in out;
+  if (clearFallback) delete out[K.executorFallback];
   const stages = d !== null && t.stages ? chooseStages(t, d, visits, codex, limitOf, wait) : null;
   let refreshed = false;
   if (d !== null) {
@@ -534,18 +544,25 @@ export function applyModelTable(
     const reached = reachedCount(t, visits);
     const executorChanged = changed.has(K.executor) || changed.has(K.executorFallback);
     const cls = context[K.reviewClass];
-    const reviewOwn = typeof cls === "string" && t.review?.[cls.trim()] !== undefined;
+    const reviewOwn = typeof cls === "string" && review?.[cls.trim()] !== undefined;
     // A review_class entry is a Claude choice: the review stage carries no account then.
     const accountsChanged =
       accountsMoved(context, K, c.account, chainText(c), c.waitUntil) ||
       Object.entries(stages ?? {}).some(([name, sc]) =>
         name === "review" && reviewOwn
           ? accountsMoved(context, stageKeys(name), undefined, undefined, undefined)
-          : accountsMoved(context, stageKeys(name), sc.account, chainText(sc), sc.waitUntil),
+          : accountsMoved(context, stageKeys(name), sc.account, chainText(sc), sc.waitUntil) ||
+            (wait && codex && context[stageKeys(name).model] !== sc.model),
       );
     const escalatedNow =
       context[K.step] !== c.step + 1 || (stages !== null && context[K.reached] !== reached);
-    if (changed.has(K.difficulty) || executorChanged || accountsChanged || escalatedNow) {
+    if (
+      changed.has(K.difficulty) ||
+      executorChanged ||
+      accountsChanged ||
+      escalatedNow ||
+      (wait && codex && context[K.model] !== c.model)
+    ) {
       const was = context[K.step];
       out[K.claimDifficulty] ??= d;
       out[K.model] = c.model;
@@ -573,7 +590,10 @@ export function applyModelTable(
       const executor = context[K.executor];
       const why = changed.has(K.difficulty)
         ? `difficulty ${d}`
-        : changed.has(K.executorFallback) && typeof fellBack === "string" && fellBack.trim() !== ""
+        : !clearFallback &&
+            changed.has(K.executorFallback) &&
+            typeof fellBack === "string" &&
+            fellBack.trim() !== ""
           ? `executor fallback (${fellBack.trim()})`
           : executorChanged
             ? `executor ${typeof executor === "string" ? executor : "-"}`
@@ -592,7 +612,7 @@ export function applyModelTable(
   if (changed.has(K.reviewClass) || (refreshed && reviewStage)) {
     const raw = out[K.reviewClass];
     const cls = typeof raw === "string" ? raw.trim() : "";
-    const own = t.review?.[cls];
+    const own = review?.[cls];
     const model = own?.model ?? reviewStage?.model ?? out[K.model];
     const effort = own?.effort ?? reviewStage?.effort ?? out[K.effort];
     if (typeof model === "string" && typeof effort === "string") {
@@ -613,6 +633,7 @@ export function applyModelTable(
         );
     }
   }
+  if (clearFallback) notes.push("Codex wait mode cleared executor_fallback");
   return notes.length > 0 ? { context: out, note: notes.join("; ") } : null;
 }
 

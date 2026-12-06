@@ -2341,6 +2341,7 @@ export class Engine {
     table: NonNullable<WorkflowDefinition["model_table"]>;
     visits: Record<string, number>;
     notice?: string;
+    codexMode: ReturnType<typeof projectCodexWhenAllLimited>;
   } | null {
     for (let i = Math.min(session.active_frame, session.stack.length - 1); i >= 0; i--) {
       const frame = session.stack[i];
@@ -2350,16 +2351,20 @@ export class Engine {
       } catch {
         continue; // a frame whose workflow is gone has no table; the move itself reports it
       }
-      // The engine's default Codex rows (a task that opted in), then the project's settings, lie over the
-      // workflow's own table; a bad settings file throws here.
+      // Claude mode applies the default Codex rows before settings overrides. Wait mode fills
+      // Claude bands after those overrides so every opted-in stage keeps a Codex route.
       if (wf.model_table) {
         this._assertSettingsTables(session);
         const cwd = Engine._cwdOf(session) ?? process.cwd();
-        const defaults = codexOn(session.context)
-          ? projectCodexDefaults(cwd, wf.model_table)
-          : { table: wf.model_table };
+        const codexMode = projectCodexWhenAllLimited(cwd);
+        const wait = codexMode === "wait";
+        const optedIn = codexOn(session.context, wait);
+        const defaults =
+          optedIn && !wait ? projectCodexDefaults(cwd, wf.model_table) : { table: wf.model_table };
+        const table = projectModelTable(cwd, frame.workflow, defaults.table, wf.states);
         return {
-          table: projectModelTable(cwd, frame.workflow, defaults.table, wf.states),
+          table: wait && optedIn ? projectCodexDefaults(cwd, table, wait).table : table,
+          codexMode,
           visits: frame.state_visits,
           ...("notice" in defaults && defaults.notice !== undefined
             ? { notice: defaults.notice }
@@ -2414,7 +2419,7 @@ export class Engine {
       changed,
       found.notice,
       account => activeLimit(poolDir, account),
-      projectCodexWhenAllLimited(Engine._cwdOf(session) ?? process.cwd()),
+      found.codexMode,
     );
     const derived: SessionState = r
       ? {
@@ -2965,7 +2970,7 @@ export class Engine {
     try {
       result = own ? await this._executor.adopt(own, state, execCtx) : null;
       if (own) run = own;
-      if (!result) {
+      if (!result || state.recheck_on_resume) {
         if (own) Executor.discardRun(own);
         if (this._aborting.has(session.session_id))
           throw new Error(

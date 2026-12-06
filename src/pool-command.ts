@@ -1,0 +1,170 @@
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { CPU_MEASURE_SCRIPT, parseChildCpuMs } from "./pool-usage.js";
+import { isGroupAlive, killProcessGroup } from "./process.js";
+import { projectDefaultPriority } from "./project-settings.js";
+import { PRIORITY_LEVELS, PriorityLevelSchema, type PriorityLevel } from "./types.js";
+
+export const FORWARDED: readonly NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"];
+
+/** The level of the cwd project's settings file, as a priority and its level; a bad file is an error, or under --fail-open one stderr line and no default. */
+export function commandPriority(
+  cwd: string,
+  failOpen = false,
+): { priority: number; level?: PriorityLevel } | undefined {
+  const inherited = fromEnvironment();
+  if (inherited) return inherited;
+  let level: PriorityLevel | undefined;
+  try {
+    level = projectDefaultPriority(cwd);
+  } catch (err) {
+    if (!failOpen) throw err;
+    process.stderr.write(`wf-run: project settings ignored — ${(err as Error).message}\n`);
+  }
+  return level === undefined ? undefined : { priority: PRIORITY_LEVELS[level], level };
+}
+
+/** WF_PRIORITY (and WF_PRIORITY_LEVEL) of the environment; a malformed value counts as absent. */
+function fromEnvironment(): { priority: number; level?: PriorityLevel } | undefined {
+  const priority = Number(process.env.WF_PRIORITY);
+  if (
+    process.env.WF_PRIORITY === undefined ||
+    process.env.WF_PRIORITY === "" ||
+    !Number.isInteger(priority)
+  )
+    return undefined;
+  const level = PriorityLevelSchema.safeParse(process.env.WF_PRIORITY_LEVEL);
+  return { priority, ...(level.success ? { level: level.data } : {}) };
+}
+
+interface CommandIO {
+  readonly env: NodeJS.ProcessEnv;
+  readonly cwd: string;
+  readonly input: string;
+  readonly stdout: (data: Buffer) => void;
+  readonly stderr: (line: string) => void;
+}
+
+interface RunResult {
+  readonly code: number;
+  readonly cpuMs?: number;
+}
+
+/**
+ * Run the child in its own process group, forwarding signals to the group;
+ * resolves its exit code. `onSpawn` gets the group id once the child exists.
+ * WF_THREADS describes this run's own lease: `threads` when it has threads,
+ * never one inherited from an outer lease; WF_PRIORITY is this run's priority.
+ * `measure`: the command runs through `sh` and `times`, and the result carries its cpu ms
+ * (what `time(1)` totals); a run that was killed before `times` ran has none.
+ */
+export function runCommand(
+  cmd: string,
+  args: readonly string[],
+  opts: { priority: number; level?: PriorityLevel; runTimeoutSec?: number },
+  threads?: number,
+  onSpawn?: (pgid: number) => Promise<void>,
+  measure = false,
+  io?: CommandIO,
+): Promise<RunResult> {
+  const env = { ...(io?.env ?? process.env) };
+  delete env.WF_THREADS;
+  delete env.WF_PRIORITY_LEVEL;
+  if (threads !== undefined && threads > 0) env.WF_THREADS = String(threads);
+  env.WF_PRIORITY = String(opts.priority);
+  if (opts.level) env.WF_PRIORITY_LEVEL = opts.level;
+  const scratch = measure ? fs.mkdtempSync(path.join(os.tmpdir(), "wf-run-")) : undefined;
+  const timesFile = scratch === undefined ? undefined : path.join(scratch, "times");
+  const timesFd = timesFile === undefined ? undefined : fs.openSync(timesFile, "w");
+  const cpuMs = (): number | undefined => {
+    if (timesFile === undefined) return undefined;
+    try {
+      return parseChildCpuMs(fs.readFileSync(timesFile, "utf8"));
+    } catch {
+      return undefined;
+    } finally {
+      fs.rmSync(scratch!, { recursive: true, force: true });
+    }
+  };
+  return new Promise((resolve, reject) => {
+    const stdio = io ? "pipe" : "inherit";
+    const options = { detached: true, cwd: io?.cwd, env };
+    const child =
+      timesFd === undefined
+        ? spawn(cmd, args, { ...options, stdio })
+        : spawn("sh", ["-c", CPU_MEASURE_SCRIPT, "wf-run", cmd, ...args], {
+            ...options,
+            stdio: [stdio, stdio, stdio, timesFd],
+          });
+    if (io) {
+      child.stdout!.on("data", io.stdout);
+      child.stderr!.setEncoding("utf8").on("data", io.stderr);
+      child.stdin!.on("error", () => {
+        /* An early exit closes the prompt pipe. */
+      });
+      child.stdin!.end(io.input);
+    }
+    if (timesFd !== undefined) fs.closeSync(timesFd);
+    const recorded =
+      child.pid && onSpawn
+        ? onSpawn(child.pid).catch(err =>
+            process.stderr.write(
+              `wf-run: could not record the process group: ${(err as Error).message}\n`,
+            ),
+          )
+        : undefined;
+    const forward = (signal: NodeJS.Signals): void => {
+      if (child.pid) killProcessGroup(child.pid, signal);
+    };
+    const writeError = io?.stderr ?? ((s: string) => process.stderr.write(s));
+    let timedOut = false;
+    const timer =
+      opts.runTimeoutSec === undefined
+        ? undefined
+        : setTimeout(() => {
+            timedOut = true;
+            writeError(`wf-run: run timed out after ${opts.runTimeoutSec}s\n`);
+            forward("SIGKILL");
+          }, opts.runTimeoutSec * 1000);
+    for (const s of FORWARDED) process.on(s, forward);
+    let reaping: Promise<void> | undefined;
+    const done = async (code: number): Promise<void> => {
+      clearTimeout(timer);
+      for (const s of FORWARDED) process.off(s, forward);
+      const cpu = cpuMs();
+      await recorded;
+      await reaping;
+      resolve({ code: timedOut ? 124 : code, ...(cpu !== undefined ? { cpuMs: cpu } : {}) });
+    };
+    let spawnError: number | undefined;
+    child.on("error", err => {
+      process.stderr.write(`wf-run: ${cmd}: ${err.message}\n`);
+      spawnError = (err as NodeJS.ErrnoException).code === "ENOENT" ? 127 : 126;
+    });
+    // The leader may exit while its descendants still hold output pipes or keep working.
+    // End the attempt's group at exit; close follows once all output has drained.
+    child.on("exit", () => {
+      clearTimeout(timer);
+      if ((io || opts.runTimeoutSec !== undefined) && child.pid && isGroupAlive(child.pid)) {
+        const pgid = child.pid;
+        killProcessGroup(pgid, "SIGKILL");
+        // A descendant can close its output early. The lease still owns it until the group is gone.
+        reaping = (async () => {
+          // A killed orphan can remain visible as a zombie until the host init reaps it.
+          const until = Date.now() + 5000;
+          while (isGroupAlive(pgid) && Date.now() < until)
+            await new Promise(r => setTimeout(r, 25));
+        })();
+      }
+    });
+    child.on(
+      "close",
+      (code, signal) =>
+        void done(spawnError ?? code ?? 128 + (signal ? os.constants.signals[signal] : 0)).catch(
+          reject,
+        ),
+    );
+  });
+}

@@ -1052,7 +1052,7 @@ export function planPick(
     readonly only?: string;
     /** filled with what keeps each line out that waits on other lines (not a parked, paused or malformed one) */
     readonly blocks?: Map<string, PickBlock>;
-    /** why no `executor: codex` line may start now (every Codex account limited, `codex.when_all_limited: wait`); null = none, absent = read from the settings and the pool */
+    /** why no `executor: codex` line may start now (every Codex account limited, `codex.on_failure: wait`); null = none, absent = read from the settings and the pool */
     readonly codexHold?: string | null;
   } = {},
 ): Omit<PickResult, "dryRun"> {

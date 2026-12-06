@@ -2,11 +2,11 @@
 // wf-codex: run one workflow stage on OpenAI Codex CLI instead of a Claude agent.
 //   wf-codex --account NAME[,NAME…] --model codex:<id> --effort LEVEL [--cwd DIR] [--add-dir DIR]… [--agent-type TYPE]
 //            [--prompt TEXT | --prompt-file FILE] [--result FILE] [--last-message FILE] [--events FILE]
-//            [--wait-timeout SEC] [--tool-timeout SEC]
+//            [--wait-timeout SEC] [--tool-timeout SEC] [--attempt-timeout SEC] [--expect-verdict repro|review]
 //   wf-codex --limit NAME[,NAME…] [--cwd DIR]
-//   wf-codex --limit-mode [--cwd DIR]
+//   wf-codex --failure-mode [--cwd DIR]
 //   wf-codex --wait-reset NAME[,NAME…] [--max-wait SEC] [--cwd DIR]
-// A run holds the account's pool lock (`codex:<NAME>`, one Codex worker per account) through wf-run, runs
+// A run holds the account's pool lock (`codex:<NAME>`, one Codex worker per account) through the shared pool, runs
 // `codex exec` in DIR with the account's CODEX_HOME (settings.json `codex.accounts`), a workspace-write
 // sandbox, the engine's MCP server (acting for the session's Claude Code process, WF_OWNER_PID) and its
 // gates as Codex hooks, and the prompt on stdin. stdout: the run's total tokens (digits); stderr: one usage
@@ -16,10 +16,12 @@
 // hits its limit during the run records it and the same stage runs again on the next; 76 only when every account of
 // the chain is limited (stdout: each account's limit line, `; `-joined). The result file names the account that ran.
 // `--limit NAME` prints the account's limit line (the active record, else the last one hit) and exits 0.
-// `--limit-mode` prints the project's `codex.when_all_limited` (`claude` or `wait`). `--wait-reset NAME,…` is the hold of
+// `--failure-mode` (alias `--limit-mode`) prints `codex.on_failure` (`claude` or `wait`). In wait mode,
+// wf-codex skips unsupported accounts, retries transient failures twice total per account, and exits nonzero
+// on exhaustion. `--wait-reset NAME,…` is the hold of
 // `wait`: it sleeps, in this one call, until the earliest recorded reset of the chain (cut by --max-wait when given; an
 // account with no recorded reset: at most 900 s), prints what it waited for and exits 0, so the stage is run again.
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -29,6 +31,7 @@ import {
   CODEX_PREAMBLE,
   accountHome,
   accountLock,
+  cachedModelSupport,
   activeLimit,
   codexExecArgs,
   codexModelId,
@@ -38,6 +41,7 @@ import {
   limitResetsAt,
   mcpEnvOf,
   mcpEnvVarsOf,
+  modelRejection,
   parseExecEvents,
   readRollout,
   recordLimit,
@@ -47,19 +51,22 @@ import {
 } from "./codex.js";
 import { CODEX_AGENT_TYPE_ENV } from "./codex-gate.js";
 import { delegatedOwnerPid } from "./owner-pid.js";
-import { resolvePoolDir } from "./pool.js";
+import { Pool, describeWait, resolvePoolDir } from "./pool.js";
+import { commandPriority, FORWARDED, runCommand } from "./pool-command.js";
 import { projectCodexAccounts, projectCodexWhenAllLimited } from "./project-settings.js";
 import { CodexAccountSchema } from "./types.js";
 
 const USAGE =
   "usage: wf-codex --account NAME[,NAME…] --model codex:<id> --effort LEVEL [--cwd DIR] [--add-dir DIR]… [--agent-type TYPE] " +
-  "[--prompt TEXT | --prompt-file FILE] [--result FILE] [--last-message FILE] [--events FILE] [--wait-timeout SEC] [--tool-timeout SEC]\n" +
+  "[--prompt TEXT | --prompt-file FILE] [--result FILE] [--last-message FILE] [--events FILE] [--wait-timeout SEC] [--tool-timeout SEC] [--attempt-timeout SEC] [--expect-verdict repro|review]\n" +
   "       wf-codex --limit NAME[,NAME…] [--cwd DIR]\n" +
-  "       wf-codex --limit-mode [--cwd DIR]\n" +
+  "       wf-codex --failure-mode [--cwd DIR]\n" +
   "       wf-codex --wait-reset NAME[,NAME…] [--max-wait SEC] [--cwd DIR]\n";
 
 /** The default longest MCP call: a `transition` that runs a worker session's gate. */
 const DEFAULT_TOOL_TIMEOUT_SEC = 7200;
+const DEFAULT_ATTEMPT_TIMEOUT_SEC = 10800;
+const WAIT_ATTEMPTS_PER_ACCOUNT = 2;
 
 /** The plugin root: the directory above `build/`, where wf-run and the hooks live. */
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -80,9 +87,11 @@ export interface CodexCliOptions {
   readonly events?: string;
   readonly waitTimeoutSec?: number;
   readonly toolTimeoutSec: number;
+  readonly attemptTimeoutSec?: number;
+  readonly expectVerdict?: "repro" | "review";
   /** `--limit`: print the account's limit line and exit. */
   readonly limitOnly: boolean;
-  /** `--limit-mode`: print `codex.when_all_limited` and exit. */
+  /** `--failure-mode` or `--limit-mode`: print `codex.on_failure` and exit. */
   readonly limitMode: boolean;
   /** `--wait-reset`: sleep until the earliest reset of the chain (at most `maxWaitSec`) and exit. */
   readonly waitReset: boolean;
@@ -124,6 +133,7 @@ export function parseCodexArgs(argv: readonly string[], cwd: string): CodexCliOp
         account = value();
         limitOnly = true;
         break;
+      case "--failure-mode":
       case "--limit-mode":
         limitMode = true;
         break;
@@ -145,6 +155,8 @@ export function parseCodexArgs(argv: readonly string[], cwd: string): CodexCliOp
       case "--events":
       case "--wait-timeout":
       case "--tool-timeout":
+      case "--attempt-timeout":
+      case "--expect-verdict":
       case "--max-wait":
         o[flag.slice(2)] = value();
         break;
@@ -152,6 +164,10 @@ export function parseCodexArgs(argv: readonly string[], cwd: string): CodexCliOp
         throw new Error(`unknown argument ${flag}`);
     }
   }
+  if (account === "" && !limitOnly && !waitReset)
+    throw new Error(
+      "empty Codex account chain: configure codex.default_account or one codex.accounts entry in project settings",
+    );
   if (!account && !limitMode) throw new Error("--account (or --limit) is required");
   const secs = (name: string): number | undefined => {
     if (o[name] === undefined) return undefined;
@@ -160,6 +176,14 @@ export function parseCodexArgs(argv: readonly string[], cwd: string): CodexCliOp
       throw new Error(`--${name}: a whole number of seconds, got ${o[name]}`);
     return n;
   };
+  const expectVerdict = o["expect-verdict"];
+  if (expectVerdict !== undefined && expectVerdict !== "repro" && expectVerdict !== "review")
+    throw new Error("--expect-verdict: expected repro or review");
+  if (expectVerdict !== undefined && o["last-message"] === undefined)
+    throw new Error("--expect-verdict requires --last-message");
+  const attemptTimeoutSec = secs("attempt-timeout");
+  if (attemptTimeoutSec !== undefined && attemptTimeoutSec * 1000 > 2_147_483_647)
+    throw new Error("--attempt-timeout: seconds exceed the timer range");
   const opts: CodexCliOptions = {
     accounts: account ? parseAccountChain(account) : [],
     limitOnly,
@@ -168,6 +192,8 @@ export function parseCodexArgs(argv: readonly string[], cwd: string): CodexCliOp
     ...(secs("max-wait") !== undefined ? { maxWaitSec: secs("max-wait") } : {}),
     cwd: path.resolve(cwd, o.cwd ?? "."),
     addDirs,
+    ...(attemptTimeoutSec !== undefined ? { attemptTimeoutSec } : {}),
+    ...(expectVerdict !== undefined ? { expectVerdict } : {}),
     toolTimeoutSec: secs("tool-timeout") ?? DEFAULT_TOOL_TIMEOUT_SEC,
     ...(o.model !== undefined ? { model: o.model } : {}),
     ...(o.effort !== undefined ? { effort: o.effort } : {}),
@@ -281,6 +307,8 @@ export function gitWriteDirs(cwd: string): string[] {
 /** What one attempt on one account came to. */
 interface Attempt {
   readonly exit: number;
+  readonly stderr: string;
+  readonly interrupted: boolean;
   readonly limit?: { reason: string; resets_at?: string };
   readonly usage?: TokenUsage;
   readonly parsed: ReturnType<typeof parseExecEvents>;
@@ -306,22 +334,30 @@ async function run(opts: CodexCliOptions): Promise<number> {
     process.stdout.write(limitLines(poolDir, opts.accounts) + "\n");
     return 0;
   }
-  // Every account of the chain must be a mapped one before any run: a typo in the last never surfaces after a limit.
+  const wait = projectCodexWhenAllLimited(opts.cwd) === "wait";
+  // Validate the entire chain before a worker can run, including accounts behind a limit.
   const settings = projectCodexAccounts(opts.cwd);
   const homes = new Map(opts.accounts.map(a => [a, accountHome(a, settings)]));
   const brief = opts.prompt ?? fs.readFileSync(opts.promptFile!, "utf8");
-  // One events file for the whole stage: each attempt appends to it.
   if (opts.events) fs.writeFileSync(opts.events, "");
   const owner = delegatedOwnerPid(env);
-  let args: string[] | undefined;
-  const tried: string[] = [];
+  const model = codexModelId(opts.model!);
+  const limited = new Map<string, string>();
+  let failed = false;
   let spent = 0;
   let last: { account: string; attempt: Attempt } | undefined;
-  for (const account of opts.accounts) {
+  let args: string[] | undefined;
+  for (const [account, home] of homes) {
+    if (wait && cachedModelSupport(home, model) === false) {
+      process.stderr.write(
+        `wf-codex: skipping ${account}: model ${model} is absent from models_cache.json\n`,
+      );
+      continue;
+    }
     const held = activeLimit(poolDir, account);
     if (held) {
       process.stderr.write(`wf-codex: ${limitReason(held)} — no run\n`);
-      tried.push(limitReason(held));
+      limited.set(account, limitReason(held));
       continue;
     }
     if (args === undefined) {
@@ -333,7 +369,7 @@ async function run(opts: CodexCliOptions): Promise<number> {
       const addDirs = [...new Set([...gitWriteDirs(opts.cwd), poolDir, ...opts.addDirs])];
       const mcpEnv = mcpEnvOf(env, owner ?? process.ppid);
       args = codexExecArgs({
-        model: codexModelId(opts.model!),
+        model,
         effort: opts.effort!,
         cwd: opts.cwd,
         addDirs,
@@ -344,23 +380,63 @@ async function run(opts: CodexCliOptions): Promise<number> {
         ...(opts.lastMessage !== undefined ? { lastMessageFile: opts.lastMessage } : {}),
       });
     }
-    const attempt = await attemptOn(account, homes.get(account)!, args, brief, opts, poolDir);
-    last = { account, attempt };
-    spent += attempt.usage?.total ?? 0;
-    if (attempt.limit === undefined) break;
-    tried.push(attempt.limit.reason);
+    const maxAttempts = wait ? WAIT_ATTEMPTS_PER_ACCOUNT : 1;
+    for (let n = 1; n <= maxAttempts; n++) {
+      if (wait && opts.lastMessage) fs.rmSync(opts.lastMessage, { force: true });
+      const attempt = await attemptOn(account, home, args, brief, opts, poolDir, wait);
+      if ("held" in attempt) {
+        limited.set(account, attempt.held);
+        process.stderr.write(`wf-codex: ${attempt.held} — no run\n`);
+        break;
+      }
+      last = { account, attempt };
+      spent += attempt.usage?.total ?? 0;
+      if (attempt.interrupted) break;
+      if (attempt.limit !== undefined) {
+        limited.set(account, attempt.limit.reason);
+        break;
+      }
+      if (!wait) break;
+      const rejection = modelRejection([
+        ...attempt.parsed.failures,
+        ...attempt.parsed.errors,
+        ...attempt.stderr.split("\n"),
+      ]);
+      if (rejection !== undefined) {
+        last = { account, attempt: { ...attempt, exit: 77 } };
+        process.stderr.write(`wf-codex: skipping ${account}: ${rejection}\n`);
+        break;
+      }
+      const why = attemptFailure(attempt, opts);
+      if (why === undefined) break;
+      last = { account, attempt: { ...attempt, exit: 77 } };
+      process.stderr.write(`wf-codex: ${account} attempt ${n}/${maxAttempts} failed: ${why}\n`);
+      if (n === maxAttempts) failed = true;
+    }
+    if (
+      last?.account === account &&
+      (last.attempt.interrupted ||
+        last.attempt.exit === 0 ||
+        (!wait && last.attempt.limit === undefined))
+    )
+      break;
   }
-  if (last === undefined) {
-    // Every account's recorded limit is still ahead: no run at all.
-    process.stdout.write(tried.join("; ") + "\n");
-    return CODEX_LIMIT_EXIT;
-  }
-  const { account, attempt } = last;
-  const allLimited = attempt.limit !== undefined;
-  const exit = allLimited ? CODEX_LIMIT_EXIT : attempt.exit;
-  const reason = allLimited ? tried.join("; ") : undefined;
+  const attempt = last?.attempt;
+  const succeeded = attempt?.exit === 0 && !attempt.interrupted;
+  const held =
+    !succeeded &&
+    !attempt?.interrupted &&
+    !failed &&
+    limited.size > 0 &&
+    (wait || attempt === undefined || attempt.limit !== undefined);
+  const reasons = [...limited.values()];
+  const reason = held ? reasons.join("; ") : undefined;
+  // 76 is reserved for a classified usage limit. A different failure may have the same raw exit.
+  const exit = held ? CODEX_LIMIT_EXIT : wait ? (succeeded ? 0 : 77) : (attempt?.exit ?? 77);
+  if (wait && !succeeded && !held)
+    process.stderr.write(`wf-codex: no usable Codex account for model ${model}\n`);
   process.stdout.write(reason !== undefined ? `${reason}\n` : `${spent}\n`);
-  if (opts.result)
+  if (opts.result && (last !== undefined || wait))
     fs.writeFileSync(
       opts.result,
       JSON.stringify(
@@ -368,18 +444,19 @@ async function run(opts: CodexCliOptions): Promise<number> {
           executor: "codex",
           model: `codex:${codexModelId(opts.model!)}`,
           effort: opts.effort,
-          account,
-          accounts_limited: tried,
+          account: last?.account ?? null,
+          accounts_limited: reasons,
+          ...(wait && held ? { limited_accounts: [...limited.keys()] } : {}),
           exit,
-          duration_ms: Date.now() - attempt.started,
-          thread_id: attempt.parsed.threadId ?? null,
-          tokens: attempt.usage
+          duration_ms: attempt === undefined ? 0 : Date.now() - attempt.started,
+          thread_id: attempt?.parsed.threadId ?? null,
+          tokens: attempt?.usage
             ? { ...attempt.usage, total: spent }
             : spent > 0
               ? { total: spent }
               : null,
-          rate_limits: attempt.rateLimits ?? null,
-          limit: reason !== undefined ? { reason, resets_at: attempt.limit?.resets_at } : null,
+          rate_limits: attempt?.rateLimits ?? null,
+          limit: reason !== undefined ? { reason, resets_at: attempt?.limit?.resets_at } : null,
         },
         null,
         2,
@@ -388,7 +465,45 @@ async function run(opts: CodexCliOptions): Promise<number> {
   return exit;
 }
 
-/** One `codex exec` of the stage on `account` (its pool lock held through wf-run); a usage limit it hit is recorded. */
+/** Report what failed, including an empty or malformed stage verdict after a clean exit. */
+function attemptFailure(attempt: Attempt, opts: CodexCliOptions): string | undefined {
+  if (attempt.exit !== 0) {
+    const detail =
+      attempt.parsed.failures.at(-1) ??
+      attempt.parsed.errors.at(-1) ??
+      attempt.stderr.trim().split("\n").at(-1)?.trim();
+    return `Codex exited ${attempt.exit}${detail ? `: ${detail}` : ""}`;
+  }
+  if (!opts.lastMessage) return undefined;
+  let last: string;
+  try {
+    last = fs.readFileSync(opts.lastMessage, "utf8").trimEnd();
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+    last = "";
+  }
+  if (!last) return "no usable final message";
+  switch (opts.expectVerdict) {
+    case "repro": {
+      const verdict = last
+        .split("\n")
+        .reverse()
+        .find(line => /^REPRO-(READY|UNTESTABLE|NONE)/.test(line));
+      if (!verdict || (verdict.startsWith("REPRO-READY") && !/test=[^ ]+/.test(verdict)))
+        return "missing reproduction verdict or REPRO-READY test path";
+      break;
+    }
+    case "review":
+      if (!/^(VERDICT +)?(MERGE|FIXES)/m.test(last) && !/(^|[^A-Za-z])MERGE[.\s]*$/.test(last))
+        return "missing review verdict";
+      break;
+    case undefined:
+      break;
+  }
+  return undefined;
+}
+
+/** Check the limit, launch and publish any new limit under the same account lease. */
 async function attemptOn(
   account: string,
   home: string,
@@ -396,56 +511,116 @@ async function attemptOn(
   brief: string,
   opts: CodexCliOptions,
   poolDir: string,
-): Promise<Attempt> {
-  const env = process.env;
-  const model = codexModelId(opts.model!);
-  const codexBin = env.WF_CODEX_BIN || "codex";
-  const wfRun = [
-    path.join(PLUGIN_ROOT, "build", "wf-run.js"),
-    "--lock",
-    accountLock(account),
-    "--label",
-    `codex ${account}`,
-    ...(opts.waitTimeoutSec !== undefined ? ["--wait-timeout", String(opts.waitTimeoutSec)] : []),
-    "--",
-    codexBin,
-    ...args,
-  ];
-  const childEnv: NodeJS.ProcessEnv = { ...env, CODEX_HOME: home };
-  if (opts.agentType) childEnv[CODEX_AGENT_TYPE_ENV] = opts.agentType;
-  else delete childEnv[CODEX_AGENT_TYPE_ENV];
+  wait: boolean,
+): Promise<Attempt | { held: string }> {
   const started = Date.now();
-  const child = spawn(process.execPath, wfRun, {
-    cwd: opts.cwd,
-    env: childEnv,
-    stdio: ["pipe", "pipe", "inherit"],
-  });
-  const forward = (sig: NodeJS.Signals) => () => child.kill(sig);
-  const handlers = (["SIGINT", "SIGTERM", "SIGHUP"] as const).map(
-    sig => [sig, forward(sig)] as const,
-  );
-  for (const [sig, h] of handlers) process.on(sig, h);
+  const priority = commandPriority(opts.cwd) ?? { priority: 0 };
+  const ac = new AbortController();
+  const interrupt = (signal: NodeJS.Signals) => ac.abort(signal);
+  for (const sig of FORWARDED) process.on(sig, interrupt);
+  const stderrLines = (line: string) => {
+    process.stderr.write(line);
+    stderr = (stderr + line).slice(-8192);
+  };
+  let stderr = "";
   const chunks: Buffer[] = [];
-  const events = opts.events ? fs.createWriteStream(opts.events, { flags: "a" }) : undefined;
-  child.stdout.on("data", (b: Buffer) => {
-    chunks.push(b);
-    events?.write(b);
-  });
-  child.stdin.on("error", () => {
-    /* a child that exits before reading its prompt reports itself */
-  });
-  child.stdin.end(CODEX_PREAMBLE + brief);
-  const code = await new Promise<number>(resolve => {
-    child.on("error", err => {
-      process.stderr.write(`wf-codex: ${err.message}\n`);
-      resolve(1);
-    });
-    child.on("close", (c, signal) =>
-      resolve(c ?? 128 + (signal ? (os.constants.signals[signal] ?? 15) : 0)),
+  let code = 1;
+  let cpuMs: number | undefined;
+  const waitSec = opts.waitTimeoutSec ?? (wait ? DEFAULT_ATTEMPT_TIMEOUT_SEC : undefined);
+  try {
+    const pool = new Pool(poolDir);
+    const got = await pool.acquire(
+      {
+        threads: 0,
+        locks: [accountLock(account)],
+        cwd: opts.cwd,
+        ...priority,
+        label: `codex ${account}`,
+        sessionId: process.env.WF_SESSION_ID,
+        ownsGroup: true,
+      },
+      {
+        signal: ac.signal,
+        waitTimeoutMs: waitSec === undefined ? undefined : waitSec * 1000,
+        onProgress: (self, view) => stderrLines(describeWait(self, view) + "\n"),
+      },
     );
-  });
-  for (const [sig, h] of handlers) process.off(sig, h);
-  events?.end();
+    if (got.status !== "granted") {
+      const interrupted = got.status === "aborted";
+      if (!interrupted) stderrLines(`wf-codex: account ${account} stayed busy past ${waitSec}s\n`);
+      return {
+        started,
+        exit: interrupted ? 128 + os.constants.signals[ac.signal.reason as NodeJS.Signals] : 75,
+        interrupted,
+        parsed: parseExecEvents(""),
+        stderr,
+      };
+    }
+    const { lease } = got;
+    try {
+      const held = activeLimit(poolDir, account);
+      if (held) return { held: limitReason(held) };
+      const env: NodeJS.ProcessEnv = { ...process.env, CODEX_HOME: home };
+      if (opts.agentType) env[CODEX_AGENT_TYPE_ENV] = opts.agentType;
+      else delete env[CODEX_AGENT_TYPE_ENV];
+      const events = opts.events ? fs.openSync(opts.events, "a") : undefined;
+      try {
+        ({ code, cpuMs } = await runCommand(
+          process.env.WF_CODEX_BIN || "codex",
+          args,
+          {
+            ...priority,
+            runTimeoutSec:
+              opts.attemptTimeoutSec ?? (wait ? DEFAULT_ATTEMPT_TIMEOUT_SEC : undefined),
+          },
+          lease.threads,
+          pgid => lease.attach(pgid),
+          true,
+          {
+            cwd: opts.cwd,
+            env,
+            input: CODEX_PREAMBLE + brief,
+            stderr: stderrLines,
+            stdout: chunk => {
+              chunks.push(chunk);
+              if (events !== undefined) fs.writeSync(events, chunk);
+            },
+          },
+        ));
+      } finally {
+        if (events !== undefined) fs.closeSync(events);
+      }
+      return finishAttempt(
+        account,
+        home,
+        opts,
+        poolDir,
+        started,
+        code,
+        chunks,
+        stderr,
+        ac.signal.aborted,
+      );
+    } finally {
+      await lease.release({ failed: code !== 0, cpuMs });
+    }
+  } finally {
+    for (const sig of FORWARDED) process.off(sig, interrupt);
+  }
+}
+
+function finishAttempt(
+  account: string,
+  home: string,
+  opts: CodexCliOptions,
+  poolDir: string,
+  started: number,
+  code: number,
+  chunks: Buffer[],
+  stderr: string,
+  interrupted: boolean,
+): Attempt {
+  const model = codexModelId(opts.model!);
   const parsed = parseExecEvents(Buffer.concat(chunks).toString("utf8"));
   const rollout = parsed.threadId ? findRollout(home, parsed.threadId) : undefined;
   const reading = rollout ? readRollout(rollout) : {};
@@ -476,6 +651,8 @@ async function attemptOn(
   );
   return {
     exit,
+    stderr,
+    interrupted,
     ...(limit ? { limit } : {}),
     usage,
     parsed,

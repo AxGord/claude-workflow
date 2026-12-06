@@ -611,6 +611,8 @@ export class Loader {
 
     for (const [name, state] of Object.entries(wf.states)) {
       const isAction = state.type === "exec" || state.type === "fetch";
+      if (state.recheck_on_resume && (state.type !== "exec" || state.background || state.fanout))
+        errors.push(`state "${name}" recheck_on_resume requires a single foreground exec`);
 
       if (state.transitions) {
         for (const [tName, tgt] of Object.entries(state.transitions)) {

@@ -420,7 +420,13 @@ const end = () => {
   console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 1000, cached_input_tokens: 600, output_tokens: 50 } }));
   process.exit(0);
 };
-setTimeout(end, Number(process.env.FAKE_SLEEP_MS || 0));
+if (process.env.FAKE_WAIT_FOR_QUEUE) {
+  const wait = setInterval(() => {
+    const pool = JSON.parse(fs.readFileSync(path.join(process.env.WF_POOL_DIR, "pool.json")));
+    if (pool.waiting.length > 0) { clearInterval(wait); end(); }
+    else if (Date.now() - start > 10000) process.exit(3);
+  }, 20);
+} else setTimeout(end, Number(process.env.FAKE_SLEEP_MS || 0));
 `;
 
 describe("wf-codex", () => {
@@ -630,6 +636,14 @@ describe("wf-codex", () => {
     expect([r.code, r.out]).toEqual([0, "1050\n"]);
     expect(fs.existsSync(path.join(pool, "codex", "w1.limit.json"))).toBe(false);
     expect((await run("w1")).code).toBe(0);
+  });
+
+  it("a queued caller sees a newly published limit under the account lock", async () => {
+    const env = { FAKE_MODE: "limit", FAKE_WAIT_FOR_QUEUE: "1" };
+    const [a, b] = await Promise.all([run("w1", env), run("w1", env)]);
+    expect([a.code, b.code]).toEqual([76, 76]);
+    expect(a.out).toBe(b.out);
+    expect(runs()).toHaveLength(1);
   });
 
   it("one account runs one Codex worker at a time (its pool lock)", async () => {

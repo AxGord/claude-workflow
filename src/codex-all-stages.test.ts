@@ -380,10 +380,10 @@ describe("engine-task's limit route", () => {
     expect(states.codex_result.cases!["76"]).toBe("codex_limit_mode");
     expect(run("wait")).toBe(10);
     expect(run("claude")).toBe(0);
-    expect(states.codex_limit_mode.cases).toEqual({ "10": "codex_wait" });
-    expect(states.codex_limit_mode.default).toBe("codex_limited");
+    expect(states.codex_limit_mode.cases).toEqual({ "10": "codex_wait", "0": "codex_limited" });
+    expect(states.codex_limit_mode.default).toBe("blocked");
     // the hold reruns the stage, never sets executor_fallback, and a lapsed wait holds again
-    expect(states.codex_wait.on_success).toBe("codex_run");
+    expect(states.codex_wait.on_success).toBe("codex_run_mode");
     expect(states.codex_wait.on_timeout).toBe("codex_wait");
     expect(states.codex_wait.command).not.toContain("executor_fallback");
   });
@@ -414,11 +414,17 @@ describe("engine-task: a hold costs a fixed number of transitions, review_verify
     expect(states.codex_wait.timeout!).toBeGreaterThan(week);
     expect(states.codex_wait.timeout!).toBeLessThan(2 ** 31);
     // codex_run -> codex_result -> codex_limit_mode -> codex_wait -> codex_run: a round, with the wait one visit of it
-    const round = ["codex_run", "codex_result", "codex_limit_mode", "codex_wait"];
-    expect(states.codex_run.on_success).toBe("codex_result");
+    const round = [
+      "codex_run_mode",
+      "codex_run_wait",
+      "codex_result",
+      "codex_limit_mode",
+      "codex_wait",
+    ];
+    expect(states.codex_run_wait.on_success).toBe("codex_result");
     expect(states.codex_result.cases!["76"]).toBe("codex_limit_mode");
     expect(states.codex_limit_mode.cases!["10"]).toBe("codex_wait");
-    expect(states.codex_wait.on_success).toBe("codex_run");
+    expect(states.codex_wait.on_success).toBe("codex_run_mode");
     const now = Date.parse("2026-12-06T00:00:00Z");
     limit("w1", "2026-12-13T00:00:00.000Z");
     const plan = waitPlan(pool.dir, ["w1"], undefined, now);
@@ -440,14 +446,14 @@ describe("engine-task: a hold costs a fixed number of transitions, review_verify
     });
     expect(start.context_set!.codex_brief).toContain("{{context.review_text}}");
     expect(start.context_set!.codex_brief).toContain("{{context.verify_note}}");
-    expect(start.on_success).toBe("codex_run");
+    expect(start.on_success).toBe("codex_run_mode");
     // the stage's run is the read-only reviewer type
     expect(states.codex_run.command).toMatch(
       /review\|review_verify\) set -- --agent-type workflow:reviewer/,
     );
   });
 
-  it("its answer is filed like a review's, and a failed run reruns on a Claude row", () => {
+  it("files its answer like a review and allows a Claude rerun only in claude mode", () => {
     const route = (name: string, env: Record<string, string>): number | null =>
       spawnSync("sh", ["-c", states[name].command!], {
         encoding: "utf8",
@@ -459,7 +465,13 @@ describe("engine-task: a hold costs a fixed number of transitions, review_verify
     fs.writeFileSync(runs, "review_verify codex:gpt-6.2-sol@w1 tokens=5 exit=0\n");
     expect(route("codex_result", { S: "review_verify", RUNS: runs })).toBe(12);
     expect(states.codex_result.cases!["12"]).toBe("review_codex_end");
-    expect(route("codex_back", { S: "review_verify" })).toBe(13);
+    fs.mkdirSync(path.join(dir, "scripts"));
+    fs.writeFileSync(path.join(dir, "scripts", "wf-codex"), '#!/bin/sh\nprintf "%s\\n" "$MODE"\n', {
+      mode: 0o755,
+    });
+    const env = { S: "review_verify", WF_PLUGIN_ROOT: dir, WT: dir };
+    expect(route("codex_back", { ...env, MODE: "claude" })).toBe(13);
+    expect(route("codex_back", { ...env, MODE: "wait" })).toBe(1);
     expect(states.codex_back.cases!["13"]).toBe("review_verify_claude");
     // the Claude rerun spawns on the stage's own (now Claude) row and files through review_filed
     expect(states.review_verify_claude.prompt).toContain("model {{context.model_review_verify}}");

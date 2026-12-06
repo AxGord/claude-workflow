@@ -393,6 +393,8 @@ export const StateDefinitionSchema = z
     // ms; counts the run, not a pool wait (its own lease's, or its session's `wf-run` waiter's, up to 4x)
     timeout: z.number().positive().optional(),
     env: z.record(z.string()).optional(),
+    // Re-evaluate a read-only routing decision after adopting a previous server's exec.
+    recheck_on_resume: z.boolean().optional(),
     background: z.boolean().optional(),
     max_output: z.number().int().positive().optional(), // stdout/stderr truncation limit in bytes (default 10KB)
     // heavy work: lease `threads` and/or named `locks` from the machine-wide

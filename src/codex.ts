@@ -29,7 +29,7 @@ export function accountHome(
   accounts: Readonly<Record<string, string>>,
   home: string = os.homedir(),
 ): string {
-  const raw = accounts[account];
+  const raw = Object.hasOwn(accounts, account) ? accounts[account] : undefined;
   if (raw === undefined)
     throw new Error(
       `codex account "${account}" is not in the project's .claude/workflows/settings.json or settings.local.json codex.accounts (${Object.keys(accounts).join(", ") || "none"})`,
@@ -184,6 +184,28 @@ export interface ExecEvents {
   readonly errors: readonly string[];
 }
 
+/** Skip only on a readable catalog of model slugs. Codex can populate a missing or stale-format cache itself. */
+export function cachedModelSupport(home: string, model: string): boolean | undefined {
+  try {
+    const cache = JSON.parse(fs.readFileSync(path.join(home, "models_cache.json"), "utf8")) as {
+      models?: { slug?: unknown }[];
+    };
+    const models = cache?.models;
+    if (!Array.isArray(models) || !models.every(entry => typeof entry?.slug === "string"))
+      return undefined;
+    return models.some(entry => entry.slug === model);
+  } catch {
+    return undefined;
+  }
+}
+
+/** A model rejection from Codex's JSON events or stderr. */
+export function modelRejection(messages: readonly string[]): string | undefined {
+  return messages.find(message =>
+    /\bmodel_not_found\b|\bmodel\b.*\b(?:not supported|does not exist|not found)\b/i.test(message),
+  );
+}
+
 const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
 
 function usageOf(u: Record<string, unknown>): TokenUsage {
@@ -227,9 +249,14 @@ export function parseExecEvents(jsonl: string): ExecEvents {
     else if (ev.type === "turn.completed" && ev.usage && typeof ev.usage === "object")
       usage = addUsage(usage, usageOf(ev.usage as Record<string, unknown>));
     else if (ev.type === "turn.failed") {
-      const m = (ev.error as { message?: unknown } | undefined)?.message;
+      const error = ev.error as { message?: unknown; code?: unknown } | undefined;
+      const m = error?.message;
       if (typeof m === "string") failures.push(m);
-    } else if (ev.type === "error" && typeof ev.message === "string") errors.push(ev.message);
+      if (error?.code === "model_not_found") failures.push(error.code);
+    } else if (ev.type === "error") {
+      if (typeof ev.message === "string") errors.push(ev.message);
+      if (ev.code === "model_not_found") errors.push(ev.code);
+    }
   }
   return { threadId, usage, failures, errors };
 }

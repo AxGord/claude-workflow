@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // wf-run: run a heavy command under a lease from the machine-wide thread pool.
-//   wf-run [--threads N|budget|MIN-MAX [--wait-full SEC]] [--lock NAME]… [--priority P] [--wait-timeout SEC] [--est SEC] [--est-by-threads K:SEC,…] [--label TEXT] [--efficiency] [--express] [--fail-open] -- <cmd> [args…]
+//   wf-run [--threads N|budget|MIN-MAX [--wait-full SEC]] [--lock NAME]… [--priority P] [--wait-timeout SEC] [--run-timeout SEC] [--est SEC] [--est-by-threads K:SEC,…] [--label TEXT] [--efficiency] [--express] [--fail-open] -- <cmd> [args…]
 //   wf-run --status
 //   wf-run --budget-by N    moves the pool budget of config.yaml by N (negative: lowers; at least 1), machine-wide, and admits what it now fits
 //   wf-run --usage [--since 90m|24h|2d]    per label over the leases that ended in the window: n, mean held, mean used, idle and overrun thread-minutes, cpu minutes, p90 queue wait
@@ -14,10 +14,8 @@
 // once, beyond the budget, while the machine's load leaves room; an ordinary lease after 60 s.
 // --fail-open: a pool that cannot be used (unwritable dir, broken config) runs the command
 // without a lease (one stderr line) instead of failing it; busy is still a wait.
-import { spawn } from "node:child_process";
-import fs from "node:fs";
 import os from "node:os";
-import path from "node:path";
+import { commandPriority, runCommand as run, FORWARDED } from "./pool-command.js";
 import {
   EX_TEMPFAIL,
   Pool,
@@ -30,34 +28,21 @@ import {
 import { curveOf } from "./estimate.js";
 import { EXPRESS_MAX_THREADS } from "./express-lane.js";
 import {
-  CPU_MEASURE_SCRIPT,
   DEFAULT_USAGE_WINDOW_MS,
   formatUsage,
-  parseChildCpuMs,
   parseSince,
   readUsage,
   summarizeUsage,
 } from "./pool-usage.js";
-import { killProcessGroup } from "./process.js";
-import { projectDefaultPriority } from "./project-settings.js";
-import {
-  LOCK_NAME_PATTERN,
-  PRIORITY_LEVELS,
-  PriorityLevelSchema,
-  RESOURCE_THREADS_BUDGET,
-  type PriorityLevel,
-} from "./types.js";
+import { LOCK_NAME_PATTERN, RESOURCE_THREADS_BUDGET, type PriorityLevel } from "./types.js";
 
 const USAGE =
-  "usage: wf-run [--threads N|budget|MIN-MAX [--wait-full SEC]] [--lock NAME]… [--priority P] [--wait-timeout SEC] [--est SEC] [--est-by-threads K:SEC,…] [--label TEXT] [--efficiency] [--express] [--fail-open] -- <cmd> [args…]\n" +
+  "usage: wf-run [--threads N|budget|MIN-MAX [--wait-full SEC]] [--lock NAME]… [--priority P] [--wait-timeout SEC] [--run-timeout SEC] [--est SEC] [--est-by-threads K:SEC,…] [--label TEXT] [--efficiency] [--express] [--fail-open] -- <cmd> [args…]\n" +
   "       wf-run --status\n" +
   "       wf-run --budget-by N\n" +
   "       wf-run --usage [--since 90m|24h|2d]";
 const EX_USAGE = 64;
-const EX_NOEXEC = 126;
-const EX_NOTFOUND = 127;
 const LABEL_MAX = 80;
-const FORWARDED: readonly NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"];
 
 type ThreadCount = number | typeof RESOURCE_THREADS_BUDGET;
 
@@ -77,6 +62,7 @@ interface Options {
   /** The session level the priority came with (only when it came from WF_PRIORITY or the project settings). */
   readonly level?: PriorityLevel;
   readonly waitTimeoutSec?: number;
+  readonly runTimeoutSec?: number;
   /** The run's expected time: the pool may start it ahead of a waiting head it cannot delay. */
   readonly estSec?: number;
   /** A `MIN-MAX` run: its expected time in seconds on some thread counts; the pool takes the size that ends earliest. */
@@ -105,6 +91,7 @@ function parseArgs(argv: readonly string[]): Options {
   const locks: string[] = [];
   let priority: number | undefined;
   let waitTimeoutSec: number | undefined;
+  let runTimeoutSec: number | undefined;
   let estSec: number | undefined;
   let estByThreads: Map<number, number> | undefined;
   let label: string | undefined;
@@ -199,6 +186,11 @@ function parseArgs(argv: readonly string[]): Options {
       case "--wait-timeout":
         waitTimeoutSec = seconds(flag, value(flag, inline));
         break;
+      case "--run-timeout":
+        runTimeoutSec = seconds(flag, value(flag, inline));
+        if (runTimeoutSec <= 0 || runTimeoutSec * 1000 > 2_147_483_647)
+          throw new Error(`${flag}: expected positive seconds within the timer range`);
+        break;
       case "--est":
         estSec = seconds(flag, value(flag, inline));
         if (estSec === 0) throw new Error(`${flag}: expected seconds > 0`);
@@ -233,9 +225,7 @@ function parseArgs(argv: readonly string[]): Options {
   // the project's settings level is. --status and --usage queue nothing, so they read neither.
   const queues = !status && !usage && budgetBy === undefined;
   const inherited =
-    priority === undefined && queues
-      ? (fromEnvironment() ?? fromProjectSettings(failOpen))
-      : undefined;
+    priority === undefined && queues ? commandPriority(process.cwd(), failOpen) : undefined;
   return {
     status,
     ...(budgetBy !== undefined ? { budgetBy } : {}),
@@ -248,6 +238,7 @@ function parseArgs(argv: readonly string[]): Options {
     priority: priority ?? inherited?.priority ?? 0,
     level: inherited?.level,
     waitTimeoutSec,
+    runTimeoutSec,
     estSec,
     ...(estByThreads ? { estByThreads } : {}),
     label,
@@ -256,113 +247,6 @@ function parseArgs(argv: readonly string[]): Options {
     failOpen,
     command,
   };
-}
-
-/** The level of the cwd project's settings file, as a priority and its level; a bad file is an error, or under --fail-open one stderr line and no default. */
-function fromProjectSettings(
-  failOpen: boolean,
-): { priority: number; level: PriorityLevel } | undefined {
-  let level: PriorityLevel | undefined;
-  try {
-    level = projectDefaultPriority(process.cwd());
-  } catch (err) {
-    if (!failOpen) throw err;
-    process.stderr.write(`wf-run: project settings ignored — ${(err as Error).message}\n`);
-  }
-  return level === undefined ? undefined : { priority: PRIORITY_LEVELS[level], level };
-}
-
-/** WF_PRIORITY (and WF_PRIORITY_LEVEL) of the environment; a malformed value counts as absent. */
-function fromEnvironment(): { priority: number; level?: PriorityLevel } | undefined {
-  const priority = Number(process.env.WF_PRIORITY);
-  if (
-    process.env.WF_PRIORITY === undefined ||
-    process.env.WF_PRIORITY === "" ||
-    !Number.isInteger(priority)
-  )
-    return undefined;
-  const level = PriorityLevelSchema.safeParse(process.env.WF_PRIORITY_LEVEL);
-  return { priority, ...(level.success ? { level: level.data } : {}) };
-}
-
-interface RunResult {
-  readonly code: number;
-  readonly cpuMs?: number;
-}
-
-/**
- * Run the child in its own process group, forwarding signals to the group;
- * resolves its exit code. `onSpawn` gets the group id once the child exists.
- * WF_THREADS describes this run's own lease: `threads` when it has threads,
- * never one inherited from an outer lease; WF_PRIORITY is this run's priority.
- * `measure`: the command runs through `sh` and `times`, and the result carries its cpu ms
- * (what `time(1)` totals); a run that was killed before `times` ran has none.
- */
-function run(
-  cmd: string,
-  args: readonly string[],
-  opts: Pick<Options, "priority" | "level">,
-  threads?: number,
-  onSpawn?: (pgid: number) => Promise<void>,
-  measure = false,
-): Promise<RunResult> {
-  const {
-    WF_THREADS: _threads,
-    WF_PRIORITY: _priority,
-    WF_PRIORITY_LEVEL: _level,
-    ...env
-  } = process.env;
-  if (threads !== undefined && threads > 0) env.WF_THREADS = String(threads);
-  env.WF_PRIORITY = String(opts.priority);
-  if (opts.level) env.WF_PRIORITY_LEVEL = opts.level;
-  const scratch = measure ? fs.mkdtempSync(path.join(os.tmpdir(), "wf-run-")) : undefined;
-  const timesFile = scratch === undefined ? undefined : path.join(scratch, "times");
-  const timesFd = timesFile === undefined ? undefined : fs.openSync(timesFile, "w");
-  const cpuMs = (): number | undefined => {
-    if (timesFile === undefined) return undefined;
-    try {
-      return parseChildCpuMs(fs.readFileSync(timesFile, "utf8"));
-    } catch {
-      return undefined;
-    } finally {
-      fs.rmSync(scratch!, { recursive: true, force: true });
-    }
-  };
-  // ast-grep-ignore: promise-without-reject -- the executor is synchronous, so a throw in it (spawn) rejects; the child's error/exit always settle
-  return new Promise(resolve => {
-    const child =
-      timesFd === undefined
-        ? spawn(cmd, args, { stdio: "inherit", detached: true, env })
-        : spawn("sh", ["-c", CPU_MEASURE_SCRIPT, "wf-run", cmd, ...args], {
-            stdio: ["inherit", "inherit", "inherit", timesFd],
-            detached: true,
-            env,
-          });
-    if (timesFd !== undefined) fs.closeSync(timesFd);
-    if (child.pid && onSpawn) {
-      onSpawn(child.pid).catch(err =>
-        process.stderr.write(
-          `wf-run: could not record the process group: ${(err as Error).message}\n`,
-        ),
-      );
-    }
-    const forward = (signal: NodeJS.Signals): void => {
-      if (child.pid) killProcessGroup(child.pid, signal);
-    };
-    for (const s of FORWARDED) process.on(s, forward);
-    const done = (code: number): void => {
-      for (const s of FORWARDED) process.off(s, forward);
-      const cpu = cpuMs();
-      resolve({ code, ...(cpu !== undefined ? { cpuMs: cpu } : {}) });
-    };
-    child.on("error", err => {
-      process.stderr.write(`wf-run: ${cmd}: ${err.message}\n`);
-      done((err as NodeJS.ErrnoException).code === "ENOENT" ? EX_NOTFOUND : EX_NOEXEC);
-    });
-    child.on("exit", (code, signal) =>
-      done(code ?? 128 + (signal ? os.constants.signals[signal] : 0)),
-    );
-  });
 }
 
 async function main(argv: readonly string[]): Promise<number> {

@@ -29,6 +29,7 @@ When Claude Code exits (SessionEnd), its active sessions and their active descen
   - `status` of a session sitting in an action state names it (`[exec state "<s>": running in this server | running in PID … | begun by a server that is gone … | not running …]`) instead of `[sub_workflow: unknown]`.
   - Without a build or node the hook lists the suspended roots for an explicit `resume` instead. A fresh `startup` picks up and lists nothing.
 - **`/compact`** (and `/clear`): the hook's output becomes part of the new context, so it prints this process's active sessions as a tree (id, workflow @ state, the stack when nested, agent, the action step it stopped in) — a compacted orchestrator knows where it is.
+- A read-only foreground exec with `recheck_on_resume: true` runs again after its saved result is adopted. Routing uses the fresh exit code.
 - **`resume({ session_id })`** — the explicit path (startup, another account, `--fork-session`) — hands the session and its sub-tree to the current process and returns the session's state.
   - A session records its owner's start time (`context.claude_code_pid_start`, `ps -o lstart`): a recorded PID that now runs a program started at another time is a recycled number, so its owner counts as gone (restart pickup, `resume`, the startup reaper, `STALE`). A session older than the key trusts the bare PID.
   - `resume({ session_id, force: true })` takes a session (and its active sub-tree) whose recorded owner still looks alive, which a plain `resume` refuses (`is active in PID …`, naming this option); each session so taken gets a history `takeover` event naming the old owner and the new one.
@@ -122,7 +123,7 @@ dev_server_smoke:
 The same admission is a CLI for shell steps and agents' own commands (`bin` of the package; `scripts/wf-run` for execs: `"$WF_PLUGIN_ROOT/scripts/wf-run"`):
 
 ```bash
-wf-run [--threads N|budget|MIN-MAX [--wait-full SEC]] [--lock NAME]… [--priority P] [--wait-timeout SEC] [--est SEC] [--est-by-threads K:SEC,…] [--label TEXT] [--efficiency] [--express] [--fail-open] -- <cmd> [args…]
+wf-run [--threads N|budget|MIN-MAX [--wait-full SEC]] [--lock NAME]… [--priority P] [--wait-timeout SEC] [--run-timeout SEC] [--est SEC] [--est-by-threads K:SEC,…] [--label TEXT] [--efficiency] [--express] [--fail-open] -- <cmd> [args…]
 wf-run --status    # one line per lease and waiter
 wf-run --budget-by N    # move the pool budget of config.yaml by N (negative lowers; at least 1)
 ```
@@ -210,13 +211,13 @@ Size a range's `max` from a measurement of held against used (`LC_ALL=C ps`), no
   - A flexible lease's samples mix every size it ran on: the estimate is rougher than a ledger curve, which still wins when there is one.
   - The samples are per machine and survive an empty pool (they live in `pool.json`).
 - **Priority levels**: a session has a level — `low` (−100), `normal` (0, the default), `high` (100), `urgent` (200) — set by `start({ priority })` and inherited by its child sessions (an explicit `priority` on a child's `start` overrides it for that subtree).
-  - A project can set the level of ALL its root sessions: `{ "priority": "urgent" }` in `.claude/workflows/settings.json` at the project root (a worktree resolves to its main checkout; the file is not a workflow, the loader reads only `*.yaml`). The same file holds `memory_write_gate` (`"deny"` or `"ask"`, [Memory write gate](/getting-started#memory-write-gate-opt-in)), `agents.max_live` (a positive whole number, [Agent cap](/getting-started#agent-cap-opt-in)) and `codex.accounts` (each Codex account's `CODEX_HOME`, [A stage on Codex](/queue#a-stage-on-codex-codex-rows)); an unknown key or value is refused.
+  - A project can set the level of ALL its root sessions: `{ "priority": "urgent" }` in `.claude/workflows/settings.json` at the project root (a worktree resolves to its main checkout; the file is not a workflow, the loader reads only `*.yaml`). The same file holds `memory_write_gate` (`"deny"` or `"ask"`, [Memory write gate](/getting-started#memory-write-gate-opt-in)), `agents.max_live` (a positive whole number, [Agent cap](/getting-started#agent-cap-opt-in)) and `codex` (each Codex account's `CODEX_HOME`, [A stage on Codex](/queue#a-stage-on-codex-codex-rows)); an unknown key or value is refused.
   - A git-ignored `settings.local.json` beside it is merged over it, and may also hold `model_table` rows per workflow and stage ([Local settings](/queue#local-settings-and-model-rows)).
   - `codex.default_account` names the account of the engine's default Codex rows, or an ordered list of accounts tried in turn ([Default rows](/queue#the-engine-s-default-codex-rows), [Account chain](/queue#an-account-chain)).
-  - `codex.when_all_limited` is `claude` (default: a stage with every account limited runs its Claude fallback) or `wait` (it holds for the earliest reset, never on Claude, and the pick admits no new Codex task meanwhile: [When every account is limited](/queue#when-every-account-is-limited)).
+  - `codex.on_failure` is `claude` (default) or `wait` (Codex-only stages, including on failure). `codex.when_all_limited` is accepted as an alias. [Codex failure policy](/queue#when-a-codex-run-fails)
   - `start` reads it from the session's cwd when neither an explicit `priority` nor a parent gives one. A `wf-run` outside a session (no `WF_PRIORITY`, no `--priority`) takes the same level from its cwd's project, keeping it as `WF_PRIORITY_LEVEL`. Without the file everything is as before (`normal` / 0).
   - A child still inherits its parent, never the file; `set_priority` still changes a session later.
-  - The keys are `priority` (`low` / `normal` / `high` / `urgent`), `memory_write_gate` (`deny` / `ask`), `agents` (`{ "max_live": <positive integer> }`), `codex` (`{ "accounts": { "<name>": "<CODEX_HOME>" }, "default_account": …, "when_all_limited": "claude" | "wait" }`) and `model_table` (`{ "<workflow>": { "<stage>": rows[] } }`). An unknown key, a bad level, a bad `memory_write_gate`, `agents`, `codex` or `model_table` value or invalid JSON makes `start` fail naming the file, and `wf-run` exit 64.
+  - The keys are `priority` (`low` / `normal` / `high` / `urgent`), `memory_write_gate` (`deny` / `ask`), `agents` (`{ "max_live": <positive integer> }`), `codex` (`{ "accounts": { "<name>": "<CODEX_HOME>" }, "default_account": …, "on_failure": "claude" | "wait" }`) and `model_table` (`{ "<workflow>": { "<stage>": rows[] } }`). An unknown key, a bad level, a bad `memory_write_gate`, `agents`, `codex` or `model_table` value or invalid JSON makes `start` fail naming the file, and `wf-run` exit 64.
     - `wf-run --fail-open` prints one stderr line and runs at 0; `wf-run --status` and `--usage` queue nothing and never read the file.
   - A lease's priority = the session level + the step's own `resource.priority`, so a step fine-tunes within its level (keep it under ±100).
   - `set_priority({ session_id, level })` changes the level of a session and of its active descendants at once (later children inherit it) and re-ranks their WAITING pool entries in the same pass; running leases keep theirs — there is no preemption.
@@ -262,6 +263,8 @@ Size a range's `max` from a measurement of held against used (`LC_ALL=C ps`), no
   - An exec's group is NOT killed when its server dies: the run survives for the resumed session to adopt, and its lease lives with it.
   - A waiter polls each second and wakes at once when `pool.json` changes; `wf-run` prints a progress line to stderr when it starts waiting and every 30 s.
 - **Busy**: no lease within `--wait-timeout` / `wait_timeout` → exit **75** (EX_TEMPFAIL).
+- **Run deadline**: `wf-run --run-timeout SEC` starts the timer when the child starts, kills its process group at the deadline and exits **124**.
+  - A command that exits before its deadline takes its group with it: what the group still runs is killed before the lease is released.
   - An exec routes it through `cases`/`on_error`.
   - Its `timeout` counts the run only: the lease wait of the exec itself, and the time a `wf-run` its command started has a waiter queued in the pool under the session's id, do not use it up. The deadline stretches by that wait, up to 4x the `timeout`, so a pool that never grants still ends the exec.
   - `wait_ms` is recorded beside `duration_ms` in the history and the ledger, together with `threads_granted` and `step_key` (below).
