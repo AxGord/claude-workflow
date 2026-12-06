@@ -39,7 +39,12 @@ import {
 import { decideResume, resumeInstruction } from "./resume.js";
 import { REBOUND_KEY, REPLACED_KEY, rebindLines } from "./refresh.js";
 import { projectNameOf, projectRoot } from "./pool.js";
-import { projectDefaultPriority } from "./project-settings.js";
+import {
+  projectDefaultPriority,
+  modelTableSources,
+  projectModelTable,
+  projectModelTableWorkflows,
+} from "./project-settings.js";
 import {
   isCuratorLineId,
   curatorContext,
@@ -2331,15 +2336,50 @@ export class Engine {
   } | null {
     for (let i = Math.min(session.active_frame, session.stack.length - 1); i >= 0; i--) {
       const frame = session.stack[i];
-      let table: WorkflowDefinition["model_table"];
+      let wf: WorkflowDefinition;
       try {
-        table = this._getWorkflow(session.session_id, frame.workflow).model_table;
+        wf = this._getWorkflow(session.session_id, frame.workflow);
       } catch {
         continue; // a frame whose workflow is gone has no table; the move itself reports it
       }
-      if (table) return { table, visits: frame.state_visits };
+      // The project's settings lay their rows over the workflow's own; a bad settings file throws here.
+      if (wf.model_table) {
+        this._assertSettingsTables(session);
+        return {
+          table: projectModelTable(
+            Engine._cwdOf(session) ?? process.cwd(),
+            frame.workflow,
+            wf.model_table,
+            wf.states,
+          ),
+          visits: frame.state_visits,
+        };
+      }
     }
     return null;
+  }
+
+  /**
+   * A settings `model_table` key that names no loaded workflow with a table is a typo: refuse it.
+   * Read only where a session already reads the settings for a table, so a start with an explicit
+   * priority and no table still never touches the file.
+   */
+  private _assertSettingsTables(session: SessionState): void {
+    const cwd = Engine._cwdOf(session) ?? process.cwd();
+    const workflows = this._snapshots.get(session.session_id) ?? this._loader.getAll();
+    const unknown = projectModelTableWorkflows(cwd).filter(
+      name => !workflows.get(name)?.model_table,
+    );
+    if (unknown.length > 0)
+      throw new Error(
+        unknown
+          .map(
+            name =>
+              `${modelTableSources(cwd, name)}: model_table names "${name}", ` +
+              `which is not a loaded workflow with a model_table`,
+          )
+          .join("; "),
+      );
   }
 
   /**

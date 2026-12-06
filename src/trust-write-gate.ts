@@ -25,7 +25,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { basename, splitSegments, type Segment } from "./pool-gate.js";
-import { PROJECT_SETTINGS_FILE } from "./project-settings.js";
+import { PROJECT_LOCAL_SETTINGS_FILE, PROJECT_SETTINGS_FILE } from "./project-settings.js";
 import { TRUST_FILE, wfTrustCommand } from "./trust.js";
 import { stateDir, workflowDirs } from "./workflow-dirs.js";
 
@@ -133,14 +133,19 @@ function expand(word: string, env: NodeJS.ProcessEnv): string {
 
 /**
  * Whether the engine reads a file of that name from a workflows directory: a workflow (`.yaml` /
- * `.yml`, `pool-gate.yaml` among them) or the project settings file. Any other file there (a Claude
+ * `.yml`, `pool-gate.yaml` among them) or a project settings file (`settings.json`, `settings.local.json`). Any other file there (a Claude
  * Code native `.js` workflow, a note) is no say of the user's to the engine, so a write to it is no
  * question of exec consent.
  */
 function engineReads(name: string): boolean {
   // Lower-cased: on a case-insensitive filesystem `wf.YAML` is the file `wf.yaml`.
   const n = name.toLowerCase();
-  return n.endsWith(".yaml") || n.endsWith(".yml") || n === PROJECT_SETTINGS_FILE.toLowerCase();
+  return (
+    n.endsWith(".yaml") ||
+    n.endsWith(".yml") ||
+    n === PROJECT_SETTINGS_FILE.toLowerCase() ||
+    n === PROJECT_LOCAL_SETTINGS_FILE.toLowerCase()
+  );
 }
 
 export function placeOf<P>(

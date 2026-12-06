@@ -1,14 +1,26 @@
 // A project's own engine settings: `.claude/workflows/settings.json` at its root (a worktree
-// counts as its main checkout, like the queue and the pool's project). Keys: `priority`,
-// `memory_write_gate`, `agents` (`max_live`), `codex` (`accounts`: the CODEX_HOME of each account a
-// model_table Codex row names).
+// counts as its main checkout, like the queue and the pool's project), with the user's gitignored
+// `settings.local.json` beside it deep-merged over it (objects merge key by key; a scalar or an
+// array of the local file replaces). Keys: `priority`, `memory_write_gate`, `agents` (`max_live`),
+// `codex` (`accounts`: the CODEX_HOME of each account a model_table Codex row names) and
+// `model_table` (per workflow, per stage: rows that replace the workflow's own rows of that stage).
 import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
+import { STAGE_NAME, modelTableErrors, stagesSpawned, withStageOverrides } from "./model-table.js";
 import { projectRoot } from "./pool.js";
-import { CodexAccountSchema, PriorityLevelSchema, type PriorityLevel } from "./types.js";
+import {
+  CodexAccountSchema,
+  ModelRowObjectSchema,
+  PriorityLevelSchema,
+  type ModelTable,
+  type PriorityLevel,
+  type StateDefinition,
+} from "./types.js";
 
 export const PROJECT_SETTINGS_FILE = "settings.json";
+/** The user's own layer of the project settings: machine paths and personal choices, kept out of git. */
+export const PROJECT_LOCAL_SETTINGS_FILE = "settings.local.json";
 
 /** How the knowledge write gate answers a new memory file with no `why-memory:` line. */
 export const MemoryWriteGateSchema = z.enum(["deny", "ask"]);
@@ -24,6 +36,18 @@ const CodexSettingsSchema = z.strictObject({
   accounts: z.record(CodexAccountSchema, z.string().min(1)),
 });
 
+/**
+ * Model rows per workflow name, per stage (`execute` = the rows behind `model` / `effort`): each
+ * stage's rows replace the workflow's own rows of that stage, a stage it lacks is added.
+ */
+const ModelTableSettingsSchema = z.record(
+  z.string().min(1),
+  z.record(
+    z.string().regex(STAGE_NAME, "a stage name is lowercase letters and `_`"),
+    z.array(ModelRowObjectSchema).nonempty(),
+  ),
+);
+
 const ProjectSettingsSchema = z.strictObject({
   /** The level of a session or a bare `wf-run` in the project that names no priority and has no parent. */
   priority: PriorityLevelSchema.optional(),
@@ -33,6 +57,8 @@ const ProjectSettingsSchema = z.strictObject({
   agents: AgentsSettingsSchema.optional(),
   /** Opt-in: absent = no Codex account, and a Codex row's stage cannot run on Codex. */
   codex: CodexSettingsSchema.optional(),
+  /** Opt-in: absent = every workflow runs its own model_table. */
+  model_table: ModelTableSettingsSchema.optional(),
 });
 type ProjectSettings = z.infer<typeof ProjectSettingsSchema>;
 
@@ -41,13 +67,13 @@ export function projectSettingsPath(cwd: string): string {
   return path.join(projectRoot(cwd), ".claude", "workflows", PROJECT_SETTINGS_FILE);
 }
 
-/**
- * The project's settings, `{}` when it has no settings file. A file that is not JSON, names an
- * unknown key or a value outside its key's words throws: a silently ignored typo would run every
- * task at the wrong level, or leave a gate off.
- */
-function readProjectSettings(cwd: string): ProjectSettings {
-  const file = projectSettingsPath(cwd);
+/** The user's local settings file of the project `cwd` belongs to. */
+export function projectLocalSettingsPath(cwd: string): string {
+  return path.join(projectRoot(cwd), ".claude", "workflows", PROJECT_LOCAL_SETTINGS_FILE);
+}
+
+/** `file` parsed against the schema, `{}` when it does not exist; any other fault throws naming the file. */
+function readSettingsFile(file: string): ProjectSettings {
   let text: string;
   try {
     text = fs.readFileSync(file, "utf8");
@@ -64,6 +90,34 @@ function readProjectSettings(cwd: string): ProjectSettings {
         : (err as Error).message;
     throw new Error(`${file}: ${why}`, { cause: err });
   }
+}
+
+type Json = Record<string, unknown>;
+
+const isObject = (v: unknown): v is Json =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** `over` laid on `base`: objects merge key by key, anything else (a scalar, an array) is `over`'s. */
+function deepMerge(base: Json, over: Json): Json {
+  const out: Json = { ...base };
+  for (const [k, v] of Object.entries(over)) {
+    const was = out[k];
+    out[k] = isObject(was) && isObject(v) ? deepMerge(was, v) : v;
+  }
+  return out;
+}
+
+/**
+ * The project's settings: `settings.json` with `settings.local.json` merged over it, `{}` when
+ * neither exists. Each file is checked on its own: one that is not JSON, names an unknown key or a
+ * value outside its key's words throws, naming it — a silently ignored typo would run every task at
+ * the wrong level, leave a gate off or run a stage on the wrong model.
+ */
+function readProjectSettings(cwd: string): ProjectSettings {
+  const root = path.join(projectRoot(cwd), ".claude", "workflows");
+  const shared = readSettingsFile(path.join(root, PROJECT_SETTINGS_FILE));
+  const local = readSettingsFile(path.join(root, PROJECT_LOCAL_SETTINGS_FILE));
+  return deepMerge(shared, local);
 }
 
 /** The project's default priority level, or undefined when the file names none. */
@@ -84,4 +138,49 @@ export function projectAgentCap(cwd: string): number | undefined {
 /** The project's Codex accounts (name → `CODEX_HOME` as written), `{}` when the file names none. */
 export function projectCodexAccounts(cwd: string): Readonly<Record<string, string>> {
   return readProjectSettings(cwd).codex?.accounts ?? {};
+}
+
+/** The settings files that carry `model_table` rows for the workflow `name`, for an error to name. */
+export function modelTableSources(cwd: string, name: string): string {
+  const root = path.join(projectRoot(cwd), ".claude", "workflows");
+  return [PROJECT_SETTINGS_FILE, PROJECT_LOCAL_SETTINGS_FILE]
+    .map(f => path.join(root, f))
+    .filter(f => readSettingsFile(f).model_table?.[name] !== undefined)
+    .join(" and ");
+}
+
+/** The workflow names the project's settings give `model_table` rows for. */
+export function projectModelTableWorkflows(cwd: string): string[] {
+  return Object.keys(readProjectSettings(cwd).model_table ?? {});
+}
+
+/**
+ * `table` (the workflow `name`'s own model_table) with the project's `model_table` rows for `name`
+ * laid over it, stage by stage; `table` itself when the settings name no stage of that workflow. A
+ * stage the table lacks is added only when a state reads or spawns on it (a misspelled stage would
+ * otherwise sit unread while the stage meant keeps its committed model). A result the table checks
+ * refuse (rows not ascending, a Codex row without `account` / `fallback`, a stage a state reads that
+ * the table lacks) throws too, naming the settings file the rows came from, so a bad row never runs a
+ * task on a half-built table.
+ */
+export function projectModelTable(
+  cwd: string,
+  name: string,
+  table: ModelTable,
+  states: Readonly<Record<string, StateDefinition>>,
+): ModelTable {
+  const stages = readProjectSettings(cwd).model_table?.[name];
+  if (stages === undefined) return table;
+  const known = new Set(["execute", ...Object.keys(table.stages ?? {}), ...stagesSpawned(states)]);
+  const unknown = Object.keys(stages).filter(stage => !known.has(stage));
+  const where = (): string => `${modelTableSources(cwd, name)}: model_table.${name}`;
+  if (unknown.length > 0)
+    throw new Error(
+      `${where()}: stage ${unknown.map(u => `"${u}"`).join(", ")} is not a stage of the workflow's ` +
+        `model_table and no state reads it (stages: ${[...known].join(", ")})`,
+    );
+  const merged = withStageOverrides(table, stages);
+  const errors = modelTableErrors(merged, new Set(Object.keys(states)), states);
+  if (errors.length > 0) throw new Error(`${where()}: ${errors.join("; ")}`);
+  return merged;
 }

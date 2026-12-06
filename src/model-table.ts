@@ -227,6 +227,29 @@ export function modelTableErrors(
   return errors;
 }
 
+/**
+ * `t` with `stages` laid over it: each named stage's rows replace the table's own, a stage it lacks
+ * is added. `execute` replaces the rows behind `model` / `effort` wherever they are (`rows`, or
+ * `stages.execute`); `escalate` and `review` stay the table's. Not checked: `modelTableErrors` does.
+ */
+export function withStageOverrides(
+  t: ModelTable,
+  stages: Readonly<Record<string, Rows>>,
+): ModelTable {
+  const { execute, ...others } = stages;
+  const keepRows = execute !== undefined && t.rows !== undefined && t.stages?.execute === undefined;
+  const merged = {
+    ...t.stages,
+    ...others,
+    ...(execute !== undefined && !keepRows ? { execute } : {}),
+  };
+  return {
+    ...t,
+    ...(keepRows ? { rows: execute } : {}),
+    ...(Object.keys(merged).length > 0 ? { stages: merged } : {}),
+  } as ModelTable;
+}
+
 export interface ModelChoice {
   readonly model: string;
   readonly effort: string;

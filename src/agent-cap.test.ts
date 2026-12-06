@@ -352,6 +352,16 @@ describe("agent cap: the hook script", () => {
     expect(r.stderr).toMatch(/^agent-cap-gate: .*max_live.* — the call passes as is\n$/);
   });
 
+  it("a max_live only in settings.local.json of a main checkout still reaches the gate and refuses at the cap", () => {
+    const dir = project("cap-local", '{"priority":"high"}');
+    fs.writeFileSync(
+      path.join(dir, ".claude", "workflows", "settings.local.json"),
+      '{"agents":{"max_live":1}}',
+    );
+    expect(run(payload(dir, "sess-local")).stdout).toBe("");
+    expect(run(payload(dir, "sess-local")).stdout).toContain('"deny"');
+  });
+
   it("a worktree (its .git is a file) goes to the gate, whose settings live in the main checkout", () => {
     const main = project("wt-main", '{"agents":{"max_live":1}}');
     const wt = path.join(scratch, "wt-tree");

@@ -32,7 +32,7 @@ export function accountHome(
   const raw = accounts[account];
   if (raw === undefined)
     throw new Error(
-      `codex account "${account}" is not in .claude/workflows/settings.json codex.accounts (${Object.keys(accounts).join(", ") || "none"})`,
+      `codex account "${account}" is not in the project's .claude/workflows/settings.json or settings.local.json codex.accounts (${Object.keys(accounts).join(", ") || "none"})`,
     );
   const dir = raw === "~" ? home : raw.startsWith("~/") ? path.join(home, raw.slice(2)) : raw;
   if (!path.isAbsolute(dir))

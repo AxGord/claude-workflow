@@ -37,6 +37,14 @@ describe("trust-write-gate: forms asked", () => {
     expect(tool("Write", "file_path", "x.yaml", GLOBAL)).toBe("ask");
   });
 
+  it.each(["settings.json", "settings.local.json"])(
+    "a write of the project settings file %s in the global directory",
+    name => {
+      expect(tool("Write", "file_path", path.join(GLOBAL, name))).toBe("ask");
+      expect(bash(`echo '{}' > ${GLOBAL}/${name}`)).toBe("ask");
+    },
+  );
+
   it("a path through a symlink is the same file", () => {
     const link = path.join(scratch, "link");
     fs.symlinkSync(STATE, link);

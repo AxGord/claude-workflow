@@ -536,6 +536,29 @@ model_table:
 - Taken as Codex, the stage's keys are `model_<stage>` = `codex:<id>`, `effort_<stage>`, and `account_<stage>` (`account` for the execute row). A fallback writes no account key.
 - `executor_fallback` set (non-empty) puts every Codex row of the task back on its fallback; the `model` history line names the reason.
 
+#### Local settings and model rows
+
+`.claude/workflows/settings.local.json` sits beside `settings.json` and is meant to be git-ignored. It holds what is the user's, not the project's: machine paths such as `codex.accounts`, and which model runs a stage.
+
+- The engine reads `settings.json`, then merges the local file over it: objects merge key by key, a scalar or an array of the local file replaces. Each file has the same strict schema, and an unknown key or a value outside its words throws, naming the file.
+- `model_table` there is keyed by workflow name, then stage. A stage's rows replace the workflow's own rows of that stage; a stage the table lacks is added. `execute` replaces the rows behind `model` / `effort`.
+- `escalate` and `review` stay the workflow's. A workflow the file does not name is untouched.
+- A typo is refused, never ignored: a session under a `model_table` throws (at its start) for a workflow name that is not loaded or has no table, and a stage the table lacks that no state reads (`reveiw` for `review`). The error names the file the rows came from.
+- The merged table is checked like a workflow's own (ascending `upto` ending at 10, a Codex row with `account` and `fallback`). A bad result stops the session's start, naming the file.
+
+```json
+{
+  "codex": { "accounts": { "codex-w1": "~/.codex-w1" } },
+  "model_table": {
+    "batch-task": {
+      "review": [{ "upto": 10, "model": "codex:gpt-6.1-terra", "effort": "high", "account": "codex-w1", "fallback": { "model": "opus", "effort": "high" } }]
+    }
+  }
+}
+```
+
+To switch a stage back to Claude, replace its rows with Claude rows, or delete the stage from the file. With no local file nothing changes. The file is read when a session resolves its table, so a running session sees an edit at its next write.
+
 **Running the stage: `wf-codex`.** A workflow routes a stage whose model starts with `codex:` to an exec instead of the Agent spawn:
 
 ```bash
