@@ -827,7 +827,8 @@ states:
   # A stage on Codex (docs/queue.md § A stage on Codex): a light exec writes the stage's row and brief, `codex_run` runs
   # `wf-codex` (the run's final message lands in `<wt>-logs/codex-<stage>.last.md`), a stage-specific exec reads that message
   # the way the Claude path's driver would, and a failed run, a run with no final message or a usage limit reruns the stage on
-  # its Claude row (`codex_fallback` / `codex_limited` set `executor_fallback`, which puts every row of the task back on Claude).
+  # its Claude row (`codex_fallback` sets `executor_fallback`, which puts every row of the task back on Claude; a usage limit
+  # of every account of the stage's chain does not: the engine's account keys give the stage its Claude row while the limits last).
   # The Codex worker and reviewer have no session of their own and no SendMessage: a fix round is a fresh run, on the execute row
   # (as the Claude worker's fix rounds are), whose brief carries the cause (`fix_cause`); a review round is a fresh run whose
   # brief carries the previous review.
@@ -840,7 +841,7 @@ states:
       codex_stage: repro
       codex_model: "{{context.model}}"
       codex_effort: "{{context.effort}}"
-      codex_account: "{{context.account}}"
+      codex_account: "{{context.accounts}}"
       codex_brief: |-
         Reproduce engine bug {{context.task}} (its line in {{context.queue_file}}); no fix. FIRST read `{{context.wt}}/docs/worker-guide.md`; the rules in your context for any other project (its language, linter, `hxq`, `.hx` gates) do not apply to engine code. Work ONLY in {{context.wt}}: (1) run the symptom the line describes, the real page or command, not a search of the source, `mkdir -p {{context.wt}}-logs` and write {{context.wt}}-logs/repro.txt: the first line the command, then its output. (2) Write a failing vitest test that holds the symptom by executing the behaviour the line names (a test that only reads source text, such as a regex over a .css or .ts file, reproduces a guess at the cause, not the symptom; when the line names a measurement, put it in repro.txt, or write a line starting not measured with the reason there): `src/<name>.test.ts` (uncommitted; change no other file: source edits are refused). Never commit, never push, no `git stash`, no workflow tool; do not touch the main checkout. Your LAST message is one line: `REPRO-READY test=<the test file, relative to the worktree>`; a symptom no test can hold (an environment fault, a hang) → make repro.txt's first line `untestable: <why>` and answer `REPRO-UNTESTABLE`; the symptom does not appear → `REPRO-NONE <what you ran>`.
         You run under Codex CLI: your run is over when you have sent that last line. A previous attempt's verdict, when this is not the first (empty on the first): {{context.repro_cause}}
@@ -856,7 +857,7 @@ states:
       codex_stage: execute
       codex_model: "{{context.model}}"
       codex_effort: "{{context.effort}}"
-      codex_account: "{{context.account}}"
+      codex_account: "{{context.accounts}}"
       codex_brief: &worker_codex_brief |-
         You are the worker of engine slice {{context.task}}. FIRST read `{{context.wt}}/docs/worker-guide.md` and the engine's memory index (`~/.claude/projects/` + {{context.cwd}} with every `/` and `.` written as `-` + `/memory/MEMORY.md`, when it exists). This is TypeScript, not any other project: the rules in your context for another project (its language, linter, `hxq`, `.hx` gates) do not apply to engine code. Your brief is its line in {{context.queue_file}} (read
         it there; it is self-contained). Work ONLY inside {{context.wt}} (branch {{context.branch}}): ONE commit on
@@ -893,7 +894,7 @@ states:
       codex_stage: fix
       codex_model: "{{context.model}}"
       codex_effort: "{{context.effort}}"
-      codex_account: "{{context.account}}"
+      codex_account: "{{context.accounts}}"
       codex_brief: *worker_codex_brief
     on_success: codex_run
     on_error: work
@@ -907,7 +908,7 @@ states:
       codex_stage: fix
       codex_model: "{{context.model}}"
       codex_effort: "{{context.effort}}"
-      codex_account: "{{context.account}}"
+      codex_account: "{{context.accounts}}"
       codex_brief: *worker_codex_brief
     on_success: codex_run
     on_error: rebase_fix
@@ -924,7 +925,7 @@ states:
       codex_stage: review
       codex_model: "{{context.review_model}}"
       codex_effort: "{{context.review_effort}}"
-      codex_account: "{{context.account_review}}"
+      codex_account: "{{context.accounts_review}}"
       codex_brief: |-
         Review engine slice {{context.task}} READ-ONLY: change no file, make no commit, call no workflow tool
         (the `wf` MCP server's tools). FIRST read `{{context.wt}}/docs/worker-guide.md` and the engine's memory index (`~/.claude/projects/` + {{context.cwd}} with every `/` and `.` written as `-` + `/memory/MEMORY.md`, when it exists); the rules in your context for another project (its language, linter, `hxq`, `.hx` gates) do not apply to engine code. The brief is its line in {{context.queue_file}}; the change is HEAD of
@@ -946,7 +947,8 @@ states:
   codex_run:
     station: false
     type: exec
-    # wf-codex holds the account pool lock. The run's final message is the stage's answer: a run that ends 0 with none is a failed
+    # `A` is the stage's whole account chain (`a,b`): wf-codex runs the stage on the first account whose limit is not ahead and
+    # on the next when one hits its limit, and the result file names the account that ran. wf-codex holds the account pool lock. The run's final message is the stage's answer: a run that ends 0 with none is a failed
     # run (77). Every run is one line of $RUNS (stage, model@account, tokens, exit); the token sum goes to `tokens_codex`. The
     # timeout's TERM reaches the whole group and wf-codex outlives it to print the tokens: the trap keeps this shell alive to
     # record them (exit=timeout); `$RUNS.open` names a run with no line yet, so `codex_fallback` records one SIGKILL cut short.
@@ -967,6 +969,11 @@ states:
       # On a usage limit, stdout is the limit reason and the result file carries any tokens already spent.
       if [ "$rc" = 76 ] && [ -f "$result" ]; then
         tokens=$(node -p 'require(process.argv[1]).tokens?.total ?? 0' "$result") || tokens=0
+      fi
+      # The line names the account that ran (the last one tried), not the chain.
+      if [ -f "$result" ]; then
+        ran=$(node -p 'require(process.argv[1]).account ?? ""' "$result") || ran=
+        [ -z "$ran" ] || A=$ran
       fi
       end=$rc
       if [ -z "$killed" ] && [ "$rc" != 76 ] && { [ "$rc" != 0 ] || [ ! -s "$last" ]; }; then
@@ -1022,7 +1029,9 @@ states:
   codex_limited:
     station: false
     type: exec
-    # `executor_fallback` puts every Codex row of the task on its fallback, so it must never be written empty.
+    # Every account of the chain is limited (wf-codex tried them in order). The engine's account keys read the recorded limits
+    # and give the stage its Claude row by themselves, and a later stage after a reset goes back to Codex: no `executor_fallback`
+    # here, except for a limit whose reset Codex did not report (nothing is recorded: `codex_limited_check`).
     command: |-
       out=$("$WF_PLUGIN_ROOT/scripts/wf-codex" --limit "$A" --cwd "$WT" 2>/dev/null)
       out="${out:-codex usage limit on $A, reset not reported}"
@@ -1034,7 +1043,31 @@ states:
       RUNS: "{{context.wt}}-logs/codex-runs-{{session_id}}.txt"
     timeout: 10000
     context_set:
-      executor_fallback: "{{stdout}}"
+      codex_fell_back: "{{stdout}}"
+    on_success: codex_limited_check
+    on_error: codex_back
+
+  codex_limited_check:
+    station: false
+    type: exec
+    # A limit with no reset reported leaves no record, so the engine would still pick the Codex row: that one stays the
+    # task-wide `executor_fallback`, as before.
+    command: |-
+      case "$FELL" in *'reset not reported'*) exit 10;; esac
+    env:
+      FELL: "{{context.codex_fell_back}}"
+    timeout: 10000
+    cases:
+      "10": codex_limited_sticky
+    default: codex_back
+
+  codex_limited_sticky:
+    station: false
+    type: exec
+    command: "true"
+    timeout: 10000
+    context_set:
+      executor_fallback: "{{context.codex_fell_back}}"
     on_success: codex_back
     on_error: codex_back
 
@@ -1054,6 +1087,7 @@ states:
     timeout: 10000
     context_set:
       executor_fallback: "{{stdout}}"
+      codex_fell_back: "{{stdout}}"
     on_success: codex_back
     on_error: codex_back
 
@@ -1084,7 +1118,7 @@ states:
     max_visits: 2
     on_exhausted: blocked
     prompt: |-
-      The Codex reproducer of {{context.task}} fell back to Claude ({{context.executor_fallback}}). Worktree {{context.wt}}.
+      The Codex reproducer of {{context.task}} fell back to Claude ({{context.codex_fell_back}}). Worktree {{context.wt}}.
       Spawn ONE reproducer: Agent, model {{context.model}}, effort {{context.effort}} (`-` → high), prompt: the line "You run as a Claude Code agent, not under Codex CLI: ignore what the text says of Codex." and then this text verbatim:
 
       {{context.codex_brief}}
@@ -1098,7 +1132,7 @@ states:
     max_visits: 2
     on_exhausted: blocked
     prompt: |-
-      The Codex round of {{context.task}} fell back to Claude ({{context.executor_fallback}}). Worktree {{context.wt}}, branch `{{context.branch}}`.
+      The Codex round of {{context.task}} fell back to Claude ({{context.codex_fell_back}}). Worktree {{context.wt}}, branch `{{context.branch}}`.
       Spawn ONE worker: Agent, model {{context.model}}, effort {{context.effort}} (`-` → high), prompt: the line "You run as a Claude Code agent, not under Codex CLI: ignore what the text says of Codex; the previous Codex round's work, if any, is on the branch." and then this text verbatim (a first round has an empty cause; a fix round's cause is in it):
 
       {{context.codex_brief}}
@@ -1112,7 +1146,7 @@ states:
     max_visits: 2
     on_exhausted: blocked
     prompt: |-
-      The Codex review of {{context.task}} fell back to Claude ({{context.executor_fallback}}). Worktree {{context.wt}}.
+      The Codex review of {{context.task}} fell back to Claude ({{context.codex_fell_back}}). Worktree {{context.wt}}.
       Spawn ONE reviewer: Agent, model {{context.review_model}}, effort {{context.review_effort}} (both empty → {{context.model}}, {{context.effort}}), prompt: the line "You run as a Claude Code agent, not under Codex CLI: ignore what the text says of Codex." and then this text verbatim:
 
       {{context.codex_brief}}

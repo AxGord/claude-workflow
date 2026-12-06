@@ -530,11 +530,21 @@ model_table:
       - { upto: 10, model: opus, effort: high }
 ```
 
-- A Codex row names its `account` and a Claude `fallback`; its effort may also be Codex's `ultra`. A Claude row with `account`, `fallback` or `ultra` fails the load.
+- A Codex row names its `account` (a name, or an ordered list: [account chain](#an-account-chain)) and a Claude `fallback`; its effort may also be Codex's `ultra`. A Claude row with `account`, `fallback` or `ultra` fails the load.
 - `account` is a name the project maps to a `CODEX_HOME` directory in `.claude/workflows/settings.json`: `{ "codex": { "accounts": { "codex-w1": "~/.codex-w1" } } }`. The interactive default `~/.codex` is refused.
 - The row runs as Codex only for a task whose `context.executor` is `codex` (the line's or the header's `executor:`). Any other task runs the fallback, so a trial opts lines in one by one.
-- Taken as Codex, the stage's keys are `model_<stage>` = `codex:<id>`, `effort_<stage>`, and `account_<stage>` (`account` for the execute row). A fallback writes no account key.
+- Taken as Codex, the stage's keys are `model_<stage>` = `codex:<id>`, `effort_<stage>`, `account_<stage>` (the account the next run uses) and `accounts_<stage>` (the whole chain, comma-joined); `account` and `accounts` for the execute row. A fallback writes no account key.
 - `executor_fallback` set (non-empty) puts every Codex row of the task back on its fallback; the `model` history line names the reason.
+
+#### An account chain
+
+A Codex row's `account`, and `codex.default_account`, may be an ordered list: `["codex-w1", "codex-main"]`. A single name stays valid. Every name must be one `codex.accounts` maps; the error names the missing one.
+
+- A stage runs on the first account of the chain whose recorded usage limit (`<pool dir>/codex/<account>.limit.json`) is not still ahead. `account_<stage>` names it, `accounts_<stage>` holds the chain.
+- `wf-codex --account a,b` takes the chain: a run that hits an account's limit records it and runs the SAME stage on the next account, in the same call. It exits 76 only when every account is limited; stdout is then each account's limit line (account and reset), `; `-joined.
+- The result file's `account` is the account that ran; the pool lock is taken per account.
+- Only when every account of the chain is limited does the stage run its Claude `fallback`. The engine reads the limit records on every move into a state, so the stage's keys follow them: the `model` history line says `codex account limits` and lists each limited account with its reset. No `executor_fallback` is set for it: the next stage after a reset goes back to the first usable account.
+- A limit whose reset Codex did not report leaves no record, and blocks no later run: `engine-task` still sets the task-wide `executor_fallback` for it.
 
 #### The engine's default Codex rows
 
@@ -549,7 +559,7 @@ A task that opted in (`executor: codex`) whose workflow's table has no Codex row
 - The stages are `plan`, `execute`, `fix` and `review`, those the table has. `review_verify`, `recon` and the `review_class` entries stay Claude.
 - The table's own row for each band is the row's `fallback`, so a stage that falls back, or a task that did not opt in, runs exactly the Claude rows it ran before.
 - A table with any Codex row of its own (in any stage) gets no default.
-- The account is never part of the default. It is `codex.default_account` of the settings, else the only account `codex.accounts` maps.
+- The account is never part of the default. It is `codex.default_account` of the settings (a name or an [account chain](#an-account-chain)), else the only account `codex.accounts` maps.
 - With no account the stages run their Claude rows, and the `model` history line of the executor change says so.
 - Order, last wins: the workflow's table, the engine's default Codex rows over it (none when that table has a Codex row of its own), `model_table` of `settings.json`, then of `settings.local.json`.
 
@@ -574,7 +584,7 @@ A task that opted in (`executor: codex`) whose workflow's table has no Codex row
 }
 ```
 
-`codex.default_account` names the account of the default Codex rows when `accounts` maps several; with one account it needs no key.
+`codex.default_account` names the account of the default Codex rows when `accounts` maps several (a name, or a list: [account chain](#an-account-chain)); with one account it needs no key.
 
 To switch a stage back to Claude, replace its rows with Claude rows, or delete the stage from the file. With no local file nothing changes. The file is read when a session resolves its table, so a running session sees an edit at its next write.
 

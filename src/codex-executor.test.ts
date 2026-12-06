@@ -9,7 +9,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { EventEmitter } from "node:events";
 import { build } from "esbuild";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { parseAccountChain } from "./codex-cli.js";
 import {
   codexExecArgs,
   limitResetsAt,
@@ -24,10 +25,17 @@ import { ownerPid } from "./owner-pid.js";
 import { Pool } from "./pool.js";
 import { processStart } from "./process.js";
 import { editQueueLine, formatTask, planPick, readQueue, setQueueHeaderKey } from "./queue.js";
-import { cleanupDir, createTestEngine } from "./test-helpers.js";
+import { cleanupDir, createTestEngine, isolatePoolDir } from "./test-helpers.js";
 import { ModelTableObjectSchema, type ModelTable } from "./types.js";
 
 const SRC = path.dirname(fileURLToPath(import.meta.url));
+
+// The engine reads a Codex account's usage limit from the pool: never the machine's real one.
+let restorePool = (): void => {};
+beforeEach(() => {
+  restorePool = isolatePoolDir().restore;
+});
+afterEach(() => restorePool());
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -382,20 +390,28 @@ const FAKE_CODEX = `#!/usr/bin/env node
 const fs = require("fs"), path = require("path");
 const start = Date.now();
 fs.readFileSync(0, "utf8");
-const home = process.env.CODEX_HOME, mode = process.env.FAKE_MODE || "ok";
+const home = process.env.CODEX_HOME;
+// "limit-first-run": the first run of the test (no log yet) hits the limit, the later ones do not.
+// "limit-then-bare": the first hits it with usage, the later ones hit it with no usage and no rollout at all.
+const first = !fs.existsSync(process.env.FAKE_LOG);
+const mode = process.env.FAKE_MODE === "limit-first-run"
+  ? (first ? "limit" : "ok")
+  : process.env.FAKE_MODE === "limit-then-bare"
+    ? (first ? "limit" : "bare")
+    : process.env.FAKE_MODE || "ok";
 const thread = "th-" + process.pid;
 const day = path.join(home, "sessions", "2026", "12", "05");
 fs.mkdirSync(day, { recursive: true });
 const limits = mode === "limit"
   ? { primary: { used_percent: 100, window_minutes: 300, resets_at: 4102444800 }, secondary: { used_percent: 10, window_minutes: 10080, resets_at: 4103000000 } }
   : { primary: { used_percent: 3, window_minutes: 300, resets_at: 4102444800 } };
-fs.writeFileSync(path.join(day, "rollout-x-" + thread + ".jsonl"), JSON.stringify({ type: "event_msg", payload: { type: "token_count",
+if (mode !== "bare") fs.writeFileSync(path.join(day, "rollout-x-" + thread + ".jsonl"), JSON.stringify({ type: "event_msg", payload: { type: "token_count",
   info: { total_token_usage: { input_tokens: 1000, cached_input_tokens: 600, output_tokens: 50, reasoning_output_tokens: 7, total_tokens: 1050 } },
   rate_limits: limits } }) + "\\n");
 console.log(JSON.stringify({ type: "thread.started", thread_id: thread }));
 const end = () => {
   fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({ start, end: Date.now(), args: process.argv.slice(2) }) + "\\n");
-  if (mode === "limit") {
+  if (mode === "limit" || mode === "bare") {
     console.log(JSON.stringify({ type: "turn.failed", error: { message: "You've hit your usage limit. Try again at 9:05 PM." } }));
     process.exit(1);
   }
@@ -532,6 +548,81 @@ describe("wf-codex", () => {
     expect((await run("w1", {}, ["--limit", "w1"])).out.trim()).toBe(hit.out.trim());
     // another account is not held by w1's limit
     expect((await run("w2")).code).toBe(0);
+  });
+
+  describe("an account chain", () => {
+    const limitFile = (a: string): string => path.join(pool, "codex", `${a}.limit.json`);
+    const resultOf = (): { account: string; accounts_limited: string[]; exit: number } =>
+      JSON.parse(fs.readFileSync(path.join(scratch, "result.json"), "utf8")) as never;
+    const withResult = ["--result", path.join(scratch, "result.json")];
+
+    it("names every account of a chain by its own well-formed name, none twice", () => {
+      expect(parseAccountChain("w1, w2")).toEqual(["w1", "w2"]);
+      expect(() => parseAccountChain("w1,w1")).toThrow('account "w1" appears twice');
+      expect(() => parseAccountChain("w1,")).toThrow(/account "" in "w1,"/);
+    });
+
+    it("a limit hit during the run moves the SAME stage to the next account, within the one call", async () => {
+      const r = await run("w1,w2", { FAKE_MODE: "limit-first-run" }, withResult);
+      expect([r.code, r.out]).toEqual([0, "2100\n"]);
+      expect(fs.existsSync(limitFile("w1"))).toBe(true);
+      expect(fs.existsSync(limitFile("w2"))).toBe(false);
+      const argv = runs().map(x => x.args.join(" "));
+      expect(argv).toHaveLength(2);
+      expect(argv[0]).toBe(argv[1]);
+      expect(resultOf()).toMatchObject({ account: "w2", exit: 0 });
+      expect(resultOf().accounts_limited).toHaveLength(1);
+      expect(r.err).toContain("@w1 exit 76");
+      expect(r.err).toContain("@w2 exit 0");
+    });
+
+    it("an account whose recorded limit is still ahead is skipped without Codex; once its reset has passed it is first again", async () => {
+      fs.mkdirSync(path.dirname(limitFile("w1")), { recursive: true });
+      const rec = (resets_at: string): string =>
+        JSON.stringify({ account: "w1", reason: "r", resets_at, at: "2026-12-06T00:00:00.000Z" });
+      fs.writeFileSync(limitFile("w1"), rec("2100-01-01T00:00:00.000Z"));
+      expect((await run("w1,w2", {}, withResult)).code).toBe(0);
+      expect(runs()).toHaveLength(1);
+      expect(resultOf().account).toBe("w2");
+      fs.rmSync(log, { force: true });
+      fs.writeFileSync(limitFile("w1"), rec("2020-01-01T00:00:00.000Z"));
+      expect((await run("w1,w2", {}, withResult)).code).toBe(0);
+      expect(runs()).toHaveLength(1);
+      expect(resultOf().account).toBe("w1");
+    });
+
+    it("every account limited exits 76 with each account's limit line, in chain order", async () => {
+      const r = await run("w1,w2", { FAKE_MODE: "limit" }, withResult);
+      expect(r.code).toBe(76);
+      expect(runs()).toHaveLength(2);
+      const lines = r.out.trim().split("; ");
+      expect(lines[0]).toContain("codex w1 usage limit until 2100-01-01T00:00:00.000Z");
+      expect(lines[1]).toContain("codex w2 usage limit until 2100-01-01T00:00:00.000Z");
+      expect(resultOf()).toMatchObject({ account: "w2", exit: 76 });
+      const again = await run("w1,w2");
+      expect([again.code, again.out.trim()]).toEqual([76, r.out.trim()]);
+      expect(runs()).toHaveLength(2);
+      expect((await run("w1,w2", {}, ["--limit", "w1,w2"])).out.trim()).toBe(r.out.trim());
+    });
+
+    it("every account limited still reports the tokens an earlier attempt spent, when the last one has no usage", async () => {
+      const r = await run("w1,w2", { FAKE_MODE: "limit-then-bare" }, withResult);
+      expect(r.code).toBe(76);
+      expect(runs()).toHaveLength(2);
+      const res = JSON.parse(fs.readFileSync(path.join(scratch, "result.json"), "utf8")) as {
+        account: string;
+        tokens: { total: number } | null;
+      };
+      expect(res.account).toBe("w2");
+      expect(res.tokens?.total).toBe(1050);
+    });
+
+    it("an account the settings do not map stops the call before any run, naming it", async () => {
+      const r = await run("w1,nope");
+      expect(r.code).toBe(2);
+      expect(r.err).toContain('codex account "nope" is not in the project');
+      expect(runs()).toHaveLength(0);
+    });
   });
 
   it("the limit's words in a run Codex ended 0 are no limit: tokens, exit 0, nothing recorded", async () => {

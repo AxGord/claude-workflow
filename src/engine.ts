@@ -38,7 +38,8 @@ import {
 } from "./types.js";
 import { decideResume, resumeInstruction } from "./resume.js";
 import { REBOUND_KEY, REPLACED_KEY, rebindLines } from "./refresh.js";
-import { projectNameOf, projectRoot } from "./pool.js";
+import { activeLimit } from "./codex.js";
+import { projectNameOf, projectRoot, resolvePoolDir } from "./pool.js";
 import {
   projectCodexDefaults,
   projectDefaultPriority,
@@ -2400,7 +2401,16 @@ export class Engine {
     if (session.stack.length === 0) return session;
     const found = this._modelTableOf(session);
     if (!found) return session;
-    const r = applyModelTable(session.context, found.table, found.visits, changed, found.notice);
+    // A Codex account's usage limit is the pool's record (wf-codex writes it), read per run, never cached.
+    const poolDir = resolvePoolDir();
+    const r = applyModelTable(
+      session.context,
+      found.table,
+      found.visits,
+      changed,
+      found.notice,
+      account => activeLimit(poolDir, account),
+    );
     const derived: SessionState = r
       ? {
           ...session,

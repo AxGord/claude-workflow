@@ -103,6 +103,23 @@ export const CodexAccountSchema = z
   .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/, "an account name is letters, digits, `.`, `_` or `-`");
 
 /**
+ * A Codex row's `account`: one name, or an ordered chain of names (the stage runs on the first whose usage
+ * limit is not still ahead, the next one when a run hits its limit).
+ */
+export const CodexAccountsSchema = z.union([
+  CodexAccountSchema,
+  z
+    .array(CodexAccountSchema)
+    .nonempty()
+    .refine(a => new Set(a).size === a.length, "an account appears once in a chain"),
+]);
+
+/** The accounts of `account` in order: a single name is a chain of one. */
+export function accountChain(account: string | readonly string[]): string[] {
+  return typeof account === "string" ? [account] : [...account];
+}
+
+/**
  * A `model_table` row: the difficulties up to `upto` (after the previous row's) take this model and effort.
  * A Codex row (`model: codex:<id>`) also names its `account` and the Claude `fallback` the stage runs on
  * when the task did not opt in (`context.executor` is not `codex`) or Codex hit its usage limit; its
@@ -113,7 +130,7 @@ export const ModelRowObjectSchema = z
     upto: z.number().int().min(DIFFICULTY_MIN).max(DIFFICULTY_MAX),
     model: z.string().min(1),
     effort: z.union([EffortSchema, z.literal("ultra")]),
-    account: CodexAccountSchema.optional(),
+    account: CodexAccountsSchema.optional(),
     fallback: ModelChoiceObjectSchema.optional(),
   })
   .strict();

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -9,8 +9,15 @@ import {
   projectLocalSettingsPath,
   projectModelTable,
 } from "./project-settings.js";
-import { cleanupDir, createTestEngine } from "./test-helpers.js";
+import { cleanupDir, createTestEngine, isolatePoolDir } from "./test-helpers.js";
 import type { ModelTable } from "./types.js";
+
+// The engine reads a Codex account's usage limit from the pool: never the machine's real one.
+let restorePool = (): void => {};
+beforeEach(() => {
+  restorePool = isolatePoolDir().restore;
+});
+afterEach(() => restorePool());
 
 const dirs: string[] = [];
 afterEach(() => {

@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   DEFAULT_CODEX_BANDS,
   chooseModel,
@@ -13,8 +13,8 @@ import {
   modelTableErrors,
   withDefaultCodexRows,
 } from "./model-table.js";
-import { projectCodexDefaults, projectDefaultCodexAccount } from "./project-settings.js";
-import { cleanupDir, createTestEngine } from "./test-helpers.js";
+import { projectCodexDefaults, projectDefaultCodexAccounts } from "./project-settings.js";
+import { cleanupDir, createTestEngine, isolatePoolDir } from "./test-helpers.js";
 import type { ModelTable } from "./types.js";
 
 // ENG-ENGINE-TASK-CODEX-ROWS: the engine ships a default Codex table (by difficulty band, over the stages plan,
@@ -28,6 +28,13 @@ const BATCH = (
 ).model_table;
 const STAGES = ["plan", "execute", "fix", "review"] as const;
 const DIFFICULTIES = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+
+// The engine reads a Codex account's usage limit from the pool: never the machine's real one.
+let restorePool = (): void => {};
+beforeEach(() => {
+  restorePool = isolatePoolDir().restore;
+});
+afterEach(() => restorePool());
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -145,15 +152,15 @@ describe("the engine's default Codex rows", () => {
   });
 
   it("names the default account: `codex.default_account`, else the only account, else none", () => {
-    expect(projectDefaultCodexAccount(project())).toBeUndefined();
-    expect(projectDefaultCodexAccount(project(ACCOUNT))).toBe("codex-w1");
+    expect(projectDefaultCodexAccounts(project())).toBeUndefined();
+    expect(projectDefaultCodexAccounts(project(ACCOUNT))).toEqual(["codex-w1"]);
     const two = { codex: { accounts: { a: "~/.a", b: "~/.b" } } };
-    expect(projectDefaultCodexAccount(project(two))).toBeUndefined();
+    expect(projectDefaultCodexAccounts(project(two))).toBeUndefined();
     expect(
-      projectDefaultCodexAccount(project({ codex: { ...two.codex, default_account: "b" } })),
-    ).toBe("b");
+      projectDefaultCodexAccounts(project({ codex: { ...two.codex, default_account: "b" } })),
+    ).toEqual(["b"]);
     expect(() =>
-      projectDefaultCodexAccount(project({ codex: { ...two.codex, default_account: "c" } })),
+      projectDefaultCodexAccounts(project({ codex: { ...two.codex, default_account: "c" } })),
     ).toThrow(/default_account "c" is not in codex\.accounts \(a, b\)/);
   });
 
