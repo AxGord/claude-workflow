@@ -78,17 +78,22 @@ describe("a flexible waiter with an estimate by threads picks the size that ends
     expect(v.leases[1].est_curve).toBeUndefined();
   });
 
-  it("a lease that ends at an unknown time (no estimate, past it, over-running) is not waited for", () => {
+  it("a lease that ends at an unknown time (no estimate, past it) is not waited for", () => {
     for (const lease of [lease6(20 * SEC, { est_ms: undefined }), lease6(-1, { est_ms: 500 })]) {
       const v = schedule({ leases: [lease], waiting: [flex()] }, cfg, 0, alive, 1000);
       expect(v.leases.map(e => e.threads)).toEqual([6, 4]);
     }
-    // an over-running lease (its tree runs far above what it leased) ends at an unknown time too
+  });
+
+  it("an over-running lease (its tree runs far above what it leased) ends at its estimate, like any other", () => {
     const held = lease6(20 * SEC);
-    const v = schedule({ leases: [held], waiting: [flex()] }, cfg, 9, alive, 1000, {
+    const w = flex();
+    const plain = schedule({ leases: [held], waiting: [w] }, cfg, 0, alive, 1000);
+    const v = schedule({ leases: [held], waiting: [w] }, cfg, 9, alive, 1000, {
       [held.id]: 9,
     });
-    expect(v.leases.map(e => e.threads)).toEqual([6, 4]);
+    expect(v.leases.map(e => e.threads)).toEqual(plain.leases.map(e => e.threads));
+    expect(v.waiting.map(e => e.id)).toEqual(plain.waiting.map(e => e.id));
   });
 
   it("no estimate falls back to wait_full: inside the window it waits, after it takes what fits", () => {

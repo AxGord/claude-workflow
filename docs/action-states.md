@@ -193,7 +193,7 @@ Size a range's `max` from a measurement of held against used (`LC_ALL=C ps`), no
   - The first waiter that fits by locks but not by threads is the **head**. A later task starts ahead of it (**backfill**) only when that cannot delay it: its estimated run ends before the threads the head waits for are expected free. The head waits for its minimum; a flexible head inside its `wait_full` window waits for its max.
   - The estimates are the p90 of the step's last successful runs on the same threads in the ledger (at least 3, within 30 days; a `fanout:` step has none; a flexible lease carries the estimate of the size it was granted, below) or `wf-run --est SEC`.
   - A request with neither takes the p90 of the last 10 runs of the same command in the pool's own `history` (see **Run history**, below).
-  - The head's start is when the running leases' estimated ends free its minimum (a lease with no estimate, past it or over-running ends at an unknown time).
+  - The head's start is when the running leases' estimated ends free its minimum (a lease with no estimate or past it ends at an unknown time).
   - No estimate on either side: strict order, a smaller task never overtakes the head — starved or not.
   - A lease backfilled past a head that runs twice its estimate stops backfill past that head (`backfill off:` in `pool.log`; each backfill is a `backfill:` line). Nothing is preempted.
   - A waiter blocked by a held lock claims no threads, so a long-held lock (a dev server) does not stall the rest of the queue.
@@ -229,7 +229,7 @@ Size a range's `max` from a measurement of held against used (`LC_ALL=C ps`), no
 - **By estimate instead of by window**: when the history has an estimate for every size A..B, or `wf-run --est-by-threads K:SEC,…` gives one, the waiter does not use `wait_full`.
   - The history estimate for a size is the p90 of the step's runs on that many threads. A size with no run of its own is read off `t(k) = a + b/k` fitted through the sizes that have 3 runs, at least two of them.
   - With `wf-run --est-by-threads K:SEC,…` a range needs at least two points or all its sizes.
-  - For each size `k` it takes `start(k) + estimate(k)`: `start(k)` is now when `k` threads fit, else the moment the running leases' estimated ends free `k` (a lease with no estimate, past it or over-running ends at an unknown time: that size is not a candidate).
+  - For each size `k` it takes `start(k) + estimate(k)`: `start(k)` is now when `k` threads fit, else the moment the running leases' estimated ends free `k` (a lease with no estimate or past it ends at an unknown time: that size is not a candidate).
   - It takes the size that ends earliest, the larger on a tie: now on the room that is free, or — when more threads soon enough beat starting small — it waits for exactly that size, as the head, closing the threads to everyone behind it.
   - Behind another head it backfills only a size that ends before the head starts.
   - Its lease carries the granted size's estimate (`est_ms`), so later waiters see when it ends.

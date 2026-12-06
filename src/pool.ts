@@ -569,7 +569,7 @@ export function schedule(
     let waitAt: number | undefined;
     if (max === 0) n = 0;
     else if (curve) {
-      const pick = pickByEta(curve, room, head, now, leases, config.budget, external, runs);
+      const pick = pickByEta(curve, room, head, now, leases, config.budget, external);
       n = pick.n;
       waitAt = pick.waitAt;
     } else if (!head) n = fit(w, room, until);
@@ -619,7 +619,7 @@ export function schedule(
       const at =
         backfillOff === w.id
           ? undefined
-          : (waitAt ?? headAt(leases, need, config.budget, external, runs, now));
+          : (waitAt ?? headAt(leases, need, config.budget, external, now));
       head = { id: w.id, ...(at !== undefined ? { at } : {}) };
     }
   }
@@ -680,7 +680,6 @@ function pickByEta(
   leases: readonly PoolEntry[],
   budget: number,
   external: number,
-  runs: Readonly<Record<string, number>>,
 ): { n?: number; waitAt?: number } {
   let best: { k: number; start: number; end: number } | undefined;
   const better = (c: { k: number; start: number; end: number }): boolean =>
@@ -694,7 +693,7 @@ function pickByEta(
       if (better({ k, start: now, end: now + ms })) best = { k, start: now, end: now + ms };
       continue;
     }
-    const start = k <= room ? now : headAt(leases, k, budget, external, runs, now);
+    const start = k <= room ? now : headAt(leases, k, budget, external, now);
     if (start === undefined) continue;
     if (better({ k, start, end: start + ms })) best = { k, start, end: start + ms };
   }
@@ -712,15 +711,15 @@ interface Reservation {
 /**
  * When `need` threads are expected free: the leases end in the order of their
  * estimated ends (start + `est_ms`) until the room fits. A lease with no
- * estimate, past its estimate or over-running ends at an unknown time: if the
- * room needs it, the answer is undefined.
+ * estimate or past its estimate ends at an unknown time: if the room needs it, the
+ * answer is undefined. A tree running more cpus than its threads says nothing about the
+ * lease's end (`overruns` flags it for the log), so only time past the estimate counts.
  */
 function headAt(
   leases: readonly PoolEntry[],
   need: number,
   budget: number,
   external: number,
-  runs: Readonly<Record<string, number>>,
   now: number,
 ): number | undefined {
   const ends = leases
@@ -728,10 +727,7 @@ function headAt(
       const n = effectiveThreads(e, budget);
       const end =
         e.est_ms !== undefined && e.started !== undefined ? e.started + e.est_ms : Infinity;
-      return {
-        n,
-        end: end > now && !overruns(e, { budget, runs }) ? end : Infinity,
-      };
+      return { n, end: end > now ? end : Infinity };
     })
     .filter(e => e.n > 0)
     .sort((a, b) => a.end - b.end);

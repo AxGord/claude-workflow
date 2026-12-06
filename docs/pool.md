@@ -70,6 +70,8 @@ The log keeps no priority and no age for a lease, so the rows here show none; th
 
 **Overrun.** A lease counts threads, but a command can run more processes than that. The pool reads the process table and flags a lease whose tree runs well above its threads as OVERRUN (`OVERRUN ~12` in the tab), and counts what the tree runs as the lease's own load, never as foreign load.
 
+An overrun says nothing about when the lease ends: a waiter's backfill past the head still reads the lease's estimate, and only time past the estimate makes its end unknown.
+
 **Underuse.** The other way round is just as visible: a lease asks for threads the caller says it will use. A lease whose tree runs at least half its threads (and at least one cpu) below them for 30 seconds is logged as UNDERUSE in `pool.log` and marked `(UNDERUSE)` in `wf-run --status`, `pool_status` and the dashboard's Pool tab (an `UNDERUSE ~N` plaque).
 
 The 30 seconds are real time: a lease nobody sampled for longer than a meter credits (nobody polls the pool and its holder never passes) is judged by ONE status call over the stretch since its last sample (its meter, else its grant), by the process table's own cpu average, not from that call.

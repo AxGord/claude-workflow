@@ -43,7 +43,7 @@ describe("schedule: backfill ahead of the head", () => {
     expect(ids(v.waiting)).toEqual([head.id]);
   });
 
-  it("TM: est 15m, no estimate, or an over-running lease → not admitted", () => {
+  it("TM: est 15m or no estimate → not admitted; an over-running lease inside its estimate does not block", () => {
     for (const [waiter, lease, runs] of [
       [{ est_ms: 15 * MIN }, {}, {}],
       [{}, {}, {}],
@@ -53,8 +53,9 @@ describe("schedule: backfill ahead of the head", () => {
       expect(ids(schedule(state, cfg, 0, alive, MIN, runs).waiting)).toContain(w.id);
     }
     const { state, w } = tm({ est_ms: 3 * MIN });
+    // a tree above its threads says nothing about the lease's end: the estimate still holds
     const runs = { [state.leases[0].id]: 9, [state.leases[1].id]: 9 };
-    expect(ids(schedule(state, cfg, 9, alive, MIN, runs).waiting)).toContain(w.id);
+    expect(ids(schedule(state, cfg, 9, alive, MIN, runs).waiting)).not.toContain(w.id);
     // a lease past its estimate ends at an unknown time
     expect(ids(schedule(state, cfg, 0, alive, 11 * MIN).waiting)).toContain(w.id);
   });
