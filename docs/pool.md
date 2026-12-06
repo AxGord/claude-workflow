@@ -66,6 +66,12 @@ The log keeps no priority and no age for a lease, so the rows here show none; th
 
 **Backfill.** When the first in line needs more threads than are free, the pool does not leave them idle. A later, smaller job starts ahead of it only if it is expected to finish before the head's threads would be free, so it can never delay the head. The estimates come from the command's own past runs. A job that runs past twice its estimate switches backfill off for that head.
 
+**Express lane.** A one-second command should not wait behind a queue of long ones. A request of at most 2 threads and no lock that asks for the lane (`wf-run --express`; the pool gate sets it for a rule marked `express: true`) is admitted at once, beyond the budget, when the pool would not grant it in order and the machine's load is below the logical cpus minus 4.
+
+For its first 60 seconds the lease is outside the room the queue sees, so it takes nothing from a waiter and moves no head's reservation. Then it is an ordinary lease and counts in `held`.
+
+The lane holds 2 threads at a time, and all leases together stay within the budget plus 2. It is no backfill: it passes the head by no estimate. Each admission is an `express:` line in `pool.log`, and `wf-run --status` marks the lease `EXPRESS 42s left`.
+
 **Wake.** A release rewrites the pool file and wakes every waiter at once, not at its next poll. The file watch alone loses events: none comes in the first moments after it is armed, and one that arrives while the waiter's pass runs is ignored, as the waiter is not asleep. So each waiter also compares the file's stamp, taken before its pass, a few times a second, and a rewrite it missed still wakes it, even under load.
 
 **Overrun.** A lease counts threads, but a command can run more processes than that. The pool reads the process table and flags a lease whose tree runs well above its threads as OVERRUN (`OVERRUN ~12` in the tab), and counts what the tree runs as the lease's own load, never as foreign load.

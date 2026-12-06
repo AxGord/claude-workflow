@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // wf-run: run a heavy command under a lease from the machine-wide thread pool.
-//   wf-run [--threads N|budget|MIN-MAX [--wait-full SEC]] [--lock NAME]… [--priority P] [--wait-timeout SEC] [--est SEC] [--est-by-threads K:SEC,…] [--label TEXT] [--efficiency] [--fail-open] -- <cmd> [args…]
+//   wf-run [--threads N|budget|MIN-MAX [--wait-full SEC]] [--lock NAME]… [--priority P] [--wait-timeout SEC] [--est SEC] [--est-by-threads K:SEC,…] [--label TEXT] [--efficiency] [--express] [--fail-open] -- <cmd> [args…]
 //   wf-run --status
 //   wf-run --budget-by N    moves the pool budget of config.yaml by N (negative: lowers; at least 1), machine-wide, and admits what it now fits
 //   wf-run --usage [--since 90m|24h|2d]    per label over the leases that ended in the window: n, mean held, mean used, idle and overrun thread-minutes, cpu minutes, p90 queue wait
@@ -10,6 +10,8 @@
 // the run keeps WF_PRIORITY_LEVEL so `set_priority` can re-rank it.
 // --est SEC is the run's expected time; without it the pool takes the p90 of the last runs of the
 // same label (its history, recorded when a run exits 0), once it has 3.
+// --express: a short interactive run (--threads 1 or 2, no --lock) may take the pool's express lane: admitted at
+// once, beyond the budget, while the machine's load leaves room; an ordinary lease after 60 s.
 // --fail-open: a pool that cannot be used (unwritable dir, broken config) runs the command
 // without a lease (one stderr line) instead of failing it; busy is still a wait.
 import { spawn } from "node:child_process";
@@ -26,6 +28,7 @@ import {
   resolvePoolDir,
 } from "./pool.js";
 import { curveOf } from "./estimate.js";
+import { EXPRESS_MAX_THREADS } from "./express-lane.js";
 import {
   CPU_MEASURE_SCRIPT,
   DEFAULT_USAGE_WINDOW_MS,
@@ -46,7 +49,7 @@ import {
 } from "./types.js";
 
 const USAGE =
-  "usage: wf-run [--threads N|budget|MIN-MAX [--wait-full SEC]] [--lock NAME]… [--priority P] [--wait-timeout SEC] [--est SEC] [--est-by-threads K:SEC,…] [--label TEXT] [--efficiency] [--fail-open] -- <cmd> [args…]\n" +
+  "usage: wf-run [--threads N|budget|MIN-MAX [--wait-full SEC]] [--lock NAME]… [--priority P] [--wait-timeout SEC] [--est SEC] [--est-by-threads K:SEC,…] [--label TEXT] [--efficiency] [--express] [--fail-open] -- <cmd> [args…]\n" +
   "       wf-run --status\n" +
   "       wf-run --budget-by N\n" +
   "       wf-run --usage [--since 90m|24h|2d]";
@@ -80,6 +83,8 @@ interface Options {
   readonly estByThreads?: ReadonlyMap<number, number>;
   readonly label?: string;
   readonly efficiency: boolean;
+  /** `--express`: the run may take the pool's express lane. */
+  readonly express: boolean;
   readonly failOpen: boolean;
   readonly command: readonly string[];
 }
@@ -91,6 +96,7 @@ function parseArgs(argv: readonly string[]): Options {
   let sinceMs = DEFAULT_USAGE_WINDOW_MS;
   let sinceGiven = false;
   let efficiency = false;
+  let express = false;
   let failOpen = false;
   // Default: 1 thread, none beside a --lock (a lock-only lease).
   let threads: ThreadCount | undefined;
@@ -159,6 +165,9 @@ function parseArgs(argv: readonly string[]): Options {
       case "--efficiency":
         efficiency = true;
         break;
+      case "--express":
+        express = true;
+        break;
       case "--fail-open":
         failOpen = true;
         break;
@@ -217,6 +226,9 @@ function parseArgs(argv: readonly string[]): Options {
     throw new Error("--wait-full needs --threads MIN-MAX");
   if (estByThreads !== undefined && minThreads === undefined)
     throw new Error("--est-by-threads needs --threads MIN-MAX");
+  const asked = threads ?? 1;
+  if (express && (locks.length > 0 || typeof asked !== "number" || asked > EXPRESS_MAX_THREADS))
+    throw new Error(`--express needs --threads of at most ${EXPRESS_MAX_THREADS} and no --lock`);
   // A session exec's own priority (its level's plus its task offset plus its step's) is the default; outside a session
   // the project's settings level is. --status and --usage queue nothing, so they read neither.
   const queues = !status && !usage && budgetBy === undefined;
@@ -240,6 +252,7 @@ function parseArgs(argv: readonly string[]): Options {
     ...(estByThreads ? { estByThreads } : {}),
     label,
     efficiency,
+    express,
     failOpen,
     command,
   };
@@ -443,6 +456,7 @@ async function main(argv: readonly string[]): Promise<number> {
         sessionId: process.env.WF_SESSION_ID,
         // a SIGKILLed wf-run cannot release: the reaper kills its detached child's group instead
         ownsGroup: true,
+        ...(opts.express && !efficient ? { express: true } : {}),
         ...(opts.estSec !== undefined ? { estMs: opts.estSec * 1000 } : {}),
         ...(estCurve ? { estCurve } : partial ? { estCurve: Object.fromEntries(known) } : {}),
       },

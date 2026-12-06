@@ -122,7 +122,7 @@ dev_server_smoke:
 The same admission is a CLI for shell steps and agents' own commands (`bin` of the package; `scripts/wf-run` for execs: `"$WF_PLUGIN_ROOT/scripts/wf-run"`):
 
 ```bash
-wf-run [--threads N|budget|MIN-MAX [--wait-full SEC]] [--lock NAME]… [--priority P] [--wait-timeout SEC] [--est SEC] [--est-by-threads K:SEC,…] [--label TEXT] [--efficiency] [--fail-open] -- <cmd> [args…]
+wf-run [--threads N|budget|MIN-MAX [--wait-full SEC]] [--lock NAME]… [--priority P] [--wait-timeout SEC] [--est SEC] [--est-by-threads K:SEC,…] [--label TEXT] [--efficiency] [--express] [--fail-open] -- <cmd> [args…]
 wf-run --status    # one line per lease and waiter
 wf-run --budget-by N    # move the pool budget of config.yaml by N (negative lowers; at least 1)
 ```
@@ -197,6 +197,9 @@ Size a range's `max` from a measurement of held against used (`LC_ALL=C ps`), no
   - No estimate on either side: strict order, a smaller task never overtakes the head — starved or not.
   - A lease backfilled past a head that runs twice its estimate stops backfill past that head (`backfill off:` in `pool.log`; each backfill is a `backfill:` line). Nothing is preempted.
   - A waiter blocked by a held lock claims no threads, so a long-held lock (a dev server) does not stall the rest of the queue.
+  - **Express lane**: a request of at most 2 threads and no lock that carries `--express` (`express: true` on a pool-gate rule) the ordinary pass would not grant is admitted at once beyond the budget, when the load is below the logical cpus minus 4 (`EXPRESS_CPU_RESERVE`).
+    - The lane holds 2 threads at a time and all leases together stay within the budget plus 2.
+    - For 60 s (`EXPRESS_WINDOW_MS`) its lease is outside the room the queue and the head's reservation see; then it is an ordinary lease. It is no backfill (`backfill_for` unset). `express:` line in `pool.log`; `EXPRESS 42s left` in `--status`.
   - `N` above the budget counts as the budget: it waits for an empty machine and runs alone.
   - `threads: budget` / `--threads budget` asks for `budget_ask_share` of the budget (default 0.75: 10 of 14) as `config.yaml` sets it when the request is made — no hardcoded core count in a workflow. The ask is clamped so a raise of the budget does not go whole to one requester for a long run; an explicit `N` is not clamped (above the budget it still counts as the budget), and `budget_ask_share: 1` restores the whole budget.
 - **Run history**: every lease that ends cleanly adds its run time to `history` in `pool.json`, by the lease's **label key**.
@@ -263,6 +266,7 @@ Size a range's `max` from a measurement of held against used (`LC_ALL=C ps`), no
 - **`wf-run`**: the child runs in its own process group with inherited stdio; `--status` measures over a 0.6 s tick window; SIGINT/SIGTERM/SIGHUP are forwarded to the group; the exit code is the child's; the lease is released on exit.
   - `--budget-by N` (no command) writes `budget` of `<pool dir>/config.yaml` ± N under the pool lock, keeping its other keys, and prints `budget 11 → 12`. The file is the machine's, shared by every session and project. A raise admits the waiters it now fits in the same pass and wakes them at once; a lowered budget revokes no lease and only holds new grants. The plan pane's Pool tab `−` / `+` run it.
   - `--efficiency` (macOS) runs the command under `taskpolicy -b` (efficiency cores, low priority) outside the budget — its `--lock`s still hold; elsewhere it warns and goes through the pool.
+  - `--express` (with `--threads` 1 or 2 and no `--lock`) asks for the express lane, below. `--express` with more threads, `budget` or a lock is a usage error (exit 64).
   - `--fail-open`: when the pool itself cannot be used (dir not writable or not creatable, broken `config.yaml`, lock not taken) the command runs without a lease, `WF_THREADS` = the smallest share asked, plus one stderr line — busy still waits; without it such a failure is exit 1 and the command never starts.
 
 #### Pool gate — agents' heavy Bash commands through the pool
@@ -301,6 +305,7 @@ Example (a sample — the plugin creates no project config):
   - `match` alone cannot tell `APQ_TEST=unit. node bin/test.js` from a bare `node bin/test.js` (it sees the text from the command word on). `{ "match": "node bin/test.js", "env": { "APQ_TEST": true }, "threads": 1 }` before `{ "match": "node bin/test.js", "threads": 8 }` can.
   - Only the segment's own assignments count — not `export` in an earlier segment, not the hook's environment.
 - **`threads`**: `N` or `"MIN-MAX"` (a flexible lease, `WF_THREADS` = what was granted).
+- **`express`** (optional, `true`): a short interactive command; `threads` must be at most 2. The wrapped call gets `--express` when EVERY rule that hit it is an express rule, so an express command chained with a heavy one takes the heavy one's ordinary lease.
 - **`pass`** (optional) tells the command its share:
   - Forms:
     - a flag holding `$WF_THREADS`, put after the matched words (a regex hit: at the end, or before a `--` word when there is one) unless the command already gives that flag (`-j 2`, `-j8`, `--concurrency=2` stay),

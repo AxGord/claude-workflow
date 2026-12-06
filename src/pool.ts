@@ -12,6 +12,7 @@ import { parseYaml, warnLeftoverJson, withYamlKey } from "./yaml-config.js";
 import lockfile from "proper-lockfile";
 import { LOCK_NAME_PATTERN, LOCK_STALE_MS, PRIORITY_LEVELS, type PriorityLevel } from "./types.js";
 import { p90 } from "./estimate.js";
+import { EXPRESS_CPU_RESERVE, EXPRESS_MAX_THREADS, EXPRESS_WINDOW_MS } from "./express-lane.js";
 import {
   advanceMeter,
   appendUsage,
@@ -213,6 +214,10 @@ export interface PoolEntry {
   readonly full_ms?: number;
   /** A lease from a flexible request, or one the budget clamped: the threads it asked for (a flexible one: its max). */
   readonly asked_threads?: number;
+  /** A waiter of at most `EXPRESS_MAX_THREADS` threads and no lock that may take the express lane (`wf-run --express`). */
+  readonly express?: true;
+  /** A lease the express lane admitted: until this time (ms since epoch) its threads stay outside the budget the ordinary queue sees. */
+  readonly express_until?: number;
   readonly priority: number;
   /** The session level `priority` includes; `set_priority` moves a waiter that has one. */
   readonly level?: PriorityLevel;
@@ -513,6 +518,13 @@ export function levelPriority(level: PriorityLevel, stepPriority = 0, taskOffset
  * backfills only a size that ends before the head's start. A lease from it carries
  * the granted size's estimate. No (or an incomplete) curve: the rule above.
  *
+ * Express lane: a waiter flagged `express` (at most `EXPRESS_MAX_THREADS` threads, no lock) that the
+ * ordinary pass would not grant is admitted at once when `expressOpen` (the measured load is below the
+ * logical cpus minus `EXPRESS_CPU_RESERVE`), at most `EXPRESS_MAX_THREADS` threads at a time are
+ * in the lane, and every lease together stays within the budget plus the lane. For `EXPRESS_WINDOW_MS`
+ * its lease is outside the room the ordinary queue and `headAt` see; then it is an ordinary lease. It
+ * is no backfill: it never delays a head by its estimate, and `backfill_off` does not read it.
+ *
  * `runs` (busy cpus of a lease's own process tree): a lease with threads
  * accounts for the larger of its threads and its tree, so a lease whose
  * command runs more processes than it leased is not external load that
@@ -526,6 +538,7 @@ export function schedule(
   isLive: (entry: PoolEntry) => boolean,
   now: number,
   runs: Readonly<Record<string, number>> = {},
+  expressOpen = false,
 ): PoolView {
   // An entry with no estimate of its own takes the p90 of its label's recent runs (`history`).
   const estimateOf = (e: PoolEntry): number | undefined =>
@@ -542,6 +555,10 @@ export function schedule(
   }, 0);
   const external = Math.max(0, load - own - config.load_threshold);
   let lastGrant = state.last_grant;
+  // The express lane's leases inside their window: outside the room and the head's reservation the queue sees.
+  const inLane = (e: PoolEntry): boolean => e.express_until !== undefined && e.express_until > now;
+  const laneHeld = (): number =>
+    leases.reduce((sum, e) => sum + (inLane(e) ? effectiveThreads(e, config.budget) : 0), 0);
   const locked = new Set(leases.flatMap(e => e.locks ?? []));
   const claimed = new Set<string>();
   const still: PoolEntry[] = [];
@@ -562,24 +579,38 @@ export function schedule(
     // the window of a waiter that holds locks starts when they are first free
     const until = w.full_until ?? now + (w.full_ms ?? 0);
     // The most threads that fit now: external load counts only beside a live lease.
-    const room = held === 0 ? config.budget : Math.floor(config.budget - held - external);
+    const lane = laneHeld();
+    const counted = held - lane;
+    const ordinary = lane > 0 ? leases.filter(e => !inLane(e)) : leases;
+    const room = counted === 0 ? config.budget : Math.floor(config.budget - counted - external);
     const curve = max === 0 ? undefined : curveOfEntry(w, config.budget);
     const estimate = estimateOf(w);
     let n: number | undefined;
     let waitAt: number | undefined;
     if (max === 0) n = 0;
     else if (curve) {
-      const pick = pickByEta(curve, room, head, now, leases, config.budget, external);
+      const pick = pickByEta(curve, room, head, now, ordinary, config.budget, external);
       n = pick.n;
       waitAt = pick.waitAt;
     } else if (!head) n = fit(w, room, until);
     else if (head.at !== undefined && now + (estimate ?? Infinity) <= head.at)
       n = fit(w, room, until);
+    // the express lane: what the ordinary pass would not grant, at once, beyond the budget
+    const express =
+      n === undefined &&
+      expressOpen &&
+      w.express === true &&
+      locks.length === 0 &&
+      max >= 1 &&
+      max <= EXPRESS_MAX_THREADS &&
+      lane + max <= EXPRESS_MAX_THREADS &&
+      held + max <= config.budget + EXPRESS_MAX_THREADS;
+    if (express) n = max;
     if (locksFree && n !== undefined) {
       const { full_until: _window, ...granted } = w;
       const asked =
         w.min_threads !== undefined || n !== w.threads ? { asked_threads: w.threads } : {};
-      const backfill = head && n > 0 ? { backfill_for: head.id } : {};
+      const backfill = head && n > 0 && !express ? { backfill_for: head.id } : {};
       const est = curve ? curve.get(n) : (partialEstimate(w, n) ?? estimate);
       // a waiter's starved mark is not the lease's (undefined: never written)
       leases.push({
@@ -591,6 +622,7 @@ export function schedule(
         starved: undefined,
         full_ms: undefined,
         est_curve: undefined,
+        ...(express ? { express_until: now + EXPRESS_WINDOW_MS } : {}),
         ...(est !== undefined ? { est_ms: est } : {}),
       });
       held += n;
@@ -619,7 +651,7 @@ export function schedule(
       const at =
         backfillOff === w.id
           ? undefined
-          : (waitAt ?? headAt(leases, need, config.budget, external, now));
+          : (waitAt ?? headAt(ordinary, need, config.budget, external, now));
       head = { id: w.id, ...(at !== undefined ? { at } : {}) };
     }
   }
@@ -913,6 +945,12 @@ export interface LeaseRequest {
    * for more threads when their ETA beats starting small, instead of `waitFullMs`.
    */
   readonly estCurve?: Readonly<Record<number, number>>;
+  /**
+   * A short interactive run (at most `EXPRESS_MAX_THREADS` threads, no lock) that may take the express
+   * lane: admitted at once, beyond the budget, while the machine's load leaves room; an ordinary lease after
+   * `EXPRESS_WINDOW_MS`. Not for a long run: it still counts in `held` once the window is over.
+   */
+  readonly express?: boolean;
 }
 
 export interface AcquireOptions {
@@ -996,6 +1034,7 @@ export class Pool {
   private readonly _probes: PoolProbes;
   private _ticks: CpuTicks | undefined;
   private _measuredLoad: number | undefined;
+  private _cpus = 0;
   private _procs: { readonly at: number; readonly list: readonly ProcSample[] } | undefined;
   private _procsFailedAt: number | undefined;
 
@@ -1152,6 +1191,10 @@ export class Pool {
       throw new Error("waiting for the full threads needs a min");
     if (req.estCurve !== undefined && !flexible)
       throw new Error("an estimate by threads needs a min");
+    if (req.express && (req.threads > EXPRESS_MAX_THREADS || locks.length > 0 || req.threads < 1))
+      throw new Error(
+        `an express request is 1..${EXPRESS_MAX_THREADS} threads and holds no lock, got ${req.threads} threads${locks.length > 0 ? ` + ${locks.length} lock(s)` : ""}`,
+      );
     const priority = req.priority ?? 0;
     if (!Number.isInteger(priority))
       throw new Error(`priority must be an integer, got ${priority}`);
@@ -1182,6 +1225,7 @@ export class Pool {
       arrived,
       ...(locks.length > 0 ? { locks } : {}),
       ...(req.ownsGroup ? { owns_group: true as const } : {}),
+      ...(req.express ? { express: true as const } : {}),
       ...(req.estMs !== undefined && req.estMs > 0 ? { est_ms: req.estMs } : {}),
       ...(req.estCurve !== undefined ? { est_curve: { ...req.estCurve } } : {}),
     };
@@ -1401,6 +1445,7 @@ export class Pool {
    */
   private _load(): number {
     const now = this._probes.cpuTicks();
+    this._cpus = now.cpus;
     const prev = this._ticks;
     const windowMs = prev ? (now.total - prev.total) / now.cpus : 0;
     if (!prev || windowMs > LOAD_WINDOW_MAX_MS || windowMs < 0) {
@@ -1531,6 +1576,12 @@ export class Pool {
           `backfill: pid ${e.pid} takes ${e.threads} threads ahead of ${e.backfill_for}` +
             `${e.est_ms !== undefined ? ` (est ${formatDuration(e.est_ms)})` : ""} — ${e.label || "-"}`,
         );
+    for (const e of view.leases)
+      if (e.express_until !== undefined && !known.has(e.id))
+        this._log(
+          now,
+          `express: pid ${e.pid} takes ${e.threads} threads beyond the budget (held ${view.held}/${view.budget}, load ${view.load.toFixed(1)}) — ${e.label || "-"}`,
+        );
     if (view.backfill_off !== undefined && view.backfill_off !== before.backfill_off)
       this._log(
         now,
@@ -1580,8 +1631,17 @@ export class Pool {
           this._probes.isGroupAlive(e.pgid));
       const now = Date.now();
       const state = this._reapOrphans(change(readState(raw, fp)), now);
+      const load = this._load();
       const view = this._mark(
-        schedule(state, this.config(), this._load(), live, now, this._runs(state.leases, now)),
+        schedule(
+          state,
+          this.config(),
+          load,
+          live,
+          now,
+          this._runs(state.leases, now),
+          load < this._cpus - EXPRESS_CPU_RESERVE,
+        ),
         now,
       );
       this._logBackfill(state, view, now);
@@ -1692,9 +1752,11 @@ export function formatEntry(
   const since = e.started ?? e.arrived;
   let what: string;
   if (e.started === undefined) {
-    what = `wants ${describeRequest(e, budget)}`;
+    what = `wants ${describeRequest(e, budget)}${e.express ? " (express)" : ""}`;
   } else {
     what = `holds ${describeHeld(e)}`;
+    if (e.express_until !== undefined && e.express_until > now)
+      what += `, EXPRESS ${Math.ceil((e.express_until - now) / 1000)}s left`;
     if (marks.runs !== undefined)
       what += `, runs ~${Math.round(marks.runs)}${marks.use ? ` (${marks.use})` : ""}`;
     if (marks.eta !== undefined) what += `, ${marks.eta}`;

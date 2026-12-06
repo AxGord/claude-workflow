@@ -4,6 +4,7 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { EXPRESS_MAX_THREADS } from "./express-lane.js";
 import { parseYaml, warnLeftoverJson } from "./yaml-config.js";
 
 /** Where a project declares its heavy commands, searched from the cwd up to the git root. */
@@ -25,6 +26,11 @@ export interface GateRule {
   /** How the command learns its share: a flag template with `$WF_THREADS`, or `env:NAME`. */
   readonly pass?: string;
   readonly deny?: string;
+  /**
+   * A short interactive command (`threads` at most `EXPRESS_MAX_THREADS`): the wrapped call takes the
+   * pool's express lane (`wf-run --express`) when EVERY rule that hit it is express.
+   */
+  readonly express?: true;
 }
 
 export type EnvCondition = boolean | string;
@@ -120,7 +126,7 @@ export function parseConfig(text: string): GateConfig {
 
 function parseRule(r: unknown, at: string): GateRule {
   if (!isObject(r)) throw new Error(`${at}: expected an object`);
-  const { match, env, threads, pass, deny } = r;
+  const { match, env, threads, pass, deny, express } = r;
   if (typeof match !== "string" || match.trim() === "")
     throw new Error(`${at}: \`match\` must be a non-empty string`);
   if (regexOf(match) === null && match.startsWith("/"))
@@ -135,12 +141,18 @@ function parseRule(r: unknown, at: string): GateRule {
   }
   if ((threads === undefined) === (deny === undefined))
     throw new Error(`${at}: exactly one of \`threads\` and \`deny\``);
+  if (express !== undefined && express !== true && express !== false)
+    throw new Error(`${at}: \`express\` must be true or false`);
+  const spec = threads === undefined ? undefined : parseThreads(threads, at);
+  if (express === true && (spec === undefined || spec.max > EXPRESS_MAX_THREADS))
+    throw new Error(`${at}: \`express\` needs \`threads\` of at most ${EXPRESS_MAX_THREADS}`);
   return {
     match,
     ...(env === undefined ? {} : { env: env as Record<string, EnvCondition> }),
-    ...(threads === undefined ? {} : { threads: parseThreads(threads, at) }),
+    ...(spec === undefined ? {} : { threads: spec }),
     ...(pass === undefined ? {} : { pass }),
     ...(deny === undefined ? {} : { deny }),
+    ...(express === true ? { express: true as const } : {}),
   };
 }
 
@@ -483,8 +495,8 @@ function combine(specs: readonly ThreadSpec[]): string {
  * call is never matched against the rules (its command is under a lease already — no `deny`
  * either), any other segment's first hit is taken and a `deny` hit refuses the whole command;
  * no heavy hit, a lease already held (`WF_THREADS`), a `wf-run` or a wrapper inside, a
- * background `&` → pass; else the whole command under one wf-run with the largest share any hit asks, its
- * body through `opts.rewrite` when given.
+ * background `&` → pass; else the whole command under one wf-run with the largest share any hit asks (with
+ * `--express` when every hit is an `express` rule), its body through `opts.rewrite` when given.
  */
 export function decide(
   command: string,
@@ -533,10 +545,11 @@ export function decide(
   }
   const threads = combine(hits.map(h => h.rule.threads!));
   const label = command.replace(/\s+/g, " ").trim().slice(0, LABEL_MAX);
+  const express = hits.every(h => h.rule.express === true) ? " --express" : "";
   return {
     kind: "wrap",
     command:
-      `${shellQuote(opts.wfRun)} --fail-open --threads ${threads} --label ${shellQuote(label)} -- ` +
+      `${shellQuote(opts.wfRun)} --fail-open${express} --threads ${threads} --label ${shellQuote(label)} -- ` +
       `${shellQuote(opts.shell)} -c ${shellQuote(body)}`,
     ...(allow ? { allow: true as const } : {}),
   };
