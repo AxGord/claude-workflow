@@ -510,6 +510,16 @@ describe("wf-codex", () => {
     expect(args).toContain('WF_OWNER_PID="4242"');
   });
 
+  it("--last-message hands Codex's own `-o` file on, and without it no `-o`", async () => {
+    const file = path.join(scratch, "last.md");
+    expect((await run("w1", {}, ["--last-message", file])).code).toBe(0);
+    const args = runs()[0].args;
+    expect(args[args.indexOf("-o") + 1]).toBe(file);
+    fs.rmSync(log, { force: true });
+    expect((await run("w1")).code).toBe(0);
+    expect(runs()[0].args).not.toContain("-o");
+  });
+
   it("a usage limit exits 76 with the reset Codex reported, and a later run waits it out without Codex", async () => {
     const hit = await run("w1", { FAKE_MODE: "limit" });
     expect(hit.code).toBe(76);

@@ -65,6 +65,7 @@ export interface CodexRunSpec {
   readonly mcpEnvVars?: readonly string[];
   /** The longest one MCP call may take: a `transition` runs the worker session's exec states. */
   readonly toolTimeoutSec: number;
+  /** `codex exec -o`: the file the run's final message is written to. */
   readonly lastMessageFile?: string;
 }
 

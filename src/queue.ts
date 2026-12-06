@@ -22,7 +22,7 @@
 // nothing. A bad `overlap:` refuses the pick only; marks and edits still work. `workflow:` names the
 // task's own task workflow (the dispatcher's default otherwise; a `kind: research` line without one runs the repo's `research-task` when it has one); `difficulty:` (1..10) is what a
 // task workflow's `model_table` maps to model/effort; `kind:` (`bug|feature|research`, absent = feature) is the
-// task's type, reported by the pick; `executor: codex` (the line's, else the header's) runs its table's Codex rows as Codex. `backlog` tasks are never picked. A write that leaves a pending
+// task's type, reported by the pick; `executor: codex` (the line's, else the header's) runs its table's Codex rows (else the engine's default Codex rows) as Codex. `backlog` tasks are never picked. A write that leaves a pending
 // line (not parked, not `model: —`) with no `difficulty:` is refused; lines already without one stay.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -252,7 +252,7 @@ export interface AdmittedTask {
   readonly priority?: Priority;
   /** The task's `sweep:` when set: the command a sweep line runs over its tree. Data for the project's workflow; the pick gives it no meaning. */
   readonly sweep?: string;
-  /** The line's `executor:`, else the header's: `codex` runs the task workflow's model_table Codex rows as Codex (its `context.executor`). */
+  /** The line's `executor:`, else the header's: `codex` runs the task workflow's model_table Codex rows (else the engine's default ones) as Codex (its `context.executor`). */
   readonly executor?: Executor;
   /** An answered `awaiting` line the pick resumes: its session, which keeps its state; no new session is started. */
   readonly resume?: string;
@@ -670,7 +670,7 @@ export function owedTextOf(line: QueueLine): string | null {
   return v === undefined || v === "" ? null : v;
 }
 
-/** The executors a line or the header may name: `codex` opts the task in to its table's Codex rows. */
+/** The executors a line or the header may name: `codex` opts the task in to its table's Codex rows, else the engine's default ones. */
 export const EXECUTORS = ["claude", "codex"] as const;
 export type Executor = (typeof EXECUTORS)[number];
 

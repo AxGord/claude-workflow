@@ -173,7 +173,7 @@ A pick fills the window (`batch_size` minus the running tasks) in `priority:` or
   - a `kind: research` line with none runs `research-task` when `.claude/workflows/research-task.yaml` (or `.yml`) exists in its repo or in the queue's project;
   - `queue_add` / `queue_edit` say `runs workflow <name>` for it, and warn when a research line names a workflow with no `research` in its name, or when neither has a `research-task`;
 - carry, in `difficulty:` if any, a whole number 1..10 (`-` = none): what the task workflow's `model_table` turns into the agents' model and effort (below);
-- carry, in `executor:` if any, `claude` or `codex` (absent = the header's `executor:`, else `claude`): `codex` opts the task in to its table's Codex rows (below). The pick passes it on (`executor=codex` at the end of the exec form's row, `| executor: codex` in `queue_next`), and the dispatcher starts the task with it as `context.executor`;
+- carry, in `executor:` if any, `claude` or `codex` (absent = the header's `executor:`, else `claude`): `codex` opts the task in to its table's Codex rows, else the engine's default ones (below). The pick passes it on (`executor=codex` at the end of the exec form's row, `| executor: codex` in `queue_next`), and the dispatcher starts the task with it as `context.executor`;
 - carry, in `kind:` if any, `bug`, `feature` or `research` (`-` or absent = `feature`): the task's type. The pick reports it (`queue_next`'s admitted line, the exec form's last column) and, for `research`, chooses the workflow (above); a task workflow reads it as `kind` the way it reads `difficulty`.
 - pass the project's hygiene rules, when its curator config has a `hygiene` job (`require`, `rules`, `forbid_words`: see the curator below). A write is judged by them, not only a curator run:
   - a rule whose `require` pattern admits exactly one value (`^research-task$`; `\.` and the like stand for themselves) FILLS a pending or backlog line's missing key, and the answer says `filled by the project's hygiene rules: workflow: research-task (matches {...})`;
@@ -536,6 +536,23 @@ model_table:
 - Taken as Codex, the stage's keys are `model_<stage>` = `codex:<id>`, `effort_<stage>`, and `account_<stage>` (`account` for the execute row). A fallback writes no account key.
 - `executor_fallback` set (non-empty) puts every Codex row of the task back on its fallback; the `model` history line names the reason.
 
+#### The engine's default Codex rows
+
+A task that opted in (`executor: codex`) whose workflow's table has no Codex row of its own gets the engine's default Codex rows laid over it, so a workflow needs no Codex rows to run on Codex.
+
+| Difficulty | Model |
+|------------|-------|
+| 1 to 3 | `codex:gpt-6.1-terra`, effort `high` |
+| 4 to 6 | `codex:gpt-6.2-sol`, effort `high` |
+| 7 to 10 | `codex:gpt-6.2-astra`, effort `high` |
+
+- The stages are `plan`, `execute`, `fix` and `review`, those the table has. `review_verify`, `recon` and the `review_class` entries stay Claude.
+- The table's own row for each band is the row's `fallback`, so a stage that falls back, or a task that did not opt in, runs exactly the Claude rows it ran before.
+- A table with any Codex row of its own (in any stage) gets no default.
+- The account is never part of the default. It is `codex.default_account` of the settings, else the only account `codex.accounts` maps.
+- With no account the stages run their Claude rows, and the `model` history line of the executor change says so.
+- Order, last wins: the workflow's table, the engine's default Codex rows over it (none when that table has a Codex row of its own), `model_table` of `settings.json`, then of `settings.local.json`.
+
 #### Local settings and model rows
 
 `.claude/workflows/settings.local.json` sits beside `settings.json` and is meant to be git-ignored. It holds what is the user's, not the project's: machine paths such as `codex.accounts`, and which model runs a stage.
@@ -557,13 +574,15 @@ model_table:
 }
 ```
 
+`codex.default_account` names the account of the default Codex rows when `accounts` maps several; with one account it needs no key.
+
 To switch a stage back to Claude, replace its rows with Claude rows, or delete the stage from the file. With no local file nothing changes. The file is read when a session resolves its table, so a running session sees an edit at its next write.
 
 **Running the stage: `wf-codex`.** A workflow routes a stage whose model starts with `codex:` to an exec instead of the Agent spawn:
 
 ```bash
 "$WF_PLUGIN_ROOT/scripts/wf-codex" --account "$ACCOUNT" --model "$MODEL" --effort "$EFFORT" \
-  --cwd "$WT" [--add-dir DIR]… [--agent-type TYPE] --prompt "$BRIEF"     # or --prompt-file FILE
+  --cwd "$WT" [--add-dir DIR]… [--agent-type TYPE] [--last-message FILE] --prompt "$BRIEF"     # or --prompt-file FILE
 ```
 
 - The brief is the Claude worker's own: Codex drives the worker's session through the engine's MCP server (`wf`), which `wf-codex` configures for it.
@@ -573,6 +592,7 @@ To switch a stage back to Claude, replace its rows with Claude rows, or delete t
 - Codex runs in the `workspace-write` sandbox in `--cwd`, network on, no approvals. The writable roots add the git dir and the common dir (a commit writes there), the pool dir and each `--add-dir`.
 - The run holds the pool lock `codex:<account>` through `wf-run`: one Codex worker per account at a time; `--wait-timeout SEC` gives up with 75.
 - stdout is Codex's total tokens for the thread (digits); stderr ends with one usage line (tokens and each rate window's use and reset). `--result FILE` writes the same as JSON, with `executor: codex`.
+- `--last-message FILE` has Codex write its final message there (`codex exec -o`): the answer of a stage with no session of its own to read it from.
 - Exit: Codex's own; 76 = the account's usage limit.
 
 **The usage limit.** Codex's own records give the reset: the rate window it names as reached, else every window at 100%. Nothing is guessed.

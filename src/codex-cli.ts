@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // wf-codex: run one workflow stage on OpenAI Codex CLI instead of a Claude agent.
 //   wf-codex --account NAME --model codex:<id> --effort LEVEL [--cwd DIR] [--add-dir DIR]… [--agent-type TYPE]
-//            [--prompt TEXT | --prompt-file FILE] [--result FILE] [--events FILE] [--wait-timeout SEC] [--tool-timeout SEC]
+//            [--prompt TEXT | --prompt-file FILE] [--result FILE] [--last-message FILE] [--events FILE]
+//            [--wait-timeout SEC] [--tool-timeout SEC]
 //   wf-codex --limit NAME [--cwd DIR]
 // A run holds the account's pool lock (`codex:<NAME>`, one Codex worker per account) through wf-run, runs
 // `codex exec` in DIR with the account's CODEX_HOME (settings.json `codex.accounts`), a workspace-write
@@ -42,7 +43,7 @@ import { projectCodexAccounts } from "./project-settings.js";
 
 const USAGE =
   "usage: wf-codex --account NAME --model codex:<id> --effort LEVEL [--cwd DIR] [--add-dir DIR]… [--agent-type TYPE] " +
-  "[--prompt TEXT | --prompt-file FILE] [--result FILE] [--events FILE] [--wait-timeout SEC] [--tool-timeout SEC]\n" +
+  "[--prompt TEXT | --prompt-file FILE] [--result FILE] [--last-message FILE] [--events FILE] [--wait-timeout SEC] [--tool-timeout SEC]\n" +
   "       wf-codex --limit NAME [--cwd DIR]\n";
 
 /** The default longest MCP call: a `transition` that runs a worker session's gate. */
@@ -58,6 +59,8 @@ export interface CodexCliOptions {
   readonly prompt?: string;
   readonly promptFile?: string;
   readonly result?: string;
+  /** `--last-message`: where Codex writes its final message (a stage that has no session to read it from). */
+  readonly lastMessage?: string;
   readonly events?: string;
   readonly waitTimeoutSec?: number;
   readonly toolTimeoutSec: number;
@@ -96,6 +99,7 @@ export function parseCodexArgs(argv: readonly string[], cwd: string): CodexCliOp
       case "--prompt":
       case "--prompt-file":
       case "--result":
+      case "--last-message":
       case "--events":
       case "--wait-timeout":
       case "--tool-timeout":
@@ -125,6 +129,9 @@ export function parseCodexArgs(argv: readonly string[], cwd: string): CodexCliOp
     ...(o.prompt !== undefined ? { prompt: o.prompt } : {}),
     ...(o["prompt-file"] !== undefined ? { promptFile: path.resolve(cwd, o["prompt-file"]) } : {}),
     ...(o.result !== undefined ? { result: path.resolve(cwd, o.result) } : {}),
+    ...(o["last-message"] !== undefined
+      ? { lastMessage: path.resolve(cwd, o["last-message"]) }
+      : {}),
     ...(o.events !== undefined ? { events: path.resolve(cwd, o.events) } : {}),
     ...(secs("wait-timeout") !== undefined ? { waitTimeoutSec: secs("wait-timeout") } : {}),
   };
@@ -210,6 +217,7 @@ async function run(opts: CodexCliOptions): Promise<number> {
     mcpEnv,
     mcpEnvVars: mcpEnvVarsOf(env, mcpEnv),
     toolTimeoutSec: opts.toolTimeoutSec,
+    ...(opts.lastMessage !== undefined ? { lastMessageFile: opts.lastMessage } : {}),
   });
   const codexBin = env.WF_CODEX_BIN || "codex";
   const wfRun = [

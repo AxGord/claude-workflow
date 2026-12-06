@@ -61,6 +61,14 @@ npm run scan     # ast-grep scan --error: structural rules in rules/ (sgconfig.y
 
 The engine's own slice workflow is a tracked file: `.claude/workflows/engine-task.yaml` (`extends: batch-task`, the project tier of this checkout). `.gitignore` un-ignores that one file and keeps the rest of `.claude/` ignored, so a slice changes the workflow through its worktree like any other source.
 
+**`executor: codex` on an engine line**
+
+- A line (or queue header) with `executor: codex` runs the repro, work, fix and review stages of `engine-task` on Codex. The rows are the engine's default Codex rows (see queue.md) over `batch-task`'s Claude table. The YAML names no model and no account.
+- The account is in the gitignored `.claude/workflows/settings.local.json` of the main checkout: `{ "codex": { "accounts": { "<name>": "~/.codex-<name>" } } }`. Without it the line runs its Claude rows and says so in its `model` history line.
+- Each stage is a light exec that writes the brief, `codex_run` (`wf-codex --last-message`), and an exec that reads the final message as the driver would: the reproducer's last line, the worker's `LESSONS:` line, the reviewer's text as `review_text`.
+- A Codex worker or reviewer has no session and no `SendMessage`. A fix round is a fresh run whose brief carries the cause (`fix_cause`), a review round one whose brief carries the previous review.
+- A failed run, a run with no final message (or no verdict line, for a review) and a usage limit set `executor_fallback`, and the stage reruns on its Claude row in `repro_claude`, `work_claude` or `review_claude`, which count no visit of the stage's own state. `tokens_codex` and `codex-runs-<session>.txt` in the log directory record each run.
+
 **The base the checks list against**
 
 - Its `repro_check` and `repro_route` (a bug line's reproduce step) and its `work_check` (the CHANGELOG entry, on every engine-task branch whatever its kind) list the branch's changes against the branch's own base (`git merge-base master HEAD`), not the moving `master`.

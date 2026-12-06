@@ -25,3 +25,5 @@ docs/public/workflows.json
 /.claude/workflows/*
 !/.claude/workflows/engine-task.yaml
 !/.claude/workflows/pool-gate.yaml
+# The user's own layer of the project settings (`settings.local.json`: the Codex account, personal model rows) is never tracked:
+# it falls under `/.claude/workflows/*` above, and no `!` line may bring it back.

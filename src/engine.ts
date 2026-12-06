@@ -40,6 +40,7 @@ import { decideResume, resumeInstruction } from "./resume.js";
 import { REBOUND_KEY, REPLACED_KEY, rebindLines } from "./refresh.js";
 import { projectNameOf, projectRoot } from "./pool.js";
 import {
+  projectCodexDefaults,
   projectDefaultPriority,
   modelTableSources,
   projectModelTable,
@@ -72,6 +73,7 @@ import {
 import {
   MODEL_KEYS,
   applyModelTable,
+  codexOn,
   difficultyError,
   parseDifficulty,
   recordStagesUsed,
@@ -2333,6 +2335,7 @@ export class Engine {
   private _modelTableOf(session: SessionState): {
     table: NonNullable<WorkflowDefinition["model_table"]>;
     visits: Record<string, number>;
+    notice?: string;
   } | null {
     for (let i = Math.min(session.active_frame, session.stack.length - 1); i >= 0; i--) {
       const frame = session.stack[i];
@@ -2342,17 +2345,20 @@ export class Engine {
       } catch {
         continue; // a frame whose workflow is gone has no table; the move itself reports it
       }
-      // The project's settings lay their rows over the workflow's own; a bad settings file throws here.
+      // The engine's default Codex rows (a task that opted in), then the project's settings, lie over the
+      // workflow's own table; a bad settings file throws here.
       if (wf.model_table) {
         this._assertSettingsTables(session);
+        const cwd = Engine._cwdOf(session) ?? process.cwd();
+        const defaults = codexOn(session.context)
+          ? projectCodexDefaults(cwd, wf.model_table)
+          : { table: wf.model_table };
         return {
-          table: projectModelTable(
-            Engine._cwdOf(session) ?? process.cwd(),
-            frame.workflow,
-            wf.model_table,
-            wf.states,
-          ),
+          table: projectModelTable(cwd, frame.workflow, defaults.table, wf.states),
           visits: frame.state_visits,
+          ...("notice" in defaults && defaults.notice !== undefined
+            ? { notice: defaults.notice }
+            : {}),
         };
       }
     }
@@ -2394,7 +2400,7 @@ export class Engine {
     if (session.stack.length === 0) return session;
     const found = this._modelTableOf(session);
     if (!found) return session;
-    const r = applyModelTable(session.context, found.table, found.visits, changed);
+    const r = applyModelTable(session.context, found.table, found.visits, changed, found.notice);
     const derived: SessionState = r
       ? {
           ...session,

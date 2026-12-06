@@ -2,12 +2,20 @@
 // counts as its main checkout, like the queue and the pool's project), with the user's gitignored
 // `settings.local.json` beside it deep-merged over it (objects merge key by key; a scalar or an
 // array of the local file replaces). Keys: `priority`, `memory_write_gate`, `agents` (`max_live`),
-// `codex` (`accounts`: the CODEX_HOME of each account a model_table Codex row names) and
+// `codex` (`accounts`: the CODEX_HOME of each account a model_table Codex row names; `default_account`:
+// the one the engine's default Codex rows run on) and
 // `model_table` (per workflow, per stage: rows that replace the workflow's own rows of that stage).
 import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
-import { STAGE_NAME, modelTableErrors, stagesSpawned, withStageOverrides } from "./model-table.js";
+import {
+  STAGE_NAME,
+  defaultCodexStagesOf,
+  modelTableErrors,
+  stagesSpawned,
+  withDefaultCodexRows,
+  withStageOverrides,
+} from "./model-table.js";
 import { projectRoot } from "./pool.js";
 import {
   CodexAccountSchema,
@@ -31,9 +39,13 @@ const AgentsSettingsSchema = z.strictObject({
   max_live: z.number().int().positive(),
 });
 
-/** Codex: each account a model_table row names → its `CODEX_HOME` directory (absolute, or `~/…`). */
+/**
+ * Codex: each account a model_table row names → its `CODEX_HOME` directory (absolute, or `~/…`);
+ * `default_account` = the account of the engine's default Codex rows (absent: the one account there is).
+ */
 const CodexSettingsSchema = z.strictObject({
   accounts: z.record(CodexAccountSchema, z.string().min(1)),
+  default_account: CodexAccountSchema.optional(),
 });
 
 /**
@@ -138,6 +150,46 @@ export function projectAgentCap(cwd: string): number | undefined {
 /** The project's Codex accounts (name → `CODEX_HOME` as written), `{}` when the file names none. */
 export function projectCodexAccounts(cwd: string): Readonly<Record<string, string>> {
   return readProjectSettings(cwd).codex?.accounts ?? {};
+}
+
+/**
+ * The account the engine's default Codex rows run on: `codex.default_account`, else the only account
+ * `codex.accounts` maps; undefined when there is none or several and none is named. A `default_account`
+ * the accounts do not map throws, naming it.
+ */
+export function projectDefaultCodexAccount(cwd: string): string | undefined {
+  const codex = readProjectSettings(cwd).codex;
+  if (codex === undefined) return undefined;
+  const names = Object.keys(codex.accounts);
+  if (codex.default_account !== undefined) {
+    if (!names.includes(codex.default_account))
+      throw new Error(
+        `settings codex.default_account "${codex.default_account}" is not in codex.accounts (${names.join(", ") || "none"})`,
+      );
+    return codex.default_account;
+  }
+  return names.length === 1 ? names[0] : undefined;
+}
+
+/**
+ * `table` for a task that opted in to Codex (`context.executor` is `codex`): the engine's default Codex
+ * rows laid over it when it has no Codex row of its own (`withDefaultCodexRows`), on the project's
+ * default account. Without an account the table stays Claude and `notice` says why, for the history
+ * line of the executor change; a table the default does not cover is returned as it is, no notice.
+ */
+export function projectCodexDefaults(
+  cwd: string,
+  table: ModelTable,
+): { table: ModelTable; notice?: string } {
+  if (defaultCodexStagesOf(table).length === 0) return { table };
+  const account = projectDefaultCodexAccount(cwd);
+  if (account === undefined)
+    return {
+      table,
+      notice:
+        "no Codex account: settings codex.accounts maps none (or several and no codex.default_account), so every stage runs its Claude row",
+    };
+  return { table: withDefaultCodexRows(table, account) };
 }
 
 /** The settings files that carry `model_table` rows for the workflow `name`, for an error to name. */

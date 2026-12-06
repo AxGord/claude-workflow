@@ -1,7 +1,11 @@
 name: engine-task
 extends: batch-task
-description: "One slice of the workflow engine itself (a line of this repo's .claude/batch/queue.md, or a line with `workflow: engine-task` in another project's queue): claim → project_prepare [exec: worktree <repo>/../.wt/<repo-name>/<ID> (outside /tmp: a reboot keeps it; a surviving branch whose directory is gone is re-attached), branch eng/<id>, node_modules linked] → work (one worker agent, no workflow tools) → project_gate [exec: npm run check under the pool] → review_route [exec: a round with no code change since the reviewed commit skips `review`: MERGE → land, FIXES or a code-changing rebase_fix → review_verify] → review (one read-only reviewer: MERGE / FIXES) → project_land [exec: ff-merge into master + npm run build; master moved → rebase + gate again] → mark_done → lessons_file (the agents' lesson records → queue lines / triage rows, never fails the land) → cleanup → done (says whether Claude needs a restart)."
+max_transitions: 100
+description: "One slice of the workflow engine itself (a line of this repo's .claude/batch/queue.md, or a line with `workflow: engine-task` in another project's queue): claim → project_prepare [exec: worktree <repo>/../.wt/<repo-name>/<ID> (outside /tmp: a reboot keeps it; a surviving branch whose directory is gone is re-attached), branch eng/<id>, node_modules linked] → work (one worker agent, no workflow tools) → project_gate [exec: npm run check under the pool] → review_route [exec: a round with no code change since the reviewed commit skips `review`: MERGE → land, FIXES or a code-changing rebase_fix → review_verify] → review (one read-only reviewer: MERGE / FIXES) → project_land [exec: ff-merge into master + npm run build; master moved → rebase + gate again] → mark_done → lessons_file (the agents' lesson records → queue lines / triage rows, never fails the land) → cleanup → done (says whether Claude needs a restart). A line with `executor: codex` (or a queue header's) runs its repro, work, fix and review stages on Codex by the engine's default Codex table (docs/queue.md § The engine's default Codex rows); a Codex run that fails or hits a usage limit reruns on the stage's Claude row."
 
+# The model table is batch-task's (Claude rows by difficulty); an `executor: codex` line gets the engine's default Codex rows over
+# it, on the account the project's settings.local.json names (never written here). A user's own rows for this workflow go to
+# `model_table.engine-task` there. Only the repro / work / fix / review stages have a Codex path below.
 # The session's cwd is the engine's main checkout (the dispatcher starts it there). The live server and the
 # installed hooks run from that checkout's build/: the worker never touches it, only project_land does.
 states:
@@ -80,6 +84,7 @@ states:
     prompt: |-
       {{stdout}}
       {{context.task}} is `kind: bug`: it is reproduced before the worker starts (visit {{visits.repro}} of 4). Worktree {{context.wt}}.
+      Executor first: `model` is `{{context.model}}`. When it starts with `codex:` the reproducer runs on Codex, never as an Agent: ONE `transition` `codex` (a later visit: with `set: {repro_cause: "<the output above, verbatim>"}`); the engine runs it and routes the answer itself.
       First visit — spawn ONE reproducer: Agent, model {{context.model}}, effort {{context.effort}} (`-` → high), prompt:
 
         Reproduce engine bug {{context.task}} (its line in {{context.queue_file}}); no fix. FIRST read `{{context.wt}}/docs/worker-guide.md` and the engine's memory index (`~/.claude/projects/` + {{context.cwd}} with every `/` and `.` written as `-` + `/memory/MEMORY.md`, when it exists); the rules in your context for the project this session was started in (its language, linter, `hxq`, `.hx` gates) do not apply to engine code. Work ONLY in {{context.wt}}: (1) run the symptom the line describes, the real page or command, not a search of the source, `mkdir -p {{context.wt}}-logs` and write {{context.wt}}-logs/repro.txt: the first line the command, then its output. (2) Write a failing vitest test that holds the symptom by executing the behaviour the line names (a test that only reads source text, such as a regex over a .css or .ts file, reproduces a guess at the cause, not the symptom; when the line names a measurement, put it in repro.txt, or write a line starting not measured with the reason there): `src/<name>.test.ts` (uncommitted; change no other file: source edits are refused). Never commit, never push, no `git stash`, no workflow tool (mcp__plugin_workflow_wf__*); do not touch the main checkout. Your LAST message is one line: `REPRO-READY test=<the test file, relative to the worktree>`; a symptom no test can hold (an environment fault, a hang) → make repro.txt's first line `untestable: <why>` and answer `REPRO-UNTESTABLE`; the symptom does not appear → `REPRO-NONE <what you ran>`. {{rules.worker_waits}}
@@ -88,6 +93,7 @@ states:
     transitions:
       check: repro_check
       not_reproduced: repro_stop
+      codex: repro_codex
 
   repro_check:
     station: false
@@ -157,6 +163,7 @@ states:
       {{stderr}}
       Worktree {{context.wt}}, branch `{{context.branch}}` from master; its `node_modules` is a symlink to the main
       checkout's (ignored, never committed). Visit {{visits.work}} of 3.
+      Executor first: every round runs on `model` (`{{context.model}}`), the row the difficulty and the escalations gave. When it starts with `codex:` no round is an Agent spawn or a SendMessage: the first round takes ONE `transition` `codex`; a fix round ONE `transition` `codex_fix` with `set: {fix_cause: "<the cause verbatim: the gate's output, the review's FIXES list or the land's failure>"}`. The engine runs it and routes on to `check` itself (a failed run, a run with no final message or a usage limit reruns the round on the Claude row: the engine routes you to a state that spawns it, `work_claude` or `review_claude`).
       First visit — spawn ONE worker: Agent, model {{context.model}}, effort {{context.effort}} (`-` → high),
       prompt:
 
@@ -184,13 +191,17 @@ states:
       context_set `worker_agent` = its id.
       A later visit (a fix round) — the worker has NOT seen the cause yet: SendMessage `{{context.worker_agent}}` with it
       verbatim (the gate's output, the review's FIXES list, or the land's failure) BEFORE anything else; it amends its
-      ONE commit. Never `check` on entering this state: the tree is still the one that was reviewed or failed.
+      ONE commit. `worker_agent` empty (the first round ran on Codex and fell back): a Claude fix round is a fresh
+      worker, Agent, model {{context.model}}, effort {{context.effort}}, the prompt above plus the cause verbatim and
+      "the branch already holds the previous round's ONE commit: amend it". Never `check` on entering this state: the tree is still the one that was reviewed or failed.
       Then END your turn on this task. Only the worker's DONE for THIS round → `check`, with `set: {lessons: <the JSON of the `LESSONS:` line of its final message, verbatim; leave the key out when it has none>}` (the engine reads the tree; you
       have no Bash; a check on the unamended reviewed commit is refused); the worker is stuck, or the work is wrong and
       another round would not help → `blocked`.
     transitions:
       check: work_check
       blocked: blocked
+      codex: work_codex
+      codex_fix: fix_codex
 
   work_check:
     station: false
@@ -238,8 +249,9 @@ states:
       {{stdout}}
       The worker said DONE but its tree is not ready. SendMessage `{{context.worker_agent}}`: "Your tree is not ready:
       <the lines above>. Finish this round: ONE commit (amend), clean worktree, then DONE in a response after the
-      commit's output." END your turn; on its DONE → `check`; stuck → `blocked`.
-    transitions: { check: work_check, blocked: blocked }
+      commit's output." END your turn; on its DONE → `check`; stuck → `blocked`. A Codex worker (`worker_agent` empty and the round
+      ran on Codex): no SendMessage, ONE `transition` `codex_fix` with `set: {fix_cause: "Your tree is not ready: <the lines above>. Finish this round: ONE commit (amend), clean worktree."}`.
+    transitions: { check: work_check, blocked: blocked, codex_fix: fix_codex }
 
   project_gate:
     type: exec
@@ -332,7 +344,8 @@ states:
       {{stdout}}
       `kind: fixes` — its FIXES list was answered by a record (a check done, a CHANGELOG or doc line); `kind: rebase` — MERGE was
       given and the land's rebase conflicted. Either way this is not a review visit: it does not count against `review`.
-      SendMessage `{{context.reviewer_agent}}` (gone → `blocked`: the parent reads the diff): "Verify-only round for
+      SendMessage `{{context.reviewer_agent}}` (gone → `blocked`: the parent reads the diff; empty because the review ran on Codex → ONE fresh
+      reviewer instead: Agent, model {{context.model_review_verify}}, effort {{context.effort_review_verify}}, the text below preceded by the review it verifies, `{{context.review_text}}`; context_set `reviewer_agent` = its id): "Verify-only round for
       {{context.task}}. kind fixes: the worker amended and no code changed (`git -C {{context.wt}} diff {{context.reviewed_sha}}
       HEAD` lists only the files above); check that the amendment answers YOUR FIXES list, no more. kind rebase: master moved,
       the rebase conflicted and the worker resolved it; check ONLY the resolution with the range-diff named above (both sides
@@ -511,6 +524,7 @@ states:
     prompt: |-
       Gate green on `{{context.branch}}`:
       {{stdout}}
+      Executor first: `review_model` is `{{context.review_model}}` (empty → `model`). When it starts with `codex:` the round runs on Codex, never as an Agent or a SendMessage: ONE `transition` `codex` (every round is a fresh run; its brief carries the previous review and the reviewed commit); the engine files the answer itself and routes MERGE → land, FIXES → work (a failed run or a usage limit reruns the round on the Claude row: the engine routes you to a state that spawns it, `work_claude` or `review_claude`).
       Re-entered after a FIXES round (context `reviewer_agent` is set): do not spawn. SendMessage that reviewer: "Fix
       round for {{context.task}}: the worker amended. Re-check YOUR list against `git -C {{context.wt}} diff
       {{context.reviewed_sha}} HEAD` only, then whatever that diff newly touches. A gap you missed in round 1 that the
@@ -541,6 +555,7 @@ states:
     transitions:
       filed: review_filed
       merge: project_land
+      codex: review_codex
 
   review_filed:
     station: false
@@ -790,7 +805,8 @@ states:
     prompt: |-
       Master moved under the reviewed branch `{{context.branch}}` and the rebase conflicts. SendMessage
       `{{context.worker_agent}}` (gone → a fresh worker: Agent, model {{context.model}}, effort {{context.effort}},
-      on the worktree {{context.wt}}) with exactly:
+      on the worktree {{context.wt}}; `model` starting with `codex:` (the work ran on Codex) → no Agent: ONE `transition` `codex` with
+      `set: {fix_cause: "<the text below, verbatim>"}`, the engine runs it and routes on to `check` itself) with exactly:
 
         Master moved under your reviewed branch {{context.branch}} and `git rebase master` conflicts. A fresh worker reads `{{context.wt}}/docs/worker-guide.md` first: engine code is TypeScript, the rules in your context for the project this session was started in do not apply. In
         {{context.wt}}: rebase onto master and resolve every conflict KEEPING BOTH SIDES (master's change and
@@ -806,6 +822,380 @@ states:
     transitions:
       gate: project_gate
       blocked: blocked
+      codex: rebase_codex
+
+  # A stage on Codex (docs/queue.md § A stage on Codex): a light exec writes the stage's row and brief, `codex_run` runs
+  # `wf-codex` (the run's final message lands in `<wt>-logs/codex-<stage>.last.md`), a stage-specific exec reads that message
+  # the way the Claude path's driver would, and a failed run, a run with no final message or a usage limit reruns the stage on
+  # its Claude row (`codex_fallback` / `codex_limited` set `executor_fallback`, which puts every row of the task back on Claude).
+  # The Codex worker and reviewer have no session of their own and no SendMessage: a fix round is a fresh run, on the execute row
+  # (as the Claude worker's fix rounds are), whose brief carries the cause (`fix_cause`); a review round is a fresh run whose
+  # brief carries the previous review.
+  repro_codex:
+    station: false
+    type: exec
+    command: "true"
+    timeout: 10000
+    context_set:
+      codex_stage: repro
+      codex_model: "{{context.model}}"
+      codex_effort: "{{context.effort}}"
+      codex_account: "{{context.account}}"
+      codex_brief: |-
+        Reproduce engine bug {{context.task}} (its line in {{context.queue_file}}); no fix. FIRST read `{{context.wt}}/docs/worker-guide.md`; the rules in your context for any other project (its language, linter, `hxq`, `.hx` gates) do not apply to engine code. Work ONLY in {{context.wt}}: (1) run the symptom the line describes, the real page or command, not a search of the source, `mkdir -p {{context.wt}}-logs` and write {{context.wt}}-logs/repro.txt: the first line the command, then its output. (2) Write a failing vitest test that holds the symptom by executing the behaviour the line names (a test that only reads source text, such as a regex over a .css or .ts file, reproduces a guess at the cause, not the symptom; when the line names a measurement, put it in repro.txt, or write a line starting not measured with the reason there): `src/<name>.test.ts` (uncommitted; change no other file: source edits are refused). Never commit, never push, no `git stash`, no workflow tool; do not touch the main checkout. Your LAST message is one line: `REPRO-READY test=<the test file, relative to the worktree>`; a symptom no test can hold (an environment fault, a hang) → make repro.txt's first line `untestable: <why>` and answer `REPRO-UNTESTABLE`; the symptom does not appear → `REPRO-NONE <what you ran>`.
+        You run under Codex CLI: your run is over when you have sent that last line. A previous attempt's verdict, when this is not the first (empty on the first): {{context.repro_cause}}
+    on_success: codex_run
+    on_error: repro
+
+  work_codex:
+    station: false
+    type: exec
+    command: "true"
+    timeout: 10000
+    context_set:
+      codex_stage: execute
+      codex_model: "{{context.model}}"
+      codex_effort: "{{context.effort}}"
+      codex_account: "{{context.account}}"
+      codex_brief: &worker_codex_brief |-
+        You are the worker of engine slice {{context.task}}. FIRST read `{{context.wt}}/docs/worker-guide.md` and the engine's memory index (`~/.claude/projects/` + {{context.cwd}} with every `/` and `.` written as `-` + `/memory/MEMORY.md`, when it exists). This is TypeScript, not any other project: the rules in your context for another project (its language, linter, `hxq`, `.hx` gates) do not apply to engine code. Your brief is its line in {{context.queue_file}} (read
+        it there; it is self-contained). Work ONLY inside {{context.wt}} (branch {{context.branch}}): ONE commit on
+        that branch (the author from the git global config, never another identity), `npm run check` green before
+        it (it includes `check:ci`, the suite in a clean CI-like environment; run it as
+        `{{context.cwd}}/scripts/check-leased.sh` from the worktree, never bare: its eslint, tsc and vitest take every core they find outside a lease), a clean worktree at the end; send DONE only in a response AFTER the commit's output is in front of you,
+        never alongside the commands it reports. Do NOT
+        call any workflow tool (the `wf` MCP server's tools): this is the engine itself. Never touch the main
+        checkout {{context.cwd}}, ~/.claude/workflow-state, the live pool, the installed hooks, nor any project's
+        live workflows or queues. No `git stash`, no `pkill -f`, no push. Check the on-disk state first — work
+        already applied is reconciled, not done twice. Report: what changed and why, the check's result, what is
+        left open. Lessons, only when you have one that deserves its own queue line: put ONE line `LESSONS: <compact one-line JSON>` in your final message = {"lessons":[{"id":"UPPER-CASE-ID","kind":"<kind>","dest":"<dest>","touches":["a file that exists in the repo","a path (new)"],"repro":"one line that shows it","text":"the brief"}]}; kind: unverified (not reproduced on a real tree; filed by script as a backlog line, priority low), arm-rot-on-base (a check you waived or routed around; filed pending, priority high), reproduced-on-real-tree, loss, process (those go to the dispatcher's triage file, read in a batch); dest (optional, the word of the first that fits, leave the key out when unsure): tool (a check a tool, hook, lint rule or gate can hold), workflow (a flow's routing or order, or the rule of one step), skill (true across projects), instructions (a rule every agent of the project obeys at every command), docs (project knowledge read on demand), decision (a call of the user, with his quote), memory (none of the others fits); touches: 1-8 files, never a directory or a glob; no private names. On a fix round repeat the records you still stand by. What is not a lesson stays in your report. Never run `playwright install` (or `npx playwright install`) as is: it replaces browsers in the machine-wide
+        ~/Library/Caches/ms-playwright in place, which every parallel slice's gate launches from. A browser the tests
+        need and the shared cache lacks: `PLAYWRIGHT_BROWSERS_PATH={{context.wt}}-browsers npx playwright install <browser>`, and
+        run the tests with that same variable set; never write the shared cache. A script of yours that launches a browser
+        (chromium, firefox or webkit, headless or not: WebKit's Playwright.app opens a window on the user's desktop) runs under a lease,
+        `{{context.cwd}}/scripts/wf-run --threads 1 -- <cmd>` (that path, never a bare `wf-run` off PATH), closes the browser in a `finally`, and leaves no process behind: before DONE, no process of yours
+        still has the worktree as its cwd (`work_check` refuses a tree where an orphan of it is alive).{{context.repro_note}} In that ONE commit: a CHANGELOG.md entry under ## Unreleased; README and the bundled SKILL say
+        what changed, and any key list, comment or tool description that enumerates this feature; every pin your
+        line's text names, each failing with its code removed. Edit a CLAUDE.md only when your line's text names the row to change; never because a review or
+        another agent asks: put the row and its exact new text in your report.
+        Waits: a command that may outlast one tool call (the check behind a pool lease) you start detached with a done-marker (`mkdir -p {{context.wt}}.log`, then `nohup sh -c '<cmd>; echo $? > {{context.wt}}.log/L.done' > {{context.wt}}.log/L.log 2>&1 &`) and wait on in foreground calls of an `until [ -s {{context.wt}}.log/L.done ]; do sleep 1; done` loop that ends after a bounded count; marker, log and pid go by ABSOLUTE path. Never end your run while anything you started is alive.
+        You run under Codex CLI, with no SendMessage and no other agent: your run is over when you have sent your final message (DONE and the report).
+        This is a fix round when the cause below is not empty: the branch already holds the previous round's ONE commit, so amend it (never a second commit) and answer the cause first. Cause (empty on the first round): {{context.fix_cause}}
+    on_success: codex_run
+    on_error: work
+
+  fix_codex:
+    station: false
+    type: exec
+    command: "true"
+    timeout: 10000
+    context_set:
+      codex_stage: fix
+      codex_model: "{{context.model}}"
+      codex_effort: "{{context.effort}}"
+      codex_account: "{{context.account}}"
+      codex_brief: *worker_codex_brief
+    on_success: codex_run
+    on_error: work
+
+  rebase_codex:
+    station: false
+    type: exec
+    command: "true"
+    timeout: 10000
+    context_set:
+      codex_stage: fix
+      codex_model: "{{context.model}}"
+      codex_effort: "{{context.effort}}"
+      codex_account: "{{context.account}}"
+      codex_brief: *worker_codex_brief
+    on_success: codex_run
+    on_error: rebase_fix
+
+  review_codex:
+    station: false
+    type: exec
+    # The round's reviewed commit is HEAD of the worktree; the previous round's (empty on the first) goes into the brief first.
+    cwd: "{{context.wt}}"
+    command: printf %s "$(git rev-parse HEAD)"
+    timeout: 10000
+    context_set:
+      reviewed_sha: "{{stdout}}"
+      codex_stage: review
+      codex_model: "{{context.review_model}}"
+      codex_effort: "{{context.review_effort}}"
+      codex_account: "{{context.account_review}}"
+      codex_brief: |-
+        Review engine slice {{context.task}} READ-ONLY: change no file, make no commit, call no workflow tool
+        (the `wf` MCP server's tools). FIRST read `{{context.wt}}/docs/worker-guide.md` and the engine's memory index (`~/.claude/projects/` + {{context.cwd}} with every `/` and `.` written as `-` + `/memory/MEMORY.md`, when it exists); the rules in your context for another project (its language, linter, `hxq`, `.hx` gates) do not apply to engine code. The brief is its line in {{context.queue_file}}; the change is HEAD of
+        {{context.wt}}: first `git -C {{context.wt}} show --stat HEAD`, then ONE path per call, verbatim
+        (`git -C {{context.wt}} show HEAD -- <path>`), src/ first — never the whole `show HEAD` or several
+        paths at once; the working-tree source around a hunk by line range (`sed -n A,Bp`, ≤150 lines). Check: the brief is done; the behavior is correct (concurrency, crash and restart paths,
+        exit codes); tests would fail without the change; README / CHANGELOG / bundled SKILL say what changed;
+        a CLAUDE.md row the change makes stale is never a FIXES item: before the verdict line, one line per row,
+        `CLAUDE.md: <file:line> → <exact new text>` (the parent edits it); no live state touched; a hook that returns updatedInput without permissionDecision "allow" makes auto mode
+        refuse the call — a FIXES item; on a security or allow-list line, a bypass outside the families the line names
+        is an open item for a follow-up line, not a FIXES item. Waits: every command you run is in the FOREGROUND; a command that would outlast one call (a full suite, a lease wait) you do not run: name it in your verdict as unverified, with the command. Never end your run while anything you started is alive. Lessons of your own, only when you have one: ONE line `LESSONS: <compact one-line JSON>` just before the verdict line, the worker's form, kinds and `dest` words ({"lessons":[{"id","kind","dest"?,"touches","repro","text"}]}); never the worker's own items. Last line, on a line of its own with nothing else on it — the verdict: `MERGE` or `FIXES:` and a numbered list.{{context.repro_review_note}}
+        You run under Codex CLI, with no SendMessage and no other agent: your run is over when you have sent your final message.
+        A previous round of this review, when there is one (empty on the first round): the reviewed commit was `{{context.reviewed_sha}}` and the review said:
+        {{context.review_text}}
+        When that is not empty: the worker amended; re-check YOUR list against `git -C {{context.wt}} diff {{context.reviewed_sha}} HEAD` only, then whatever that diff newly touches. A gap you missed in round 1 that the diff does not touch is an open item for a follow-up line, not a FIXES item.
+    on_success: codex_run
+    on_error: review
+
+  codex_run:
+    station: false
+    type: exec
+    # wf-codex holds the account pool lock. The run's final message is the stage's answer: a run that ends 0 with none is a failed
+    # run (77). Every run is one line of $RUNS (stage, model@account, tokens, exit); the token sum goes to `tokens_codex`. The
+    # timeout's TERM reaches the whole group and wf-codex outlives it to print the tokens: the trap keeps this shell alive to
+    # record them (exit=timeout); `$RUNS.open` names a run with no line yet, so `codex_fallback` records one SIGKILL cut short.
+    command: |-
+      # The brief's wait markers live in `$WT.log` and its browsers in `$WT-browsers`: both are writable roots of the run.
+      mkdir -p "$WT-logs" "$WT.log" "$WT-browsers"
+      killed=
+      trap 'killed=1' TERM
+      set --
+      [ "$S" != review ] || set -- --agent-type workflow:reviewer
+      last="$WT-logs/codex-$S.last.md"
+      result="$RUNS.result.json"
+      rm -f "$last" "$result"
+      printf '%s %s@%s\n' "$S" "$M" "$A" > "$RUNS.open"
+      out=$("$WF_PLUGIN_ROOT/scripts/wf-codex" --account "$A" --model "$M" --effort "$E" --cwd "$WT" --add-dir "$WT-logs" --add-dir "$WT.log" --add-dir "$WT-browsers" "$@" --prompt "$BRIEF" --result "$result" --last-message "$last")
+      rc=$?
+      case "$out" in ''|*[!0-9]*) tokens=0;; *) tokens=$out;; esac
+      # On a usage limit, stdout is the limit reason and the result file carries any tokens already spent.
+      if [ "$rc" = 76 ] && [ -f "$result" ]; then
+        tokens=$(node -p 'require(process.argv[1]).tokens?.total ?? 0' "$result") || tokens=0
+      fi
+      end=$rc
+      if [ -z "$killed" ] && [ "$rc" != 76 ] && { [ "$rc" != 0 ] || [ ! -s "$last" ]; }; then
+        echo "codex run ended (exit $rc) with no usable final message for stage $S" >&2; end=77
+      fi
+      rec=$end; [ -z "$killed" ] || rec=timeout
+      printf '%s %s@%s tokens=%s exit=%s\n' "$S" "$M" "$A" "$tokens" "$rec" >> "$RUNS" || exit 1
+      rm -f "$RUNS.open" "$result"
+      sed -n 's/.* tokens=\([0-9]*\) .*/\1/p' "$RUNS" | awk '{ t += $1 } END { print t + 0 }'
+    env:
+      A: "{{context.codex_account}}"
+      M: "{{context.codex_model}}"
+      E: "{{context.codex_effort}}"
+      S: "{{context.codex_stage}}"
+      WT: "{{context.wt}}"
+      RUNS: "{{context.wt}}-logs/codex-runs-{{session_id}}.txt"
+      BRIEF: "{{context.codex_brief}}"
+    timeout: 10800000
+    context_set:
+      tokens_codex: "{{stdout}}"
+    on_success: codex_result
+    on_error: codex_fallback
+    on_timeout: codex_fallback
+
+  codex_result:
+    station: false
+    type: exec
+    # The last line of $RUNS is the run just made: a limit and a failed run leave for the fallback, any other goes to the stage's reader.
+    command: |-
+      last=$(tail -n 1 "$RUNS") || exit 77
+      case "$last" in
+        *' exit=76') exit 76;;
+        *' exit=77'|*' exit=timeout') exit 77;;
+      esac
+      case "$S" in
+        repro) exit 10;;
+        execute|fix) exit 11;;
+        review) exit 12;;
+      esac
+      echo "unknown codex_stage: $S"; exit 2
+    env:
+      S: "{{context.codex_stage}}"
+      RUNS: "{{context.wt}}-logs/codex-runs-{{session_id}}.txt"
+    timeout: 10000
+    cases:
+      "10": repro_codex_end
+      "11": work_codex_end
+      "12": review_codex_end
+      "76": codex_limited
+      "77": codex_fallback
+    default: codex_fallback
+
+  codex_limited:
+    station: false
+    type: exec
+    # `executor_fallback` puts every Codex row of the task on its fallback, so it must never be written empty.
+    command: |-
+      out=$("$WF_PLUGIN_ROOT/scripts/wf-codex" --limit "$A" --cwd "$WT" 2>/dev/null)
+      out="${out:-codex usage limit on $A, reset not reported}"
+      printf 'fallback: %s\n' "$out" >> "$RUNS"
+      printf '%s\n' "$out"
+    env:
+      A: "{{context.codex_account}}"
+      WT: "{{context.wt}}"
+      RUNS: "{{context.wt}}-logs/codex-runs-{{session_id}}.txt"
+    timeout: 10000
+    context_set:
+      executor_fallback: "{{stdout}}"
+    on_success: codex_back
+    on_error: codex_back
+
+  codex_fallback:
+    station: false
+    type: exec
+    # A run SIGKILL cut short before codex_run recorded it (its `.open` mark is left) gets its line here, tokens unread.
+    command: |-
+      if [ -f "$RUNS.open" ]; then
+        printf '%s tokens=? exit=killed\n' "$(cat "$RUNS.open")" >> "$RUNS"; rm -f "$RUNS.open"
+      fi
+      printf 'fallback: %s\n' "$WHY" >> "$RUNS"
+      printf '%s\n' "$WHY"
+    env:
+      WHY: "codex {{context.codex_stage}} run {{context.codex_model}}@{{context.codex_account}} gave no usable final message"
+      RUNS: "{{context.wt}}-logs/codex-runs-{{session_id}}.txt"
+    timeout: 10000
+    context_set:
+      executor_fallback: "{{stdout}}"
+    on_success: codex_back
+    on_error: codex_back
+
+  codex_back:
+    station: false
+    type: exec
+    # The stage reruns on its Claude row (every row of the task is Claude now) in a state of its own: a fallback is no visit of
+    # `work` / `review` / `repro`, which count rounds, escalate and bound the task. The brief is the Codex run's own.
+    command: |-
+      case "$S" in
+        repro) exit 10;;
+        execute|fix) exit 11;;
+        review) exit 12;;
+      esac
+      echo "unknown codex_stage: $S"; exit 2
+    env:
+      S: "{{context.codex_stage}}"
+    timeout: 10000
+    cases:
+      "10": repro_claude
+      "11": work_claude
+      "12": review_claude
+    default: blocked
+
+  # The Claude rerun of a stage whose Codex run failed: the Codex brief (a first round has an empty cause, a fix or rebase round
+  # carries it) goes to a fresh Claude agent, and the agent's answer takes the route the stage's own state takes.
+  repro_claude:
+    max_visits: 2
+    on_exhausted: blocked
+    prompt: |-
+      The Codex reproducer of {{context.task}} fell back to Claude ({{context.executor_fallback}}). Worktree {{context.wt}}.
+      Spawn ONE reproducer: Agent, model {{context.model}}, effort {{context.effort}} (`-` → high), prompt: the line "You run as a Claude Code agent, not under Codex CLI: ignore what the text says of Codex." and then this text verbatim:
+
+      {{context.codex_brief}}
+
+      context_set `repro_agent` = its id. END your turn. On its line: `REPRO-READY` → context_set `repro_test` = the test file, then `check`; `REPRO-UNTESTABLE` → `check`; `REPRO-NONE` → `not_reproduced`.
+    transitions:
+      check: repro_check
+      not_reproduced: repro_stop
+
+  work_claude:
+    max_visits: 2
+    on_exhausted: blocked
+    prompt: |-
+      The Codex round of {{context.task}} fell back to Claude ({{context.executor_fallback}}). Worktree {{context.wt}}, branch `{{context.branch}}`.
+      Spawn ONE worker: Agent, model {{context.model}}, effort {{context.effort}} (`-` → high), prompt: the line "You run as a Claude Code agent, not under Codex CLI: ignore what the text says of Codex; the previous Codex round's work, if any, is on the branch." and then this text verbatim (a first round has an empty cause; a fix round's cause is in it):
+
+      {{context.codex_brief}}
+
+      context_set `worker_agent` = its id. END your turn. Only the worker's DONE → `check`, with `set: {lessons: <the JSON of the `LESSONS:` line of its final message, verbatim; leave the key out when it has none>}`; stuck → `blocked`.
+    transitions:
+      check: work_check
+      blocked: blocked
+
+  review_claude:
+    max_visits: 2
+    on_exhausted: blocked
+    prompt: |-
+      The Codex review of {{context.task}} fell back to Claude ({{context.executor_fallback}}). Worktree {{context.wt}}.
+      Spawn ONE reviewer: Agent, model {{context.review_model}}, effort {{context.review_effort}} (both empty → {{context.model}}, {{context.effort}}), prompt: the line "You run as a Claude Code agent, not under Codex CLI: ignore what the text says of Codex." and then this text verbatim:
+
+      {{context.codex_brief}}
+
+      context_set `reviewer_agent` = its id. On its answer: ONE `transition` `filed` with `set: {review_text: <its final message verbatim>, review_lessons: <the JSON of its `LESSONS:` line, verbatim; leave the key out when none>}`.
+    transitions:
+      filed: review_filed
+
+  repro_codex_end:
+    station: false
+    type: exec
+    # The reproducer's last line, read the way the driver reads it: READY names the test (→ repro_check), UNTESTABLE goes to the
+    # check too (it reads repro.txt's first line), NONE stops the line; any other answer reruns the stage on Claude.
+    command: |-
+      line=$(grep -E '^REPRO-(READY|UNTESTABLE|NONE)' "$LAST" | tail -1)
+      case "$line" in
+        REPRO-READY*)
+          t=$(printf '%s\n' "$line" | sed -n 's/.*test=\([^ ]*\).*/\1/p')
+          [ -n "$t" ] || { echo "REPRO-READY names no test: $line"; exit 11; }
+          printf '%s' "$t"; exit 0;;
+        REPRO-UNTESTABLE*) printf '%s\n' "$line"; exit 10;;
+        REPRO-NONE*) printf '%s\n' "$line"; exit 20;;
+      esac
+      echo "no REPRO-READY / REPRO-UNTESTABLE / REPRO-NONE line in $LAST"; exit 11
+    env:
+      LAST: "{{context.wt}}-logs/codex-repro.last.md"
+    timeout: 10000
+    context_set:
+      repro_test: "{{stdout}}"
+    cases:
+      "0": repro_check
+      "10": repro_check
+      "20": repro_stop
+      "11": codex_fallback
+    default: codex_fallback
+
+  work_codex_end:
+    station: false
+    type: exec
+    # The worker's lesson records (its `LESSONS:` line, as the driver would pass them); the tree is judged by work_check, which refuses an unready one.
+    command: |-
+      printf %s "$(grep '^LESSONS:' "$LAST" | tail -1 | sed 's/^LESSONS:[[:space:]]*//')"
+      exit 0
+    env:
+      LAST: "{{context.wt}}-logs/codex-{{context.codex_stage}}.last.md"
+    timeout: 10000
+    context_set:
+      lessons: "{{stdout}}"
+    on_success: work_check
+    on_error: work_check
+
+  review_codex_end:
+    station: false
+    type: exec
+    # The reviewer's final message is `review_text`, verbatim; one with no verdict line (read as review_filed reads it) is no review: rerun on Claude.
+    command: |-
+      v=$(grep -E '^(VERDICT +)?(MERGE|FIXES)' "$LAST" | tail -1)
+      [ -n "$v" ] || { sed '/^[[:space:]]*$/d' "$LAST" | tail -1 | grep -Eq '(^|[^A-Za-z])MERGE[.[:space:]]*$' && v=MERGE; }
+      [ -n "$v" ] || { echo "no verdict line in $LAST"; exit 11; }
+      cat "$LAST"
+    env:
+      LAST: "{{context.wt}}-logs/codex-review.last.md"
+    timeout: 10000
+    max_output: 65536
+    context_set:
+      review_text: "{{stdout}}"
+    cases:
+      "0": review_codex_lessons
+    default: codex_fallback
+
+  review_codex_lessons:
+    station: false
+    type: exec
+    command: |-
+      printf %s "$(grep '^LESSONS:' "$LAST" | tail -1 | sed 's/^LESSONS:[[:space:]]*//')"
+      exit 0
+    env:
+      LAST: "{{context.wt}}-logs/codex-review.last.md"
+    timeout: 10000
+    context_set:
+      review_lessons: "{{stdout}}"
+    on_success: review_filed
+    on_error: review_filed
 
   cleanup:
     station: false

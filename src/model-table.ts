@@ -138,6 +138,7 @@ export function difficultyError(v: unknown): string {
 }
 
 type Rows = readonly NonNullable<ModelTable["rows"]>[number][];
+type FallbackEffort = NonNullable<Rows[number]["fallback"]>["effort"];
 
 /** The rows behind `model` / `effort`: `stages.execute`, else `rows`. */
 function executeRows(t: ModelTable): Rows {
@@ -250,6 +251,70 @@ export function withStageOverrides(
   } as ModelTable;
 }
 
+/**
+ * The engine's own Codex rows, by difficulty band: the model a task opted in to Codex (`executor: codex`)
+ * runs a stage on when its workflow's table has no Codex row of its own. The account is never part of it
+ * (settings name it), and the Claude row the table gives each band is the fallback.
+ */
+export const DEFAULT_CODEX_BANDS: readonly { upto: number; model: string; effort: "high" }[] = [
+  { upto: 3, model: "codex:gpt-6.1-terra", effort: "high" },
+  { upto: 6, model: "codex:gpt-6.2-sol", effort: "high" },
+  { upto: 10, model: "codex:gpt-6.2-astra", effort: "high" },
+];
+
+/** The stages the default Codex rows cover, when the table has them: the others (review_verify, recon…) stay Claude. */
+export const DEFAULT_CODEX_STAGES: readonly string[] = ["plan", "execute", "fix", "review"];
+
+/** Whether any row of any stage (or of `rows`) is a Codex row: such a table is the workflow's own Codex choice. */
+export function hasCodexRows(t: ModelTable): boolean {
+  return [...(t.rows ?? []), ...Object.values(t.stages ?? {}).flat()].some(r =>
+    isCodexModel(r.model),
+  );
+}
+
+/** The stages of `t` that `withDefaultCodexRows` would give Codex rows: `execute` is `rows` when no stage holds it. */
+export function defaultCodexStagesOf(t: ModelTable): string[] {
+  if (hasCodexRows(t)) return [];
+  return DEFAULT_CODEX_STAGES.filter(s =>
+    s === "execute" ? executeRows(t).length > 0 : !!t.stages?.[s],
+  );
+}
+
+/**
+ * `claude` (a stage's own rows) with the default Codex band laid over it: the bands split where either
+ * table does, so each resulting row has one Codex model and one Claude fallback (the table's own row there).
+ */
+function codexRowsOver(claude: Rows, account: string): Rows {
+  const ups = [
+    ...new Set([...DEFAULT_CODEX_BANDS.map(b => b.upto), ...claude.map(r => r.upto)]),
+  ].sort((a, b) => a - b);
+  return ups.map(upto => {
+    const own = claude.find(r => upto <= r.upto) ?? claude[claude.length - 1];
+    const band = DEFAULT_CODEX_BANDS.find(b => upto <= b.upto) ?? DEFAULT_CODEX_BANDS[2];
+    return {
+      upto,
+      model: band.model,
+      effort: band.effort,
+      account,
+      fallback: { model: own.model, effort: own.effort as FallbackEffort },
+    };
+  });
+}
+
+/**
+ * `t` with the engine's default Codex rows (account `account`) laid over every stage of
+ * `defaultCodexStagesOf`; `t` itself when its own rows already name a Codex model or it has no such
+ * stage. `escalate` and `review` stay the table's: a `review_class` entry is still a Claude choice.
+ */
+export function withDefaultCodexRows(t: ModelTable, account: string): ModelTable {
+  const stages = defaultCodexStagesOf(t);
+  if (stages.length === 0) return t;
+  const over: Record<string, Rows> = {};
+  for (const s of stages)
+    over[s] = codexRowsOver(s === "execute" ? executeRows(t) : t.stages![s], account);
+  return withStageOverrides(t, over);
+}
+
 export interface ModelChoice {
   readonly model: string;
   readonly effort: string;
@@ -327,7 +392,8 @@ function shownChoice(c: ModelChoice): string {
  * The context after the table's derivations, with one line saying what changed; null = unchanged.
  * `changed` = the keys this write set. model/effort (the execute row) and, under `stages`, every
  * `model_<stage>` / `effort_<stage>` are (re)written when `difficulty`, `executor` or
- * `executor_fallback` was set or an escalation moved a row since the last write; a Codex row taken as
+ * `executor_fallback` was set or an escalation moved a row since the last write (`notice` joins the
+ * line an executor change writes: why a task that opted in to Codex still runs Claude rows); a Codex row taken as
  * Codex also writes `account` / `account_<stage>` (removed otherwise). review_model/review_effort follow the review stage, and the
  * `review` entry of a `review_class` overrides it (without a stage: the task's own model and effort,
  * written when `review_class` was set).
@@ -337,6 +403,7 @@ export function applyModelTable(
   t: ModelTable,
   visits: Readonly<Record<string, number>>,
   changed: ReadonlySet<string>,
+  notice?: string,
 ): { context: Record<string, unknown>; note: string } | null {
   const K = MODEL_KEYS;
   const out: Record<string, unknown> = { ...context };
@@ -386,7 +453,8 @@ export function applyModelTable(
       notes.push(
         `${why} → ${shownChoice(c)} (row ${c.step + 1} of ${executeRows(t).length}` +
           `${c.escalations > 0 ? `, +${c.escalations}` : ""})` +
-          `${shown.length > 0 ? ` [${shown.join(", ")}]` : ""}`,
+          `${shown.length > 0 ? ` [${shown.join(", ")}]` : ""}` +
+          `${notice !== undefined && executorChanged ? ` — ${notice}` : ""}`,
       );
     }
   }
