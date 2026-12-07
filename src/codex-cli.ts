@@ -74,6 +74,42 @@ const DEFAULT_TOOL_TIMEOUT_SEC = 7200;
 const DEFAULT_ATTEMPT_TIMEOUT_SEC = 10800;
 const WAIT_ATTEMPTS_PER_ACCOUNT = 2;
 
+const MONTHS: Readonly<Record<string, number>> = {
+  jan: 0,
+  feb: 1,
+  mar: 2,
+  apr: 3,
+  may: 4,
+  jun: 5,
+  jul: 6,
+  aug: 7,
+  sep: 8,
+  oct: 9,
+  nov: 10,
+  dec: 11,
+};
+
+/** The local reset timestamp in Codex's `try again at Dec 8th, 2026 12:40 AM` limit diagnostic. */
+function resetFromLimitMessage(message: string): number | undefined {
+  const match =
+    /try again at ([a-z]{3}) (\d{1,2})(?:st|nd|rd|th), (\d{4}) (\d{1,2}):(\d{2}) (AM|PM)/i.exec(
+      message,
+    );
+  if (!match) return undefined;
+  const [, rawMonth, rawDay, rawYear, rawHour, rawMinute, meridiem] = match;
+  const month = MONTHS[rawMonth.toLowerCase()];
+  const day = Number(rawDay);
+  const year = Number(rawYear);
+  const hour = Number(rawHour);
+  const minute = Number(rawMinute);
+  if (month === undefined || hour < 1 || hour > 12 || minute > 59) return undefined;
+  const localHour = (hour % 12) + (meridiem.toUpperCase() === "PM" ? 12 : 0);
+  const date = new Date(year, month, day, localHour, minute);
+  return date.getFullYear() === year && date.getMonth() === month && date.getDate() === day
+    ? date.getTime()
+    : undefined;
+}
+
 /** The plugin root: the directory above `build/`, where wf-run and the hooks live. */
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export interface CodexCliOptions {
@@ -697,13 +733,15 @@ function finishAttempt(
   let exit = code;
   let limit: { reason: string; resets_at?: string } | undefined;
   if (limitMsg !== undefined) {
-    const resetsAt = limitResetsAt(reading.rateLimits);
+    const resetFromRollout = limitResetsAt(reading.rateLimits);
+    const resetsAt =
+      resetFromRollout === undefined ? resetFromLimitMessage(limitMsg) : resetFromRollout * 1000;
     const at = new Date().toISOString();
     if (resetsAt !== undefined) {
       const rec = {
         account,
         reason: limitMsg,
-        resets_at: new Date(resetsAt * 1000).toISOString(),
+        resets_at: new Date(resetsAt).toISOString(),
         at,
       };
       recordLimit(poolDir, rec);

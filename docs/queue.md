@@ -665,7 +665,7 @@ To switch a stage back to Claude, replace its rows with Claude rows, or delete t
 - Use `--attempt-timeout SEC` to bound each leased attempt. In `wait` mode the default is 10,800 seconds per attempt.
 - Exit 76 reports the usage limit. A child exit of 76 without a usage-limit diagnostic becomes exit 77. Other child exits are preserved in `claude` mode. In `wait` mode, exit 77 means the chain had no usable result and stderr records why.
 
-**The usage limit.** Codex's own records give the reset: the rate window it names as reached, else every window at 100%. Nothing is guessed.
+**The usage limit.** Codex's own records give the reset: the rate window it names as reached, else every window at 100%. When those records are absent, `wf-codex` also reads Codex's local dated `try again at Mon Dth, YYYY h:mm AM|PM` diagnostic. Nothing is guessed.
 
 - The limit is kept in `<pool dir>/codex/<account>.limit.json` until that reset. A later run of the account exits 76 at once, without Codex.
 - stdout on 76 is the limit line. `wf-codex --limit <account>` prints it again for the fallback step's `context_set`.
