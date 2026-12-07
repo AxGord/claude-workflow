@@ -54,6 +54,11 @@ describe("Codex-run worker's wf server env", () => {
     fs.mkdirSync(path.join(plugin, "build"), { recursive: true });
     fs.writeFileSync(path.join(plugin, "package.json"), '{"type":"module"}');
     fs.writeFileSync(path.join(plugin, "build", "index.js"), STUB_SERVER);
+    fs.mkdirSync(path.join(plugin, "scripts"));
+    fs.copyFileSync(
+      path.join(SRC, "../scripts/codex-supervise.py"),
+      path.join(plugin, "scripts/codex-supervise.py"),
+    );
     for (const entry of ["codex-cli", "wf-run"])
       await build({
         entryPoints: [path.join(SRC, `${entry}.ts`)],

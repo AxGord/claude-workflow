@@ -129,7 +129,12 @@ The full documentation is the site **https://axgord.github.io/claude-workflow/**
 
 ## Contributing
 
-Build, test and source layout: [Development](docs/development.md). Run `npm run check` before a commit.
+Run the full leased check before committing. See [Development](docs/development.md).
+
+On `engine-task`, Codex workers run static checks and focused tests before committing.
+The host runs the full leased check after each commit, including a rebase conflict resolution.
+On macOS and Linux, `wf-codex` uses Python 3 to supervise detached children, including children
+with a clean environment. The account lease records the attempt so another launcher can finish cleanup before reuse.
 
 ## License
 

@@ -45,6 +45,8 @@ interface CommandIO {
   readonly input: string;
   readonly stdout: (data: Buffer) => void;
   readonly stderr: (line: string) => void;
+  /** Reap descendants that created another process group, before waiting for the pipes to close. */
+  readonly afterExit?: () => Promise<void>;
 }
 
 interface RunResult {
@@ -115,8 +117,13 @@ export function runCommand(
             ),
           )
         : undefined;
+    let interruptTimer: NodeJS.Timeout | undefined;
     const forward = (signal: NodeJS.Signals): void => {
-      if (child.pid) killProcessGroup(child.pid, signal);
+      if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
+      killProcessGroup(child.pid, signal);
+      // Let a Codex attempt clean up before the outer exec escalates its own interrupt.
+      if (io?.afterExit && signal !== "SIGKILL")
+        interruptTimer ??= setTimeout(() => forward("SIGKILL"), 1000);
     };
     const writeError = io?.stderr ?? ((s: string) => process.stderr.write(s));
     let timedOut = false;
@@ -130,12 +137,16 @@ export function runCommand(
           }, opts.runTimeoutSec * 1000);
     for (const s of FORWARDED) process.on(s, forward);
     let reaping: Promise<void> | undefined;
+    let cleanup: Promise<void | Error> | undefined;
     const done = async (code: number): Promise<void> => {
       clearTimeout(timer);
+      clearTimeout(interruptTimer);
       for (const s of FORWARDED) process.off(s, forward);
       const cpu = cpuMs();
       await recorded;
       await reaping;
+      const cleanupError = await cleanup;
+      if (cleanupError) throw cleanupError;
       resolve({ code: timedOut ? 124 : code, ...(cpu !== undefined ? { cpuMs: cpu } : {}) });
     };
     let spawnError: number | undefined;
@@ -147,6 +158,7 @@ export function runCommand(
     // End the attempt's group at exit; close follows once all output has drained.
     child.on("exit", () => {
       clearTimeout(timer);
+      clearTimeout(interruptTimer);
       if ((io || opts.runTimeoutSec !== undefined) && child.pid && isGroupAlive(child.pid)) {
         const pgid = child.pid;
         killProcessGroup(pgid, "SIGKILL");
@@ -158,6 +170,11 @@ export function runCommand(
             await new Promise(r => setTimeout(r, 25));
         })();
       }
+      cleanup = io?.afterExit?.().catch(err => {
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        return err instanceof Error ? err : new Error(String(err));
+      });
     });
     child.on(
       "close",

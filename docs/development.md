@@ -39,7 +39,7 @@ npm test         # vitest run (the setup files: src/test-git-env.ts points git a
 npm run check    # tsc 7 --noEmit + format:check + lint + scan + vitest + check:ci (the pre-commit gate)
 npm run check:static   # the first half of check: tsc 7 --noEmit + format:check + lint + scan (serial, ~2 cores)
 npm run check:tests    # the second half: vitest + the pane tests + check:ci (vitest takes WF_THREADS workers when it is set)
-npm run check:leased   # check under pool leases sized to each half (scripts/check-leased.sh): 2 threads, then 4-6; what the engine-task gates and a worker run
+npm run check:leased   # full host check under pool leases sized to each half (scripts/check-leased.sh): 2 threads, then 4-6
 npm run check:ci # the suite as CI runs it (scripts/check-ci.sh): env -i, an empty HOME, no system git
                  # config, TMPDIR inside it, git user.useConfigOnly (no guessed identity), TZ America/St_Johns (CHECK_CI_TZ),
                  # LANG=C — plus CI's package.json / plugin.json version check
@@ -67,6 +67,7 @@ The engine's own slice workflow is a tracked file: `.claude/workflows/engine-tas
 - The account is in the gitignored `.claude/workflows/settings.local.json` of the main checkout: `{ "codex": { "accounts": { "<name>": "~/.codex-<name>" } } }`. Without an account, `claude` mode uses the Claude rows and logs why. `wait` mode blocks with the account error.
 - Each stage is a light exec that writes the brief, `codex_run` (`wf-codex --last-message`), and an exec that reads the final message as the driver would: the reproducer's last line, the worker's `LESSONS:` line, the reviewer's text as `review_text`.
 - A Codex worker or reviewer has no session and no `SendMessage`. A fix round is a fresh run whose brief carries the cause (`fix_cause`), a review round one whose brief carries the previous review.
+- A Codex worker runs static checks and focused tests before committing. `project_gate` runs the full leased check, including `check:ci`, on the host. A red result follows the same fix route and becomes the next Codex brief's `fix_cause`.
 - A failed run and a run with no final message (or no verdict line, for a review) set `executor_fallback`, and the stage reruns on its Claude row in `repro_claude`, `work_claude` or `review_claude`, which count no visit of the stage's own state.
 - A usage limit of every account of the stage's chain reruns the stage the same way without `executor_fallback`: the engine's account keys give it its Claude row while the limits last. A limit whose reset Codex did not report leaves no record, so it still sets `executor_fallback`. `tokens_codex` and `codex-runs-<session>.txt` in the log directory record each run.
 - In `codex.on_failure: wait`, `codex_wait` holds for the earliest eligible reset. The CLI skips unsupported accounts and retries transient failures twice per account. Configuration errors and exhausted chains reach `blocked` with a `NEEDS-PARENT` reason.

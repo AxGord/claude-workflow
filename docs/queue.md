@@ -666,6 +666,7 @@ To switch a stage back to Claude, replace its rows with Claude rows, or delete t
 
 - `tokens_worker` and `executor_worker` are context keys for the workflow's own LANDED or record line to name; the engine adds them to no line. `tokens_worker` is then Codex's total for the thread, not a context size as a Claude worker's is.
 - A fix round on Codex runs `wf-codex` again: a Codex worker takes no `SendMessage`.
+- On `engine-task`, Codex workers run static checks and focused tests before committing. The host then runs the full leased check and returns any failure to the fix round.
 
 **The gates hold for Codex.** `wf-codex` points Codex's `hooks.PreToolUse` at `hooks/codex-gate.sh`. Codex sends Claude Code's payload shape with its own tools:
 
@@ -679,7 +680,7 @@ What Codex cannot hold the same way:
 - An `ask` (trust-write, knowledge-write `ask`) has no human in `codex exec`: it is a deny.
 - A rewrite needs an explicit allow in Codex, so every rewrite carries one.
 - The agent cap counts Claude agents only.
-- Inside Codex's sandbox `wf-run` cannot read the boot time, so a lease records no process group: it lives by `wf-run`'s pid, and a `wf-run` killed first leaves its command running.
+- Inside Codex's sandbox `wf-run` may be unable to read the boot time and attach its command group to the lease. On the host, `wf-codex` uses a Python 3 supervisor. Linux reparents orphans to it. On macOS it records process identities and follows their original parents across reparenting. The pool records the attempt before launch and retries cleanup after launcher death before regranting the account.
 - MCP calls (`wf`) meet no gate, as in Claude Code.
 
 **The bundled `batch-task` table**

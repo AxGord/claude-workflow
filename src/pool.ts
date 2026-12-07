@@ -11,6 +11,7 @@ import path from "node:path";
 import { parseYaml, warnLeftoverJson, withYamlKey } from "./yaml-config.js";
 import lockfile from "proper-lockfile";
 import { LOCK_NAME_PATTERN, LOCK_STALE_MS, PRIORITY_LEVELS, type PriorityLevel } from "./types.js";
+import { killAttemptMembers } from "./codex-processes.js";
 import { p90 } from "./estimate.js";
 import { EXPRESS_CPU_RESERVE, EXPRESS_MAX_THREADS, EXPRESS_WINDOW_MS } from "./express-lane.js";
 import {
@@ -99,6 +100,8 @@ export interface PoolProbes {
   processes?(): readonly ProcSample[];
   /** When a process started (`ps -o lstart`), undefined when gone. Absent: a reaped group's leader is not re-identified. */
   processStart?(pid: number): string | undefined;
+  /** Signal marked descendants of a dead Codex launcher. True once its attempt is empty. */
+  killAttemptMembers?(attempt: string): boolean;
 }
 
 /** One process of the table: who it is, whose child, which group, how busy. */
@@ -166,6 +169,7 @@ export const systemProbes: PoolProbes = {
   isAlive: isPidAlive,
   isGroupAlive,
   processes: readProcesses,
+  killAttemptMembers,
   processStart,
 };
 
@@ -246,6 +250,8 @@ export interface PoolEntry {
    * server instead — a resumed session adopts the run.
    */
   readonly owns_group?: true;
+  /** Persisted before spawning Codex, including the window before the group is attached. */
+  readonly codex_attempt?: string;
   /** When the reaper first signalled the orphaned group (SIGKILL follows after ORPHAN_KILL_GRACE_MS). */
   readonly orphaned?: number;
   /** When the lease's process tree was first seen running well above its threads (logged once). */
@@ -937,6 +943,7 @@ export interface LeaseRequest {
   readonly pid?: number;
   /** The group attached later dies with `pid`: once `pid` is dead the reaper kills it (a `wf-run` lease). */
   readonly ownsGroup?: boolean;
+  readonly codexAttempt?: string;
   /** The run's expected time (ms, a p90): lets the pool backfill it ahead of a waiting head. Absent: the p90 of its label's recent runs in the pool's `history`. */
   readonly estMs?: number;
   /**
@@ -1224,6 +1231,7 @@ export class Pool {
       session_id: req.sessionId ?? "",
       arrived,
       ...(locks.length > 0 ? { locks } : {}),
+      ...(req.codexAttempt ? { codex_attempt: req.codexAttempt } : {}),
       ...(req.ownsGroup ? { owns_group: true as const } : {}),
       ...(req.express ? { express: true as const } : {}),
       ...(req.estMs !== undefined && req.estMs > 0 ? { est_ms: req.estMs } : {}),
@@ -1491,6 +1499,8 @@ export class Pool {
             now,
             `orphan: pid ${e.pid} is dead, its group ${e.pgid} is another process's now — lease dropped, nothing signalled`,
           );
+          // Wait for detached attempts even if the primary group has been reused.
+          if (e.codex_attempt) leases.push({ ...e, pgid: undefined });
           continue;
         }
         killProcessGroup(e.pgid, "SIGTERM");
@@ -1617,7 +1627,22 @@ export class Pool {
     fs.mkdirSync(this.dir, { recursive: true });
     const fp = path.join(this.dir, POOL_FILE);
     if (!fs.existsSync(fp)) fs.writeFileSync(fp, "", { flag: "a" });
-    this._sampleProcesses(fs.readFileSync(fp, "utf8"), Date.now());
+    const before = fs.readFileSync(fp, "utf8");
+    this._sampleProcesses(before, Date.now());
+    // Host inspection can take seconds or be denied to a sandboxed pool caller. Do it outside the lock.
+    // Attempts whose launcher dies after this snapshot stay held until the next pass.
+    const drained = new Set<string>();
+    if (before.includes('"codex_attempt"')) {
+      for (const entry of readState(before, fp).leases) {
+        if (!entry.codex_attempt || this._probes.isAlive(entry.pid)) continue;
+        try {
+          if (this._probes.killAttemptMembers?.(entry.codex_attempt))
+            drained.add(entry.codex_attempt);
+        } catch {
+          // A subsequent host pass retries. Other accounts and thread leases may proceed.
+        }
+      }
+    }
     const release = await lockfile.lock(fp, {
       stale: LOCK_STALE_MS,
       retries: POOL_LOCK_RETRIES,
@@ -1631,13 +1656,16 @@ export class Pool {
           this._probes.isGroupAlive(e.pgid));
       const now = Date.now();
       const state = this._reapOrphans(change(readState(raw, fp)), now);
+      const heldAttempts = new Set(
+        state.leases.filter(e => e.codex_attempt && !drained.has(e.codex_attempt)).map(e => e.id),
+      );
       const load = this._load();
       const view = this._mark(
         schedule(
           state,
           this.config(),
           load,
-          live,
+          e => heldAttempts.has(e.id) || live(e),
           now,
           this._runs(state.leases, now),
           load < this._cpus - EXPRESS_CPU_RESERVE,

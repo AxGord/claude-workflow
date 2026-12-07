@@ -516,6 +516,32 @@ const readPool = (dir: string): PoolState => {
 };
 
 describe("Pool", () => {
+  it("holds a dead launcher's account across a denied scan and a cleanup sweep before regrant", async () => {
+    const dir = poolDir();
+    const locks = ["codex:fixture"];
+    const previous = entry(0, { locks, started: 1, owns_group: true, codex_attempt: "attempt" });
+    const waiting = entry(0, { locks, pid: process.pid });
+    fs.writeFileSync(
+      path.join(dir, "pool.json"),
+      JSON.stringify({ leases: [previous], waiting: [waiting] }),
+    );
+    let scans = 0;
+    const pool = new Pool(dir, {
+      ...fakeProbes(),
+      isAlive: pid => pid === process.pid,
+      killAttemptMembers: id => {
+        expect(id).toBe("attempt");
+        scans++;
+        if (scans === 1) throw new Error("ps EPERM");
+        return scans >= 3;
+      },
+    });
+    for (const owner of [previous, previous, waiting]) {
+      const view = await pool.status();
+      expect(ids(view.leases)).toEqual([owner.id]);
+    }
+  });
+
   it("default budget = performance cores − 2 (at least 1); config.yaml overrides; a bad key throws", () => {
     const dir = tmp("wf-pool-");
     expect(new Pool(dir, fakeProbes()).config()).toEqual({

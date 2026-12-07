@@ -1,6 +1,7 @@
 #!/bin/sh
 # `npm run check` of the tree in the current directory, under pool leases sized to what each half of it uses:
-# the engine's own gates and a worker's by-hand run. The static half (tsc, biome, eslint, ast-grep) is serial and
+# the engine's host gates and a Claude worker's by-hand run. Codex workers leave this full check to the host gate.
+# The static half (tsc, biome, eslint, ast-grep) is serial and
 # uses about 2 cores. The test half (vitest, the pane tests, check:ci) uses about as many cores as vitest has
 # workers, and vitest.config.ts makes that the grant (WF_THREADS). One lease over the whole run holds the wide
 # half's threads through the narrow half (measured: 8 held, 4.6 used), and a lease held around a second wf-run

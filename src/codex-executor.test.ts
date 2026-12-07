@@ -128,24 +128,39 @@ describe("model_table Codex rows", () => {
     expect(r.note).toContain("executor fallback (codex w1 usage limit until");
   });
 
-  it("an engine write of executor / executor_fallback re-derives the stage rows", async () => {
-    const { engine, storage } = createTestEngine({
-      task: {
-        initial: "work",
-        model_table: TABLE,
-        states: {
-          work: { prompt: "{{context.model_plan}}", transitions: { done: "end" } },
-          end: { terminal: true, outcome: "complete" },
+  it.each([
+    { mode: "claude", model: CODEX_ROW.fallback.model, fallback: "codex w1 usage limit" },
+    { mode: "wait", model: CODEX_ROW.model, fallback: undefined },
+  ])(
+    "engine writes of executor and executor_fallback re-derive stage rows in $mode mode",
+    async ({ mode, model, fallback }) => {
+      const project = tmp("executor-policy");
+      const settings = path.join(project, ".claude", "workflows");
+      fs.mkdirSync(settings, { recursive: true });
+      fs.writeFileSync(
+        path.join(settings, "settings.json"),
+        JSON.stringify({ codex: { on_failure: mode } }),
+      );
+      const { engine, storage } = createTestEngine({
+        task: {
+          initial: "work",
+          model_table: TABLE,
+          states: {
+            work: { prompt: "{{context.model_plan}}", transitions: { done: "end" } },
+            end: { terminal: true, outcome: "complete" },
+          },
         },
-      },
-    });
-    const s = await engine.start("task");
-    await engine.setContext(s.sessionId, "difficulty", 3);
-    await engine.setContext(s.sessionId, "executor", "codex");
-    expect(storage.read(s.sessionId)!.context.model_plan).toBe("codex:gpt-6.1-terra");
-    await engine.setContext(s.sessionId, "executor_fallback", "codex w1 usage limit");
-    expect(storage.read(s.sessionId)!.context.model_plan).toBe("opus");
-  });
+      });
+      const s = await engine.start("task", undefined, undefined, project);
+      await engine.setContext(s.sessionId, "difficulty", 3);
+      await engine.setContext(s.sessionId, "executor", "codex");
+      expect(storage.read(s.sessionId)!.context.model_plan).toBe(CODEX_ROW.model);
+      await engine.setContext(s.sessionId, "executor_fallback", "codex w1 usage limit");
+      const context = storage.read(s.sessionId)!.context;
+      expect(context.model_plan).toBe(model);
+      expect(context.executor_fallback).toBe(fallback);
+    },
+  );
 });
 
 describe("owner pid", () => {
@@ -420,7 +435,24 @@ const end = () => {
   console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 1000, cached_input_tokens: 600, output_tokens: 50 } }));
   process.exit(0);
 };
-if (process.env.FAKE_WAIT_FOR_QUEUE) {
+if (mode === "orphan" || mode === "clean-orphan" || mode === "launcher-death") {
+  const ready = path.join(home, mode + ".pid");
+  const probe = require("node:child_process").spawn(process.execPath, ["-e", 'require("fs").writeFileSync(process.argv[1], String(process.pid)); setTimeout(() => {}, 15000);', ready], {
+    detached: true,
+    stdio: mode === "orphan" ? ["ignore", "inherit", "inherit"] : "ignore",
+    env: mode === "clean-orphan" ? {} : process.env,
+  });
+  probe.unref();
+  const wait = setInterval(() => {
+    if (fs.existsSync(ready) && mode !== "launcher-death") { clearInterval(wait); end(); }
+    else if (Date.now() - start > 10000) process.exit(3);
+  }, 20);
+} else if (process.env.FAKE_PREVIOUS_PID) {
+  try { process.kill(Number(process.env.FAKE_PREVIOUS_PID), 0); }
+  catch (err) { if (err.code === "ESRCH") end(); throw err; }
+  console.error("account regranted with previous child alive");
+  process.exit(3);
+} else if (process.env.FAKE_WAIT_FOR_QUEUE) {
   const wait = setInterval(() => {
     const pool = JSON.parse(fs.readFileSync(path.join(process.env.WF_POOL_DIR, "pool.json")));
     if (pool.waiting.length > 0) { clearInterval(wait); end(); }
@@ -447,6 +479,11 @@ describe("wf-codex", () => {
     fs.writeFileSync(fake, FAKE_CODEX, { mode: 0o755 });
     fs.mkdirSync(plugin, { recursive: true });
     fs.writeFileSync(path.join(plugin, "package.json"), '{"type":"module"}');
+    fs.mkdirSync(path.join(plugin, "scripts"));
+    fs.copyFileSync(
+      path.join(SRC, "../scripts/codex-supervise.py"),
+      path.join(plugin, "scripts/codex-supervise.py"),
+    );
     for (const entry of ["codex-cli", "wf-run"])
       await build({
         entryPoints: [path.join(SRC, `${entry}.ts`)],
@@ -471,6 +508,7 @@ describe("wf-codex", () => {
     account: string,
     env: Record<string, string> = {},
     extra: string[] = [],
+    spawned?: (pid: number) => void,
   ): Promise<{ code: number | null; out: string; err: string }> =>
     new Promise(resolve => {
       const child = spawn(
@@ -506,6 +544,7 @@ describe("wf-codex", () => {
           },
         },
       );
+      spawned?.(child.pid!);
       let out = "";
       let err = "";
       child.stdout.on("data", (b: Buffer) => (out += b.toString()));
@@ -531,6 +570,51 @@ describe("wf-codex", () => {
     expect(args).toContain('model_reasoning_effort="high"');
     expect(args).toContain('WF_OWNER_PID="4242"');
   });
+
+  it.each(["orphan", "clean-orphan"])("reaps the detached %s before returning", async mode => {
+    const file = path.join(home, mode + ".pid");
+    try {
+      const result = await run("w1", { FAKE_MODE: mode });
+      expect(result.code, result.err).toBe(0);
+      const pid = Number(fs.readFileSync(file, "utf8"));
+      expect(() => process.kill(pid, 0)).toThrowError(/ESRCH/);
+    } finally {
+      stopProbe(file);
+    }
+  });
+
+  function stopProbe(file: string): void {
+    if (!fs.existsSync(file)) return;
+    const pid = Number(fs.readFileSync(file, "utf8"));
+    if (pid > 1) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+      }
+    }
+    fs.rmSync(file);
+  }
+
+  it("recovers a detached child after launcher death before regranting its account", async () => {
+    const file = path.join(home, "launcher-death.pid");
+    let launcher = 0;
+    const first = run("w1", { FAKE_MODE: "launcher-death" }, [], pid => {
+      launcher = pid;
+    });
+    try {
+      for (let i = 0; i < 250 && !fs.existsSync(file); i++)
+        await new Promise(resolve => setTimeout(resolve, 20));
+      const pid = Number(fs.readFileSync(file, "utf8"));
+      process.kill(launcher, "SIGKILL");
+      expect((await first).code).toBeNull();
+      const next = await run("w1", { FAKE_PREVIOUS_PID: String(pid) }, ["--wait-timeout", "8"]);
+      expect(next.code, next.err).toBe(0);
+    } finally {
+      stopProbe(file);
+      await first;
+    }
+  }, 25000);
 
   it("--last-message hands Codex's own `-o` file on, and without it no `-o`", async () => {
     const file = path.join(scratch, "last.md");

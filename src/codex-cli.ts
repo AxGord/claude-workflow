@@ -9,7 +9,8 @@
 // A run holds the account's pool lock (`codex:<NAME>`, one Codex worker per account) through the shared pool, runs
 // `codex exec` in DIR with the account's CODEX_HOME (settings.json `codex.accounts`), a workspace-write
 // sandbox, the engine's MCP server (acting for the session's Claude Code process, WF_OWNER_PID) and its
-// gates as Codex hooks, and the prompt on stdin. stdout: the run's total tokens (digits); stderr: one usage
+// gates as Codex hooks, and the prompt on stdin. A host supervisor reaps detached children. The pool records
+// the attempt for recovery before regranting a dead launcher's account. stdout: the run's total tokens (digits); stderr: one usage
 // line. Exit: Codex's own; 76 = the account's usage limit (now, or a recorded reset still ahead: no run),
 // recorded with the reset Codex reported; 75 = the account stayed busy past --wait-timeout.
 // A chain of accounts (`a,b`) is tried in order: an account whose recorded limit is still ahead is skipped, one that
@@ -22,6 +23,7 @@
 // `wait`: it sleeps, in this one call, until the earliest recorded reset of the chain (cut by --max-wait when given; an
 // account with no recorded reset: at most 900 s), prints what it waited for and exits 0, so the stage is run again.
 import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -49,6 +51,7 @@ import {
   usageLimitMessage,
   usageLine,
 } from "./codex.js";
+import { SUPERVISOR_ENV, reapAttempt } from "./codex-processes.js";
 import { CODEX_AGENT_TYPE_ENV } from "./codex-gate.js";
 import { delegatedOwnerPid } from "./owner-pid.js";
 import { Pool, describeWait, resolvePoolDir } from "./pool.js";
@@ -70,7 +73,6 @@ const WAIT_ATTEMPTS_PER_ACCOUNT = 2;
 
 /** The plugin root: the directory above `build/`, where wf-run and the hooks live. */
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-
 export interface CodexCliOptions {
   /** The accounts to try, in order (`--account a,b`). */
   readonly accounts: readonly string[];
@@ -528,6 +530,7 @@ async function attemptOn(
   let cpuMs: number | undefined;
   const waitSec = opts.waitTimeoutSec ?? (wait ? DEFAULT_ATTEMPT_TIMEOUT_SEC : undefined);
   try {
+    const attemptId = randomUUID();
     const pool = new Pool(poolDir);
     const got = await pool.acquire(
       {
@@ -538,6 +541,7 @@ async function attemptOn(
         label: `codex ${account}`,
         sessionId: process.env.WF_SESSION_ID,
         ownsGroup: true,
+        codexAttempt: attemptId,
       },
       {
         signal: ac.signal,
@@ -557,17 +561,27 @@ async function attemptOn(
       };
     }
     const { lease } = got;
+    let cleanupFailed = false;
     try {
       const held = activeLimit(poolDir, account);
       if (held) return { held: limitReason(held) };
-      const env: NodeJS.ProcessEnv = { ...process.env, CODEX_HOME: home };
+      const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        CODEX_HOME: home,
+        [SUPERVISOR_ENV]: attemptId,
+      };
+      delete env.WF_CODEX_ATTEMPT;
       if (opts.agentType) env[CODEX_AGENT_TYPE_ENV] = opts.agentType;
       else delete env[CODEX_AGENT_TYPE_ENV];
       const events = opts.events ? fs.openSync(opts.events, "a") : undefined;
       try {
         ({ code, cpuMs } = await runCommand(
-          process.env.WF_CODEX_BIN || "codex",
-          args,
+          "python3",
+          [
+            path.join(PLUGIN_ROOT, "scripts/codex-supervise.py"),
+            process.env.WF_CODEX_BIN || "codex",
+            ...args,
+          ],
           {
             ...priority,
             runTimeoutSec:
@@ -580,6 +594,14 @@ async function attemptOn(
             cwd: opts.cwd,
             env,
             input: CODEX_PREAMBLE + brief,
+            afterExit: async () => {
+              try {
+                await reapAttempt(attemptId);
+              } catch (error) {
+                cleanupFailed = true;
+                throw error;
+              }
+            },
             stderr: stderrLines,
             stdout: chunk => {
               chunks.push(chunk);
@@ -602,7 +624,7 @@ async function attemptOn(
         ac.signal.aborted,
       );
     } finally {
-      await lease.release({ failed: code !== 0, cpuMs });
+      if (!cleanupFailed) await lease.release({ failed: code !== 0, cpuMs });
     }
   } finally {
     for (const sig of FORWARDED) process.off(sig, interrupt);

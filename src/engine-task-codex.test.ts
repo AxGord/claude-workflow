@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 import { afterEach, describe, expect, it } from "vitest";
+import { render } from "./template.js";
 import { Loader } from "./loader.js";
 import { chooseStages, hasCodexRows, withDefaultCodexRows } from "./model-table.js";
 import { TrustStore } from "./trust.js";
@@ -123,13 +124,36 @@ describe("engine-task's Codex path: wiring", () => {
     expect(ignored(".claude/workflows/engine-task.yaml")).toBe(1);
   });
 
-  it("a fix round and a rebase round take the first round's brief, with the cause", () => {
+  it("renders a Codex rebase brief with the conflict and sandbox checks after a previous fix", () => {
+    const context = {
+      wt: "/fixture/worktree",
+      branch: "eng/fixture",
+      fix_cause: "The previous caller required `npm run check` green before committing.",
+    };
+    let route = states.rebase_fix.transitions!.codex;
+    while (route !== "codex_run_mode") {
+      const state = states[route];
+      const values = Object.entries(state.context_set!).map(([key, value]) => [
+        key,
+        render(value, { context }),
+      ]);
+      Object.assign(context, Object.fromEntries(values));
+      route = state.on_success!;
+    }
+    const { codex_brief: brief } = context as typeof context & { codex_brief: string };
+    expect(brief).toContain("Rebase eng/fixture onto master in /fixture/worktree");
+    expect(brief).toMatch(/both master and the reviewed branch/);
+    expect(brief).toContain("npm run check:static");
+    expect(brief).toContain("--configLoader runner --no-cache --maxWorkers 1");
+    expect(brief).not.toMatch(/check-leased\.sh|`npm run check`/);
+  });
+
+  it("a rebase supplies its cause to the same fix brief and execute model", () => {
     const brief = states.work_codex.context_set!.codex_brief;
     expect(states.fix_codex.context_set!.codex_brief).toBe(brief);
-    expect(states.rebase_codex.context_set!.codex_brief).toBe(brief);
+    expect(states.rebase_codex.on_success).toBe("fix_codex");
     expect(brief).toContain("{{context.fix_cause}}");
     expect(states.fix_codex.context_set!.codex_model).toBe("{{context.model}}");
-    expect(states.rebase_codex.context_set!.codex_model).toBe("{{context.model}}");
     expect(states.work_codex.context_set!.codex_model).toBe("{{context.model}}");
     expect(states.review_codex.context_set!.codex_model).toBe("{{context.review_model}}");
   });
@@ -226,7 +250,7 @@ describe("engine-task's Codex path: codex_run", () => {
     expect(runs(env)).toContain("wait: held");
   });
 
-  it("the run's writable roots hold the wait-marker and browsers directories its brief names", () => {
+  it("the run creates writable artifact directories and the worker brief keeps checks in the foreground", () => {
     const p = plugin(
       'printf "%s\\n" "$@" > "$0.args"; while [ $# -gt 0 ]; do case "$1" in --last-message) f=$2;; esac; shift; done; echo x > "$f"; echo 1',
     );
@@ -235,7 +259,7 @@ describe("engine-task's Codex path: codex_run", () => {
     const roots = argv.flatMap((a, i) => (a === "--add-dir" ? [argv[i + 1]] : []));
     expect(roots).toEqual([`${p.wt}-logs`, `${p.wt}.log`, `${p.wt}-browsers`]);
     const brief = states.work_codex.context_set!.codex_brief;
-    expect(brief).toContain("{{context.wt}}.log/L.done");
+    expect(brief).toContain("Wait for checks and probes in the foreground");
     expect(brief).toContain("{{context.wt}}-browsers");
     for (const dir of [`${p.wt}.log`, `${p.wt}-browsers`])
       expect(fs.statSync(dir).isDirectory()).toBe(true);

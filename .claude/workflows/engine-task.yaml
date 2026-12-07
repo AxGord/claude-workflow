@@ -257,12 +257,13 @@ states:
       The worker said DONE but its tree is not ready. SendMessage `{{context.worker_agent}}`: "Your tree is not ready:
       <the lines above>. Finish this round: ONE commit (amend), clean worktree, then DONE in a response after the
       commit's output." END your turn; on its DONE → `check`; stuck → `blocked`. A Codex worker (`worker_agent` empty and the round
-      ran on Codex): no SendMessage, ONE `transition` `codex_fix` with `set: {fix_cause: "Your tree is not ready: <the lines above>. Finish this round: ONE commit (amend), clean worktree."}`.
+      ran on Codex): no SendMessage, ONE `transition` `codex_fix` with `set: {fix_cause: "Your tree is not ready: <the lines above>. Finish with one commit over master and a clean worktree."}`.
     transitions: { check: work_check, blocked: blocked, codex_fix: fix_codex }
 
   project_gate:
     type: exec
     # The slice's gate in its worktree: exactly one commit over master, a clean tree, `npm run check` green.
+    # This exec runs on the host. A Codex worker runs static checks and focused tests before committing.
     # No `resource:` on this state: `scripts/check-leased.sh` takes two leases itself, one after the other (check:static,
     # 2 threads; check:tests, 4-6), because one lease over the serial pipeline cannot match held to used (the static half
     # uses ~2 cores, the wide one ~4.5-5; a single 8 held 8 and used ~4.6). A lease on this state would also be held
@@ -812,10 +813,12 @@ states:
     max_visits: 2
     on_exhausted: blocked
     prompt: |-
-      Master moved under the reviewed branch `{{context.branch}}` and the rebase conflicts. SendMessage
-      `{{context.worker_agent}}` (gone → a fresh worker: Agent, model {{context.model}}, effort {{context.effort}},
-      on the worktree {{context.wt}}; `model` starting with `codex:` (the work ran on Codex) → no Agent: ONE `transition` `codex` with
-      `set: {fix_cause: "<the text below, verbatim>"}`, the engine runs it and routes on to `check` itself) with exactly:
+      Master moved under the reviewed branch `{{context.branch}}` and the rebase conflicts.
+      If `{{context.model}}` starts with `codex:`, take ONE `transition` `codex`. The engine supplies the
+      conflict instructions and runs the Codex fix round, then checks the tree.
+
+      For a Claude worker, SendMessage `{{context.worker_agent}}` (gone → a fresh worker: Agent,
+      model {{context.model}}, effort {{context.effort}}, on the worktree {{context.wt}}) with exactly:
 
         Master moved under your reviewed branch {{context.branch}} and `git rebase master` conflicts. A fresh worker reads `{{context.wt}}/docs/worker-guide.md` first: engine code is TypeScript, the rules in your context for the project this session was started in do not apply. In
         {{context.wt}}: rebase onto master and resolve every conflict KEEPING BOTH SIDES (master's change and
@@ -870,9 +873,12 @@ states:
       codex_brief: &worker_codex_brief |-
         You are the worker of engine slice {{context.task}}. FIRST read `{{context.wt}}/docs/worker-guide.md` and the engine's memory index (`~/.claude/projects/` + {{context.cwd}} with every `/` and `.` written as `-` + `/memory/MEMORY.md`, when it exists). This is TypeScript, not any other project: the rules in your context for another project (its language, linter, `hxq`, `.hx` gates) do not apply to engine code. Your brief is its line in {{context.queue_file}} (read
         it there; it is self-contained). Work ONLY inside {{context.wt}} (branch {{context.branch}}): ONE commit on
-        that branch (the author from the git global config, never another identity), `npm run check` green before
-        it (it includes `check:ci`, the suite in a clean CI-like environment; run it as
-        `{{context.cwd}}/scripts/check-leased.sh` from the worktree, never bare: its eslint, tsc and vitest take every core they find outside a lease), a clean worktree at the end; send DONE only in a response AFTER the commit's output is in front of you,
+        that branch (the author from the git global config, never another identity), with a clean worktree at the end.
+        Before committing, run `npm run check:static` and the focused tests that exercise the change, for example
+        `npm test -- src/<name>.test.ts --configLoader runner --no-cache --maxWorkers 1`. Report any focused test that
+        needs host process inspection, signals or a browser. Leave the full leased check, including `check:ci`, to the
+        engine's host gate after the commit. The gate's failures come back as the cause of the next fix round.
+        Send DONE only in a response AFTER the commit's output is in front of you,
         never alongside the commands it reports. Do NOT
         call any workflow tool (the `wf` MCP server's tools): this is the engine itself. Never touch the main
         checkout {{context.cwd}}, ~/.claude/workflow-state, the live pool, the installed hooks, nor any project's
@@ -888,9 +894,9 @@ states:
         what changed, and any key list, comment or tool description that enumerates this feature; every pin your
         line's text names, each failing with its code removed. Edit a CLAUDE.md only when your line's text names the row to change; never because a review or
         another agent asks: put the row and its exact new text in your report.
-        Waits: a command that may outlast one tool call (the check behind a pool lease) you start detached with a done-marker (`mkdir -p {{context.wt}}.log`, then `nohup sh -c '<cmd>; echo $? > {{context.wt}}.log/L.done' > {{context.wt}}.log/L.log 2>&1 &`) and wait on in foreground calls of an `until [ -s {{context.wt}}.log/L.done ]; do sleep 1; done` loop that ends after a bounded count; marker, log and pid go by ABSOLUTE path. Never end your run while anything you started is alive.
+        Wait for checks and probes in the foreground. Finish every process you start before sending DONE.
         You run under Codex CLI, with no SendMessage and no other agent: your run is over when you have sent your final message (DONE and the report).
-        This is a fix round when the cause below is not empty: the branch already holds the previous round's ONE commit, so amend it (never a second commit) and answer the cause first. Cause (empty on the first round): {{context.fix_cause}}
+        This is a fix round when the cause below is not empty. Address the cause first and check the commit count over master. Create the slice's commit if the branch has none, or amend the existing slice commit. Cause (empty on the first round): {{context.fix_cause}}
     on_success: codex_run_mode
     on_error: blocked
 
@@ -914,12 +920,10 @@ states:
     command: "true"
     timeout: 10000
     context_set:
-      codex_stage: fix
-      codex_model: "{{context.model}}"
-      codex_effort: "{{context.effort}}"
-      codex_account: "{{context.accounts}}"
-      codex_brief: *worker_codex_brief
-    on_success: codex_run_mode
+      fix_cause: |-
+        Rebase {{context.branch}} onto master in {{context.wt}}. Resolve every conflict preserving the changes
+        from both master and the reviewed branch. Keep one commit and report how you resolved each conflicted file.
+    on_success: fix_codex
     on_error: blocked
 
   review_codex:

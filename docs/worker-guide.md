@@ -14,12 +14,10 @@ For a worker, reviewer or investigator of an engine slice. The engine repo is Ty
 
 ## Build and check
 
-- `npm run build` compiles `src/` to `build/` with tsc 7. `npm test` runs vitest.
-- The gate is `npm run check`: tsc, biome format check, eslint against `eslint-baseline.json` (only new findings fail), ast-grep `scan`, vitest, the pane tests and `check:ci`.
-- Run it as `<main checkout>/scripts/check-leased.sh` from your worktree, never bare: it leases cores from the pool.
-- `check:ci` runs the suite in a clean environment (empty HOME, no git config, foreign time zone). A test that passes only with your own HOME fails it.
-- A fixed eslint finding left in the baseline fails the suite: re-record with `npm run lint:baseline` in the same commit.
-- A new behaviour gets a vitest pin that fails with its code removed. Name the pins in the CHANGELOG entry.
+- `npm run build` compiles `src/` to `build/`. `npm test` runs Vitest.
+- The host gate runs `npm run check` (static checks, Vitest, pane tests and `check:ci` with a clean environment). Claude workers run it before committing. Use `<main checkout>/scripts/check-leased.sh` from the worktree to lease cores.
+- Codex workers run `npm run check:static` and targeted `npm test -- <file> --configLoader runner --no-cache --maxWorkers 1`. Report tests that need the host. The full gate runs after the commit and sends failures to the fix round.
+- Re-record fixed eslint findings with `npm run lint:baseline`. Name each new regression test in CHANGELOG and verify that it fails with its code removed.
 
 ## The commit
 
