@@ -4,13 +4,14 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, expect, it, vi } from "vitest";
+import { limitFile, recordLimit } from "./codex.js";
 import { Engine } from "./engine.js";
 import { Executor, type ExecContext } from "./executor.js";
 import { Loader } from "./loader.js";
 import { projectCodexWhenAllLimited } from "./project-settings.js";
 import type { WhenAllLimited } from "./model-table.js";
 import { cleanupDir, InMemoryStorage, removeTempPlugin, tempPlugin } from "./test-helpers.js";
-import type { ActionResult, StateDefinition } from "./types.js";
+import type { ActionResult, CodexChain, StateDefinition } from "./types.js";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const WORKFLOW = "engine-task-at-work";
@@ -78,8 +79,11 @@ interface Fixture {
   readonly stage?: "work" | "repro" | "repro_route" | "review" | "review_verify" | "rebase_fix";
   readonly route?: "codex" | "codex_fix";
   readonly supported?: Readonly<Record<string, readonly string[] | null>>;
+  readonly defaultBands?: readonly { upto: number; chain: CodexChain }[];
+  readonly difficulty?: string;
   readonly script?: string;
   readonly attemptTimeout?: number;
+  readonly limitedUntilReset?: string;
   readonly stickyFallback?: string;
   readonly missingWorktree?: boolean;
   readonly adoptFallback?: boolean;
@@ -115,7 +119,17 @@ async function attemptStage(mode: WhenAllLimited, failure: Failure, fixture: Fix
         name: WORKFLOW,
         extends: "engine-task",
         initial: stage === "repro_route" ? "fixture_route" : stage,
-        states: { fixture_route: { prompt: "Fixture", transitions: { run: "repro_route" } } },
+        states: {
+          fixture_route: { prompt: "Fixture", transitions: { run: "repro_route" } },
+          ...(fixture.limitedUntilReset
+            ? {
+                work_check: {
+                  prompt: "Next stage on {{context.model}}",
+                  transitions: { next: "work" },
+                },
+              }
+            : {}),
+        },
       }),
     );
     const accounts = fixture.supported
@@ -147,6 +161,7 @@ async function attemptStage(mode: WhenAllLimited, failure: Failure, fixture: Fix
         codex: {
           accounts,
           on_failure: mode,
+          default_bands: fixture.defaultBands,
           default_account: fixture.supported
             ? Object.keys(accounts)
             : failure.accounts === "unknown-default"
@@ -183,7 +198,8 @@ async function attemptStage(mode: WhenAllLimited, failure: Failure, fixture: Fix
       bin,
       [
         "#!/bin/sh",
-        'printf "%s\\n" "${CODEX_HOME##*/}" >> "$FIXTURE_LAUNCHES"',
+        'prev=; for arg do [ "$prev" != -m ] || model=$arg; case "$arg" in model_reasoning_effort=*) effort=${arg#*=};; esac; prev=$arg; done',
+        'printf "%s %s %s\\n" "${CODEX_HOME##*/}" "$model" "$effort" >> "$FIXTURE_LAUNCHES"',
         fixture.script ??
           `[ -z "$FIXTURE_ERROR" ] || printf '%s\\n' "$FIXTURE_ERROR" >&2\nexit ${failure.exit}`,
         "",
@@ -195,7 +211,15 @@ async function attemptStage(mode: WhenAllLimited, failure: Failure, fixture: Fix
     vi.stubEnv("WF_CODEX_BIN", bin);
     vi.stubEnv("FIXTURE_LAUNCHES", launches);
     vi.stubEnv("FIXTURE_ERROR", failure.message ?? "");
-    vi.stubEnv("WF_POOL_DIR", path.join(dir, "pool"));
+    const poolDir = path.join(dir, "pool");
+    vi.stubEnv("WF_POOL_DIR", poolDir);
+    if (fixture.limitedUntilReset)
+      recordLimit(poolDir, {
+        account: fixture.limitedUntilReset,
+        at: new Date().toISOString(),
+        resets_at: "2100-01-01T00:00:00Z",
+        reason: "fixture",
+      });
 
     const loader = new Loader(path.join(ROOT, "templates"), workflows, null);
     const storage = new InMemoryStorage();
@@ -205,7 +229,7 @@ async function attemptStage(mode: WhenAllLimited, failure: Failure, fixture: Fix
     const wt = fixture.missingWorktree ? path.join(dir, "removed") : project;
     const start = await engine.start(WORKFLOW, undefined, undefined, project, undefined, {
       executor: "codex",
-      ...(stage === "repro_route" ? {} : { difficulty: "5" }),
+      ...(stage === "repro_route" ? {} : { difficulty: fixture.difficulty ?? "5" }),
       review_class: "light",
       task: "CODEX-FAILURE",
       wt,
@@ -250,9 +274,19 @@ async function attemptStage(mode: WhenAllLimited, failure: Failure, fixture: Fix
         : start.currentStateName === stage && String(start.context.model).startsWith("codex:")
           ? await engine.transition(start.sessionId, fixture.route ?? "codex")
           : start;
+    const choices = fs.existsSync(launches)
+      ? fs.readFileSync(launches, "utf8").trim().split("\n")
+      : [];
+    let afterReset;
+    if (fixture.limitedUntilReset && result.currentStateName === "work_claude") {
+      fs.rmSync(limitFile(poolDir, fixture.limitedUntilReset));
+      afterReset = await engine.transition(start.sessionId, "check");
+    }
     return {
       result,
-      launched: fs.existsSync(launches) ? fs.readFileSync(launches, "utf8").trim().split("\n") : [],
+      afterReset,
+      choices,
+      launched: choices.map(line => line.split(" ")[0]),
       runLog: result.history.some(
         entry => entry.to === "codex_run" || entry.to === "codex_run_wait",
       )
@@ -280,6 +314,34 @@ it("keeps the Claude fallback in claude mode", async () => {
   expect(result.currentStateName).toBe("work_claude");
   expect(result.context.model).toBe("sonnet");
   expect(launched).toEqual(["worker"]);
+});
+
+it("runs only the limited stage on its Claude row when another entry is incompatible", async () => {
+  const { result, afterReset, launched } = await attemptStage("claude", EXIT_77, {
+    supported: { rejected: ["other-model"], worker: ["work-model"] },
+    defaultBands: [
+      {
+        upto: 10,
+        chain: [
+          { account: "rejected", model: "unavailable" },
+          { account: "worker", model: "work-model" },
+        ],
+      },
+    ],
+    limitedUntilReset: "worker",
+  });
+  expect(launched).toEqual([]);
+  expect(result.currentStateName).toBe("work_claude");
+  expect(result.history.map(entry => entry.to)).toContain("codex_limited");
+  expect(result.context).toMatchObject({
+    model: "sonnet",
+    codex_ran_account: "",
+    codex_ran_model: "",
+  });
+  expect(result.context.codex_fell_back).toContain("codex worker usage limit until");
+  expect(result.context.codex_fell_back).not.toContain("rejected");
+  expect(result.context.executor_fallback).toBeUndefined();
+  expect(afterReset?.context.model).toMatch(/^codex:/);
 });
 
 it("blocks an opted-in line with no difficulty before a stage can use its Claude row", async () => {
@@ -313,6 +375,78 @@ const WRITE_REPRO_ANSWER = [
   'while [ "$#" -gt 0 ] && [ "$1" != -o ]; do shift; done',
   'printf "REPRO-NONE fixture\\n" > "$2"',
 ].join("\n");
+
+it.each(["wait", "claude"] as const)(
+  "launches the next configured account with its own model and effort after a limit in %s mode",
+  async mode => {
+    const { result, choices, runLog } = await attemptStage(mode, EXIT_77, {
+      stage: "repro",
+      difficulty: "3",
+      supported: { personal: ["personal-model"], worker: ["work-model", "hard-model"] },
+      defaultBands: [
+        {
+          upto: 3,
+          chain: [
+            { account: "personal", model: "personal-model" },
+            { account: "worker", model: "work-model", effort: "medium" },
+          ],
+        },
+        { upto: 10, chain: [{ account: "worker", model: "hard-model" }] },
+      ],
+      script: `if [ "$(basename "$CODEX_HOME")" = personal ]; then
+        echo '{"type":"turn.failed","error":{"message":"You have hit your usage limit."}}'
+        exit 1
+      fi
+      ${WRITE_REPRO_ANSWER}`,
+    });
+    expect(choices).toEqual(['personal personal-model "high"', 'worker work-model "medium"']);
+    expect(result.currentStateName).toBe("repro_stop");
+    expect(result.context).toMatchObject({
+      codex_ran_stage: "repro",
+      codex_ran_account: "worker",
+      codex_ran_model: "codex:work-model",
+      tokens_codex: "0",
+    });
+    expect(runLog).toContain("codex:personal-model/high@personal exit 76");
+    expect(runLog).toContain("repro codex:work-model@worker tokens=0 exit=0");
+  },
+);
+
+it.each(["wait", "claude"] as const)(
+  "skips cached and runtime model rejections within a configured band in %s mode",
+  async mode => {
+    const { result, choices, runLog } = await attemptStage(mode, EXIT_77, {
+      stage: "repro",
+      supported: { cached: ["other-model"], rejected: null, worker: ["work-model"] },
+      defaultBands: [
+        {
+          upto: 10,
+          chain: [
+            { account: "cached", model: "cached-model" },
+            { account: "rejected", model: "rejected-model" },
+            { account: "worker", model: "work-model" },
+          ],
+        },
+      ],
+      script: `if [ "$(basename "$CODEX_HOME")" = rejected ]; then
+        echo '{"type":"turn.failed","error":{"code":"model_not_found"}}'
+        exit 1
+      fi
+      ${WRITE_REPRO_ANSWER}`,
+    });
+    expect(choices).toEqual(['rejected rejected-model "high"', 'worker work-model "high"']);
+    expect(result.currentStateName).toBe("repro_stop");
+    expect(result.context).toMatchObject({
+      codex_ran_account: "worker",
+      codex_ran_model: "codex:work-model",
+    });
+    expect(runLog).toContain(
+      "skipping cached: model cached-model is absent from models_cache.json",
+    );
+    expect(runLog).toContain("skipping rejected: model_not_found");
+    expect(runLog).toContain("repro codex:work-model@worker tokens=0 exit=0");
+  },
+);
 
 it("skips a cached mismatch and a model_not_found response in favor of a compatible account", async () => {
   const { result, launched, runLog } = await attemptStage("wait", EXIT_77, {

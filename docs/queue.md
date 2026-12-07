@@ -533,7 +533,7 @@ model_table:
 - A Codex row names its `account` (a name, or an ordered list: [account chain](#an-account-chain)) and a Claude `fallback`; its effort may also be Codex's `ultra`. A Claude row with `account`, `fallback` or `ultra` fails the load.
 - `account` is a name the project maps to a `CODEX_HOME` directory in `.claude/workflows/settings.json`: `{ "codex": { "accounts": { "codex-w1": "~/.codex-w1" } } }`. The interactive default `~/.codex` is refused.
 - The row runs as Codex only for a task whose `context.executor` is `codex` (the line's or the header's `executor:`). Any other task runs the fallback, so a trial opts lines in one by one.
-- Taken as Codex, the stage's keys are `model_<stage>` = `codex:<id>`, `effort_<stage>`, `account_<stage>` (the account the next run uses) and `accounts_<stage>` (the whole chain, comma-joined); `account` and `accounts` for the execute row. A fallback writes no account key.
+- Taken as Codex, the stage's keys are `model_<stage>` = `codex:<id>`, `effort_<stage>`, `account_<stage>` (the first account clear of usage limits) and `accounts_<stage>` (all account names, comma-joined). Execute also has the bare keys. Configured bands also give `codex_account_chain_<stage>` and `codex_account_chain` as JSON launch entries. Fallbacks clear the account keys.
 - In `claude` mode, a nonempty `executor_fallback` puts every Codex row of the task on its fallback. The `model` history line names the reason.
 
 #### An account chain
@@ -542,8 +542,11 @@ A Codex row's `account`, and `codex.default_account`, may be an ordered list: `[
 
 - A stage runs on the first account of the chain whose recorded usage limit (`<pool dir>/codex/<account>.limit.json`) is not still ahead. `account_<stage>` names it, `accounts_<stage>` holds the chain.
 - `wf-codex --account a,b` takes the chain: a run that hits an account's limit records it and runs the SAME stage on the next account, in the same call. Exit 76 reports usage limits for the accounts that can still run the stage. Stdout lists their limit reasons.
-- The result file names the account that ran. Under that account’s pool lock the CLI rechecks the limit, runs the attempt, reaps its process group and records any new limit before the next caller can launch.
-- In `claude` mode, when every account of the chain is limited, the stage runs its Claude `fallback`. The engine reads the limit records on every move into a state, so the stage's keys follow them: the `model` history line says `codex account limits` and lists each limited account with its reset. No `executor_fallback` is set for it: the next stage after a reset goes back to the first usable account.
+- At launch the supervisor publishes the account, model and effort in the result file. The workflow can recover the pair if the launcher dies. A lease timeout preserves the last launched pair. With no launch, those fields are null. Under that account’s pool lock the CLI rechecks the limit, runs the attempt, reaps its process group and records any new limit before the next caller can launch.
+- In `claude` mode, when every compatible entry is limited, the stage runs its Claude `fallback`.
+  - The rerun prompt sets `claude_fallback: true` to select the Claude row even when an incompatible account has quota.
+  - The engine reads the limit records on every move into a state, so the stage's keys follow them: the `model` history line says `codex account limits` and lists each limited account with its reset.
+  - No `executor_fallback` is set for it: the next stage after a reset goes back to the first usable account.
 - In `claude` mode, a limit whose reset Codex did not report leaves no active record. `engine-task` sets the task-wide `executor_fallback` in that case.
 
 #### When every account is limited
@@ -554,19 +557,21 @@ Set `codex.on_failure` to `claude` (default) or `wait` in the project settings. 
 - `engine-task` holds it: a limit (exit 76) goes to `codex_limit_mode` (`wf-codex --limit-mode` prints the mode), and in `wait` to `codex_wait`, which runs `wf-codex --wait-reset A`. Then the stage runs again. No `executor_fallback` is set and no Claude run happens for a limit.
 - `--wait-reset` sleeps to the earliest recorded reset of the chain in one call, however far. The state's timeout covers a weekly window, so a hold costs the same few transitions whatever the distance; `--max-wait` cuts it.
 - A chain with a limited account that has no recorded reset waits 900 s, or the earliest recorded reset when that is sooner. `engine-task` supplies only the limited accounts to the wait.
-- The pick admits no new `executor: codex` line while every account the default rows run on (else every mapped account) is limited; the line's reason says `codex: every account is at its usage limit until <reset>`. Lines of other executors, and answered waits resuming, are not held.
+- The pick admits no new `executor: codex` line while every account across the default rows (else every mapped account) is limited; the line's reason says `codex: every account is at its usage limit until <reset>`. Lines of other executors, and answered waits resuming, are not held.
 #### When a Codex run fails
 
 In `claude` mode, the whole chain keeps its three-hour stage deadline. In `wait` mode each attempt has up to three hours for the account lock and three hours to run. In `wait` mode, all opted-in stages stay on Codex and the driver reports `NEEDS-PARENT` if a stage blocks.
 
 - The CLI checks the entire account mapping before launch. A missing chain, unknown account or refused home blocks the first affected stage with the configuration error.
-- The CLI skips an account if its readable `models_cache.json` excludes the model or Codex rejects it as unavailable. The engine-task run log names the skipped account and reason.
+- In `wait` mode and for configured band chains, the CLI skips an account if its readable `models_cache.json` excludes that entry's model or Codex rejects it as unavailable. A successful stage with a usable final message keeps its verdict after a recoverable model diagnostic. The engine-task run log names each skipped account and reason.
 - Crashes, timeouts and unusable final messages get up to two attempts per account. The same stage moves to the next account after those attempts fail. Exhaustion blocks with the errors.
 - `wf-codex --failure-mode --cwd DIR` prints the policy. `--limit-mode` is an alias. Read it from `{{project_root}}` before entering a Claude fallback. Use `recheck_on_resume: true` on that decision so a restored exit code triggers a fresh policy check. The `engine-task` states give the full example.
 
 #### Which stages ran where
 
 `status` prints `CODEX STAGES: on Codex: <stages>; ON CLAUDE: <stages> (executor_fallback: <why>)` for a task that opted in. The engine records, per stage, each executor a state that spawns it ran on (`stages_executors`), so a stage that ran on Codex and then on its Claude rerun is in both lists. With `executor_fallback` set the line says `ON CLAUDE` whatever was recorded, since every later run is Claude.
+
+For the latest completed `engine-task` launch, `codex_ran_stage`, `codex_ran_account` and `codex_ran_model` identify the stage and the CLI's actual choice. The `codex-runs-<session>.txt` summary records `stage model@account tokens=… exit=…` for each launch. Configured band launches also log individual attempts, including the model and effort.
 
 #### The engine's default Codex rows
 
@@ -582,7 +587,7 @@ A task that opted in (`executor: codex`) whose workflow's table has no Codex row
 - Drivers and the dispatcher are not stages of a `model_table` and stay Claude.
 - The table's own row for each band is the row's `fallback`, so a stage that falls back, or a task that did not opt in, runs exactly the Claude rows it ran before.
 - In `claude` mode a table with any Codex row of its own gets no default.
-- The account is never part of the default. It is `codex.default_account` of the settings (a name or an [account chain](#an-account-chain)), else the only account `codex.accounts` maps.
+- The built-in rows use `codex.default_account` (a name or an [account chain](#an-account-chain)), else the only account `codex.accounts` maps. Set `codex.default_bands` to replace the built-in choices with a chain of account/model pairs for each band.
 - In `claude` mode without an account, the stages use the Claude rows and the model history records the reason. In `wait` mode the stage retains its Codex model so the launcher can report the missing account.
 - In `claude` mode the order is the workflow table, eligible default Codex rows, then the shared and local settings rows. In `wait` mode the engine applies the defaults after settings overrides and fills every Claude band, preserving explicit Codex rows.
 
@@ -607,7 +612,36 @@ A task that opted in (`executor: codex`) whose workflow's table has no Codex row
 }
 ```
 
-`codex.default_account` names the account of the default Codex rows when `accounts` maps several (a name, or a list: [account chain](#an-account-chain)); with one account it needs no key.
+**Default Codex bands.** Set `codex.default_bands` in either settings layer. Each band has a strictly ascending integer `upto`, ending at 10, and a nonempty ordered `chain`. Each account appears once per chain and must be mapped in the merged `codex.accounts`. An entry's `effort` defaults to `high`. The loader warns, with the account and model, when a readable `models_cache.json` lacks the model.
+
+```json
+{
+  "codex": {
+    "accounts": {
+      "codex-main": "~/.codex-main",
+      "codex-w1": "~/.codex-w1",
+      "codex-w2": "~/.codex-w2"
+    },
+    "default_bands": [
+      { "upto": 3, "chain": [
+        { "account": "codex-main", "model": "gpt-5.6-terra" },
+        { "account": "codex-w1", "model": "gpt-6.1-terra" },
+        { "account": "codex-w2", "model": "gpt-6.1-terra" }
+      ] },
+      { "upto": 6, "chain": [
+        { "account": "codex-w1", "model": "gpt-6.2-sol" },
+        { "account": "codex-w2", "model": "gpt-6.2-sol" }
+      ] },
+      { "upto": 10, "chain": [
+        { "account": "codex-w1", "model": "gpt-6.2-astra" },
+        { "account": "codex-w2", "model": "gpt-6.2-astra" }
+      ] }
+    ]
+  }
+}
+```
+
+The band chain takes precedence over `codex.default_account` and applies wherever the engine supplies a default Codex row. The same stage tries the next entry's own model and effort on a limit or a model rejection. Without `default_bands`, a single name or list in `default_account` keeps using the built-in models.
 
 To switch a stage back to Claude, replace its rows with Claude rows, or delete the stage from the file. With no local file nothing changes. The file is read when a session resolves its table, so a running session sees an edit at its next write.
 
@@ -619,6 +653,7 @@ To switch a stage back to Claude, replace its rows with Claude rows, or delete t
 ```
 
 - The brief is the Claude worker's own: Codex drives the worker's session through the engine's MCP server (`wf`), which `wf-codex` configures for it.
+- If `codex_account_chain_<stage>` (or execute's `codex_account_chain`) is present, pass it as `--chain "$CHAIN"` in place of `--account`, `--model` and `--effort`. On exit 76, pass the result file’s `limited_accounts` to `--limit` or `--wait-reset`. This excludes entries that cannot run their model.
 - That server acts for the Claude Code process that runs the exec (`WF_OWNER_PID`, in every exec's env), so the worker's calls own the session as a Claude worker's do. It runs no dashboard, watchdog or reaper of its own.
 - The server's environment is the exec's own, so a gate run through it sees what a Claude-run gate sees, a project's own switches included: every variable of the launching env is handed over by name (`env_vars`, no value in argv), except `WF_THREADS` and `WF_AGENT_TYPE` (one launch's, not the server's) and `CODEX_HOME`.
 - The server's tools run with no approval prompt (`default_tools_approval_mode="approve"`), so a worker's `queue_edit` or `modify` is not refused under `approval_policy=never`.
@@ -628,7 +663,7 @@ To switch a stage back to Claude, replace its rows with Claude rows, or delete t
 - `--last-message FILE` has Codex write its final message there (`codex exec -o`): the answer of a stage with no session of its own to read it from.
 - With `--last-message FILE` in `wait` mode, a blank answer fails the attempt. Use `--expect-verdict repro|review` to require the corresponding stage verdict as well.
 - Use `--attempt-timeout SEC` to bound each leased attempt. In `wait` mode the default is 10,800 seconds per attempt.
-- Exit 76 reports the usage limit. Other exits are Codex's own in `claude` mode. In `wait` mode, exit 77 means the chain had no usable result and stderr records why.
+- Exit 76 reports the usage limit. A child exit of 76 without a usage-limit diagnostic becomes exit 77. Other child exits are preserved in `claude` mode. In `wait` mode, exit 77 means the chain had no usable result and stderr records why.
 
 **The usage limit.** Codex's own records give the reset: the rate window it names as reached, else every window at 100%. Nothing is guessed.
 

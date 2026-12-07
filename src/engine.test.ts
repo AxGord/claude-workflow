@@ -360,6 +360,54 @@ describe("Engine", () => {
   });
 
   describe("action states", () => {
+    it("renders current stdout lines for context outputs and accepts an older token-only result", async () => {
+      setup({
+        act: {
+          initial: "run",
+          states: {
+            run: {
+              type: "exec",
+              command: "true",
+              context_set: {
+                tokens: "{{stdout_lines.0}}",
+                account: "{{stdout_lines.1}}",
+                model: "{{stdout_lines.2}}",
+              },
+              on_success: "after",
+              on_error: "fail",
+            },
+            after: {
+              prompt: "{{stdout_lines.2}}@{{stdout_lines.1}}",
+              transitions: { next: "legacy" },
+            },
+            legacy: {
+              type: "exec",
+              command: "true",
+              context_set: { tokens: "{{stdout_lines.0}}", model: "{{stdout_lines.2}}" },
+              on_success: "done",
+              on_error: "fail",
+            },
+            done: { terminal: true, prompt: "Done", outcome: "complete" },
+            fail: { terminal: true, prompt: "Failed", outcome: "fail" },
+          },
+        },
+      });
+
+      const succeeded = { type: "exec", success: true, exit_code: 0 } as const;
+      vi.spyOn(executor, "execute")
+        .mockResolvedValueOnce({ ...succeeded, stdout: "7\nworker\ncodex:worker-model\n" })
+        .mockResolvedValueOnce({ ...succeeded, stdout: "11\n" });
+      const start = await engine.start("act");
+      expect(start.prompt).toBe("codex:worker-model@worker");
+      expect(start.context).toMatchObject({
+        tokens: "7",
+        account: "worker",
+        model: "codex:worker-model",
+      });
+      const next = await engine.transition(start.sessionId, "next");
+      expect(next.context).toMatchObject({ tokens: "11", model: "" });
+    });
+
     it("auto-executes and routes on_success", async () => {
       setup({
         act: {

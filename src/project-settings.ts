@@ -3,7 +3,8 @@
 // `settings.local.json` beside it deep-merged over it (objects merge key by key; a scalar or an
 // array of the local file replaces). Keys: `priority`, `memory_write_gate`, `agents` (`max_live`),
 // `codex` (`accounts`: the CODEX_HOME of each account a model_table Codex row names; `default_account`:
-// the default account chain, `on_failure`: whether to allow Claude fallback) and
+// the default account chain; `default_bands`: difficulty bands with a model per account;
+// `on_failure`: whether to allow Claude fallback) and
 // `model_table` (per workflow, per stage: rows that replace the workflow's own rows of that stage).
 import fs from "node:fs";
 import path from "node:path";
@@ -18,11 +19,20 @@ import {
   withDefaultCodexRows,
   withStageOverrides,
 } from "./model-table.js";
-import { accountHome, activeLimit, type LimitRecord } from "./codex.js";
+import {
+  accountHome,
+  activeLimit,
+  cachedModelSupport,
+  codexModelId,
+  type LimitRecord,
+} from "./codex.js";
 import { projectRoot, resolvePoolDir } from "./pool.js";
 import {
   CodexAccountSchema,
   CodexAccountsSchema,
+  CodexChainSchema,
+  DIFFICULTY_MAX,
+  DIFFICULTY_MIN,
   ModelRowObjectSchema,
   PriorityLevelSchema,
   type ModelTable,
@@ -44,16 +54,35 @@ const AgentsSettingsSchema = z.strictObject({
   max_live: z.number().int().positive(),
 });
 
+const CodexDefaultBandsSchema = z
+  .array(
+    z.strictObject({
+      upto: z.number().int().min(DIFFICULTY_MIN).max(DIFFICULTY_MAX),
+      chain: CodexChainSchema,
+    }),
+  )
+  .nonempty()
+  .refine(
+    bands => bands.every((band, i) => i === 0 || band.upto > bands[i - 1].upto),
+    "bands must have strictly ascending upto",
+  )
+  .refine(
+    bands => bands.at(-1)?.upto === DIFFICULTY_MAX,
+    `the last upto must be ${DIFFICULTY_MAX}`,
+  );
+
 /**
  * Codex: each account a model_table row names → its `CODEX_HOME` directory (absolute, or `~/…`);
  * `default_account` = the account of the engine's default Codex rows, or an ordered chain of accounts (a
  * stage runs on the first whose usage limit is not ahead; absent: the one account there is);
+ * `default_bands` takes precedence and supplies an ordered chain of account/model choices per band;
  * `on_failure` = allow Claude fallback (default) or stay on Codex (`wait`).
  * `when_all_limited` is the old spelling. The local layer wins under either spelling.
  */
 const CodexSettingsSchema = z.strictObject({
   accounts: z.record(CodexAccountSchema, z.string().min(1)).optional(),
   default_account: CodexAccountsSchema.optional(),
+  default_bands: CodexDefaultBandsSchema.optional(),
   when_all_limited: z.enum(WHEN_ALL_LIMITED_MODES).optional(),
   on_failure: z.enum(WHEN_ALL_LIMITED_MODES).optional(),
 });
@@ -142,7 +171,46 @@ function readProjectSettings(cwd: string): ProjectSettings {
   const root = path.join(projectRoot(cwd), ".claude", "workflows");
   const shared = readSettingsFile(path.join(root, PROJECT_SETTINGS_FILE));
   const local = readSettingsFile(path.join(root, PROJECT_LOCAL_SETTINGS_FILE));
-  return deepMerge(shared, local);
+  const settings: ProjectSettings = deepMerge(shared, local);
+  const codex = settings.codex;
+  if (codex?.default_bands !== undefined) {
+    const file =
+      local.codex?.default_bands === undefined
+        ? PROJECT_SETTINGS_FILE
+        : PROJECT_LOCAL_SETTINGS_FILE;
+    validateCodexBands(codex.default_bands, codex.accounts ?? {}, path.join(root, file));
+  }
+  return settings;
+}
+
+// Settings are reread on every state entry. Warn once per configured account/model mismatch.
+const warnedBandModels = new Set<string>();
+
+function validateCodexBands(
+  bands: z.infer<typeof CodexDefaultBandsSchema>,
+  accounts: Readonly<Record<string, string>>,
+  file: string,
+): void {
+  for (const { upto, chain } of bands) {
+    for (const entry of chain) {
+      let home: string;
+      try {
+        home = accountHome(entry.account, accounts);
+      } catch (err) {
+        throw new Error(`${file}: codex.default_bands (upto ${upto}): ${(err as Error).message}`, {
+          cause: err,
+        });
+      }
+      const model = codexModelId(entry.model);
+      const key = JSON.stringify([file, entry.account, home, model]);
+      if (!warnedBandModels.has(key) && cachedModelSupport(home, model) === false) {
+        warnedBandModels.add(key);
+        console.error(
+          `${file}: codex.default_bands warning: account "${entry.account}" model "${model}" is absent from models_cache.json`,
+        );
+      }
+    }
+  }
 }
 
 /** The project's default priority level, or undefined when the file names none. */
@@ -184,7 +252,9 @@ export function codexAdmissionHold(
     const codex = readProjectSettings(cwd).codex;
     if (codex?.on_failure !== "wait") return undefined;
     const homes = codex.accounts ?? {};
-    const accounts = projectDefaultCodexAccounts(cwd) ?? Object.keys(homes);
+    const accounts = codex.default_bands
+      ? [...new Set(codex.default_bands.flatMap(band => band.chain.map(entry => entry.account)))]
+      : (defaultCodexAccounts(codex) ?? Object.keys(homes));
     for (const account of accounts) accountHome(account, homes);
     const limits = accounts.map(a => activeLimit(poolDir, a, now));
     const held = limits.filter((l): l is LimitRecord => l !== undefined);
@@ -199,15 +269,21 @@ export function codexAdmissionHold(
 }
 
 /**
- * The accounts the engine's default Codex rows run on, in order: `codex.default_account` (a name or a
- * list), else the only account `codex.accounts` maps; undefined when there is none or several and none
- * is named. A `default_account` name the accounts do not map throws, naming it.
+ * The name-only chain for the built-in Codex bands: `codex.default_account` (a name or a list), else
+ * the sole mapped account; undefined when there is none or several and none is named. A
+ * `default_account` name the accounts do not map throws, naming it.
  */
 export function projectDefaultCodexAccounts(
   cwd: string,
   validate = true,
 ): [string, ...string[]] | undefined {
-  const codex = readProjectSettings(cwd).codex;
+  return defaultCodexAccounts(readProjectSettings(cwd).codex, validate);
+}
+
+function defaultCodexAccounts(
+  codex: ProjectSettings["codex"],
+  validate = true,
+): [string, ...string[]] | undefined {
   if (codex === undefined) return undefined;
   const names = Object.keys(codex.accounts ?? {});
   if (codex.default_account !== undefined) {
@@ -224,8 +300,8 @@ export function projectDefaultCodexAccounts(
 
 /**
  * `table` for a task that opted in to Codex (`context.executor` is `codex`): the engine's default Codex
- * rows laid over it when it has no Codex row of its own (`withDefaultCodexRows`), on the project's
- * default account chain. In claude mode a missing chain leaves the table on Claude and adds a
+ * rows laid over it when it has no Codex row of its own (`withDefaultCodexRows`), using the configured
+ * bands or the built-in bands and name-only chain. In claude mode a missing chain leaves the table on Claude and adds a
  * notice. In wait mode the Codex rows remain selectable so the stage can report the missing chain.
  */
 export function projectCodexDefaults(
@@ -234,9 +310,12 @@ export function projectCodexDefaults(
   wait = false,
 ): { table: ModelTable; notice?: string } {
   if (defaultCodexStagesOf(table, wait).length === 0) return { table };
+  const codex = readProjectSettings(cwd).codex;
+  if (codex?.default_bands !== undefined)
+    return { table: withDefaultCodexRows(table, undefined, wait, codex.default_bands) };
   // In wait mode keep the Codex route even with a missing mapping. The stage launcher
   // checks its entire chain and reports the configuration error before starting Codex.
-  const chain = projectDefaultCodexAccounts(cwd, !wait);
+  const chain = defaultCodexAccounts(codex, !wait);
   if (chain === undefined && !wait)
     return {
       table,

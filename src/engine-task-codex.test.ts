@@ -185,14 +185,21 @@ describe("engine-task's Codex path: codex_run", () => {
       },
     };
   }
-  const WRITES_LAST =
-    'while [ $# -gt 0 ]; do case "$1" in --last-message) f=$2;; esac; shift; done; printf "DONE\\n" > "$f"; echo 1234';
+  const WRITES_LAST = `
+    while [ $# -gt 0 ]; do
+      case "$1" in --last-message) f=$2;; --result) r=$2;; esac
+      shift
+    done
+    echo '{"model":"codex:gpt-x","account":"acct"}' > "$r"
+    echo DONE > "$f"
+    echo 1234
+  `;
   const runs = (env: Record<string, string>): string => fs.readFileSync(env.RUNS, "utf8");
 
   it("a run that writes its final message is recorded with its tokens and goes to the reader", () => {
     const p = plugin(WRITES_LAST);
     const r = sh("codex_run", p.env);
-    expect(r.out.trim()).toBe("1234");
+    expect(r.out).toBe("1234\nacct\ncodex:gpt-x\n");
     expect(runs(p.env)).toBe("execute codex:gpt-x@acct tokens=1234 exit=0\n");
     expect(sh("codex_result", p.env).status).toBe(11);
     expect(sh("codex_result", { ...p.env, S: "review" }).status).toBe(12);
@@ -201,7 +208,7 @@ describe("engine-task's Codex path: codex_run", () => {
 
   it("a run that ends 0 with no final message is a failed run, and a usage limit is its own exit", () => {
     const none = plugin("echo 55");
-    expect(sh("codex_run", none.env).out.trim()).toBe("55");
+    expect(sh("codex_run", none.env).out).toBe("55\n\n\n");
     expect(runs(none.env)).toContain("exit=77");
     expect(sh("codex_result", none.env).status).toBe(77);
     const limit = plugin('echo "codex acct usage limit until X"; exit 76');
@@ -237,17 +244,29 @@ describe("engine-task's Codex path: codex_run", () => {
     expect(fs.readFileSync(log, "utf8")).not.toContain("workflow:reviewer");
   });
 
-  it("waits only for the limited accounts reported by the chain runner", () => {
+  it("passes only the reported accounts to both limit handlers", () => {
     const p = plugin(`
-      if [ "$1" = --wait-reset ]; then printf '%s\\n' "$2"; exit 0; fi
+      if [ "$1" = --wait-reset ] || [ "$1" = --limit ]; then printf '%s\\n' "$2"; exit 0; fi
       while [ $# -gt 0 ] && [ "$1" != --result ]; do shift; done
       printf '%s\\n' '{"limited_accounts":["held"],"tokens":{"total":3}}' > "$2"
       exit 76
     `);
     const env = { ...p.env, A: "unsupported,held" };
-    expect(sh("codex_run", env).out.trim()).toBe("3");
+    expect(sh("codex_run", env).out).toBe("3\n\n\n");
     expect(sh("codex_wait", env).out.trim()).toBe("held");
+    expect(sh("codex_limited", env).out.trim()).toBe("held");
     expect(runs(env)).toContain("wait: held");
+  });
+
+  it("logs the last published launch if the CLI dies before returning its result", () => {
+    const p = plugin(`
+      while [ $# -gt 0 ] && [ "$1" != --result ]; do shift; done
+      echo '{"running":true,"model":"codex:later","account":"second"}' > "$2"
+      exit 137
+    `);
+    const env = { ...p.env, A: "first,second" };
+    expect(sh("codex_run", env).out).toBe("0\nsecond\ncodex:later\n");
+    expect(runs(env)).toBe("execute codex:later@second tokens=? exit=killed\n");
   });
 
   it("the run creates writable artifact directories and the worker brief keeps checks in the foreground", () => {
@@ -264,6 +283,22 @@ describe("engine-task's Codex path: codex_run", () => {
     for (const dir of [`${p.wt}.log`, `${p.wt}-browsers`])
       expect(fs.statSync(dir).isDirectory()).toBe(true);
   });
+
+  it.each(["wait", "claude"])(
+    "recovers the launched pair when a later entry is killed in %s mode",
+    mode => {
+      const p = plugin(`echo ${mode}`);
+      const env = { ...p.env, A: "first,second" };
+      fs.mkdirSync(`${p.wt}-logs`);
+      fs.writeFileSync(
+        `${env.RUNS}.result.json`,
+        JSON.stringify({ account: "second", model: "codex:later" }),
+      );
+      sh("codex_failure_policy", env);
+      expect(runs(env)).toContain("execute codex:later@second tokens=? exit=killed\n");
+      expect(fs.existsSync(`${env.RUNS}.result.json`)).toBe(false);
+    },
+  );
 
   it("the fallback records itself and reruns the stage in a state of its own, never a visit of work, review or repro", () => {
     const p = plugin(WRITES_LAST);

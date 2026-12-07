@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // wf-codex: run one workflow stage on OpenAI Codex CLI instead of a Claude agent.
-//   wf-codex --account NAME[,NAME…] --model codex:<id> --effort LEVEL [--cwd DIR] [--add-dir DIR]… [--agent-type TYPE]
+//   wf-codex (--account NAME[,NAME…] --model codex:<id> --effort LEVEL | --chain JSON)
+//            [--cwd DIR] [--add-dir DIR]… [--agent-type TYPE]
 //            [--prompt TEXT | --prompt-file FILE] [--result FILE] [--last-message FILE] [--events FILE]
 //            [--wait-timeout SEC] [--tool-timeout SEC] [--attempt-timeout SEC] [--expect-verdict repro|review]
 //   wf-codex --limit NAME[,NAME…] [--cwd DIR]
@@ -14,8 +15,9 @@
 // line. Exit: Codex's own; 76 = the account's usage limit (now, or a recorded reset still ahead: no run),
 // recorded with the reset Codex reported; 75 = the account stayed busy past --wait-timeout.
 // A chain of accounts (`a,b`) is tried in order: an account whose recorded limit is still ahead is skipped, one that
-// hits its limit during the run records it and the same stage runs again on the next; 76 only when every account of
-// the chain is limited (stdout: each account's limit line, `; `-joined). The result file names the account that ran.
+// hits its limit during the run records it and the same stage runs again on the next; 76 only when every compatible account of
+// the chain is limited (stdout: each account's limit line, `; `-joined). With --chain each entry supplies
+// its own model and effort and incompatible entries are skipped. The result file names the account and model that ran.
 // `--limit NAME` prints the account's limit line (the active record, else the last one hit) and exits 0.
 // `--failure-mode` (alias `--limit-mode`) prints `codex.on_failure` (`claude` or `wait`). In wait mode,
 // wf-codex skips unsupported accounts, retries transient failures twice total per account, and exits nonzero
@@ -47,6 +49,7 @@ import {
   parseExecEvents,
   readRollout,
   recordLimit,
+  type CodexRunSpec,
   type TokenUsage,
   usageLimitMessage,
   usageLine,
@@ -57,10 +60,10 @@ import { delegatedOwnerPid } from "./owner-pid.js";
 import { Pool, describeWait, resolvePoolDir } from "./pool.js";
 import { commandPriority, FORWARDED, runCommand } from "./pool-command.js";
 import { projectCodexAccounts, projectCodexWhenAllLimited } from "./project-settings.js";
-import { CodexAccountSchema } from "./types.js";
+import { CodexAccountSchema, CodexChainSchema, type CodexChain } from "./types.js";
 
 const USAGE =
-  "usage: wf-codex --account NAME[,NAME…] --model codex:<id> --effort LEVEL [--cwd DIR] [--add-dir DIR]… [--agent-type TYPE] " +
+  "usage: wf-codex (--account NAME[,NAME…] --model codex:<id> --effort LEVEL | --chain JSON) [--cwd DIR] [--add-dir DIR]… [--agent-type TYPE] " +
   "[--prompt TEXT | --prompt-file FILE] [--result FILE] [--last-message FILE] [--events FILE] [--wait-timeout SEC] [--tool-timeout SEC] [--attempt-timeout SEC] [--expect-verdict repro|review]\n" +
   "       wf-codex --limit NAME[,NAME…] [--cwd DIR]\n" +
   "       wf-codex --failure-mode [--cwd DIR]\n" +
@@ -76,6 +79,8 @@ const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "
 export interface CodexCliOptions {
   /** The accounts to try, in order (`--account a,b`). */
   readonly accounts: readonly string[];
+  /** The `--chain` alternative to a shared `--model` and `--effort`. */
+  readonly chain?: CodexChain;
   readonly model?: string;
   readonly effort?: string;
   readonly cwd: string;
@@ -148,6 +153,7 @@ export function parseCodexArgs(argv: readonly string[], cwd: string): CodexCliOp
         break;
       case "--model":
       case "--effort":
+      case "--chain":
       case "--cwd":
       case "--agent-type":
       case "--prompt":
@@ -166,11 +172,22 @@ export function parseCodexArgs(argv: readonly string[], cwd: string): CodexCliOp
         throw new Error(`unknown argument ${flag}`);
     }
   }
+  let chain: CodexChain | undefined;
+  if (o.chain !== undefined) {
+    if (account !== undefined || limitMode || o.model !== undefined || o.effort !== undefined)
+      throw new Error("--chain replaces --account, --model and --effort for stage runs");
+    try {
+      chain = CodexChainSchema.parse(JSON.parse(o.chain));
+    } catch (err) {
+      throw new Error(`--chain: ${(err as Error).message}`, { cause: err });
+    }
+  }
   if (account === "" && !limitOnly && !waitReset)
     throw new Error(
-      "empty Codex account chain: configure codex.default_account or one codex.accounts entry in project settings",
+      "empty Codex account chain: configure codex.default_bands, codex.default_account or one codex.accounts entry in project settings",
     );
-  if (!account && !limitMode) throw new Error("--account (or --limit) is required");
+  if (!account && !chain && !limitMode)
+    throw new Error("--account, --chain or --limit is required");
   const secs = (name: string): number | undefined => {
     if (o[name] === undefined) return undefined;
     const n = Number(o[name]);
@@ -187,7 +204,8 @@ export function parseCodexArgs(argv: readonly string[], cwd: string): CodexCliOp
   if (attemptTimeoutSec !== undefined && attemptTimeoutSec * 1000 > 2_147_483_647)
     throw new Error("--attempt-timeout: seconds exceed the timer range");
   const opts: CodexCliOptions = {
-    accounts: account ? parseAccountChain(account) : [],
+    accounts: chain?.map(entry => entry.account) ?? (account ? parseAccountChain(account) : []),
+    ...(chain !== undefined ? { chain } : {}),
     limitOnly,
     limitMode,
     waitReset,
@@ -210,8 +228,10 @@ export function parseCodexArgs(argv: readonly string[], cwd: string): CodexCliOp
     ...(secs("wait-timeout") !== undefined ? { waitTimeoutSec: secs("wait-timeout") } : {}),
   };
   if (limitOnly || limitMode || waitReset) return opts;
-  if (!opts.model || codexModelId(opts.model) === "") throw new Error("--model is required");
-  if (!opts.effort) throw new Error("--effort is required");
+  if (!chain) {
+    if (!opts.model || codexModelId(opts.model) === "") throw new Error("--model is required");
+    if (!opts.effort) throw new Error("--effort is required");
+  }
   if ((opts.prompt === undefined) === (opts.promptFile === undefined))
     throw new Error("give exactly one of --prompt and --prompt-file");
   return opts;
@@ -308,6 +328,7 @@ export function gitWriteDirs(cwd: string): string[] {
 
 /** What one attempt on one account came to. */
 interface Attempt {
+  readonly launched: boolean;
   readonly exit: number;
   readonly stderr: string;
   readonly interrupted: boolean;
@@ -318,7 +339,9 @@ interface Attempt {
   readonly started: number;
 }
 
-async function run(opts: CodexCliOptions): Promise<number> {
+type LaunchChoice = Pick<CodexRunSpec, "model" | "effort"> & { account: string };
+
+export async function runCodex(opts: CodexCliOptions): Promise<number> {
   const env = process.env;
   const poolDir = resolvePoolDir(env);
   if (opts.limitMode) {
@@ -343,14 +366,27 @@ async function run(opts: CodexCliOptions): Promise<number> {
   const brief = opts.prompt ?? fs.readFileSync(opts.promptFile!, "utf8");
   if (opts.events) fs.writeFileSync(opts.events, "");
   const owner = delegatedOwnerPid(env);
-  const model = codexModelId(opts.model!);
+  const entries =
+    opts.chain ??
+    opts.accounts.map(account => ({
+      account,
+      model: opts.model!,
+      effort: opts.effort!,
+    }));
+  const skipIncompatible = wait || opts.chain !== undefined;
   const limited = new Map<string, string>();
+  let exit: number | undefined;
   let failed = false;
   let spent = 0;
-  let last: { account: string; attempt: Attempt } | undefined;
-  let args: string[] | undefined;
-  for (const [account, home] of homes) {
-    if (wait && cachedModelSupport(home, model) === false) {
+  let lastRun: (Attempt & { choice: LaunchChoice }) | undefined;
+  if (opts.result) fs.rmSync(opts.result, { force: true });
+  let launch: Omit<CodexRunSpec, "model" | "effort"> | undefined;
+  accounts: for (const entry of entries) {
+    const { account } = entry;
+    const model = codexModelId(entry.model);
+    const choice = { account, model, effort: entry.effort ?? "high" };
+    const home = homes.get(account)!;
+    if (skipIncompatible && cachedModelSupport(home, model) === false) {
       process.stderr.write(
         `wf-codex: skipping ${account}: model ${model} is absent from models_cache.json\n`,
       );
@@ -362,7 +398,7 @@ async function run(opts: CodexCliOptions): Promise<number> {
       limited.set(account, limitReason(held));
       continue;
     }
-    if (args === undefined) {
+    if (launch === undefined) {
       if (owner === undefined)
         process.stderr.write(
           "wf-codex: WF_OWNER_PID is not set (not run by a workflow exec): the worker's MCP server owns only the sessions it starts\n",
@@ -370,9 +406,7 @@ async function run(opts: CodexCliOptions): Promise<number> {
       fs.mkdirSync(poolDir, { recursive: true });
       const addDirs = [...new Set([...gitWriteDirs(opts.cwd), poolDir, ...opts.addDirs])];
       const mcpEnv = mcpEnvOf(env, owner ?? process.ppid);
-      args = codexExecArgs({
-        model,
-        effort: opts.effort!,
+      launch = {
         cwd: opts.cwd,
         addDirs,
         pluginRoot: PLUGIN_ROOT,
@@ -380,90 +414,89 @@ async function run(opts: CodexCliOptions): Promise<number> {
         mcpEnvVars: mcpEnvVarsOf(env, mcpEnv),
         toolTimeoutSec: opts.toolTimeoutSec,
         ...(opts.lastMessage !== undefined ? { lastMessageFile: opts.lastMessage } : {}),
-      });
+      };
     }
+    const args = codexExecArgs({ ...launch, model, effort: choice.effort });
     const maxAttempts = wait ? WAIT_ATTEMPTS_PER_ACCOUNT : 1;
     for (let n = 1; n <= maxAttempts; n++) {
-      if (wait && opts.lastMessage) fs.rmSync(opts.lastMessage, { force: true });
-      const attempt = await attemptOn(account, home, args, brief, opts, poolDir, wait);
+      if (skipIncompatible && opts.lastMessage) fs.rmSync(opts.lastMessage, { force: true });
+      const attempt = await attemptOn(choice, home, args, brief, opts, poolDir, wait);
       if ("held" in attempt) {
         limited.set(account, attempt.held);
         process.stderr.write(`wf-codex: ${attempt.held} — no run\n`);
         break;
       }
-      last = { account, attempt };
+      if (attempt.launched) lastRun = { ...attempt, choice };
       spent += attempt.usage?.total ?? 0;
-      if (attempt.interrupted) break;
+      if (attempt.interrupted) {
+        exit = wait || attempt.exit === 0 || attempt.exit === CODEX_LIMIT_EXIT ? 77 : attempt.exit;
+        break accounts;
+      }
       if (attempt.limit !== undefined) {
         limited.set(account, attempt.limit.reason);
-        break;
+        continue accounts;
       }
-      if (!wait) break;
-      const rejection = modelRejection([
-        ...attempt.parsed.failures,
-        ...attempt.parsed.errors,
-        ...attempt.stderr.split("\n"),
-      ]);
-      if (rejection !== undefined) {
-        last = { account, attempt: { ...attempt, exit: 77 } };
-        process.stderr.write(`wf-codex: skipping ${account}: ${rejection}\n`);
-        break;
+      if (skipIncompatible) {
+        const why = attemptFailure(attempt, opts);
+        // A terminal turn failure takes precedence even if Codex left a verdict.
+        // Recoverable events and stderr only explain an otherwise unsuccessful attempt.
+        const rejection =
+          modelRejection(attempt.parsed.failures) ??
+          (why && modelRejection([...attempt.parsed.errors, ...attempt.stderr.split("\n")]));
+        if (rejection !== undefined) {
+          process.stderr.write(`wf-codex: skipping ${account}: ${rejection}\n`);
+          continue accounts;
+        }
+        if (wait && why !== undefined) {
+          process.stderr.write(`wf-codex: ${account} attempt ${n}/${maxAttempts} failed: ${why}\n`);
+          if (n === maxAttempts) failed = true;
+          continue;
+        }
       }
-      const why = attemptFailure(attempt, opts);
-      if (why === undefined) break;
-      last = { account, attempt: { ...attempt, exit: 77 } };
-      process.stderr.write(`wf-codex: ${account} attempt ${n}/${maxAttempts} failed: ${why}\n`);
-      if (n === maxAttempts) failed = true;
+      // Only a classified usage limit can enter the workflow's limit route.
+      exit = attempt.exit === CODEX_LIMIT_EXIT ? 77 : attempt.exit;
+      break accounts;
     }
-    if (
-      last?.account === account &&
-      (last.attempt.interrupted ||
-        last.attempt.exit === 0 ||
-        (!wait && last.attempt.limit === undefined))
-    )
-      break;
   }
-  const attempt = last?.attempt;
-  const succeeded = attempt?.exit === 0 && !attempt.interrupted;
-  const held =
-    !succeeded &&
-    !attempt?.interrupted &&
-    !failed &&
-    limited.size > 0 &&
-    (wait || attempt === undefined || attempt.limit !== undefined);
+  const held = exit === undefined && !failed && limited.size > 0;
+  exit ??= held ? CODEX_LIMIT_EXIT : 77;
   const reasons = [...limited.values()];
   const reason = held ? reasons.join("; ") : undefined;
-  // 76 is reserved for a classified usage limit. A different failure may have the same raw exit.
-  const exit = held ? CODEX_LIMIT_EXIT : wait ? (succeeded ? 0 : 77) : (attempt?.exit ?? 77);
-  if (wait && !succeeded && !held)
-    process.stderr.write(`wf-codex: no usable Codex account for model ${model}\n`);
+  if (skipIncompatible && exit !== 0 && !held) {
+    const target = opts.chain ? "the chain" : `model ${codexModelId(opts.model!)}`;
+    process.stderr.write(`wf-codex: no usable Codex account for ${target}\n`);
+  }
   process.stdout.write(reason !== undefined ? `${reason}\n` : `${spent}\n`);
-  if (opts.result && (last !== undefined || wait))
+  if (opts.result) {
+    const launched = lastRun?.choice;
+    const tmp = `${opts.result}.${process.pid}.tmp`;
     fs.writeFileSync(
-      opts.result,
+      tmp,
       JSON.stringify(
         {
           executor: "codex",
-          model: `codex:${codexModelId(opts.model!)}`,
-          effort: opts.effort,
-          account: last?.account ?? null,
+          model: launched ? `codex:${launched.model}` : null,
+          effort: launched?.effort ?? null,
+          account: launched?.account ?? null,
           accounts_limited: reasons,
-          ...(wait && held ? { limited_accounts: [...limited.keys()] } : {}),
+          ...(held ? { limited_accounts: [...limited.keys()] } : {}),
           exit,
-          duration_ms: attempt === undefined ? 0 : Date.now() - attempt.started,
-          thread_id: attempt?.parsed.threadId ?? null,
-          tokens: attempt?.usage
-            ? { ...attempt.usage, total: spent }
+          duration_ms: lastRun === undefined ? 0 : Date.now() - lastRun.started,
+          thread_id: lastRun?.parsed.threadId ?? null,
+          tokens: lastRun?.usage
+            ? { ...lastRun.usage, total: spent }
             : spent > 0
               ? { total: spent }
               : null,
-          rate_limits: attempt?.rateLimits ?? null,
-          limit: reason !== undefined ? { reason, resets_at: attempt?.limit?.resets_at } : null,
+          rate_limits: lastRun?.rateLimits ?? null,
+          limit: reason !== undefined ? { reason, resets_at: lastRun?.limit?.resets_at } : null,
         },
         null,
         2,
       ) + "\n",
     );
+    fs.renameSync(tmp, opts.result);
+  }
   return exit;
 }
 
@@ -507,7 +540,7 @@ function attemptFailure(attempt: Attempt, opts: CodexCliOptions): string | undef
 
 /** Check the limit, launch and publish any new limit under the same account lease. */
 async function attemptOn(
-  account: string,
+  choice: LaunchChoice,
   home: string,
   args: readonly string[],
   brief: string,
@@ -515,6 +548,7 @@ async function attemptOn(
   poolDir: string,
   wait: boolean,
 ): Promise<Attempt | { held: string }> {
+  const { account } = choice;
   const started = Date.now();
   const priority = commandPriority(opts.cwd) ?? { priority: 0 };
   const ac = new AbortController();
@@ -553,6 +587,7 @@ async function attemptOn(
       const interrupted = got.status === "aborted";
       if (!interrupted) stderrLines(`wf-codex: account ${account} stayed busy past ${waitSec}s\n`);
       return {
+        launched: false,
         started,
         exit: interrupted ? 128 + os.constants.signals[ac.signal.reason as NodeJS.Signals] : 75,
         interrupted,
@@ -573,8 +608,17 @@ async function attemptOn(
       delete env.WF_CODEX_ATTEMPT;
       if (opts.agentType) env[CODEX_AGENT_TYPE_ENV] = opts.agentType;
       else delete env[CODEX_AGENT_TYPE_ENV];
+      const pending = opts.result && `${opts.result}.${attemptId}.tmp`;
       const events = opts.events ? fs.openSync(opts.events, "a") : undefined;
       try {
+        delete env.WF_CODEX_LAUNCH_RESULT;
+        if (pending) {
+          fs.writeFileSync(
+            pending,
+            JSON.stringify({ ...choice, model: `codex:${choice.model}`, running: true }),
+          );
+          env.WF_CODEX_LAUNCH_RESULT = opts.result;
+        }
         ({ code, cpuMs } = await runCommand(
           "python3",
           [
@@ -609,20 +653,22 @@ async function attemptOn(
             },
           },
         ));
+        const launched = !pending || !fs.existsSync(pending);
+        return finishAttempt(
+          choice,
+          home,
+          poolDir,
+          started,
+          code,
+          chunks,
+          stderr,
+          ac.signal.aborted,
+          launched,
+        );
       } finally {
+        if (pending) fs.rmSync(pending, { force: true });
         if (events !== undefined) fs.closeSync(events);
       }
-      return finishAttempt(
-        account,
-        home,
-        opts,
-        poolDir,
-        started,
-        code,
-        chunks,
-        stderr,
-        ac.signal.aborted,
-      );
     } finally {
       if (!cleanupFailed) await lease.release({ failed: code !== 0, cpuMs });
     }
@@ -632,17 +678,16 @@ async function attemptOn(
 }
 
 function finishAttempt(
-  account: string,
+  { account, model, effort }: LaunchChoice,
   home: string,
-  opts: CodexCliOptions,
   poolDir: string,
   started: number,
   code: number,
   chunks: Buffer[],
   stderr: string,
   interrupted: boolean,
+  launched: boolean,
 ): Attempt {
-  const model = codexModelId(opts.model!);
   const parsed = parseExecEvents(Buffer.concat(chunks).toString("utf8"));
   const rollout = parsed.threadId ? findRollout(home, parsed.threadId) : undefined;
   const reading = rollout ? readRollout(rollout) : {};
@@ -668,10 +713,12 @@ function finishAttempt(
     fs.writeFileSync(lastLimitFile(poolDir, account), limit.reason + "\n");
     exit = CODEX_LIMIT_EXIT;
   }
-  process.stderr.write(
-    `wf-codex: codex:${model}/${opts.effort}@${account} exit ${exit}${limit ? ` (${limit.reason})` : ""}${line ? `; ${line}` : ""}\n`,
-  );
+  if (launched)
+    process.stderr.write(
+      `wf-codex: codex:${model}/${effort}@${account} exit ${exit}${limit ? ` (${limit.reason})` : ""}${line ? `; ${line}` : ""}\n`,
+    );
   return {
+    launched,
     exit,
     stderr,
     interrupted,
@@ -692,7 +739,7 @@ async function main(): Promise<void> {
     process.exit(2);
   }
   try {
-    process.exit(await run(opts));
+    process.exit(await runCodex(opts));
   } catch (err) {
     process.stderr.write(`wf-codex: ${(err as Error).message}\n`);
     process.exit(2);

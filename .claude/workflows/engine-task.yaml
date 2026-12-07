@@ -837,8 +837,9 @@ states:
       codex: rebase_codex
 
   # A stage on Codex (docs/queue.md § A stage on Codex): a light exec writes the stage's row and brief, `codex_run` runs
-  # The stage reader consumes the final message from wf-codex. With codex.on_failure: wait the CLI
-  # skips unsupported accounts and retries transient failures. An exhausted or invalid chain blocks.
+  # The stage reader consumes the final message from wf-codex. Default bands can carry a model and
+  # effort per account. With codex.on_failure: wait the CLI skips unsupported accounts and retries
+  # transient failures. An exhausted or invalid chain blocks.
   # Exit 76 waits for the earliest reset in wait mode. In claude mode it reruns this stage on Claude,
   # and an ordinary failure sets executor_fallback for the rest of the task.
   # The Codex worker and reviewer have no session of their own and no SendMessage: a fix round is a fresh run, on the execute row
@@ -854,6 +855,7 @@ states:
       codex_model: "{{context.model}}"
       codex_effort: "{{context.effort}}"
       codex_account: "{{context.accounts}}"
+      codex_chain: "{{context.codex_account_chain}}"
       codex_brief: |-
         Reproduce engine bug {{context.task}} (its line in {{context.queue_file}}); no fix. FIRST read `{{context.wt}}/docs/worker-guide.md`; the rules in your context for any other project (its language, linter, `hxq`, `.hx` gates) do not apply to engine code. Work ONLY in {{context.wt}}: (1) run the symptom the line describes, the real page or command, not a search of the source, `mkdir -p {{context.wt}}-logs` and write {{context.wt}}-logs/repro.txt: the first line the command, then its output. (2) Write a failing vitest test that holds the symptom by executing the behaviour the line names (a test that only reads source text, such as a regex over a .css or .ts file, reproduces a guess at the cause, not the symptom; when the line names a measurement, put it in repro.txt, or write a line starting not measured with the reason there): `src/<name>.test.ts` (uncommitted; change no other file: source edits are refused). Never commit, never push, no `git stash`, no workflow tool; do not touch the main checkout. Your LAST message is one line: `REPRO-READY test=<the test file, relative to the worktree>`; a symptom no test can hold (an environment fault, a hang) → make repro.txt's first line `untestable: <why>` and answer `REPRO-UNTESTABLE`; the symptom does not appear → `REPRO-NONE <what you ran>`.
         You run under Codex CLI: your run is over when you have sent that last line. A previous attempt's verdict, when this is not the first (empty on the first): {{context.repro_cause}}
@@ -870,6 +872,7 @@ states:
       codex_model: "{{context.model}}"
       codex_effort: "{{context.effort}}"
       codex_account: "{{context.accounts}}"
+      codex_chain: "{{context.codex_account_chain}}"
       codex_brief: &worker_codex_brief |-
         You are the worker of engine slice {{context.task}}. FIRST read `{{context.wt}}/docs/worker-guide.md` and the engine's memory index (`~/.claude/projects/` + {{context.cwd}} with every `/` and `.` written as `-` + `/memory/MEMORY.md`, when it exists). This is TypeScript, not any other project: the rules in your context for another project (its language, linter, `hxq`, `.hx` gates) do not apply to engine code. Your brief is its line in {{context.queue_file}} (read
         it there; it is self-contained). Work ONLY inside {{context.wt}} (branch {{context.branch}}): ONE commit on
@@ -910,6 +913,7 @@ states:
       codex_model: "{{context.model}}"
       codex_effort: "{{context.effort}}"
       codex_account: "{{context.accounts}}"
+      codex_chain: "{{context.codex_account_chain}}"
       codex_brief: *worker_codex_brief
     on_success: codex_run_mode
     on_error: blocked
@@ -941,6 +945,7 @@ states:
       codex_model: "{{context.review_model}}"
       codex_effort: "{{context.review_effort}}"
       codex_account: "{{context.accounts_review}}"
+      codex_chain: "{{context.codex_account_chain_review}}"
       codex_brief: |-
         Review engine slice {{context.task}} READ-ONLY: change no file, make no commit, call no workflow tool
         (the `wf` MCP server's tools). FIRST read `{{context.wt}}/docs/worker-guide.md` and the engine's memory index (`~/.claude/projects/` + {{context.cwd}} with every `/` and `.` written as `-` + `/memory/MEMORY.md`, when it exists); the rules in your context for another project (its language, linter, `hxq`, `.hx` gates) do not apply to engine code. The brief is its line in {{context.queue_file}}; the change is HEAD of
@@ -975,6 +980,7 @@ states:
       codex_model: "{{context.model_review_verify}}"
       codex_effort: "{{context.effort_review_verify}}"
       codex_account: "{{context.accounts_review_verify}}"
+      codex_chain: "{{context.codex_account_chain_review_verify}}"
       codex_brief: |-
         Verify-only review of engine slice {{context.task}} READ-ONLY: change no file, make no commit, call no workflow tool
         (the `wf` MCP server's tools). FIRST read `{{context.wt}}/docs/worker-guide.md` and the engine's memory index (`~/.claude/projects/` + {{context.cwd}} with every `/` and `.` written as `-` + `/memory/MEMORY.md`, when it exists); the rules in your context for another project (its language, linter, `hxq`, `.hx` gates) do not apply to engine code. The brief is its line in {{context.queue_file}}; the worktree is {{context.wt}}.
@@ -1001,8 +1007,8 @@ states:
   codex_run:
     station: false
     type: exec
-    # wf-codex holds each account's pool lock and reports the chain's total tokens. The open marker
-    # lets the failure route account for a run cut short before this shell could log it.
+    # wf-codex holds each account's pool lock and reports the chain's total tokens. The supervisor publishes the
+    # launched pair in the result file so the failure route can recover it after a crash.
     command: &codex_command |-
       mkdir -p "$WT-logs" "$WT.log" "$WT-browsers" || exit 1
       killed=
@@ -1012,21 +1018,21 @@ states:
         repro) set -- --expect-verdict repro;;
         review|review_verify) set -- --agent-type workflow:reviewer --expect-verdict review;;
       esac
+      if [ -n "$CHAIN" ]; then
+        set -- --chain "$CHAIN" "$@"
+      else
+        set -- --account "$A" --model "$M" --effort "$E" "$@"
+      fi
       last="$WT-logs/codex-$S.last.md"
       result="$RUNS.result.json"
       rm -f "$last" "$result" "$RUNS.wait" "$RUNS.err"
-      printf '%s %s@%s\n' "$S" "$M" "$A" > "$RUNS.open"
-      out=$("$WF_PLUGIN_ROOT/scripts/wf-codex" --account "$A" --model "$M" --effort "$E" --cwd "$WT" --add-dir "$WT-logs" --add-dir "$WT.log" --add-dir "$WT-browsers" "$@" --prompt "$BRIEF" --result "$result" --last-message "$last" 2>"$RUNS.err")
+      out=$("$WF_PLUGIN_ROOT/scripts/wf-codex" "$@" --cwd "$WT" --add-dir "$WT-logs" --add-dir "$WT.log" --add-dir "$WT-browsers" --prompt "$BRIEF" --result "$result" --last-message "$last" 2>"$RUNS.err")
       rc=$?
       cat "$RUNS.err" >&2
       case "$out" in ''|*[!0-9]*) tokens=0;; *) tokens=$out;; esac
       if [ "$rc" = 76 ] && [ -f "$result" ]; then
         tokens=$(node -p 'require(process.argv[1]).tokens?.total ?? 0' "$result") || tokens=0
         node -p '(require(process.argv[1]).limited_accounts ?? []).join(",")' "$result" > "$RUNS.wait" || exit 1
-      fi
-      if [ -f "$result" ]; then
-        ran=$(node -p 'require(process.argv[1]).account ?? ""' "$result") || ran=
-        [ -z "$ran" ] || A=$ran
       fi
       end=$rc
       if [ -n "$killed" ]; then
@@ -1037,11 +1043,31 @@ states:
       fi
       # Keep skips and retry reasons with the run history, even if a later account succeeds.
       sed -n '/^wf-codex: .*skipping /p; /^wf-codex: .* attempt [0-9]/p' "$RUNS.err" >> "$RUNS"
-      printf '%s %s@%s tokens=%s exit=%s\n' "$S" "$M" "$A" "$tokens" "$end" >> "$RUNS" || exit 1
+      if [ -n "$CHAIN" ]; then
+        sed -n '/^wf-codex: codex:/p' "$RUNS.err" >> "$RUNS" || exit 1
+      fi
+      ran_account=
+      ran_model=
+      if [ -f "$result" ]; then
+        ran_account=$(node -p 'require(process.argv[1]).account ?? ""' "$result") || exit 1
+        if [ -n "$ran_account" ]; then
+          if [ "$rc" != 0 ] && [ "$(node -p 'require(process.argv[1]).running' "$result")" = true ]; then
+            end=killed
+            tokens=?
+          fi
+          ran_model=$(node -p 'require(process.argv[1]).model ?? ""' "$result") || exit 1
+        fi
+      fi
+      pair=unlaunched
+      if [ -n "$ran_account" ]; then pair="$ran_model@$ran_account"; fi
+      printf '%s %s tokens=%s exit=%s\n' "$S" "$pair" "$tokens" "$end" >> "$RUNS" || exit 1
+      total=$(sed -n 's/.* tokens=\([0-9]*\) .*/\1/p' "$RUNS" | awk '{ t += $1 } END { print t + 0 }')
+      # The first line is the token count, also in results adopted from older launchers.
+      printf '%s\n%s\n%s\n' "$total" "$ran_account" "$ran_model" || exit 1
       rm -f "$RUNS.open" "$result"
-      sed -n 's/.* tokens=\([0-9]*\) .*/\1/p' "$RUNS" | awk '{ t += $1 } END { print t + 0 }'
     env: &codex_env
       A: "{{context.codex_account}}"
+      CHAIN: "{{context.codex_chain}}"
       M: "{{context.codex_model}}"
       E: "{{context.codex_effort}}"
       S: "{{context.codex_stage}}"
@@ -1050,7 +1076,10 @@ states:
       BRIEF: "{{context.codex_brief}}"
     timeout: 10800000
     context_set: &codex_tokens
-      tokens_codex: "{{stdout}}"
+      tokens_codex: "{{stdout_lines.0}}"
+      codex_ran_stage: "{{context.codex_stage}}"
+      codex_ran_account: "{{stdout_lines.1}}"
+      codex_ran_model: "{{stdout_lines.2}}"
     on_success: codex_result
     on_error: codex_failure_policy
     on_timeout: codex_failure_policy
@@ -1129,13 +1158,19 @@ states:
     type: exec
     # Every failed launch or unreadable stage answer passes this check before the Claude rerun.
     command: |-
+      result="$RUNS.result.json"
+      if [ -f "$result" ]; then
+        pair=$(node -p 'const r = require(process.argv[1]); r.account ? r.model + "@" + r.account : "unlaunched"' "$result") || exit 1
+        printf '%s %s tokens=? exit=killed\n' "$S" "$pair" >> "$RUNS" || exit 1
+        rm -f "$result" "$RUNS.open"
+      fi
       mode=$("$WF_PLUGIN_ROOT/scripts/wf-codex" --limit-mode --cwd "$PROJECT") && [ "$mode" = claude ] && exit 10
       if [ -f "$RUNS.open" ]; then
         printf '%s tokens=? exit=killed\n' "$(cat "$RUNS.open")" >> "$RUNS"
         rm -f "$RUNS.open"
       fi
       {
-        printf 'Codex %s stage blocked (exit %s), %s@%s\n' "$S" "$RC" "$M" "$A"
+        printf 'Codex %s stage blocked (exit %s), configured %s@%s\n' "$S" "$RC" "$M" "$A"
         printf '%s\n' "$OUT" "$ERR"
         if [ "$RC" = 124 ] && [ -f "$RUNS.err" ]; then tail -c 4096 "$RUNS.err"; fi
       } | tee -a "$RUNS"
@@ -1157,10 +1192,11 @@ states:
   codex_limited:
     station: false
     type: exec
-    # Every account of the chain is limited (wf-codex tried them in order). The engine's account keys read the recorded limits
+    # Every compatible account of the chain is limited (wf-codex tried them in order). The engine's account keys read the recorded limits
     # and give the stage its Claude row by themselves, and a later stage after a reset goes back to Codex: no `executor_fallback`
     # here, except for a limit whose reset Codex did not report (nothing is recorded: `codex_limited_check`).
     command: |-
+      if [ -s "$RUNS.wait" ]; then A=$(cat "$RUNS.wait"); fi
       out=$("$WF_PLUGIN_ROOT/scripts/wf-codex" --limit "$A" --cwd "$WT" 2>/dev/null)
       out="${out:-codex usage limit on $A, reset not reported}"
       printf 'fallback: %s\n' "$out" >> "$RUNS"
@@ -1210,7 +1246,7 @@ states:
       printf 'fallback: %s\n' "$WHY" >> "$RUNS"
       printf '%s\n' "$WHY"
     env:
-      WHY: "codex {{context.codex_stage}} run {{context.codex_model}}@{{context.codex_account}} gave no usable final message"
+      WHY: "codex {{context.codex_stage}} run gave no usable final message"
       RUNS: "{{context.wt}}-logs/codex-runs-{{session_id}}.txt"
     timeout: 10000
     context_set:
@@ -1250,6 +1286,7 @@ states:
   # The Claude rerun of a stage whose Codex run failed: the Codex brief (a first round has an empty cause, a fix or rebase round
   # carries it) goes to a fresh Claude agent, and the agent's answer takes the route the stage's own state takes.
   repro_claude:
+    claude_fallback: true
     max_visits: 2
     on_exhausted: blocked
     prompt: |-
@@ -1264,6 +1301,7 @@ states:
       not_reproduced: repro_stop
 
   work_claude:
+    claude_fallback: true
     max_visits: 2
     on_exhausted: blocked
     prompt: |-
@@ -1278,6 +1316,7 @@ states:
       blocked: blocked
 
   review_claude:
+    claude_fallback: true
     max_visits: 2
     on_exhausted: blocked
     prompt: |-
@@ -1291,6 +1330,7 @@ states:
       filed: review_filed
 
   review_verify_claude:
+    claude_fallback: true
     max_visits: 2
     on_exhausted: blocked
     prompt: |-

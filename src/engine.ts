@@ -187,7 +187,8 @@ const PARENT_ANSWER_GUARDED: ReadonlySet<string> = new Set(["slot_free", "stalle
 function withResult(vars: Record<string, unknown>, result: ActionResult): Record<string, unknown> {
   const merged: Record<string, unknown> = { ...vars, ...result };
   for (const [key, d] of Object.entries(Object.getOwnPropertyDescriptors(vars)))
-    if (!d.enumerable) Object.defineProperty(merged, key, d);
+    if (!d.enumerable && key !== "stdout_lines") Object.defineProperty(merged, key, d);
+  Object.defineProperty(merged, "stdout_lines", { get: () => result.stdout?.split(/\r?\n/) });
   return merged;
 }
 
@@ -2410,6 +2411,14 @@ export class Engine {
     if (session.stack.length === 0) return session;
     const found = this._modelTableOf(session);
     if (!found) return session;
+    // The state now entered fixes the rows of the stages it reads: those are the rows they run on.
+    const frame = session.stack[session.active_frame];
+    let state: StateDefinition | undefined;
+    try {
+      state = frame && this._resolveState(session, frame.workflow, frame.current_state);
+    } catch {
+      state = undefined; // a frame whose workflow is gone has no state to read; the move itself reports it
+    }
     // A Codex account's usage limit is the pool's record (wf-codex writes it), read per run, never cached.
     const poolDir = resolvePoolDir();
     const r = applyModelTable(
@@ -2420,6 +2429,7 @@ export class Engine {
       found.notice,
       account => activeLimit(poolDir, account),
       found.codexMode,
+      state?.claude_fallback,
     );
     const derived: SessionState = r
       ? {
@@ -2431,14 +2441,6 @@ export class Engine {
           ],
         }
       : session;
-    // The state now entered fixes the rows of the stages it reads: those are the rows they run on.
-    const frame = derived.stack[derived.active_frame];
-    let state: StateDefinition | undefined;
-    try {
-      state = frame && this._resolveState(derived, frame.workflow, frame.current_state);
-    } catch {
-      state = undefined; // a frame whose workflow is gone has no state to read; the move itself reports it
-    }
     const used = state ? recordStagesUsed(derived.context, stagesSpawned(state)) : null;
     return used ? { ...derived, context: used } : derived;
   }
@@ -2789,6 +2791,7 @@ export class Engine {
     const ar = session.last_action_result;
     if (ar) {
       if (ar.stdout !== undefined) vars.stdout = ar.stdout;
+      Object.defineProperty(vars, "stdout_lines", { get: () => ar.stdout?.split(/\r?\n/) });
       if (ar.stderr !== undefined) vars.stderr = ar.stderr;
       if (ar.exit_code !== undefined) vars.exit_code = ar.exit_code;
       if (ar.status !== undefined) vars.status = ar.status;

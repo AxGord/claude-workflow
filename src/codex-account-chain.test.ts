@@ -280,12 +280,20 @@ function sh(name: string, env: Record<string, string>): { status: number | null;
 
 describe("engine-task on an account chain", () => {
   it("hands every Codex run its stage's whole chain", () => {
-    for (const name of ["repro_codex", "work_codex", "fix_codex"])
+    for (const name of ["repro_codex", "work_codex", "fix_codex"]) {
       expect(states[name].context_set!.codex_account, name).toBe("{{context.accounts}}");
+      expect(states[name].context_set!.codex_chain, name).toBe("{{context.codex_account_chain}}");
+    }
     expect(states.review_codex.context_set!.codex_account).toBe("{{context.accounts_review}}");
+    expect(states.review_codex.context_set!.codex_chain).toBe(
+      "{{context.codex_account_chain_review}}",
+    );
+    expect(states.review_verify_codex.context_set!.codex_chain).toBe(
+      "{{context.codex_account_chain_review_verify}}",
+    );
   });
 
-  it("the run line names the account wf-codex ran on, from its result file", () => {
+  it("the run line and outputs name the account and model wf-codex ran, from its result file", () => {
     const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "wf-chain-run-")));
     dirs.push(base);
     const root = path.join(base, "plugin");
@@ -294,7 +302,7 @@ describe("engine-task on an account chain", () => {
       path.join(root, "scripts", "wf-codex"),
       `#!/bin/sh
 while [ $# -gt 0 ]; do case "$1" in --last-message) f=$2;; --result) r=$2;; esac; shift; done
-printf 'DONE\\n' > "$f"; printf '{"account":"w2","tokens":{"total":7}}' > "$r"; echo 7
+printf 'DONE\\n' > "$f"; printf '{"account":"w2","model":"codex:gpt-y","tokens":{"total":7}}' > "$r"; echo 7
 `,
       { mode: 0o755 },
     );
@@ -310,8 +318,8 @@ printf 'DONE\\n' > "$f"; printf '{"account":"w2","tokens":{"total":7}}' > "$r"; 
       RUNS: `${wt}-logs/codex-runs-s1.txt`,
       BRIEF: "b",
     };
-    expect(sh("codex_run", env).out.trim()).toBe("7");
-    expect(fs.readFileSync(env.RUNS, "utf8")).toBe("execute codex:gpt-x@w2 tokens=7 exit=0\n");
+    expect(sh("codex_run", env).out).toBe("7\nw2\ncodex:gpt-y\n");
+    expect(fs.readFileSync(env.RUNS, "utf8")).toBe("execute codex:gpt-y@w2 tokens=7 exit=0\n");
   });
 
   it("a limit of the whole chain sets no executor_fallback unless a reset went unreported", () => {

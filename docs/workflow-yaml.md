@@ -35,6 +35,7 @@ states:
     outcome: complete            # or "fail"
 ```
 
+- Set `claude_fallback: true` on a Claude rerun state to resolve its model and effort from the table’s Claude rows while that state is active. This applies when `codex.on_failure` allows Claude. The next state resolves its own rows normally.
 - Set `recheck_on_resume: true` on a read-only foreground exec whose exit selects a route based on current settings. After a restart the engine waits for the recorded exec to finish and runs the check again before routing.
 - `queue_mark: failed | released` on a terminal state with no transitions (on any other state it is a load error):
   - when the session enters it, the engine marks the session's own queue line (context `queue_file` and `task`) that is still `running` `failed` / `released`, noted `ended <state>: the pipeline made no mark`;

@@ -114,6 +114,25 @@ export const CodexAccountsSchema = z.union([
     .refine(a => new Set(a).size === a.length, "an account appears once in a chain"),
 ]);
 
+const CodexEffortSchema = z.union([EffortSchema, z.literal("ultra")]);
+
+/** An ordered stage launch chain, with model and optional effort on each account. */
+export const CodexChainSchema = z
+  .array(
+    z.strictObject({
+      account: CodexAccountSchema,
+      model: z.string().regex(/^(?:codex:)?[^\s:@]+$/, "expected a Codex model ID"),
+      effort: CodexEffortSchema.optional(),
+    }),
+  )
+  .nonempty()
+  .refine(
+    chain => new Set(chain.map(entry => entry.account)).size === chain.length,
+    "an account appears once in a chain",
+  );
+
+export type CodexChain = z.infer<typeof CodexChainSchema>;
+
 /** The accounts of `account` in order: a single name is a chain of one. */
 export function accountChain(account: string | readonly string[]): string[] {
   return typeof account === "string" ? [account] : [...account];
@@ -129,7 +148,7 @@ export const ModelRowObjectSchema = z
   .object({
     upto: z.number().int().min(DIFFICULTY_MIN).max(DIFFICULTY_MAX),
     model: z.string().min(1),
-    effort: z.union([EffortSchema, z.literal("ultra")]),
+    effort: CodexEffortSchema,
     account: CodexAccountsSchema.optional(),
     fallback: ModelChoiceObjectSchema.optional(),
   })
@@ -326,6 +345,8 @@ export type Dispatcher = z.infer<typeof DispatcherObjectSchema>;
 // To hide internal fields from tools: StateDefinitionSchema.omit({ _field: true })
 export const StateDefinitionSchema = z
   .object({
+    // Resolve this rerun state's model keys from the Claude rows when the failure policy allows it.
+    claude_fallback: z.literal(true).optional(),
     prompt: z.string().optional(),
     // The resume-or-respawn step `{{resume}}` renders in this state's prompt (workflow-level `resume:` holds the thresholds)
     resume: ResumeStepSchema.optional(),

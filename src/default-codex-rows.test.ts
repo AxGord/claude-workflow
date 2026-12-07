@@ -3,8 +3,9 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  applyModelTable,
   CLAUDE_ONLY_STAGES,
   DEFAULT_CODEX_BANDS,
   chooseModel,
@@ -14,7 +15,12 @@ import {
   modelTableErrors,
   withDefaultCodexRows,
 } from "./model-table.js";
-import { projectCodexDefaults, projectDefaultCodexAccounts } from "./project-settings.js";
+import {
+  codexAdmissionHold,
+  projectCodexDefaults,
+  projectDefaultCodexAccounts,
+} from "./project-settings.js";
+import { recordLimit } from "./codex.js";
 import { cleanupDir, createTestEngine, isolatePoolDir } from "./test-helpers.js";
 import type { ModelTable } from "./types.js";
 
@@ -57,6 +63,137 @@ function project(local?: object): string {
 }
 
 const ACCOUNT = { codex: { accounts: { "codex-w1": "~/.codex-w1" } } };
+
+describe("configured Codex difficulty bands", () => {
+  const personal = { account: "personal", model: "personal-model" };
+  const worker = { account: "worker", model: "work-model", effort: "medium" };
+  const expert = { account: "worker", model: "expert-model", effort: "ultra" };
+  const bands = [
+    { upto: 3, chain: [personal, worker] },
+    { upto: 6, chain: [worker] },
+    { upto: 10, chain: [expert] },
+  ];
+  const homes = { personal: "/fixtures/personal", worker: "/fixtures/worker" };
+
+  it("uses the merged settings bands and selects a chain by difficulty for every default stage", () => {
+    const root = project({ codex: { default_bands: bands, default_account: "worker" } });
+    fs.writeFileSync(
+      path.join(root, ".claude", "workflows", "settings.json"),
+      JSON.stringify({
+        codex: {
+          accounts: homes,
+          default_bands: [{ upto: 10, chain: [worker] }],
+        },
+      }),
+    );
+    const { table } = projectCodexDefaults(root, BATCH);
+    for (const [d, picked, chain] of [
+      [3, personal, bands[0].chain],
+      [4, worker, bands[1].chain],
+      [6, worker, bands[1].chain],
+      [7, expert, bands[2].chain],
+      [10, expert, bands[2].chain],
+    ] as const) {
+      const { context } = applyModelTable(
+        { difficulty: d, executor: "codex" },
+        table,
+        {},
+        new Set(["difficulty"]),
+      )!;
+      for (const suffix of ["", ...STAGES.map(stage => `_${stage}`)]) {
+        expect(context[`model${suffix}`]).toBe(`codex:${picked.model}`);
+        expect(context[`account${suffix}`]).toBe(picked.account);
+        expect(context[`codex_account_chain${suffix}`]).toBe(JSON.stringify(chain));
+      }
+    }
+    const choose = (d: number) => chooseModel(table, d, {}, true);
+    expect(choose(3).effort).toBe("high");
+    expect(choose(6).effort).toBe("medium");
+    expect(choose(7).effort).toBe("ultra");
+    expect(chooseModel(table, 3, {}).model).toBe("sonnet");
+    const limited = chooseModel(table, 3, {}, true, account =>
+      account === personal.account ? { resets_at: "2100-01-01T00:00:00Z" } : undefined,
+    );
+    expect(limited).toMatchObject({
+      account: worker.account,
+      model: "codex:work-model",
+      effort: "medium",
+    });
+  });
+
+  it("validates band order, coverage and mappings while warning about a readable cache mismatch", () => {
+    const bad = [
+      { default_bands: [bands[1], bands[0], bands[2]], match: /ascending upto/ },
+      { default_bands: [bands[0]], match: /last upto must be 10/ },
+      { default_bands: [{ upto: 10, chain: [worker, worker] }], match: /appears once/ },
+      {
+        default_bands: [{ upto: 10, chain: [{ ...worker, account: "missing" }] }],
+        match: /account "missing".*codex.accounts/,
+      },
+    ];
+    for (const { default_bands, match } of bad) {
+      const root = project({ codex: { accounts: homes, default_bands } });
+      expect(() => projectCodexDefaults(root, BATCH)).toThrow(match);
+    }
+    const cache = project();
+    fs.writeFileSync(
+      path.join(cache, "models_cache.json"),
+      JSON.stringify({ models: [{ slug: "other-model" }] }),
+    );
+    const root = project({
+      codex: { accounts: { ...homes, personal: cache }, default_bands: bands },
+    });
+    const warning = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(chooseModel(projectCodexDefaults(root, BATCH).table, 3, {}, true).account).toBe(
+        "personal",
+      );
+      expect(warning).toHaveBeenCalledWith(
+        expect.stringMatching(/account "personal" model "personal-model".*models_cache.json/),
+      );
+    } finally {
+      warning.mockRestore();
+    }
+  });
+
+  it.each(["personal", ["personal", "worker"]])(
+    "keeps the built-in bands for default_account %j",
+    default_account => {
+      const root = project({ codex: { accounts: homes, default_account } });
+      const { table } = projectCodexDefaults(root, BATCH);
+      const choice = chooseModel(table, 3, {}, true);
+      expect(choice.model).toBe(DEFAULT_CODEX_BANDS[0].model);
+      expect(choice.account).toBe("personal");
+      expect(choice.accounts).toEqual(
+        typeof default_account === "string" ? [default_account] : default_account,
+      );
+      expect(choice.accountChain).toBeUndefined();
+    },
+  );
+
+  it("holds admission only when every account of the configured default bands is limited", () => {
+    const root = project({
+      codex: {
+        accounts: { ...homes, unused: "/fixtures/unused" },
+        default_account: "unused",
+        default_bands: bands,
+        on_failure: "wait",
+      },
+    });
+    const pool = project();
+    const record = (account: string) =>
+      recordLimit(pool, {
+        account,
+        resets_at: "2100-01-01T00:00:00Z",
+        at: "2099-01-01T00:00:00Z",
+        reason: "fixture",
+      });
+    record("worker");
+    expect(codexAdmissionHold(root, pool)).toBeUndefined();
+    record("personal");
+    expect(codexAdmissionHold(root, pool)).toContain("2100-01-01T00:00:00Z");
+  });
+});
 
 describe("the engine's default Codex rows", () => {
   it("lays Codex rows by band over every stage, the table's own row as each fallback", () => {

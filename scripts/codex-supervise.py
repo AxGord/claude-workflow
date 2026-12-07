@@ -54,7 +54,16 @@ def start(command):
     os.setpgid(0, 0)
     env = os.environ.copy()
     env["WF_CODEX_ATTEMPT"] = env.pop("WF_CODEX_SUPERVISOR")
-    return subprocess.Popen(command, env=env, preexec_fn=lambda: os.setpgid(0, group))
+    result = env.pop("WF_CODEX_LAUNCH_RESULT", None)
+    worker = subprocess.Popen(command, env=env, preexec_fn=lambda: os.setpgid(0, group))
+    if result:
+        try:
+            os.replace(result + "." + env["WF_CODEX_ATTEMPT"] + ".tmp", result)
+        except OSError:
+            worker.kill()
+            worker.wait()
+            raise
+    return worker
 
 
 def run_darwin(command):

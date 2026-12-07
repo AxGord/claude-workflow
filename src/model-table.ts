@@ -2,7 +2,8 @@
 // the reviewer's choice by the diff's class — as pure functions over a session's context and the
 // visits of the frame that declares the table. The engine applies it on every write that sets one of
 // its input keys or enters a state; this module holds no state.
-import type { ModelTable } from "./types.js";
+import { codexModelId } from "./codex.js";
+import type { CodexChain, ModelTable } from "./types.js";
 import { CODEX_MODEL_PREFIX, DIFFICULTY_MAX, DIFFICULTY_MIN, accountChain } from "./types.js";
 
 /** The context keys the table reads (`difficulty`, `review_class`) and writes (the rest). */
@@ -28,6 +29,8 @@ export const MODEL_KEYS = {
   account: "account",
   /** Output: the row's whole account chain, comma-joined, in order (`accounts_<stage>` per stage): what `wf-codex --account` takes. */
   accounts: "accounts",
+  /** Output: a configured chain of account/model/effort entries (`codex_account_chain_<stage>` per stage). */
+  accountChain: "codex_account_chain",
   /** Output: when the row's Codex accounts are all limited and the project waits (`codex.on_failure: wait`), the earliest reset (`wait_until_<stage>` per stage); absent otherwise. */
   waitUntil: "wait_until",
 } as const;
@@ -141,6 +144,7 @@ export function stageKeys(stage: string): {
   effort: string;
   account: string;
   accounts: string;
+  accountChain: string;
   waitUntil: string;
 } {
   return {
@@ -148,6 +152,7 @@ export function stageKeys(stage: string): {
     effort: `effort_${stage}`,
     account: `account_${stage}`,
     accounts: `accounts_${stage}`,
+    accountChain: `codex_account_chain_${stage}`,
     waitUntil: `wait_until_${stage}`,
   };
 }
@@ -165,7 +170,8 @@ export function difficultyError(v: unknown): string {
   return `difficulty "${String(v)}" is not a whole number ${DIFFICULTY_MIN}..${DIFFICULTY_MAX}`;
 }
 
-type Rows = readonly NonNullable<ModelTable["rows"]>[number][];
+type Row = NonNullable<ModelTable["rows"]>[number] & { accountChain?: CodexChain };
+type Rows = readonly Row[];
 type FallbackEffort = NonNullable<Rows[number]["fallback"]>["effort"];
 
 /** The rows behind `model` / `effort`: `stages.execute`, else `rows`. */
@@ -315,25 +321,23 @@ export function defaultCodexStagesOf(t: ModelTable, wait = false): string[] {
 
 /**
  * `claude` (a stage's own rows) with the default Codex band laid over it: the bands split where either
- * table does, so each resulting row has one Codex model and one Claude fallback (the table's own row there).
+ * table does, so each resulting row has one Codex chain and one Claude fallback (the table's own row there).
  */
-function codexRowsOver(claude: Rows, account: Rows[number]["account"]): Rows {
+function codexRowsOver(claude: Rows, bands: Rows): Rows {
   const ownAt = (upto: number) => claude.find(r => upto <= r.upto) ?? claude[claude.length - 1];
   const ups = [
     ...new Set([
-      ...DEFAULT_CODEX_BANDS.map(b => b.upto).filter(upto => !isCodexModel(ownAt(upto).model)),
+      ...bands.map(b => b.upto).filter(upto => !isCodexModel(ownAt(upto).model)),
       ...claude.map(r => r.upto),
     ]),
   ].sort((a, b) => a - b);
   return ups.map(upto => {
     const own = ownAt(upto);
     if (isCodexModel(own.model)) return { ...own, upto };
-    const band = DEFAULT_CODEX_BANDS.find(b => upto <= b.upto) ?? DEFAULT_CODEX_BANDS[2];
+    const band = bands.find(b => upto <= b.upto)!;
     return {
+      ...band,
       upto,
-      model: band.model,
-      effort: band.effort,
-      account,
       fallback: { model: own.model, effort: own.effort as FallbackEffort },
     };
   });
@@ -347,12 +351,23 @@ export function withDefaultCodexRows(
   t: ModelTable,
   account: Rows[number]["account"],
   wait = false,
+  configured?: readonly { upto: number; chain: CodexChain }[],
 ): ModelTable {
   const stages = defaultCodexStagesOf(t, wait);
   if (stages.length === 0) return t;
+  const bands =
+    configured?.map(
+      ({ upto, chain }): Row => ({
+        upto,
+        model: `${CODEX_MODEL_PREFIX}${codexModelId(chain[0].model)}`,
+        effort: chain[0].effort ?? "high",
+        account: chain.map(entry => entry.account) as [string, ...string[]],
+        accountChain: chain,
+      }),
+    ) ?? DEFAULT_CODEX_BANDS.map(band => ({ ...band, account }));
   const over: Record<string, Rows> = {};
   for (const s of stages)
-    over[s] = codexRowsOver(s === "execute" ? executeRows(t) : t.stages![s], account);
+    over[s] = codexRowsOver(s === "execute" ? executeRows(t) : t.stages![s], bands);
   return withStageOverrides(t, over);
 }
 
@@ -376,6 +391,8 @@ export interface ModelChoice {
   readonly account?: string;
   /** The whole chain of a Codex row taken as Codex, in order. */
   readonly accounts?: readonly string[];
+  /** A configured chain whose entries can launch different models. */
+  readonly accountChain?: CodexChain;
   /** The accounts of the row's chain skipped for a limit still ahead (all of them when the row fell back or waits). */
   readonly limited?: readonly AccountLimit[];
   /** With every account limited and `wait` asked: the earliest reset (ISO), the stage holds until then on Codex, never on its fallback; `account` is the account that resets first. */
@@ -427,10 +444,14 @@ function pickRow(
     !isCodexModel(row.model) || account !== undefined || (wait && codex)
       ? row
       : (row.fallback ?? row);
+  const chosen = row.accountChain?.find(entry => entry.account === account);
   return {
-    model: ran.model,
-    effort: ran.effort,
+    model: chosen === undefined ? ran.model : `${CODEX_MODEL_PREFIX}${codexModelId(chosen.model)}`,
+    effort: chosen === undefined ? ran.effort : (chosen.effort ?? "high"),
     ...(account !== undefined ? { account, accounts: chain } : {}),
+    ...(account !== undefined && row.accountChain !== undefined
+      ? { accountChain: row.accountChain }
+      : {}),
     ...(limited.length > 0 ? { limited } : {}),
     ...(soonest !== undefined ? { waitUntil: soonest.resets_at } : {}),
     step,
@@ -490,20 +511,23 @@ function shownChoice(c: ModelChoice): string {
   return `${c.model}/${c.effort}${c.account !== undefined ? `@${c.account}` : ""}${limits}${waiting}`;
 }
 
-/** Whether the context's account keys of one stage differ from the `account` and chain the table now picks. */
+/** Whether the context's account keys differ from the choice the table now picks. */
 function accountsMoved(
   context: Readonly<Record<string, unknown>>,
-  keys: { account: string; accounts: string; waitUntil: string },
-  account: string | undefined,
-  chain: string | undefined,
-  waitUntil: string | undefined,
+  keys: Pick<ReturnType<typeof stageKeys>, "account" | "accounts" | "accountChain" | "waitUntil">,
+  choice?: ModelChoice,
 ): boolean {
   return (
-    context[keys.account] !== account ||
-    context[keys.accounts] !== chain ||
-    context[keys.waitUntil] !== waitUntil
+    context[keys.account] !== choice?.account ||
+    context[keys.accounts] !== choice?.accounts?.join(",") ||
+    context[keys.accountChain] !== chainPayload(choice) ||
+    context[keys.waitUntil] !== choice?.waitUntil
   );
 }
+
+/** A JSON array for wf-codex; the old name-only chains keep their comma-joined keys. */
+const chainPayload = (choice?: ModelChoice): string | undefined =>
+  choice?.accountChain === undefined ? undefined : JSON.stringify(choice.accountChain);
 
 /**
  * The context after the table's derivations, with one line saying what changed; null = unchanged.
@@ -512,7 +536,8 @@ function accountsMoved(
  * `executor_fallback` was set or an escalation moved a row since the last write (`notice` joins the
  * line an executor change writes: why a task that opted in to Codex still runs Claude rows); a Codex row taken as
  * Codex also writes `account` / `account_<stage>` (the first account of its chain not limited) and
- * `accounts` / `accounts_<stage>` (the whole chain), removed otherwise. `limitOf` reads an account's limit
+ * `accounts` / `accounts_<stage>` (all names) and, for configured bands, `codex_account_chain` /
+ * `codex_account_chain_<stage>` (the launch entries). `limitOf` reads an account's limit
  * still ahead: a limit that moves a stage to another account or to its fallback re-derives the rows too, so
  * the keys name the account the next run uses and the line names every limit. `whenAllLimited` `wait`: a Codex row whose
  * every account is limited stays on Codex (no fallback), names the account that resets first and writes `wait_until` /
@@ -527,13 +552,14 @@ export function applyModelTable(
   notice?: string,
   limitOf?: LimitOf,
   whenAllLimited: WhenAllLimited = "claude",
+  claudeFallback = false,
 ): { context: Record<string, unknown>; note: string } | null {
   const K = MODEL_KEYS;
   const out: Record<string, unknown> = { ...context };
   const notes: string[] = [];
   const d = parseDifficulty(context[K.difficulty]);
   const wait = whenAllLimited === "wait";
-  const codex = codexOn(context, wait);
+  const codex = codexOn(context, wait) && (wait || !claudeFallback);
   const review = wait && codex ? undefined : t.review;
   const clearFallback = wait && codex && K.executorFallback in out;
   if (clearFallback) delete out[K.executorFallback];
@@ -547,11 +573,11 @@ export function applyModelTable(
     const reviewOwn = typeof cls === "string" && review?.[cls.trim()] !== undefined;
     // A review_class entry is a Claude choice: the review stage carries no account then.
     const accountsChanged =
-      accountsMoved(context, K, c.account, chainText(c), c.waitUntil) ||
+      accountsMoved(context, K, c) ||
       Object.entries(stages ?? {}).some(([name, sc]) =>
         name === "review" && reviewOwn
-          ? accountsMoved(context, stageKeys(name), undefined, undefined, undefined)
-          : accountsMoved(context, stageKeys(name), sc.account, chainText(sc), sc.waitUntil) ||
+          ? accountsMoved(context, stageKeys(name))
+          : accountsMoved(context, stageKeys(name), sc) ||
             (wait && codex && context[stageKeys(name).model] !== sc.model),
       );
     const escalatedNow =
@@ -569,6 +595,7 @@ export function applyModelTable(
       out[K.effort] = c.effort;
       setAccount(out, K.account, c.account);
       setAccount(out, K.accounts, chainText(c));
+      setAccount(out, K.accountChain, chainPayload(c));
       setAccount(out, K.waitUntil, c.waitUntil);
       out[K.step] = c.step + 1;
       out[K.escalations] = c.escalations;
@@ -581,6 +608,7 @@ export function applyModelTable(
           out[k.effort] = sc.effort;
           setAccount(out, k.account, sc.account);
           setAccount(out, k.accounts, chainText(sc));
+          setAccount(out, k.accountChain, chainPayload(sc));
           setAccount(out, k.waitUntil, sc.waitUntil);
           shown.push(`${name} ${shownChoice(sc)}`);
         }
@@ -625,6 +653,7 @@ export function applyModelTable(
         // A class's own entry is a Claude choice: the review stage's Codex account no longer applies.
         setAccount(out, k.account, own ? undefined : reviewStage.account);
         setAccount(out, k.accounts, own ? undefined : chainText(reviewStage));
+        setAccount(out, k.accountChain, own ? undefined : chainPayload(reviewStage));
         setAccount(out, k.waitUntil, own ? undefined : reviewStage.waitUntil);
       }
       if (changed.has(K.reviewClass))
