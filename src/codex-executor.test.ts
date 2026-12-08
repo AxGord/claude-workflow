@@ -30,7 +30,7 @@ import { ModelTableObjectSchema, type ModelTable } from "./types.js";
 
 const SRC = path.dirname(fileURLToPath(import.meta.url));
 
-// The engine reads a Codex account's usage limit from the pool: never the machine's real one.
+// Use an isolated test pool.
 let restorePool = (): void => {};
 beforeEach(() => {
   restorePool = isolatePoolDir().restore;
@@ -452,7 +452,7 @@ if (mode === "orphan" || mode === "clean-orphan" || mode === "launcher-death") {
   catch (err) { if (err.code === "ESRCH") end(); throw err; }
   console.error("account regranted with previous child alive");
   process.exit(3);
-} else if (process.env.FAKE_WAIT_FOR_QUEUE) {
+} else if (process.env.FAKE_WAIT_FOR_QUEUE && first) {
   const wait = setInterval(() => {
     const pool = JSON.parse(fs.readFileSync(path.join(process.env.WF_POOL_DIR, "pool.json")));
     if (pool.waiting.length > 0) { clearInterval(wait); end(); }
@@ -515,19 +515,15 @@ describe("wf-codex", () => {
         process.execPath,
         [
           path.join(plugin, "build", "codex-cli.js"),
-          ...(extra[0] === "--limit"
-            ? extra
-            : [
-                "--account",
-                account,
-                "--model",
-                "codex:m1",
-                "--effort",
-                "high",
-                "--prompt",
-                "brief",
-                ...extra,
-              ]),
+          "--account",
+          account,
+          "--model",
+          "codex:m1",
+          "--effort",
+          "high",
+          "--prompt",
+          "brief",
+          ...extra,
           "--cwd",
           repo,
         ],
@@ -626,16 +622,15 @@ describe("wf-codex", () => {
     expect(runs()[0].args).not.toContain("-o");
   });
 
-  it("a usage limit exits 76 with the reset Codex reported, and a later run waits it out without Codex", async () => {
+  it("a usage limit exits 76 with the reset Codex reported, and a later stage tries the account again", async () => {
     const hit = await run("w1", { FAKE_MODE: "limit" });
-    expect(hit.code).toBe(76);
+    expect(hit.code, hit.err).toBe(76);
     expect(hit.out.trim()).toBe(
       "codex w1 usage limit until 2100-01-01T00:00:00.000Z: You've hit your usage limit. Try again at 9:05 PM.",
     );
     const again = await run("w1");
-    expect(again.code).toBe(76);
-    expect(runs()).toHaveLength(1);
-    expect((await run("w1", {}, ["--limit", "w1"])).out.trim()).toBe(hit.out.trim());
+    expect(again.code).toBe(0);
+    expect(runs()).toHaveLength(2);
     // another account is not held by w1's limit
     expect((await run("w2")).code).toBe(0);
   });
@@ -655,7 +650,7 @@ describe("wf-codex", () => {
     it("a limit hit during the run moves the SAME stage to the next account, within the one call", async () => {
       const r = await run("w1,w2", { FAKE_MODE: "limit-first-run" }, withResult);
       expect([r.code, r.out]).toEqual([0, "2100\n"]);
-      expect(fs.existsSync(limitFile("w1"))).toBe(true);
+      expect(fs.existsSync(limitFile("w1"))).toBe(false);
       expect(fs.existsSync(limitFile("w2"))).toBe(false);
       const argv = runs().map(x => x.args.join(" "));
       expect(argv).toHaveLength(2);
@@ -666,16 +661,11 @@ describe("wf-codex", () => {
       expect(r.err).toContain("@w2 exit 0");
     });
 
-    it("an account whose recorded limit is still ahead is skipped without Codex; once its reset has passed it is first again", async () => {
+    it("an account with an old future reset file still runs first", async () => {
       fs.mkdirSync(path.dirname(limitFile("w1")), { recursive: true });
       const rec = (resets_at: string): string =>
         JSON.stringify({ account: "w1", reason: "r", resets_at, at: "2026-12-06T00:00:00.000Z" });
       fs.writeFileSync(limitFile("w1"), rec("2100-01-01T00:00:00.000Z"));
-      expect((await run("w1,w2", {}, withResult)).code).toBe(0);
-      expect(runs()).toHaveLength(1);
-      expect(resultOf().account).toBe("w2");
-      fs.rmSync(log, { force: true });
-      fs.writeFileSync(limitFile("w1"), rec("2020-01-01T00:00:00.000Z"));
       expect((await run("w1,w2", {}, withResult)).code).toBe(0);
       expect(runs()).toHaveLength(1);
       expect(resultOf().account).toBe("w1");
@@ -690,9 +680,8 @@ describe("wf-codex", () => {
       expect(lines[1]).toContain("codex w2 usage limit until 2100-01-01T00:00:00.000Z");
       expect(resultOf()).toMatchObject({ account: "w2", exit: 76 });
       const again = await run("w1,w2");
-      expect([again.code, again.out.trim()]).toEqual([76, r.out.trim()]);
-      expect(runs()).toHaveLength(2);
-      expect((await run("w1,w2", {}, ["--limit", "w1,w2"])).out.trim()).toBe(r.out.trim());
+      expect(again.code).toBe(0);
+      expect(runs()).toHaveLength(3);
     });
 
     it("every account limited still reports the tokens an earlier attempt spent, when the last one has no usage", async () => {
@@ -722,12 +711,15 @@ describe("wf-codex", () => {
     expect((await run("w1")).code).toBe(0);
   });
 
-  it("a queued caller sees a newly published limit under the account lock", async () => {
+  it("a queued caller tries the account after the preceding caller hits a limit", async () => {
     const env = { FAKE_MODE: "limit", FAKE_WAIT_FOR_QUEUE: "1" };
-    const [a, b] = await Promise.all([run("w1", env), run("w1", env)]);
+    const [a, b] = await Promise.all([
+      run("w1", env, ["--wait-timeout", "8"]),
+      run("w1", env, ["--wait-timeout", "8"]),
+    ]);
     expect([a.code, b.code]).toEqual([76, 76]);
     expect(a.out).toBe(b.out);
-    expect(runs()).toHaveLength(1);
+    expect(runs()).toHaveLength(2);
   });
 
   it("one account runs one Codex worker at a time (its pool lock)", async () => {

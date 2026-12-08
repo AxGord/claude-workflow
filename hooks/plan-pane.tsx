@@ -11,7 +11,7 @@ const PERIOD_MS = 15000
 const STALE_MS = 3 * 24 * 3600 * 1000
 
 // Bump the tag when Snapshot changes shape: a reload then declines the old value.
-const snap = atom({ plugin: 'workflow', key: 'snapshot' } as const, null, { shape: 'snap-14' })
+const snap = atom({ plugin: 'workflow', key: 'snapshot' } as const, null, { shape: 'snap-15' })
 const view = atom({ plugin: 'workflow', key: 'view' } as const, 'plan', { shape: 'view-1' })
 /** Whether the pane is open: the band above the prompt hides while it is (the pane holds the same and more). */
 const paneOpen = atom({ plugin: 'workflow', key: 'paneOpen' } as const, false, { shape: 'pane-open-1' })
@@ -113,6 +113,7 @@ export function parseSession(text: string): Parsed | null {
   // the queue line a task session runs: slice-pipeline names it `slice`, engine-task and the generic task workflows `task`
   const tag = typeof ctx.slice === 'string' ? ctx.slice : typeof ctx.task === 'string' && /^[A-Za-z0-9][A-Za-z0-9-]*$/.test(ctx.task) ? ctx.task : ''
   const state = String(frame?.current_state ?? '?')
+  const codexWait = state === 'codex_wait' && typeof ctx.codex_limit_wait === 'string' ? ctx.codex_limit_wait : ''
   const done = moves(j.history)
   const run = j.running_exec as { state?: unknown; started_at?: unknown; rc?: unknown } | undefined
   const execSince = Date.parse(String(run?.started_at ?? ''))
@@ -140,6 +141,7 @@ export function parseSession(text: string): Parsed | null {
       isWorking: Boolean(j.running_exec) || typeof j.agent_id === 'string',
       agent: typeof j.agent_id === 'string' ? j.agent_id : '',
       visit: Number(frame?.state_visits?.[state] ?? 0),
+      ...(codexWait ? { codexWait } : {}),
       ...(held !== '' ? { held } : {}),
       ...(typeof ctx.wake_owed === 'string' && ctx.wake_owed !== '' ? { wake: ctx.wake_owed } : {}),
       recent: done.slice(-RECENT),

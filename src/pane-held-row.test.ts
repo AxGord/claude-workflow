@@ -90,3 +90,24 @@ describe("the plan pane's row of a held task", () => {
     expect(texts.some(t => t.includes("held until"))).toBe(false);
   });
 });
+
+it("the plan pane renders the full Codex wait line and removes it when the run resumes", async () => {
+  const { parseSession } = (await import("../hooks/plan-pane.tsx")) as {
+    parseSession: (raw: string) => { row: object | null } | null;
+  };
+  const line = "codex limit wait: execute — w1 14:25, w2 reset not reported; retry 14:25";
+  function session(state: string) {
+    return parseSession(
+      JSON.stringify({
+        session_id: "s1",
+        context: { task: LINE.id, codex_limit_wait: line },
+        active_frame: 0,
+        stack: [{ workflow: "engine-task", current_state: state }],
+        history: [],
+        started_at: new Date(NOW).toISOString(),
+      }),
+    )!.row!;
+  }
+  expect((await draw([session("codex_wait")])).join("\n")).toContain(line);
+  expect((await draw([session("codex_run_wait")])).join("\n")).not.toContain(line);
+});

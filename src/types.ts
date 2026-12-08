@@ -103,8 +103,7 @@ export const CodexAccountSchema = z
   .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/, "an account name is letters, digits, `.`, `_` or `-`");
 
 /**
- * A Codex row's `account`: one name, or an ordered chain of names (the stage runs on the first whose usage
- * limit is not still ahead, the next one when a run hits its limit).
+ * A Codex row's `account`: one name, or an ordered chain of names (the stage runs on the first configured entry, the next one when a run hits its limit).
  */
 export const CodexAccountsSchema = z.union([
   CodexAccountSchema,

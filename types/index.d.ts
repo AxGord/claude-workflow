@@ -14,6 +14,7 @@ export type SessionRow = {
   visit: number
   /** the condition of the parent's hold on this blocked task (`context.parent_hold`); absent: no hold */
   held?: string
+  codexWait?: string
   /** `context.wake_owed`: the engine ran the pick of a queue write while this dispatcher agent idled, so its agent is owed a `dispatch` message (the pane sends it once per value); absent: none */
   wake?: string
   /** the last moves, oldest first */

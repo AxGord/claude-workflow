@@ -839,7 +839,8 @@ states:
   # The stage reader consumes the final message from wf-codex. Default bands can carry a model and
   # effort per account. With codex.on_failure: wait the CLI skips unsupported accounts and retries
   # transient failures. An exhausted or invalid chain blocks.
-  # Exit 76 waits for the earliest reset in wait mode. In claude mode it reruns this stage on Claude,
+  # In wait mode, exit 76 means all entries hit limits in this attempt. Retry at the earliest reported reset.
+  # In claude mode, exit 76 reruns this stage on Claude,
   # and an ordinary failure sets executor_fallback for the rest of the task.
   # The Codex worker and reviewer have no session of their own and no SendMessage: a fix round is a fresh run on the fix row
   # whose brief carries the cause (`fix_cause`); a review round is a fresh run whose
@@ -1025,14 +1026,25 @@ states:
       fi
       last="$WT-logs/codex-$S.last.md"
       result="$RUNS.result.json"
-      rm -f "$last" "$result" "$RUNS.wait" "$RUNS.err"
+      rm -f "$last" "$result" "$RUNS.err"
+      reset=
+      limit_wait=
       out=$("$WF_PLUGIN_ROOT/scripts/wf-codex" "$@" --cwd "$WT" --add-dir "$WT-logs" --add-dir "$WT.log" --add-dir "$WT-browsers" --prompt "$BRIEF" --result "$result" --last-message "$last" 2>"$RUNS.err")
       rc=$?
       cat "$RUNS.err" >&2
       case "$out" in ''|*[!0-9]*) tokens=0;; *) tokens=$out;; esac
       if [ "$rc" = 76 ] && [ -f "$result" ]; then
         tokens=$(node -p 'require(process.argv[1]).tokens?.total ?? 0' "$result") || tokens=0
-        node -p '(require(process.argv[1]).limited_accounts ?? []).join(",")' "$result" > "$RUNS.wait" || exit 1
+        all_limited=$(node -p 'require(process.argv[1]).all_accounts_limited === true' "$result") || exit 1
+        answers=$(node -p 'require(process.argv[1]).limit_answers.map(a => a.account + " " + (a.resets_at ?? "reset not reported")).join(", ")' "$result") || exit 1
+        if [ "$all_limited" = true ]; then
+          reset=$(node -p 'require(process.argv[1]).limit?.resets_at ?? ""' "$result") || exit 1
+          retry=${reset:+retry $reset}
+          retry=${retry:-no reset reported}
+        else
+          retry="some entries did not report a limit"
+        fi
+        limit_wait="codex limit wait: $S — $answers; $retry"
       fi
       end=$rc
       if [ -n "$killed" ]; then
@@ -1063,7 +1075,7 @@ states:
       printf '%s %s tokens=%s exit=%s\n' "$S" "$pair" "$tokens" "$end" >> "$RUNS" || exit 1
       total=$(sed -n 's/.* tokens=\([0-9]*\) .*/\1/p' "$RUNS" | awk '{ t += $1 } END { print t + 0 }')
       # The first line is the token count, also in results adopted from older launchers.
-      printf '%s\n%s\n%s\n' "$total" "$ran_account" "$ran_model" || exit 1
+      printf '%s\n%s\n%s\n%s\n%s\n' "$total" "$ran_account" "$ran_model" "$reset" "$limit_wait" || exit 1
       rm -f "$RUNS.open" "$result"
     env: &codex_env
       A: "{{context.codex_account}}"
@@ -1080,6 +1092,8 @@ states:
       codex_ran_stage: "{{context.codex_stage}}"
       codex_ran_account: "{{stdout_lines.1}}"
       codex_ran_model: "{{stdout_lines.2}}"
+      codex_retry_at: "{{stdout_lines.3}}"
+      codex_limit_wait: "{{stdout_lines.4}}"
     on_success: codex_result
     on_error: codex_failure_policy
     on_timeout: codex_failure_policy
@@ -1138,17 +1152,21 @@ states:
   codex_wait:
     station: false
     type: exec
-    # Wait only for accounts that hit a limit. Unsupported accounts cannot bring the reset forward.
+    # An upgraded session with no attempt details retries the chain immediately.
     command: |-
-      if [ -s "$RUNS.wait" ]; then A=$(cat "$RUNS.wait"); fi
-      out=$("$WF_PLUGIN_ROOT/scripts/wf-codex" --wait-reset "$A" --cwd "$WT") || exit 1
-      printf 'wait: %s\n' "$out" >> "$RUNS" || exit 1
-      printf '%s\n' "$out"
+      if [ -z "$RESET" ] && [ -z "$LIMIT_WAIT" ]; then exit 0; fi
+      printf '%s\n' "$LIMIT_WAIT"
+      [ -n "$RESET" ] || exit 1
+      printf '%s\n' "$LIMIT_WAIT" >> "$RUNS" || exit 1
+      "$WF_PLUGIN_ROOT/scripts/wf-codex" --wait-reset "$RESET"
     env:
-      A: "{{context.codex_account}}"
-      WT: "{{context.wt}}"
+      RESET: "{{context.codex_retry_at}}"
+      LIMIT_WAIT: "{{context.codex_limit_wait}}"
       RUNS: "{{context.wt}}-logs/codex-runs-{{session_id}}.txt"
-    timeout: 700000000
+    timeout: 2147483647
+    context_set:
+      codex_retry_at: ""
+      codex_limit_wait: ""
     on_success: codex_run_mode
     on_error: blocked
     on_timeout: codex_wait
@@ -1192,46 +1210,20 @@ states:
   codex_limited:
     station: false
     type: exec
-    # Every compatible account of the chain is limited (wf-codex tried them in order). The engine's account keys read the recorded limits
-    # and give the stage its Claude row by themselves, and a later stage after a reset goes back to Codex: no `executor_fallback`
-    # here, except for a limit whose reset Codex did not report (nothing is recorded: `codex_limited_check`).
+    # The Claude rerun is scoped to this stage. The next stage starts its own Codex chain.
     command: |-
-      if [ -s "$RUNS.wait" ]; then A=$(cat "$RUNS.wait"); fi
-      out=$("$WF_PLUGIN_ROOT/scripts/wf-codex" --limit "$A" --cwd "$WT" 2>/dev/null)
-      out="${out:-codex usage limit on $A, reset not reported}"
-      printf 'fallback: %s\n' "$out" >> "$RUNS"
-      printf '%s\n' "$out"
+      answers=${LIMIT_WAIT#codex limit wait: }
+      reason="Codex usage limits: ${answers%; *}"
+      printf 'fallback: %s\n' "$reason" >> "$RUNS"
+      printf '%s\n' "$reason"
     env:
-      A: "{{context.codex_account}}"
-      WT: "{{context.wt}}"
+      LIMIT_WAIT: "{{context.codex_limit_wait}}"
       RUNS: "{{context.wt}}-logs/codex-runs-{{session_id}}.txt"
     timeout: 10000
     context_set:
       codex_fell_back: "{{stdout}}"
-    on_success: codex_limited_check
-    on_error: codex_back
-
-  codex_limited_check:
-    station: false
-    type: exec
-    # A limit with no reset reported leaves no record, so the engine would still pick the Codex row: that one stays the
-    # task-wide `executor_fallback`, as before.
-    command: |-
-      case "$FELL" in *'reset not reported'*) exit 10;; esac
-    env:
-      FELL: "{{context.codex_fell_back}}"
-    timeout: 10000
-    cases:
-      "10": codex_limited_sticky
-    default: codex_back
-
-  codex_limited_sticky:
-    station: false
-    type: exec
-    command: "true"
-    timeout: 10000
-    context_set:
-      executor_fallback: "{{context.codex_fell_back}}"
+      codex_retry_at: ""
+      codex_limit_wait: ""
     on_success: codex_back
     on_error: codex_back
 
@@ -1259,7 +1251,7 @@ states:
     recheck_on_resume: true
     station: false
     type: exec
-    # The stage reruns on its Claude row (every row of the task is Claude now) in a state of its own: a fallback is no visit of
+    # The stage reruns on its Claude row in a state of its own: a fallback is no visit of
     # `work` / `review` / `repro`, which count rounds, escalate and bound the task. The brief is the Codex run's own.
     command: |-
       mode=$("$WF_PLUGIN_ROOT/scripts/wf-codex" --limit-mode --cwd "$PROJECT") || exit 1

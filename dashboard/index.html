@@ -236,7 +236,7 @@ function renderSessionItem(s, depth = 0) {
     active: s.session_id === selectedSessionId,
     title: `${escapeHtml(getDisplayName(s))} ${badges}`,
     id: s.session_id,
-    info: escapeHtml(stateInfo),
+    info: escapeHtml(stateInfo) + (s.codexWait ? `<br>${escapeHtml(s.codexWait)}` : ''),
   }) + '</div>';
 }
 
@@ -653,7 +653,7 @@ function renderPlan(q) {
     const f = s.stack[s.active_frame];
     const entered = s.history.filter(e => e.frame === s.active_frame && e.to === f.current_state);
     const at = entered.length ? entered[entered.length - 1].at : s.started_at;
-    return `<a href="/session/${encodeURIComponent(s.session_id)}">${escapeHtml(f.workflow + ' @ ' + f.current_state)}</a> · ${timeIn(at)}`;
+    return `<a href="/session/${encodeURIComponent(s.session_id)}">${escapeHtml(f.workflow + ' @ ' + f.current_state)}</a> · ${timeIn(at)}${s.codexWait ? `<br>${escapeHtml(s.codexWait)}` : ''}`;
   }, 'st-run');
   // the lines that wait for the owner, the oldest wait first: they hold no slot, and an answered one resumes before Next
   const awaiting = by(l => l.status === 'awaiting' && l.humanWait).sort((a, b) => a.humanWait.since.localeCompare(b.humanWait.since));

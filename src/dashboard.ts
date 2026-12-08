@@ -1,3 +1,4 @@
+import { codexWaitLine } from "./codex-wait.js";
 import express from "express";
 import path from "node:path";
 import { createRequire } from "node:module";
@@ -49,11 +50,17 @@ export function buildApp(
   const app = express();
   app.use(express.json());
 
+  const withCodexWait = (s: SessionState) => ({
+    ...s,
+    codexWait: codexWaitLine(s.stack[s.active_frame]?.current_state, s.context),
+  });
+
   // API endpoints
   app.get("/api/sessions", (_req, res) => {
-    const sessions = storage
-      .readAll()
-      .map(s => ({ ...s, project: s.context?.project ?? projectNameOf(s.context?.cwd) }));
+    const sessions = storage.readAll().map(s => ({
+      ...withCodexWait(s),
+      project: s.context?.project ?? projectNameOf(s.context?.cwd),
+    }));
     res.json(sessions);
   });
 
@@ -63,7 +70,7 @@ export function buildApp(
       res.status(404).json({ error: "Session not found" });
       return;
     }
-    res.json(session);
+    res.json(withCodexWait(session));
   });
 
   app.get("/api/workflows", (_req, res) => {

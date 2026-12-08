@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- When exec recovery restarts an action, it clears the saved process group before deleting the old run's files and keeps the action pending. The finished legacy sleeper interruption regression in `src/engine-task-codex.test.ts` covers the handoff to a replacement wait.
+
+- Codex (ENG-CODEX-TRY-ACCOUNT-NOT-TRUST-LIMIT). Each stage starts with its first configured account. Only limit answers from the current attempt can trigger a wait. The stage retries the whole chain at the earliest reported reset, or blocks if no reset was supplied. The plan pane, dashboard, `sessions` and `status` show the stage, limits and retry time while it waits. Regression pins cover stale limits in `src/codex-try-account-not-trust-limit.test.ts` and `src/codex-account-chain.test.ts`, admission in `src/codex-all-stages.test.ts`, and in-run fallback and earliest reset in `src/codex-band-launch.test.ts`. `src/engine-task-codex.test.ts` pins wait wiring, and `src/codex-wait.test.ts`, `src/pane-held-row.test.ts` and `src/dashboard-next-unblocked.test.ts` pin the wait displays. An upgrade cancels legacy sleepers and retries the chain from the first account. On restart, `status` reports a current wait while it recovers in the background. Restart, missing-reset and documented exit-76 fallback regressions are pinned in `src/engine-task-codex.test.ts` and `src/codex-wait.test.ts`.
+
 - Documentation (ENG-DOCS-WIDTH-CHECK-BEFORE-COMMIT). `check-docs-width.mjs` shares the README prose-width rule with the docs-site test and pre-commit hook, so staged overlong prose names its file, line and 120-character limit before commit. The hook skips deleted README files, and the host gate preserves width diagnostics for blocked notes. `src/docs-width-precommit.test.ts` pins CLI output, clean input, the hook including deletion, and gate diagnostics and blocked-note instructions.
 
 - Refuse `dispatched` when running queue lines lack active task sessions, and wake the dispatcher after a freed-slot pick reaches dispatch (`src/orphan-running-after-freed-slot.test.ts`).

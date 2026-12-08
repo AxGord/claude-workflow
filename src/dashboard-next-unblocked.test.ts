@@ -38,7 +38,7 @@ function el(): Record<string, unknown> {
   };
 }
 
-function renderPlan(q: unknown): string {
+function renderPlan(q: unknown, sessions: unknown[] = []): string {
   const marker = "// The page opens on the view its path names";
   const ctx = vm.createContext({
     document: {
@@ -58,6 +58,7 @@ function renderPlan(q: unknown): string {
   ).outputText;
   vm.runInContext(`Layout = (() => { const exports = {}; ${layoutJs}\n return exports; })();`, ctx);
   vm.runInContext(`Graph = ${graphModuleExpression()};`, ctx);
+  vm.runInContext(`allSessions = ${JSON.stringify(sessions)};`, ctx);
   return vm.runInContext(`renderPlan(${JSON.stringify(q)})`, ctx) as string;
 }
 
@@ -89,4 +90,24 @@ describe("ENG-DASHBOARD-NEXT-UNBLOCKED", () => {
     expect(next.indexOf("P-HIGH")).toBeLessThan(next.indexOf("P-LOW"));
     expect(next).not.toContain("P-AFTER");
   });
+});
+
+it("the dashboard running task row shows a Codex limit wait only while it is active", () => {
+  const queue = {
+    file: "q.yaml",
+    batchSize: 1,
+    reserveSlots: 0,
+    lines: [{ id: "RUN", status: "running", text: "Task description", difficulty: 4 }],
+  };
+  const line = "codex limit wait: execute — w1 14:25, w2 reset not reported; retry 14:25";
+  const session = {
+    session_id: "s1",
+    context: { task: "RUN" },
+    active_frame: 0,
+    stack: [{ workflow: "engine-task", current_state: "codex_wait" }],
+    history: [],
+    started_at: new Date().toISOString(),
+  };
+  expect(renderPlan(queue, [{ ...session, codexWait: line }])).toContain(line);
+  expect(renderPlan(queue, [session])).not.toContain(line);
 });

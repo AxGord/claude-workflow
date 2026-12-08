@@ -923,6 +923,10 @@ export function paneTree(input: PaneInput): PaneNode {
   } else {
     // Next shows up to 10, fitted to the pane; Done lists the whole day (the pane scrolls) and folds on a click
     const pipelineOf = new Map(s.sessions.filter(r => r.tag !== '').map(r => [r.tag, r]))
+    const codexWaitOf = (id: string) => {
+      const p = pipelineOf.get(id)
+      return p && (p.codexWait || leafOf(p.id)?.codexWait)
+    }
     const whereOf = (id: string) => {
       const p = pipelineOf.get(id)
       const leaf = p ? leafOf(p.id) : undefined
@@ -951,7 +955,8 @@ export function paneTree(input: PaneInput): PaneNode {
     // a snapshot of an older engine has no `awaiting`
     const awaiting = awaitedOf(q.awaiting ?? [])
     const awaitRows = awaiting.length === 0 ? 0 : 1 + (isOpen('awaiting') ? awaiting.reduce((n, a) => n + (rowOpen(a) ? 2 + a.show.length : 1), 0) : 0)
-    const spare = input.rows - 9 - q.running.length * (runTwo ? 2 : 1) - awaitRows
+    const waitRows = q.running.filter(l => codexWaitOf(l.id)).length
+    const spare = input.rows - 9 - q.running.length * (runTwo ? 2 : 1) - awaitRows - waitRows
     const showReady = Math.max(4, Math.min(10, Math.ceil(spare / (nextTwo ? 4 : 2))))
     // the groups drawn before `+N more`: whole groups while their rows (hung ones too) fit the cap, the first always
     let shownGroups = 0
@@ -997,15 +1002,15 @@ export function paneTree(input: PaneInput): PaneNode {
         ? q.running.map(l => {
             const p = pipelineOf.get(l.id)
             const since = sinceOf(l.id)
-            if (!runTwo) {
-              return text({}, '  ', level(l.difficulty), ' ', kindOf(l.id), ' ', l.id, '  ', text({ color: p ? TONE.info : TONE.warn }, whereOf(l.id)), text({ dimColor: true }, ` ${since}`))
-            }
-            // two lines: bar, kind, id; the state, the next step and the age indented under them
             const pad = '  ' + TAB
-            return col(
-              text({}, '  ', level(l.difficulty), ' ', kindOf(l.id), ' ', fitCells(l.id, Math.max(1, columns - 10))),
-              text({}, pad, text({ color: p ? TONE.info : TONE.warn }, fitCells(whereOf(l.id), Math.max(1, columns - pad.length - (since === '' ? 0 : cells(since) + 1)))), text({ dimColor: true }, ` ${since}`)),
-            )
+            const row = !runTwo
+              ? text({}, '  ', level(l.difficulty), ' ', kindOf(l.id), ' ', l.id, '  ', text({ color: p ? TONE.info : TONE.warn }, whereOf(l.id)), text({ dimColor: true }, ` ${since}`))
+              : col(
+                  text({}, '  ', level(l.difficulty), ' ', kindOf(l.id), ' ', fitCells(l.id, Math.max(1, columns - 10))),
+                  text({}, pad, text({ color: p ? TONE.info : TONE.warn }, fitCells(whereOf(l.id), Math.max(1, columns - pad.length - (since === '' ? 0 : cells(since) + 1)))), text({ dimColor: true }, ` ${since}`)),
+                )
+            const codexWait = codexWaitOf(l.id)
+            return codexWait ? col(row, text({ color: TONE.warn }, pad, codexWait)) : row
           })
         : null,
       awaiting.length > 0 ? header('awaiting', TONE.warn, `⏸ Awaiting you (${awaiting.length})`) : null,

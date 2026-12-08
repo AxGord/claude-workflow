@@ -19,14 +19,8 @@ import {
   withDefaultCodexRows,
   withStageOverrides,
 } from "./model-table.js";
-import {
-  accountHome,
-  activeLimit,
-  cachedModelSupport,
-  codexModelId,
-  type LimitRecord,
-} from "./codex.js";
-import { projectRoot, resolvePoolDir } from "./pool.js";
+import { accountHome, cachedModelSupport, codexModelId } from "./codex.js";
+import { projectRoot } from "./pool.js";
 import {
   CodexAccountSchema,
   CodexAccountsSchema,
@@ -75,7 +69,7 @@ const CodexBandsSchema = z
 /**
  * Codex: each account a model_table row names → its `CODEX_HOME` directory (absolute, or `~/…`);
  * `default_account` = the account of the engine's default Codex rows, or an ordered chain of accounts (a
- * stage runs on the first whose usage limit is not ahead; absent: the one account there is);
+ * stage starts at the first configured account; absent: the one account there is);
  * `default_bands` takes precedence and supplies an ordered chain of account/model choices per band;
  * `stage_bands` overrides those choices for the named stages;
  * `on_failure` = allow Claude fallback (default) or stay on Codex (`wait`).
@@ -257,49 +251,6 @@ export function projectCodexAccounts(cwd: string): Readonly<Record<string, strin
 /** `codex.on_failure` of the settings: `claude` unless the project says `wait`. */
 export function projectCodexWhenAllLimited(cwd: string): WhenAllLimited {
   return readProjectSettings(cwd).codex?.on_failure ?? "claude";
-}
-
-/**
- * Why no new Codex task may start: with `codex.on_failure: wait`, every account the default rows run on (else
- * every mapped one) has a usage limit still ahead. undefined otherwise, and for a settings file that throws (the
- * session start names that error).
- */
-export function codexAdmissionHold(
-  cwd: string,
-  poolDir: string = resolvePoolDir(),
-  now: number = Date.now(),
-): string | undefined {
-  try {
-    const codex = readProjectSettings(cwd).codex;
-    if (codex?.on_failure !== "wait") return undefined;
-    const homes = codex.accounts ?? {};
-    const bands = [
-      ...(codex.default_bands ?? []),
-      ...Object.values(codex.stage_bands ?? {}).flat(),
-    ];
-    const fallback = codex.default_bands ? [] : (defaultCodexAccounts(codex) ?? []);
-    const accounts =
-      bands.length === 0
-        ? fallback.length > 0
-          ? fallback
-          : Object.keys(homes)
-        : [
-            ...new Set([
-              ...fallback,
-              ...bands.flatMap(band => band.chain.map(entry => entry.account)),
-            ]),
-          ];
-    for (const account of accounts) accountHome(account, homes);
-    const limits = accounts.map(a => activeLimit(poolDir, a, now));
-    const held = limits.filter((l): l is LimitRecord => l !== undefined);
-    if (accounts.length === 0 || held.length < accounts.length) return undefined;
-    const soonest = held.reduce((a, b) =>
-      Date.parse(b.resets_at) < Date.parse(a.resets_at) ? b : a,
-    );
-    return `codex: every account is at its usage limit until ${soonest.resets_at} (codex.on_failure: wait)`;
-  } catch {
-    return undefined;
-  }
 }
 
 /**

@@ -4,7 +4,6 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, expect, it, vi } from "vitest";
-import { limitFile, recordLimit } from "./codex.js";
 import { Engine } from "./engine.js";
 import { Executor, type ExecContext } from "./executor.js";
 import { Loader } from "./loader.js";
@@ -84,7 +83,7 @@ interface Fixture {
   readonly difficulty?: string;
   readonly script?: string;
   readonly attemptTimeout?: number;
-  readonly limitedUntilReset?: string;
+  readonly checkNextStage?: boolean;
   readonly stickyFallback?: string;
   readonly missingWorktree?: boolean;
   readonly adoptFallback?: boolean;
@@ -122,7 +121,7 @@ async function attemptStage(mode: WhenAllLimited, failure: Failure, fixture: Fix
         initial: stage === "repro_route" ? "fixture_route" : stage,
         states: {
           fixture_route: { prompt: "Fixture", transitions: { run: "repro_route" } },
-          ...(fixture.limitedUntilReset
+          ...(fixture.checkNextStage
             ? {
                 work_check: {
                   prompt: "Next stage on {{context.model}}",
@@ -215,14 +214,6 @@ async function attemptStage(mode: WhenAllLimited, failure: Failure, fixture: Fix
     vi.stubEnv("FIXTURE_ERROR", failure.message ?? "");
     const poolDir = path.join(dir, "pool");
     vi.stubEnv("WF_POOL_DIR", poolDir);
-    if (fixture.limitedUntilReset)
-      recordLimit(poolDir, {
-        account: fixture.limitedUntilReset,
-        at: new Date().toISOString(),
-        resets_at: "2100-01-01T00:00:00Z",
-        reason: "fixture",
-      });
-
     const loader = new Loader(path.join(ROOT, "templates"), workflows, null);
     const storage = new InMemoryStorage();
     const newEngine = () =>
@@ -283,14 +274,13 @@ async function attemptStage(mode: WhenAllLimited, failure: Failure, fixture: Fix
     const choices = fs.existsSync(launches)
       ? fs.readFileSync(launches, "utf8").trim().split("\n")
       : [];
-    let afterReset;
-    if (fixture.limitedUntilReset && result.currentStateName === "work_claude") {
-      fs.rmSync(limitFile(poolDir, fixture.limitedUntilReset));
-      afterReset = await engine.transition(start.sessionId, "check");
+    let nextStage;
+    if (fixture.checkNextStage && result.currentStateName === "work_claude") {
+      nextStage = await engine.transition(start.sessionId, "check");
     }
     return {
       result,
-      afterReset,
+      nextStage,
       choices,
       launched: choices.map(line => line.split(" ")[0]),
       runLog: result.history.some(
@@ -323,31 +313,42 @@ it("keeps the Claude fallback in claude mode", async () => {
 });
 
 it("runs only the limited stage on its Claude row when another entry is incompatible", async () => {
-  const { result, afterReset, launched } = await attemptStage("claude", EXIT_77, {
-    supported: { rejected: ["other-model"], worker: ["work-model"] },
-    defaultBands: [
-      {
-        upto: 10,
-        chain: [
-          { account: "rejected", model: "unavailable" },
-          { account: "worker", model: "work-model" },
-        ],
-      },
-    ],
-    limitedUntilReset: "worker",
-  });
-  expect(launched).toEqual([]);
+  const { result, nextStage, launched, runLog } = await attemptStage(
+    "claude",
+    {
+      name: "live limit",
+      exit: 1,
+    },
+    {
+      supported: { rejected: ["other-model"], worker: ["work-model"] },
+      defaultBands: [
+        {
+          upto: 10,
+          chain: [
+            { account: "rejected", model: "unavailable" },
+            { account: "worker", model: "work-model" },
+          ],
+        },
+      ],
+      script: `printf '%s\\n' '{"type":"turn.failed","error":{"message":"You have hit your usage limit."}}'; exit 1`,
+      checkNextStage: true,
+    },
+  );
+  expect(launched).toEqual(["worker"]);
   expect(result.currentStateName).toBe("work_claude");
-  expect(result.history.map(entry => entry.to)).toContain("codex_limited");
+  expect(
+    result.history.map(entry => entry.to),
+    runLog,
+  ).toContain("codex_limited");
   expect(result.context).toMatchObject({
     model: "sonnet",
-    codex_ran_account: "",
-    codex_ran_model: "",
+    codex_ran_account: "worker",
+    codex_ran_model: "codex:work-model",
   });
-  expect(result.context.codex_fell_back).toContain("codex worker usage limit until");
+  expect(result.context.codex_fell_back).toContain("worker reset not reported");
   expect(result.context.codex_fell_back).not.toContain("rejected");
   expect(result.context.executor_fallback).toBeUndefined();
-  expect(afterReset?.context.model).toMatch(/^codex:/);
+  expect(nextStage?.context.model).toMatch(/^codex:/);
 });
 
 it("blocks an opted-in line with no difficulty before a stage can use its Claude row", async () => {

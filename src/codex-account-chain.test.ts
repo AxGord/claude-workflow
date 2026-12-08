@@ -5,8 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { recordLimit } from "./codex.js";
-import { applyModelTable, chooseStages, type LimitOf } from "./model-table.js";
+import { applyModelTable, chooseStages } from "./model-table.js";
 import {
   projectCodexDefaults,
   projectDefaultCodexAccounts,
@@ -15,9 +14,6 @@ import {
 import { cleanupDir, createTestEngine, isolatePoolDir } from "./test-helpers.js";
 import { ModelTableObjectSchema, accountChain, type ModelTable } from "./types.js";
 
-// ENG-CODEX-ACCOUNT-CHAIN: Codex accounts are an ordered fallback chain. A stage runs on the first account whose
-// recorded usage limit is not ahead, moves to the next account of the chain when a run hits its limit, and runs
-// its Claude fallback only when every account is limited; a reset that has passed puts the first account back.
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const FILE = path.join(ROOT, ".claude/workflows/engine-task.yaml");
 
@@ -44,12 +40,6 @@ const TABLE: ModelTable = {
     review: [{ upto: 10, model: "opus", effort: "high" }],
   },
 };
-/** `limited` accounts have a limit until 2100; the others none. */
-const limits =
-  (...limited: string[]): LimitOf =>
-  account =>
-    limited.includes(account) ? { resets_at: "2100-01-01T00:00:00.000Z" } : undefined;
-
 /** A throwaway project with the given `settings.local.json`. */
 function project(local?: object): string {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "wf-account-chain-")));
@@ -131,39 +121,19 @@ describe("an account chain in the settings and the rows", () => {
 });
 
 describe("the account a stage runs on", () => {
-  const pick = (limited: string[], codex = true) =>
-    chooseStages(TABLE, 5, {}, codex, limits(...limited)).execute;
-
-  it("is the first account of the chain whose limit is not ahead", () => {
-    expect(pick([])).toMatchObject({ account: "w1", accounts: ["w1", "w2"] });
-    expect(pick(["w1"])).toMatchObject({
-      account: "w2",
+  it("picks the first configured account for Codex or the fallback for Claude", () => {
+    expect(chooseStages(TABLE, 5, {}, true).execute).toMatchObject({
+      account: "w1",
       accounts: ["w1", "w2"],
-      limited: [{ account: "w1", resets_at: "2100-01-01T00:00:00.000Z" }],
     });
-    expect(pick(["w2"])).toMatchObject({ account: "w1" });
-  });
-
-  it("is none, and the stage runs its Claude fallback, only when every account is limited", () => {
-    const c = pick(["w1", "w2"]);
-    expect(c).toMatchObject({ model: "opus", effort: "high" });
-    expect(c.account).toBeUndefined();
-    expect(c.limited!.map(l => l.account)).toEqual(["w1", "w2"]);
-    expect(pick([], false)).toMatchObject({ model: "opus" });
-  });
-
-  it("goes back to the first account once its reset has passed", () => {
-    expect(pick(["w1"]).account).toBe("w2");
-    expect(pick([]).account).toBe("w1");
+    expect(chooseStages(TABLE, 5, {}).execute).toMatchObject({ model: "opus" });
   });
 });
 
-describe("the keys follow the limits, with no key written", () => {
+describe("the derived account keys", () => {
   const base = (): Record<string, unknown> =>
     applyModelTable({ difficulty: 5, executor: "codex" }, TABLE, {}, new Set(["difficulty"]))!
       .context;
-  const again = (ctx: Record<string, unknown>, limited: string[]) =>
-    applyModelTable(ctx, TABLE, {}, new Set(), undefined, limits(...limited));
 
   it("writes the account and the whole chain, comma-joined, of a stage taken as Codex", () => {
     expect(base()).toMatchObject({
@@ -173,32 +143,7 @@ describe("the keys follow the limits, with no key written", () => {
       accounts_execute: "w1,w2",
       model_execute: "codex:gpt-6.1-terra",
     });
-    expect(again(base(), [])).toBeNull();
-  });
-
-  it("a limit that appears moves the stage to the next account, names it in the line, and never sets executor_fallback", () => {
-    const r = again(base(), ["w1"])!;
-    expect(r.context).toMatchObject({ account: "w2", account_execute: "w2", accounts: "w1,w2" });
-    expect(r.context.executor_fallback).toBeUndefined();
-    expect(r.context.model).toBe("codex:gpt-6.1-terra");
-    expect(r.note).toContain("codex account limits");
-    expect(r.note).toContain("@w2 (limited: w1 until 2100-01-01T00:00:00.000Z)");
-    // nothing moved since: no second line
-    expect(again(r.context, ["w1"])).toBeNull();
-  });
-
-  it("every account limited gives the Claude fallback with each reset in the line; a reset that passes returns to Codex", () => {
-    const r = again(base(), ["w1", "w2"])!;
-    expect(r.context).toMatchObject({ model: "opus", model_execute: "opus", effort: "high" });
-    for (const k of ["account", "accounts", "account_execute", "accounts_execute"])
-      expect(r.context[k]).toBeUndefined();
-    expect(r.context.executor_fallback).toBeUndefined();
-    expect(r.note).toContain(
-      "w1 until 2100-01-01T00:00:00.000Z, w2 until 2100-01-01T00:00:00.000Z",
-    );
-    const back = again(r.context, ["w2"])!;
-    expect(back.context).toMatchObject({ account: "w1", model: "codex:gpt-6.1-terra" });
-    expect(again(back.context, [])).toBeNull();
+    expect(applyModelTable(base(), TABLE, {}, new Set())).toBeNull();
   });
 
   it("a review_class entry keeps the review stage Claude and causes no refresh by itself", () => {
@@ -216,12 +161,12 @@ describe("the keys follow the limits, with no key written", () => {
       new Set(["difficulty", "review_class"]),
     )!.context;
     expect(ctx.account_review).toBeUndefined();
-    expect(applyModelTable(ctx, t, {}, new Set(), undefined, limits())).toBeNull();
+    expect(applyModelTable(ctx, t, {}, new Set())).toBeNull();
   });
 });
 
-describe("the engine reads the pool's limit records", () => {
-  it("a stage moves to the next account when the first one's limit is recorded, and back after the reset", async () => {
+describe("the engine resolves each stage independently of past limits", () => {
+  it("a past limit never changes the next stage's choice", async () => {
     const { engine, storage, dir } = createTestEngine({
       task: {
         initial: "work",
@@ -240,21 +185,16 @@ describe("the engine reads the pool's limit records", () => {
     await engine.setContext(s.sessionId, "executor", "codex");
     const ctx = () => storage.read(s.sessionId)!.context;
     expect(ctx().account_execute).toBe("w1");
-    recordLimit(pool.dir, {
-      account: "w1",
-      reason: "hit",
-      resets_at: "2100-01-01T00:00:00.000Z",
-      at: "2026-12-06T00:00:00.000Z",
-    });
-    await engine.transition(s.sessionId, "next");
-    expect(ctx()).toMatchObject({ account_execute: "w2", model_execute: "codex:gpt-6.1-terra" });
-    expect(ctx().executor_fallback).toBeUndefined();
-    recordLimit(pool.dir, {
-      account: "w1",
-      reason: "hit",
-      resets_at: "2020-01-01T00:00:00.000Z",
-      at: "2019-12-06T00:00:00.000Z",
-    });
+    const legacy = path.join(pool.dir, "codex");
+    fs.mkdirSync(legacy);
+    fs.writeFileSync(
+      path.join(legacy, "w1.limit.json"),
+      JSON.stringify({
+        account: "w1",
+        reason: "hit",
+        resets_at: "2100-01-01T00:00:00.000Z",
+      }),
+    );
     await engine.transition(s.sessionId, "next");
     expect(ctx().account_execute).toBe("w1");
   });
@@ -321,25 +261,13 @@ printf 'DONE\\n' > "$f"; printf '{"account":"w2","model":"codex:gpt-y","tokens":
       RUNS: `${wt}-logs/codex-runs-s1.txt`,
       BRIEF: "b",
     };
-    expect(sh("codex_run", env).out).toBe("7\nw2\ncodex:gpt-y\n");
+    expect(sh("codex_run", env).out).toBe("7\nw2\ncodex:gpt-y\n\n\n");
     expect(fs.readFileSync(env.RUNS, "utf8")).toBe("execute codex:gpt-y@w2 tokens=7 exit=0\n");
   });
 
-  it("a limit of the whole chain sets no executor_fallback unless a reset went unreported", () => {
-    expect(states.codex_limited.context_set).toEqual({ codex_fell_back: "{{stdout}}" });
-    expect(states.codex_limited.on_success).toBe("codex_limited_check");
-    const check = (FELL: string) => sh("codex_limited_check", { FELL }).status;
-    expect(
-      check(
-        "codex w1 usage limit until 2100-01-01T00:00:00.000Z: x; codex w2 usage limit until 2100-01-01T00:00:00.000Z: y",
-      ),
-    ).toBe(0);
-    expect(check("codex w2 usage limit (reset not reported): x")).toBe(10);
-    expect(states.codex_limited_check.cases).toEqual({ "10": "codex_limited_sticky" });
-    expect(states.codex_limited_check.default).toBe("codex_back");
-    expect(states.codex_limited_sticky.context_set).toEqual({
-      executor_fallback: "{{context.codex_fell_back}}",
-    });
+  it("a limit of the whole chain reruns only the affected stage on Claude", () => {
+    expect(states.codex_limited.context_set).not.toHaveProperty("executor_fallback");
+    expect(states.codex_limited.on_success).toBe("codex_back");
     expect(states.codex_fallback.context_set!.executor_fallback).toBe("{{stdout}}");
   });
 });

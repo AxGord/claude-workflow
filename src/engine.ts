@@ -38,8 +38,7 @@ import {
 } from "./types.js";
 import { decideResume, resumeInstruction } from "./resume.js";
 import { REBOUND_KEY, REPLACED_KEY, rebindLines } from "./refresh.js";
-import { activeLimit } from "./codex.js";
-import { projectNameOf, projectRoot, resolvePoolDir } from "./pool.js";
+import { projectNameOf, projectRoot } from "./pool.js";
 import {
   assertProjectCodexStages,
   projectCodexDefaults,
@@ -2439,15 +2438,12 @@ export class Engine {
     } catch {
       state = undefined; // a frame whose workflow is gone has no state to read; the move itself reports it
     }
-    // A Codex account's usage limit is the pool's record (wf-codex writes it), read per run, never cached.
-    const poolDir = resolvePoolDir();
     const r = applyModelTable(
       session.context,
       found.table,
       found.visits,
       changed,
       found.notice,
-      account => activeLimit(poolDir, account),
       found.codexMode,
       state?.claude_fallback,
     );
@@ -3013,15 +3009,33 @@ export class Engine {
     phaseSink.note = beat.setNote;
     if (marked()) await clearStarved();
     try {
-      result = own ? await this._executor.adopt(own, state, execCtx) : null;
-      if (own) run = own;
-      if (!result || state.recheck_on_resume) {
-        if (own) Executor.discardRun(own);
+      // A pre-upgrade engine-task sleeper used the old account limit files.
+      // Reap it immediately and let the current wait state retry the chain.
+      const legacyWait =
+        own &&
+        session.stack[frameIndex].workflow === "engine-task" &&
+        stateName === "codex_wait" &&
+        !session.context.codex_retry_at &&
+        !session.context.codex_limit_wait;
+      result = own
+        ? await this._executor.adopt(own, legacyWait ? { ...state, timeout: 0 } : state, execCtx)
+        : null;
+      if (!result || state.recheck_on_resume || legacyWait) {
+        if (own) {
+          // Keep the action pending, but clear the old group before deleting its
+          // exit code. Recovery and abort use that file to recognize a finished run.
+          const cleared = await this._storage.update(session.session_id, cur =>
+            cur?.running_exec?.rc === own.rc ? { ...cur, running_exec: undefined } : null,
+          );
+          if (cleared) Executor.discardRun(own);
+        }
         if (this._aborting.has(session.session_id))
           throw new Error(
             `Session "${session.session_id}" ended while its action state ran (aborting)`,
           );
         result = await this._executor.execute(state, vars, execCtx);
+      } else {
+        run = own;
       }
     } catch (err) {
       // the step failed in this live server: nothing for a later owner to run again

@@ -12,7 +12,7 @@ import {
 import { cleanupDir, createTestEngine, isolatePoolDir } from "./test-helpers.js";
 import type { ModelTable } from "./types.js";
 
-// The engine reads a Codex account's usage limit from the pool: never the machine's real one.
+// Use an isolated test pool.
 let restorePool = (): void => {};
 beforeEach(() => {
   restorePool = isolatePoolDir().restore;

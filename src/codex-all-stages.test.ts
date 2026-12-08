@@ -5,11 +5,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { recordLimit } from "./codex.js";
-import { UNKNOWN_RESET_WAIT_SEC, parseCodexArgs, waitPlan } from "./codex-cli.js";
+import { parseCodexArgs } from "./codex-cli.js";
 import {
   CLAUDE_ONLY_STAGES,
-  type LimitOf,
   applyModelTable,
   codexStagesLine,
   recordStagesUsed,
@@ -23,7 +21,7 @@ import type { ModelTable } from "./types.js";
 
 // ENG-CODEX-ALL-STAGES: a task opted in to Codex runs EVERY stage of its workflow's model_table on Codex; settings
 // `codex.when_all_limited: wait` holds a stage whose accounts are all limited until the earliest reset instead of
-// running it on Claude, and admits no new Codex task meanwhile; a status line names the stages that ran on each.
+// running it on Claude. A status line names the stages that ran on each executor.
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 const opus = (upto: number, effort: "medium" | "high" = "high") => ({
@@ -73,8 +71,19 @@ const ACCOUNTS = { w1: "~/.w1", w2: "~/.w2" };
 const WAIT = { codex: { accounts: ACCOUNTS, when_all_limited: "wait" } };
 const SOON = "2100-01-01T00:00:00.000Z";
 const LATER = "2100-06-01T00:00:00.000Z";
-const limit = (account: string, resets_at: string) =>
-  recordLimit(pool.dir, { account, reason: "usage limit", resets_at, at: "2026-12-06T00:00:00Z" });
+const limit = (account: string, resets_at: string) => {
+  const dir = path.join(pool.dir, "codex");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, `${account}.limit.json`),
+    JSON.stringify({
+      account,
+      reason: "usage limit",
+      resets_at,
+      at: "2026-12-06T00:00:00Z",
+    }),
+  );
+};
 
 const opted = (extra: Record<string, unknown> = {}) => ({
   difficulty: 5,
@@ -132,11 +141,6 @@ describe("an opted-in task runs every model_table stage on Codex", () => {
 
 describe("codex.when_all_limited", () => {
   const table = withDefaultCodexRows(SLICE_PIPELINE, ["w1", "w2"]);
-  const limited =
-    (...names: string[]): LimitOf =>
-    a =>
-      names.includes(a) ? { resets_at: a === "w1" ? LATER : SOON } : undefined;
-
   it("is `claude` unless the settings say `wait`, and refuses another word", () => {
     expect(projectCodexWhenAllLimited(project())).toBe("claude");
     expect(projectCodexWhenAllLimited(project({ codex: { accounts: ACCOUNTS } }))).toBe("claude");
@@ -148,66 +152,18 @@ describe("codex.when_all_limited", () => {
     ).toThrow(/when_all_limited/);
   });
 
-  it("claude mode: every account limited runs the Claude rows, as before", () => {
-    const out = applyModelTable(opted(), table, {}, CHANGED, undefined, limited("w1", "w2"))!;
-    for (const s of Object.keys(SLICE_PIPELINE.stages!)) {
-      expect(out.context[`model_${s}`], s).toBe("opus");
-      expect(out.context[`account_${s}`], s).toBeUndefined();
-      expect(out.context[`wait_until_${s}`], s).toBeUndefined();
-    }
-    expect(out.context.wait_until).toBeUndefined();
-  });
-
-  it("wait mode: every account limited never yields a Claude row; the stage names the earliest reset", () => {
+  it("wait mode selects the first entry and clears former derived wait keys", () => {
     const out = applyModelTable(
-      opted(),
+      opted({ wait_until: SOON, wait_until_recon: LATER }),
       table,
       {},
       CHANGED,
       undefined,
-      limited("w1", "w2"),
-      "wait",
-    )!;
-    for (const s of Object.keys(SLICE_PIPELINE.stages!)) {
-      expect(out.context[`model_${s}`], s).toMatch(/^codex:/);
-      expect(out.context[`account_${s}`], s).toBe("w2");
-      expect(out.context[`accounts_${s}`], s).toBe("w1,w2");
-      expect(out.context[`wait_until_${s}`], s).toBe(SOON);
-    }
-    expect(out.context.model).toMatch(/^codex:/);
-    expect(out.context.wait_until).toBe(SOON);
-    expect(out.note).toContain(`waits for Codex until ${SOON}`);
-  });
-
-  it("wait mode: one account still usable runs on it, with no wait key", () => {
-    const out = applyModelTable(opted(), table, {}, CHANGED, undefined, limited("w1"), "wait")!;
-    expect(out.context.account_recon).toBe("w2");
-    expect(out.context.wait_until_recon).toBeUndefined();
-  });
-
-  it("wait mode resumes Codex on the first account once the reset has passed", () => {
-    const waiting = applyModelTable(
-      opted(),
-      table,
-      {},
-      CHANGED,
-      undefined,
-      limited("w1", "w2"),
       "wait",
     )!.context;
-    const after = applyModelTable(
-      waiting,
-      table,
-      {},
-      new Set(),
-      undefined,
-      limited(),
-      "wait",
-    )!.context;
-    expect(after.account_split).toBe("w1");
-    expect(after.model_split).toMatch(/^codex:/);
-    expect(after.wait_until_split).toBeUndefined();
-    expect(after.wait_until).toBeUndefined();
+    expect(out.account_recon).toBe("w1");
+    expect(out.wait_until).toBeUndefined();
+    expect(out.wait_until_recon).toBeUndefined();
   });
 
   it("a task that did not opt in runs Claude in either mode", () => {
@@ -217,7 +173,6 @@ describe("codex.when_all_limited", () => {
       {},
       new Set(["difficulty"]),
       undefined,
-      limited("w1", "w2"),
       "wait",
     )!.context;
     expect(out.model_recon).toBe("opus");
@@ -225,7 +180,7 @@ describe("codex.when_all_limited", () => {
   });
 });
 
-describe("the dispatcher admits no new Codex task while every account is limited (wait)", () => {
+describe("Codex queue admission", () => {
   const queue = (dir: string) =>
     parseQueue(
       "batch_size: 5\ntasks:\n" +
@@ -235,25 +190,11 @@ describe("the dispatcher admits no new Codex task while every account is limited
     );
   const ids = (dir: string) => planPick(queue(dir)).admitted.map(a => a.id);
 
-  it("holds the Codex line, admits the Claude one, and admits again after the reset or in claude mode", () => {
+  it("admission ignores past limits even when all configured accounts have records", () => {
     const dir = project(WAIT);
-    expect(ids(dir)).toEqual(["C", "P"]);
     limit("w1", SOON);
-    expect(ids(dir)).toEqual(["C", "P"]);
     limit("w2", LATER);
-    const r = planPick(queue(dir));
-    expect(r.admitted.map(a => a.id)).toEqual(["P"]);
-    expect(r.reasons.find(x => x.id === "C")!.why).toContain(`until ${SOON}`);
-    recordLimit(pool.dir, {
-      account: "w2",
-      reason: "usage limit",
-      resets_at: "2000-01-01T00:00:00.000Z",
-      at: "2000-01-01T00:00:00Z",
-    });
     expect(ids(dir)).toEqual(["C", "P"]);
-    const claude = project({ codex: { accounts: ACCOUNTS } });
-    limit("w2", LATER);
-    expect(ids(claude)).toEqual(["C", "P"]);
   });
 });
 
@@ -315,34 +256,11 @@ describe("the status line of stages on Codex and on Claude", () => {
 });
 
 describe("wf-codex waits for the earliest reset", () => {
-  it("parses --limit-mode (no account) and --wait-reset with --max-wait", () => {
+  it("parses an absolute reset timestamp and rejects the former account lookup", () => {
     expect(parseCodexArgs(["--limit-mode"], "/x").limitMode).toBe(true);
-    const o = parseCodexArgs(["--wait-reset", "w1,w2", "--max-wait", "60"], "/x");
-    expect(o).toMatchObject({ waitReset: true, accounts: ["w1", "w2"], maxWaitSec: 60 });
-    expect(() => parseCodexArgs(["--max-wait", "60"], "/x")).toThrow(/--account/);
-  });
-
-  it("sleeps to the earliest reset of the chain in ONE call, however far, and --max-wait cuts it", () => {
-    const now = Date.parse("2026-12-06T00:00:00Z");
-    limit("w1", "2026-12-06T00:10:00.000Z");
-    limit("w2", "2026-12-06T00:05:00.000Z");
-    const p = waitPlan(pool.dir, ["w1", "w2"], undefined, now);
-    expect(p.sleepSec).toBe(300);
-    expect(p.line).toContain("w2 resets 2026-12-06T00:05:00.000Z");
-    expect(waitPlan(pool.dir, ["w1", "w2"], 120, now).sleepSec).toBe(120);
-    limit("w1", "2026-12-14T00:00:00.000Z");
-    limit("w2", "2026-12-13T00:00:00.000Z");
-    expect(waitPlan(pool.dir, ["w1", "w2"], undefined, now).sleepSec).toBe(7 * 24 * 3600);
-  });
-
-  it("an account with no active record has no known reset: the unknown-reset wait, or the sooner recorded one", () => {
-    const now = Date.parse("2026-12-06T00:00:00Z");
-    limit("w1", "2026-12-06T00:10:00.000Z");
-    expect(waitPlan(pool.dir, ["w1", "w3"], undefined, now).sleepSec).toBe(600);
-    limit("w1", "2026-12-06T05:00:00.000Z");
-    expect(waitPlan(pool.dir, ["w1", "w3"], undefined, now).sleepSec).toBe(UNKNOWN_RESET_WAIT_SEC);
-    expect(waitPlan(pool.dir, ["w3"], undefined, now).sleepSec).toBe(UNKNOWN_RESET_WAIT_SEC);
-    expect(waitPlan(pool.dir, ["w3"], 60, now).sleepSec).toBe(60);
+    expect(parseCodexArgs(["--wait-reset", SOON], "/x").waitReset).toBe(Date.parse(SOON));
+    expect(() => parseCodexArgs(["--wait-reset", "w1,w2"], "/x")).toThrow(/timestamp/);
+    expect(() => parseCodexArgs(["--limit", "w1"], "/x")).toThrow(/unknown argument/);
   });
 });
 
@@ -425,10 +343,6 @@ describe("engine-task: a hold costs a fixed number of transitions, review_verify
     expect(states.codex_result.cases!["76"]).toBe("codex_limit_mode");
     expect(states.codex_limit_mode.cases!["10"]).toBe("codex_wait");
     expect(states.codex_wait.on_success).toBe("codex_run_mode");
-    const now = Date.parse("2026-12-06T00:00:00Z");
-    limit("w1", "2026-12-13T00:00:00.000Z");
-    const plan = waitPlan(pool.dir, ["w1"], undefined, now);
-    expect(Math.ceil((plan.sleepSec * 1000) / states.codex_wait.timeout!)).toBe(1);
     expect(round.length * 2).toBeLessThan(wf.max_transitions / 4);
   });
 

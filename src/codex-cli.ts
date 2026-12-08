@@ -4,26 +4,11 @@
 //            [--cwd DIR] [--add-dir DIR]… [--agent-type TYPE]
 //            [--prompt TEXT | --prompt-file FILE] [--result FILE] [--last-message FILE] [--events FILE]
 //            [--wait-timeout SEC] [--tool-timeout SEC] [--attempt-timeout SEC] [--expect-verdict repro|review]
-//   wf-codex --limit NAME[,NAME…] [--cwd DIR]
 //   wf-codex --failure-mode [--cwd DIR]
-//   wf-codex --wait-reset NAME[,NAME…] [--max-wait SEC] [--cwd DIR]
-// A run holds the account's pool lock (`codex:<NAME>`, one Codex worker per account) through the shared pool, runs
-// `codex exec` in DIR with the account's CODEX_HOME (settings.json `codex.accounts`), a workspace-write
-// sandbox, the engine's MCP server (acting for the session's Claude Code process, WF_OWNER_PID) and its
-// gates as Codex hooks, and the prompt on stdin. A host supervisor reaps detached children. The pool records
-// the attempt for recovery before regranting a dead launcher's account. stdout: the run's total tokens (digits); stderr: one usage
-// line. Exit: Codex's own; 76 = the account's usage limit (now, or a recorded reset still ahead: no run),
-// recorded with the reset Codex reported; 75 = the account stayed busy past --wait-timeout.
-// A chain of accounts (`a,b`) is tried in order: an account whose recorded limit is still ahead is skipped, one that
-// hits its limit during the run records it and the same stage runs again on the next; 76 only when every compatible account of
-// the chain is limited (stdout: each account's limit line, `; `-joined). With --chain each entry supplies
-// its own model and effort and incompatible entries are skipped. The result file names the account and model that ran.
-// `--limit NAME` prints the account's limit line (the active record, else the last one hit) and exits 0.
-// `--failure-mode` (alias `--limit-mode`) prints `codex.on_failure` (`claude` or `wait`). In wait mode,
-// wf-codex skips unsupported accounts, retries transient failures twice total per account, and exits nonzero
-// on exhaustion. `--wait-reset NAME,…` is the hold of
-// `wait`: it sleeps, in this one call, until the earliest recorded reset of the chain (cut by --max-wait when given; an
-// account with no recorded reset: at most 900 s), prints what it waited for and exits 0, so the stage is run again.
+//   wf-codex --wait-reset ISO
+// The pool serializes runs for each account. A fresh stage tries its configured chain in order,
+// advancing on a usage limit. Exit 76 reports limits from this run. In wait mode every entry must answer with a limit.
+// The stage result carries those answers and the earliest reported reset.
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -36,19 +21,15 @@ import {
   accountHome,
   accountLock,
   cachedModelSupport,
-  activeLimit,
   codexExecArgs,
   codexModelId,
   findRollout,
-  limitFile,
-  limitReason,
   limitResetsAt,
   mcpEnvOf,
   mcpEnvVarsOf,
   modelRejection,
   parseExecEvents,
   readRollout,
-  recordLimit,
   type CodexRunSpec,
   type TokenUsage,
   usageLimitMessage,
@@ -65,9 +46,8 @@ import { CodexAccountSchema, CodexChainSchema, type CodexChain } from "./types.j
 const USAGE =
   "usage: wf-codex (--account NAME[,NAME…] --model codex:<id> --effort LEVEL | --chain JSON) [--cwd DIR] [--add-dir DIR]… [--agent-type TYPE] " +
   "[--prompt TEXT | --prompt-file FILE] [--result FILE] [--last-message FILE] [--events FILE] [--wait-timeout SEC] [--tool-timeout SEC] [--attempt-timeout SEC] [--expect-verdict repro|review]\n" +
-  "       wf-codex --limit NAME[,NAME…] [--cwd DIR]\n" +
   "       wf-codex --failure-mode [--cwd DIR]\n" +
-  "       wf-codex --wait-reset NAME[,NAME…] [--max-wait SEC] [--cwd DIR]\n";
+  "       wf-codex --wait-reset ISO\n";
 
 /** The default longest MCP call: a `transition` that runs a worker session's gate. */
 const DEFAULT_TOOL_TIMEOUT_SEC = 7200;
@@ -132,13 +112,10 @@ export interface CodexCliOptions {
   readonly toolTimeoutSec: number;
   readonly attemptTimeoutSec?: number;
   readonly expectVerdict?: "repro" | "review";
-  /** `--limit`: print the account's limit line and exit. */
-  readonly limitOnly: boolean;
   /** `--failure-mode` or `--limit-mode`: print `codex.on_failure` and exit. */
   readonly limitMode: boolean;
-  /** `--wait-reset`: sleep until the earliest reset of the chain (at most `maxWaitSec`) and exit. */
-  readonly waitReset: boolean;
-  readonly maxWaitSec?: number;
+  /** `--wait-reset`: sleep until this run's reset timestamp. */
+  readonly waitReset?: number;
 }
 
 /** `a,b` as an ordered list of account names: each a well-formed name, none twice; throws naming the bad one. */
@@ -156,9 +133,8 @@ export function parseAccountChain(raw: string): string[] {
 /** The argv of wf-codex, checked; throws with the reason. */
 export function parseCodexArgs(argv: readonly string[], cwd: string): CodexCliOptions {
   let account: string | undefined;
-  let limitOnly = false;
   let limitMode = false;
-  let waitReset = false;
+  let waitReset: number | undefined;
   const o: Record<string, string> = {};
   const addDirs: string[] = [];
   for (let i = 0; i < argv.length; i++) {
@@ -172,17 +148,13 @@ export function parseCodexArgs(argv: readonly string[], cwd: string): CodexCliOp
       case "--account":
         account = value();
         break;
-      case "--limit":
-        account = value();
-        limitOnly = true;
-        break;
       case "--failure-mode":
       case "--limit-mode":
         limitMode = true;
         break;
       case "--wait-reset":
-        account = value();
-        waitReset = true;
+        waitReset = Date.parse(value());
+        if (!Number.isFinite(waitReset)) throw new Error("--wait-reset requires a reset timestamp");
         break;
       case "--add-dir":
         addDirs.push(path.resolve(cwd, value()));
@@ -201,7 +173,6 @@ export function parseCodexArgs(argv: readonly string[], cwd: string): CodexCliOp
       case "--tool-timeout":
       case "--attempt-timeout":
       case "--expect-verdict":
-      case "--max-wait":
         o[flag.slice(2)] = value();
         break;
       default:
@@ -210,7 +181,13 @@ export function parseCodexArgs(argv: readonly string[], cwd: string): CodexCliOp
   }
   let chain: CodexChain | undefined;
   if (o.chain !== undefined) {
-    if (account !== undefined || limitMode || o.model !== undefined || o.effort !== undefined)
+    if (
+      account !== undefined ||
+      limitMode ||
+      waitReset !== undefined ||
+      o.model !== undefined ||
+      o.effort !== undefined
+    )
       throw new Error("--chain replaces --account, --model and --effort for stage runs");
     try {
       chain = CodexChainSchema.parse(JSON.parse(o.chain));
@@ -218,12 +195,12 @@ export function parseCodexArgs(argv: readonly string[], cwd: string): CodexCliOp
       throw new Error(`--chain: ${(err as Error).message}`, { cause: err });
     }
   }
-  if (account === "" && !limitOnly && !waitReset)
+  if (account === "")
     throw new Error(
       "empty Codex account chain: configure codex.stage_bands, codex.default_bands, codex.default_account or one codex.accounts entry in project settings",
     );
-  if (!account && !chain && !limitMode)
-    throw new Error("--account, --chain or --limit is required");
+  if (!account && !chain && !limitMode && waitReset === undefined)
+    throw new Error("--account, --chain, --failure-mode or --wait-reset is required");
   const secs = (name: string): number | undefined => {
     if (o[name] === undefined) return undefined;
     const n = Number(o[name]);
@@ -242,10 +219,8 @@ export function parseCodexArgs(argv: readonly string[], cwd: string): CodexCliOp
   const opts: CodexCliOptions = {
     accounts: chain?.map(entry => entry.account) ?? (account ? parseAccountChain(account) : []),
     ...(chain !== undefined ? { chain } : {}),
-    limitOnly,
     limitMode,
-    waitReset,
-    ...(secs("max-wait") !== undefined ? { maxWaitSec: secs("max-wait") } : {}),
+    ...(waitReset !== undefined ? { waitReset } : {}),
     cwd: path.resolve(cwd, o.cwd ?? "."),
     addDirs,
     ...(attemptTimeoutSec !== undefined ? { attemptTimeoutSec } : {}),
@@ -263,7 +238,7 @@ export function parseCodexArgs(argv: readonly string[], cwd: string): CodexCliOp
     ...(o.events !== undefined ? { events: path.resolve(cwd, o.events) } : {}),
     ...(secs("wait-timeout") !== undefined ? { waitTimeoutSec: secs("wait-timeout") } : {}),
   };
-  if (limitOnly || limitMode || waitReset) return opts;
+  if (limitMode || waitReset !== undefined) return opts;
   if (!chain) {
     if (!opts.model || codexModelId(opts.model) === "") throw new Error("--model is required");
     if (!opts.effort) throw new Error("--effort is required");
@@ -273,71 +248,24 @@ export function parseCodexArgs(argv: readonly string[], cwd: string): CodexCliOp
   return opts;
 }
 
-/** The last limit line an account hit, kept beside its record so `--limit` answers even with no reset read. */
-const lastLimitFile = (poolDir: string, account: string): string =>
-  limitFile(poolDir, account).replace(/\.limit\.json$/, ".last-limit");
-
-/** `--limit`: the active record's line, else the last limit hit, else a bare line naming the account; a chain's lines `; `-joined. */
-export function limitLines(
-  poolDir: string,
-  accounts: readonly string[],
-  now: number = Date.now(),
-): string {
-  return accounts.map(a => limitLine(poolDir, a, now)).join("; ");
+/** Sleep to the reported deadline, including resets beyond Node's timer range. */
+async function sleepUntil(deadline: number): Promise<void> {
+  const maxDelay = 2_147_483_647;
+  for (let left = deadline - Date.now(); left > 0; left = deadline - Date.now())
+    await new Promise(resolve => setTimeout(resolve, Math.min(left, maxDelay)));
 }
 
-function limitLine(poolDir: string, account: string, now: number): string {
-  const rec = activeLimit(poolDir, account, now);
-  if (rec) return limitReason(rec);
-  try {
-    const last = fs.readFileSync(lastLimitFile(poolDir, account), "utf8").trim();
-    if (last) return last;
-  } catch {
-    /* no limit hit yet */
-  }
-  return `codex ${account} usage limit`;
+interface LimitAnswer {
+  readonly reason: string;
+  readonly resets_at?: string;
 }
 
-/** What `--wait-reset` waits when an account of the chain has no recorded reset (a limit Codex did not date). */
-export const UNKNOWN_RESET_WAIT_SEC = 900;
-
-/**
- * What `--wait-reset` does for `accounts`: the seconds to sleep and the line it prints. With every account's reset
- * recorded, the whole way to the earliest one in one call (a hold costs the same few workflow transitions whatever the
- * distance), cut only by `maxWaitSec` when given. An account with no active record has no known reset: the sleep is then
- * `UNKNOWN_RESET_WAIT_SEC`, or the earliest recorded reset when that is sooner.
- */
-export function waitPlan(
-  poolDir: string,
-  accounts: readonly string[],
-  maxWaitSec: number = Number.POSITIVE_INFINITY,
-  now: number = Date.now(),
-): { sleepSec: number; line: string } {
-  const limits = accounts.flatMap(a => activeLimit(poolDir, a, now) ?? []);
-  const undated = limits.length < accounts.length || accounts.length === 0;
-  const soonest =
-    limits.length > 0
-      ? limits.reduce((a, b) => (Date.parse(b.resets_at) < Date.parse(a.resets_at) ? b : a))
-      : undefined;
-  const toReset =
-    soonest === undefined
-      ? Number.POSITIVE_INFINITY
-      : Math.max(1, Math.ceil((Date.parse(soonest.resets_at) - now) / 1000));
-  const sleepSec = Math.min(
-    maxWaitSec,
-    undated ? Math.min(UNKNOWN_RESET_WAIT_SEC, toReset) : toReset,
-  );
-  const why = undated
-    ? `${limitLines(poolDir, accounts, now)} — no reset recorded for every account${soonest ? `, earliest recorded ${soonest.account} ${soonest.resets_at}` : ""}`
-    : `every account is limited; ${soonest!.account} resets ${soonest!.resets_at}`;
-  return { sleepSec, line: `${why}, waiting ${sleepSec}s` };
-}
-
-/** Sleeps `sec` seconds, in steps a timer can hold (a reset days away). */
-async function sleepSeconds(sec: number): Promise<void> {
-  const STEP_MS = 3_600_000;
-  for (let left = sec * 1000; left > 0; left -= STEP_MS)
-    await new Promise(resolve => setTimeout(resolve, Math.min(left, STEP_MS)));
+function earliestReset(limits: Iterable<LimitAnswer>): string | undefined {
+  let earliest: string | undefined;
+  for (const { resets_at } of limits)
+    if (resets_at !== undefined && (earliest === undefined || resets_at < earliest))
+      earliest = resets_at;
+  return earliest;
 }
 
 /**
@@ -368,7 +296,7 @@ interface Attempt {
   readonly exit: number;
   readonly stderr: string;
   readonly interrupted: boolean;
-  readonly limit?: { reason: string; resets_at?: string };
+  readonly limit?: LimitAnswer;
   readonly usage?: TokenUsage;
   readonly parsed: ReturnType<typeof parseExecEvents>;
   readonly rateLimits?: ReturnType<typeof readRollout>["rateLimits"];
@@ -384,19 +312,12 @@ export async function runCodex(opts: CodexCliOptions): Promise<number> {
     process.stdout.write(`${projectCodexWhenAllLimited(opts.cwd)}\n`);
     return 0;
   }
-  if (opts.waitReset) {
-    const plan = waitPlan(poolDir, opts.accounts, opts.maxWaitSec);
-    process.stderr.write(`wf-codex: ${plan.line}\n`);
-    await sleepSeconds(plan.sleepSec);
-    process.stdout.write(`${plan.line}\n`);
-    return 0;
-  }
-  if (opts.limitOnly) {
-    process.stdout.write(limitLines(poolDir, opts.accounts) + "\n");
+  if (opts.waitReset !== undefined) {
+    await sleepUntil(opts.waitReset);
     return 0;
   }
   const wait = projectCodexWhenAllLimited(opts.cwd) === "wait";
-  // Validate the entire chain before a worker can run, including accounts behind a limit.
+  // Validate the entire chain before launching any entry.
   const settings = projectCodexAccounts(opts.cwd);
   const homes = new Map(opts.accounts.map(a => [a, accountHome(a, settings)]));
   const brief = opts.prompt ?? fs.readFileSync(opts.promptFile!, "utf8");
@@ -410,7 +331,7 @@ export async function runCodex(opts: CodexCliOptions): Promise<number> {
       effort: opts.effort!,
     }));
   const skipIncompatible = wait || opts.chain !== undefined;
-  const limited = new Map<string, string>();
+  const limited = new Map<string, LimitAnswer>();
   let exit: number | undefined;
   let failed = false;
   let spent = 0;
@@ -426,12 +347,6 @@ export async function runCodex(opts: CodexCliOptions): Promise<number> {
       process.stderr.write(
         `wf-codex: skipping ${account}: model ${model} is absent from models_cache.json\n`,
       );
-      continue;
-    }
-    const held = activeLimit(poolDir, account);
-    if (held) {
-      process.stderr.write(`wf-codex: ${limitReason(held)} — no run\n`);
-      limited.set(account, limitReason(held));
       continue;
     }
     if (launch === undefined) {
@@ -457,11 +372,6 @@ export async function runCodex(opts: CodexCliOptions): Promise<number> {
     for (let n = 1; n <= maxAttempts; n++) {
       if (skipIncompatible && opts.lastMessage) fs.rmSync(opts.lastMessage, { force: true });
       const attempt = await attemptOn(choice, home, args, brief, opts, poolDir, wait);
-      if ("held" in attempt) {
-        limited.set(account, attempt.held);
-        process.stderr.write(`wf-codex: ${attempt.held} — no run\n`);
-        break;
-      }
       if (attempt.launched) lastRun = { ...attempt, choice };
       spent += attempt.usage?.total ?? 0;
       if (attempt.interrupted) {
@@ -469,7 +379,7 @@ export async function runCodex(opts: CodexCliOptions): Promise<number> {
         break accounts;
       }
       if (attempt.limit !== undefined) {
-        limited.set(account, attempt.limit.reason);
+        limited.set(account, attempt.limit);
         continue accounts;
       }
       if (skipIncompatible) {
@@ -494,9 +404,11 @@ export async function runCodex(opts: CodexCliOptions): Promise<number> {
       break accounts;
     }
   }
-  const held = exit === undefined && !failed && limited.size > 0;
+  const allLimited = limited.size === entries.length;
+  const held = exit === undefined && !failed && limited.size > 0 && (!wait || allLimited);
   exit ??= held ? CODEX_LIMIT_EXIT : 77;
-  const reasons = [...limited.values()];
+  const reasons = [...limited.values()].map(limit => limit.reason);
+  const reset = earliestReset(limited.values());
   const reason = held ? reasons.join("; ") : undefined;
   if (skipIncompatible && exit !== 0 && !held) {
     const target = opts.chain ? "the chain" : `model ${codexModelId(opts.model!)}`;
@@ -515,7 +427,13 @@ export async function runCodex(opts: CodexCliOptions): Promise<number> {
           effort: launched?.effort ?? null,
           account: launched?.account ?? null,
           accounts_limited: reasons,
-          ...(held ? { limited_accounts: [...limited.keys()] } : {}),
+          ...(held
+            ? {
+                all_accounts_limited: allLimited,
+                limited_accounts: [...limited.keys()],
+                limit_answers: [...limited].map(([account, answer]) => ({ account, ...answer })),
+              }
+            : {}),
           exit,
           duration_ms: lastRun === undefined ? 0 : Date.now() - lastRun.started,
           thread_id: lastRun?.parsed.threadId ?? null,
@@ -525,7 +443,7 @@ export async function runCodex(opts: CodexCliOptions): Promise<number> {
               ? { total: spent }
               : null,
           rate_limits: lastRun?.rateLimits ?? null,
-          limit: reason !== undefined ? { reason, resets_at: lastRun?.limit?.resets_at } : null,
+          limit: reason !== undefined ? { reason, resets_at: reset } : null,
         },
         null,
         2,
@@ -583,7 +501,7 @@ async function attemptOn(
   opts: CodexCliOptions,
   poolDir: string,
   wait: boolean,
-): Promise<Attempt | { held: string }> {
+): Promise<Attempt> {
   const { account } = choice;
   const started = Date.now();
   const priority = commandPriority(opts.cwd) ?? { priority: 0 };
@@ -634,8 +552,6 @@ async function attemptOn(
     const { lease } = got;
     let cleanupFailed = false;
     try {
-      const held = activeLimit(poolDir, account);
-      if (held) return { held: limitReason(held) };
       const env: NodeJS.ProcessEnv = {
         ...process.env,
         CODEX_HOME: home,
@@ -693,7 +609,6 @@ async function attemptOn(
         return finishAttempt(
           choice,
           home,
-          poolDir,
           started,
           code,
           chunks,
@@ -716,7 +631,6 @@ async function attemptOn(
 function finishAttempt(
   { account, model, effort }: LaunchChoice,
   home: string,
-  poolDir: string,
   started: number,
   code: number,
   chunks: Buffer[],
@@ -736,19 +650,13 @@ function finishAttempt(
     const resetFromRollout = limitResetsAt(reading.rateLimits);
     const resetsAt =
       resetFromRollout === undefined ? resetFromLimitMessage(limitMsg) : resetFromRollout * 1000;
-    const at = new Date().toISOString();
     if (resetsAt !== undefined) {
-      const rec = {
-        account,
-        reason: limitMsg,
-        resets_at: new Date(resetsAt).toISOString(),
-        at,
+      const reset = new Date(resetsAt).toISOString();
+      limit = {
+        reason: `codex ${account} usage limit until ${reset}: ${limitMsg}`,
+        resets_at: reset,
       };
-      recordLimit(poolDir, rec);
-      limit = { reason: limitReason(rec), resets_at: rec.resets_at };
     } else limit = { reason: `codex ${account} usage limit (reset not reported): ${limitMsg}` };
-    fs.mkdirSync(path.dirname(lastLimitFile(poolDir, account)), { recursive: true });
-    fs.writeFileSync(lastLimitFile(poolDir, account), limit.reason + "\n");
     exit = CODEX_LIMIT_EXIT;
   }
   if (launched)

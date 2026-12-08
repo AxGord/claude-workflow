@@ -1,3 +1,4 @@
+import { codexWaitLine } from "./codex-wait.js";
 import fs from "node:fs";
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -246,7 +247,7 @@ export function formatContext(context: Record<string, unknown>): string[] {
 
 /** The lines of `formatContext` after its header, each with the key it shows (`…` for the folded rest). */
 function contextEntries(context: Record<string, unknown>): { key: string; line: string }[] {
-  const keys = Object.keys(context);
+  const keys = Object.keys(context).filter(key => key !== "codex_limit_wait");
   const entries: { key: string; line: string }[] = [];
   for (const key of keys.slice(0, CONTEXT_KEY_LIMIT)) {
     const raw = context[key];
@@ -393,6 +394,8 @@ export function formatStatus(status: StatusResult, opts: Partial<FormatOptions> 
   if (showSessionId) parts.push(`SESSION: ${status.sessionId}`);
 
   parts.push(formatStateHeader(status));
+  const codexWait = codexWaitLine(status.currentStateName, status.context);
+  if (codexWait) parts.push(codexWait);
   parts.push("");
 
   syncContextEpoch();
@@ -626,6 +629,7 @@ export function registerTools(
     queues.set(key, tail);
     return run;
   };
+  const recoveringWaits = new Set<string>();
   // An id that does not resolve yet — the session a parallel top-level start
   // is creating — queues behind that start (once the session is written,
   // later calls key by its id); otherwise the handler reports the error itself.
@@ -790,7 +794,7 @@ export function registerTools(
     "status",
     {
       description:
-        "Get current state, full stack, available transitions, and history for a session. With `key`: only that context value, in full. A repeat status of a session in the same context names the context keys that did not change and lists only the history entries since the last one; `full: true` gives everything.",
+        "Get current state, full stack, available transitions, and history for a session, including any active Codex limit wait during orphan recovery. With `key`: only that context value, in full. A repeat status of a session in the same context names the context keys that did not change and lists only the history entries since the last one; `full: true` gives everything.",
       annotations: ENGINE_STATE_ONLY,
       inputSchema: z
         .object({
@@ -805,13 +809,23 @@ export function registerTools(
         const sid = engine.resolveSessionId(args.session_id);
         // checked outside the queue first: status must not wait behind this server's own exec
         const how = args.key === undefined ? engine.orphanedStep(sid) : undefined;
-        if (how) {
+        let status = engine.getStatus(sid);
+        if (how && codexWaitLine(status.currentStateName, status.context)) {
+          // A recovered wait can outlast the status call. Keep routing serialized
+          // while returning the current wait to the caller immediately.
+          if (!recoveringWaits.has(sid)) {
+            recoveringWaits.add(sid);
+            void serialized(sid, () => engine.adoptOrphanedExec(sid))
+              .catch(err => console.error(`status: could not recover Codex wait for ${sid}:`, err))
+              .finally(() => recoveringWaits.delete(sid));
+          }
+        } else if (how) {
           const adopted = await serialized(sid, () =>
             withProgress(progressOf(extra), () => engine.adoptOrphanedExec(sid)),
           );
           if (adopted) return { content: [{ type: "text", text: formatAdopted(adopted, how) }] };
+          status = engine.getStatus(sid);
         }
-        const status = engine.getStatus(sid);
         if (args.key === STATUS_ROUTES_KEY && !Object.hasOwn(status.context, args.key))
           return {
             content: [{ type: "text", text: formatRoutes(status.availableTransitions) }],
@@ -1249,7 +1263,7 @@ export function registerTools(
     "sessions",
     {
       description:
-        "List all workflow sessions (active shown first, recent inactive limited to 3). [STALE] marks an active session whose state saw no engine call for longer than its stale_after (its agent may be dead or stuck). [asks the parent: …] marks a driver's open `ask_parent`: `unanswered <age>`, or `answered, acked <time>` once its driver wrote `parent_answer_ack`.",
+        "List all workflow sessions (active shown first, recent inactive limited to 3). Active Codex limit waits show their retry time. [STALE] marks an active session whose state saw no engine call for longer than its stale_after (its agent may be dead or stuck). [asks the parent: …] marks a driver's open `ask_parent`: `unanswered <age>`, or `answered, acked <time>` once its driver wrote `parent_answer_ack`.",
       annotations: ENGINE_STATE_ONLY,
       inputSchema: z
         .object({
@@ -1294,7 +1308,8 @@ export function registerTools(
           args.all && s.context.claude_code_pid !== undefined
             ? ` [pid: ${s.context.claude_code_pid}${s.context.claude_code_pid === pid ? " ★" : ""}]`
             : "";
-        return `  ${s.session_id}: ${stateInfo}${depth}${parent}${suspended}${starved}${stale}${asking}${pidInfo} (updated: ${s.updated_at})`;
+        const codexWait = codexWaitLine(frame?.current_state, s.context);
+        return `  ${s.session_id}: ${stateInfo}${depth}${parent}${suspended}${starved}${stale}${asking}${pidInfo} (updated: ${s.updated_at})${codexWait ? `\n    ${codexWait}` : ""}`;
       };
 
       const active = sessions.filter(s => s.stack.length > 0);

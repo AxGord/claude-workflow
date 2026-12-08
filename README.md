@@ -139,8 +139,13 @@ Codex fix rounds, including rebase conflicts, use the `fix` row and its `codex.s
 The host runs the full leased check after each commit, including a rebase conflict resolution.
 On macOS and Linux, `wf-codex` uses Python 3 to supervise detached children, including children
 with a clean environment. The account lease records the attempt so another launcher can finish cleanup before reuse.
-When Codex names a local dated reset in a usage-limit diagnostic, `wf-codex` records it.
-That prevents the account from being retried early.
+Each Codex stage starts at the first account in its configured chain and advances on a usage limit.
+In wait mode, the stage waits only after every entry reports a limit in that attempt.
+The plan pane, dashboard, `sessions` and `status` show the accounts, their resets and the retry time.
+At the earliest reported reset, the stage retries the whole chain. With no reported reset, it blocks.
+After an upgrade, stages waiting on old account limits retry from the first account.
+If recovery stops before a replacement wait starts, the next restart still retries the stage.
+After a restart, `status` shows any current Codex wait immediately while recovery runs.
 
 ## License
 

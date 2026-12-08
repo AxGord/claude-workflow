@@ -1,15 +1,20 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { render } from "./template.js";
 import { Loader } from "./loader.js";
 import { chooseStages, hasCodexRows, withDefaultCodexRows } from "./model-table.js";
 import { TrustStore } from "./trust.js";
-import { cleanupDir } from "./test-helpers.js";
+import { Engine } from "./engine.js";
+import { Executor, bootTimeMs } from "./executor.js";
+import { Pool } from "./pool.js";
+import { Storage } from "./storage.js";
+import { cleanupDir, createTestEngine, createTestLoader, isolatePoolDir } from "./test-helpers.js";
 
 // ENG-ENGINE-TASK-CODEX-ROWS: engine-task runs its repro, work, fix and review stages on Codex for a line with
 // `executor: codex` (the engine's default Codex rows, no account in the committed YAML), and a failed run, a run with
@@ -200,7 +205,7 @@ describe("engine-task's Codex path: codex_run", () => {
   it("a run that writes its final message is recorded with its tokens and goes to the reader", () => {
     const p = plugin(WRITES_LAST);
     const r = sh("codex_run", p.env);
-    expect(r.out).toBe("1234\nacct\ncodex:gpt-x\n");
+    expect(r.out).toBe("1234\nacct\ncodex:gpt-x\n\n\n");
     expect(runs(p.env)).toBe("execute codex:gpt-x@acct tokens=1234 exit=0\n");
     expect(sh("codex_result", p.env).status).toBe(11);
     expect(sh("codex_result", { ...p.env, S: "review" }).status).toBe(12);
@@ -209,7 +214,7 @@ describe("engine-task's Codex path: codex_run", () => {
 
   it("a run that ends 0 with no final message is a failed run, and a usage limit is its own exit", () => {
     const none = plugin("echo 55");
-    expect(sh("codex_run", none.env).out).toBe("55\n\n\n");
+    expect(sh("codex_run", none.env).out).toBe("55\n\n\n\n\n");
     expect(runs(none.env)).toContain("exit=77");
     expect(sh("codex_result", none.env).status).toBe(77);
     const limit = plugin('echo "codex acct usage limit until X"; exit 76');
@@ -245,19 +250,51 @@ describe("engine-task's Codex path: codex_run", () => {
     expect(fs.readFileSync(log, "utf8")).not.toContain("workflow:reviewer");
   });
 
-  it("passes only the reported accounts to both limit handlers", () => {
-    const p = plugin(`
-      if [ "$1" = --wait-reset ] || [ "$1" = --limit ]; then printf '%s\\n' "$2"; exit 0; fi
-      while [ $# -gt 0 ] && [ "$1" != --result ]; do shift; done
-      printf '%s\\n' '{"limited_accounts":["held"],"tokens":{"total":3}}' > "$2"
-      exit 76
-    `);
-    const env = { ...p.env, A: "unsupported,held" };
-    expect(sh("codex_run", env).out).toBe("3\n\n\n");
-    expect(sh("codex_wait", env).out.trim()).toBe("held");
-    expect(sh("codex_limited", env).out.trim()).toBe("held");
-    expect(runs(env)).toContain("wait: held");
-  });
+  it.each([
+    { reset: "2100-01-01T14:25:00.000Z", allLimited: true },
+    { reset: "", allLimited: true },
+    { reset: "2100-01-01T14:25:00.000Z", allLimited: false },
+  ])(
+    "passes only a complete attempt's reset to the wait state ($reset, all limited: $allLimited)",
+    ({ reset, allLimited }) => {
+      const p = plugin(`
+        if [ "$1" = --wait-reset ]; then printf 'called with %s\\n' "$2"; exit 0; fi
+        while [ $# -gt 0 ] && [ "$1" != --result ]; do shift; done
+        printf '%s\\n' '${JSON.stringify({
+          all_accounts_limited: allLimited,
+          limit: { resets_at: reset || undefined },
+          limit_answers: [
+            { account: "first", resets_at: reset || undefined },
+            { account: "second" },
+          ],
+          tokens: { total: 3 },
+        })}' > "$2"
+        exit 76
+      `);
+      const env = { ...p.env, A: "first,second" };
+      const answers = `first ${reset || "reset not reported"}, second reset not reported`;
+      const retryAt = allLimited ? reset : "";
+      const retry = !allLimited
+        ? "some entries did not report a limit"
+        : retryAt
+          ? `retry ${retryAt}`
+          : "no reset reported";
+      const line = `codex limit wait: execute — ${answers}; ${retry}`;
+      expect(sh("codex_run", env).out).toBe(`3\n\n\n${retryAt}\n${line}\n`);
+      expect(states.codex_run.context_set).toMatchObject({
+        codex_retry_at: "{{stdout_lines.3}}",
+        codex_limit_wait: "{{stdout_lines.4}}",
+      });
+      const waitEnv = { ...env, RESET: retryAt, LIMIT_WAIT: line };
+      expect(sh("codex_wait", waitEnv)).toEqual({
+        status: retryAt ? 0 : 1,
+        out: retryAt ? `${line}\ncalled with ${retryAt}\n` : `${line}\n`,
+      });
+      expect(sh("codex_limited", waitEnv).out.trim()).toBe(
+        `Codex usage limits: execute — ${answers}`,
+      );
+    },
+  );
 
   it("logs the last published launch if the CLI dies before returning its result", () => {
     const p = plugin(`
@@ -266,7 +303,7 @@ describe("engine-task's Codex path: codex_run", () => {
       exit 137
     `);
     const env = { ...p.env, A: "first,second" };
-    expect(sh("codex_run", env).out).toBe("0\nsecond\ncodex:later\n");
+    expect(sh("codex_run", env).out).toBe("0\nsecond\ncodex:later\n\n\n");
     expect(runs(env)).toBe("execute codex:later@second tokens=? exit=killed\n");
   });
 
@@ -375,5 +412,173 @@ describe("engine-task's Codex path: reading the answer", () => {
     expect(
       sh("review_codex_lessons", { LAST: write("l.md", 'x\nLESSONS: {"a":1}\nMERGE\n') }).out,
     ).toBe('{"a":1}');
+  });
+});
+
+describe("engine-task's Codex wait after restart", () => {
+  beforeEach(() => {
+    // This fixture owns every recorded child. Keep the boot clock deterministic
+    // when the process can start children but cannot query host uptime.
+    const uptime = vi.spyOn(os, "uptime").mockReturnValue(3600);
+    const { restore: restorePool } = isolatePoolDir();
+    return () => {
+      restorePool();
+      uptime.mockRestore();
+    };
+  });
+
+  it.each(["legacy pending", "legacy sleeper", "no reset reported"])(
+    "recovers %s using the current workflow",
+    async scenario => {
+      const dir = tmp();
+      const executor = new Executor(new Pool(path.join(dir, "pool")), path.join(dir, "runs"));
+      const fixture = createTestEngine({
+        "engine-task": {
+          initial: "start",
+          states: {
+            start: { prompt: "Start", transitions: { wait: "codex_wait" } },
+            codex_wait: states.codex_wait,
+            codex_run_mode: { prompt: "Retry the chain", transitions: { done: "end" } },
+            blocked: { prompt: "{{stdout}}", transitions: { done: "end" } },
+            end: { terminal: true },
+          },
+        },
+      });
+      dirs.push(fixture.dir);
+      const child =
+        scenario === "legacy sleeper"
+          ? spawn("sleep", ["10"], { cwd: dir, detached: true, stdio: "ignore" })
+          : undefined;
+      const exited = child && once(child, "exit");
+      try {
+        const { sessionId } = await fixture.engine.start("engine-task", undefined, undefined, dir);
+        const saved = fixture.storage.read(sessionId)!;
+        const at = new Date().toISOString();
+        const line = "codex limit wait: execute — first reset not reported; no reset reported";
+        await fixture.storage.write(sessionId, {
+          ...saved,
+          stack: [{ ...saved.stack[0], current_state: "codex_wait" }],
+          context: {
+            ...saved.context,
+            ...(scenario === "no reset reported"
+              ? { codex_retry_at: "", codex_limit_wait: line }
+              : {}),
+          },
+          pending_action: { frame: 0, state: "codex_wait", at },
+          running_exec: child && {
+            frame: 0,
+            state: "codex_wait",
+            pgid: child.pid!,
+            started_at: at,
+            boot_ms: bootTimeMs(),
+            rc: path.join(dir, "old.rc"),
+            out: path.join(dir, "old.out"),
+            err: path.join(dir, "old.err"),
+          },
+        });
+        const restarted = new Engine(fixture.storage, fixture.loader, executor);
+        const status = child
+          ? (await restarted.resume(sessionId)).status
+          : await restarted.adoptOrphanedExec(sessionId);
+        if (exited) expect(await exited).toEqual([null, "SIGTERM"]);
+        if (scenario === "no reset reported") {
+          expect(status?.currentStateName).toBe("blocked");
+          expect(status?.prompt).toContain(line);
+        } else {
+          expect(status?.currentStateName).toBe("codex_run_mode");
+        }
+      } finally {
+        if (child && child.exitCode === null && child.signalCode === null) child.kill();
+        await exited;
+      }
+    },
+  );
+
+  it("retries a finished legacy sleeper after interruption before its replacement starts", async () => {
+    const { dir, loader } = createTestLoader({
+      "engine-task": {
+        initial: "start",
+        states: {
+          start: { prompt: "Start", transitions: { wait: "codex_wait" } },
+          codex_wait: { type: "exec", command: "true", on_success: "retry", on_error: "end" },
+          retry: { prompt: "Retry the chain", transitions: { done: "end" } },
+          end: { terminal: true },
+        },
+      },
+    });
+    dirs.push(dir);
+    const storage = new Storage(path.join(dir, "sessions"));
+    const executor = new Executor(new Pool(path.join(dir, "pool")), path.join(dir, "runs"));
+    const engine = new Engine(storage, loader, executor);
+    const { sessionId } = await engine.start("engine-task", undefined, undefined, dir);
+    const saved = storage.read(sessionId)!;
+    const at = new Date().toISOString();
+    const pending = { frame: 0, state: "codex_wait", at };
+    const run = {
+      frame: pending.frame,
+      state: pending.state,
+      pgid: 2_000_000_000,
+      started_at: at,
+      boot_ms: bootTimeMs(),
+      rc: path.join(dir, "old.rc"),
+      out: path.join(dir, "old.out"),
+      err: path.join(dir, "old.err"),
+    };
+    fs.writeFileSync(run.rc, "0\n");
+    await storage.write(sessionId, {
+      ...saved,
+      stack: [{ ...saved.stack[0], current_state: "codex_wait" }],
+      pending_action: pending,
+      running_exec: run,
+    });
+
+    const interrupted = new Error("interrupted before replacement");
+    let checkpoint: typeof saved | undefined;
+    vi.spyOn(executor, "execute").mockImplementationOnce(() => {
+      expect(fs.existsSync(run.rc)).toBe(false);
+      checkpoint = storage.read(sessionId)!;
+      return Promise.reject(interrupted);
+    });
+    const adopt = vi.spyOn(executor, "adopt");
+    await expect(new Engine(storage, loader, executor).resume(sessionId)).rejects.toThrow(
+      interrupted,
+    );
+    expect(checkpoint?.pending_action).toMatchObject(pending);
+    expect(checkpoint?.running_exec).toBeUndefined();
+
+    // Restore the disk state at interruption, before exception handling ran.
+    await storage.write(sessionId, checkpoint!);
+    const restarted = new Engine(storage, loader, executor);
+    expect(restarted.orphanedStep(sessionId)).toBe("rerun");
+    expect((await restarted.adoptOrphanedExec(sessionId))?.currentStateName).toBe("retry");
+    expect(adopt).toHaveBeenCalledOnce();
+  });
+
+  it("passes exit 76 stdout to the documented fallback even with stale context", async () => {
+    const docs = fs.readFileSync(path.join(ROOT, "docs/queue.md"), "utf8");
+    const example = docs
+      .split("**Claude fallback wiring**")[1]
+      .split("```yaml\n")[1]
+      .split("```")[0];
+    const sample = parse(example) as Record<string, State>;
+    const { engine, storage, dir } = createTestEngine({
+      task: {
+        initial: "execute_codex",
+        states: {
+          execute_codex: { ...sample.execute_codex, command: "echo current-limit; exit 76" },
+          execute_limited: sample.execute_limited,
+          execute_claude: {
+            prompt: "{{context.codex_fell_back}}",
+            transitions: { done: "worker_end" },
+          },
+          worker_end: { terminal: true },
+        },
+      },
+    });
+    dirs.push(dir);
+    const status = await engine.start("task", undefined, undefined, dir, undefined, {
+      codex_run_out: "old-limit",
+    });
+    expect(storage.read(status.sessionId)?.context.codex_fell_back).toBe("current-limit\n\n");
   });
 });

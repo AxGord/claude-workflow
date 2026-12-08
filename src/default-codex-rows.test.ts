@@ -15,12 +15,7 @@ import {
   modelTableErrors,
   withDefaultCodexRows,
 } from "./model-table.js";
-import {
-  codexAdmissionHold,
-  projectCodexDefaults,
-  projectDefaultCodexAccounts,
-} from "./project-settings.js";
-import { recordLimit } from "./codex.js";
+import { projectCodexDefaults, projectDefaultCodexAccounts } from "./project-settings.js";
 import { cleanupDir, createTestEngine, isolatePoolDir } from "./test-helpers.js";
 import type { ModelTable } from "./types.js";
 
@@ -36,7 +31,7 @@ const BATCH = (
 const STAGES = ["plan", "execute", "fix", "review", "review_verify"] as const;
 const DIFFICULTIES = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 
-// The engine reads a Codex account's usage limit from the pool: never the machine's real one.
+// Use an isolated test pool.
 let restorePool = (): void => {};
 beforeEach(() => {
   restorePool = isolatePoolDir().restore;
@@ -111,14 +106,6 @@ describe("configured Codex difficulty bands", () => {
     expect(choose(6).effort).toBe("medium");
     expect(choose(7).effort).toBe("ultra");
     expect(chooseModel(table, 3, {}).model).toBe("sonnet");
-    const limited = chooseModel(table, 3, {}, true, account =>
-      account === personal.account ? { resets_at: "2100-01-01T00:00:00Z" } : undefined,
-    );
-    expect(limited).toMatchObject({
-      account: worker.account,
-      model: "codex:work-model",
-      effort: "medium",
-    });
   });
 
   it.each(["claude", "wait"])(
@@ -238,32 +225,6 @@ describe("configured Codex difficulty bands", () => {
       expect(choice.accountChain).toBeUndefined();
     },
   );
-
-  it("holds admission only when every account in the default and stage bands is limited", () => {
-    const root = project({
-      codex: {
-        accounts: { ...homes, reviewer: "/fixtures/reviewer", unused: "/fixtures/unused" },
-        default_account: "unused",
-        default_bands: bands,
-        stage_bands: { review: [{ upto: 10, chain: [{ ...expert, account: "reviewer" }] }] },
-        on_failure: "wait",
-      },
-    });
-    const pool = project();
-    const record = (account: string) =>
-      recordLimit(pool, {
-        account,
-        resets_at: "2100-01-01T00:00:00Z",
-        at: "2099-01-01T00:00:00Z",
-        reason: "fixture",
-      });
-    record("worker");
-    expect(codexAdmissionHold(root, pool)).toBeUndefined();
-    record("personal");
-    expect(codexAdmissionHold(root, pool)).toBeUndefined();
-    record("reviewer");
-    expect(codexAdmissionHold(root, pool)).toContain("2100-01-01T00:00:00Z");
-  });
 });
 
 describe("the engine's default Codex rows", () => {

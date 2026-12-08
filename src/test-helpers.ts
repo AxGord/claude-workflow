@@ -298,9 +298,7 @@ export function removeTempPlugin(): void {
 }
 
 /**
- * Point `WF_POOL_DIR` at an empty directory of its own: the engine reads a Codex account's usage limit from the
- * pool, and a test that names an account (`w1`) must never see the limit the machine's real pool holds for it.
- * Returns the directory (a test may write limit records there) and a restore function for `afterEach`.
+ * Point `WF_POOL_DIR` at an isolated test directory with a restore function for `afterEach`.
  */
 export function isolatePoolDir(): { dir: string; restore: () => void } {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "wf-pool-iso-")));

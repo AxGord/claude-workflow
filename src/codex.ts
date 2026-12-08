@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { CODEX_MODEL_PREFIX } from "./types.js";
 
-/** `wf-codex` exits with this when Codex hit its usage limit, now or at a recorded reset not yet reached. */
+/** `wf-codex` exits with this when the current chain attempt exhausts accounts at their usage limit. */
 export const CODEX_LIMIT_EXIT = 76;
 
 /** The pool lock that makes one account one Codex worker at a time. */
@@ -400,46 +400,4 @@ export function usageLine(usage: TokenUsage | undefined, r: RateLimits | undefin
   win(r?.primary?.windowMinutes === 300 ? "5h" : "primary", r?.primary);
   win(r?.secondary?.windowMinutes === 10080 ? "weekly" : "secondary", r?.secondary);
   return parts.join("; ");
-}
-
-/** An account's recorded usage limit: why, and until when (ISO). */
-export interface LimitRecord {
-  readonly account: string;
-  readonly reason: string;
-  readonly resets_at: string;
-  readonly at: string;
-}
-
-/** `<poolDir>/codex/<account>.limit.json`: the limit an account hit, kept until its reset passes. */
-export function limitFile(poolDir: string, account: string): string {
-  return path.join(poolDir, "codex", `${account}.limit.json`);
-}
-
-/** The account's limit record while its reset is still ahead of `now`; undefined otherwise (or unreadable). */
-export function activeLimit(
-  poolDir: string,
-  account: string,
-  now: number = Date.now(),
-): LimitRecord | undefined {
-  try {
-    const rec = JSON.parse(fs.readFileSync(limitFile(poolDir, account), "utf8")) as LimitRecord;
-    const until = Date.parse(rec.resets_at);
-    return Number.isFinite(until) && until > now ? rec : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/** Record the limit an account hit (written whole, then renamed into place). */
-export function recordLimit(poolDir: string, rec: LimitRecord): void {
-  const file = limitFile(poolDir, rec.account);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(rec, null, 2) + "\n");
-  fs.renameSync(tmp, file);
-}
-
-/** The one line a limit is reported by (the fallback's `executor_fallback`). */
-export function limitReason(rec: Pick<LimitRecord, "account" | "reason" | "resets_at">): string {
-  return `codex ${rec.account} usage limit until ${rec.resets_at}: ${rec.reason}`;
 }

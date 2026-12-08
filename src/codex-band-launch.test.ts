@@ -5,7 +5,6 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { parseCodexArgs, runCodex } from "./codex-cli.js";
-import { recordLimit } from "./codex.js";
 import { runCommand } from "./pool-command.js";
 import { cleanupDir } from "./test-helpers.js";
 
@@ -110,36 +109,78 @@ it.each([
   });
 });
 
-it.each(["personal", "worker"])(
-  "reports only limited %s when the other model is rejected",
-  async limited => {
-    const f = fixture("claude");
-    recordLimit(f.pool, {
-      account: limited,
-      at: new Date().toISOString(),
-      resets_at: "2100-01-01T00:00:00Z",
-      reason: "limited",
-    });
+const limitError = (reset?: string) =>
+  Buffer.from(
+    JSON.stringify({
+      type: "turn.failed",
+      error: { message: `You've hit your usage limit.${reset ? ` Try again at ${reset}.` : ""}` },
+    }),
+  );
+
+it.each(["dated", "undated"])(
+  "uses the earliest reset from this attempt and retries from the first account (%s)",
+  async lastReset => {
+    const f = fixture();
     f.launch.mockImplementation((_cmd, _args, _options, _threads, _attach, _quiet, io) => {
       f.spawned();
-      io!.stdout(Buffer.from('{"type":"turn.failed","error":{"code":"model_not_found"}}'));
+      const first = path.basename(io!.env.CODEX_HOME!) === "personal";
+      io!.stdout(
+        limitError(
+          first
+            ? "Jan 1st, 2100 1:00 AM"
+            : lastReset === "dated"
+              ? "Jan 2nd, 2100 1:00 AM"
+              : undefined,
+        ),
+      );
       return Promise.resolve({ code: 1 });
     });
+    const firstReset = new Date(2100, 0, 1, 1).toISOString();
     expect(await f.run()).toBe(76);
-    expect(f.result().limited_accounts).toEqual([limited]);
+    expect(f.result()).toMatchObject({
+      all_accounts_limited: true,
+      limit: { resets_at: firstReset },
+      limit_answers: [
+        { account: "personal", resets_at: firstReset },
+        {
+          account: "worker",
+          ...(lastReset === "dated" ? { resets_at: new Date(2100, 0, 2, 1).toISOString() } : {}),
+        },
+      ],
+    });
+    expect(fs.existsSync(path.join(f.pool, "codex"))).toBe(false);
+    f.launch.mockImplementation(() => {
+      f.spawned();
+      return Promise.resolve({ code: 0 });
+    });
+    expect(await f.run()).toBe(0);
+    expect(f.result()).toMatchObject({ account: "personal", limit: null });
+  },
+);
+
+it.each(["wait", "claude"] as const)(
+  "a live limit and an incompatible account yield the %s policy's exit",
+  async mode => {
+    const f = fixture(mode);
+    f.launch.mockImplementation((_cmd, _args, _options, _threads, _attach, _quiet, io) => {
+      f.spawned();
+      io!.stdout(
+        path.basename(io!.env.CODEX_HOME!) === "personal"
+          ? limitError()
+          : Buffer.from('{"type":"turn.failed","error":{"code":"model_not_found"}}'),
+      );
+      return Promise.resolve({ code: 1 });
+    });
+    expect(await f.run()).toBe(mode === "wait" ? 77 : 76);
+    expect(f.result().limited_accounts).toEqual(mode === "wait" ? undefined : ["personal"]);
   },
 );
 
 it("reserves exit 76 for a classified limit even after an earlier limited account", async () => {
   const f = fixture("claude");
-  recordLimit(f.pool, {
-    account: "personal",
-    at: new Date().toISOString(),
-    resets_at: "2100-01-01T00:00:00Z",
-    reason: "limited",
-  });
-  f.launch.mockImplementation(() => {
+  f.launch.mockImplementation((_cmd, _args, _options, _threads, _attach, _quiet, io) => {
     f.spawned();
+    if (path.basename(io!.env.CODEX_HOME!) === "personal") io!.stdout(limitError());
     return Promise.resolve({ code: 76 });
   });
   expect(await f.run()).toBe(77);
@@ -185,3 +226,25 @@ it.each([false, true])(
     });
   },
 );
+
+it("waits exactly until the supplied reset without launching an account", async () => {
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+    const launch = vi.mocked(runCommand).mockReset();
+    const options = parseCodexArgs(["--wait-reset", "2026-01-01T00:02:00.000Z"], "/x");
+    let completed = false;
+    const run = runCodex(options).then(exit => {
+      completed = true;
+      return exit;
+    });
+    await vi.advanceTimersByTimeAsync(119_999);
+    expect(completed).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await run).toBe(0);
+    expect(launch).not.toHaveBeenCalled();
+  } finally {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  }
+});
