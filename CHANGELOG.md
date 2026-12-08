@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Queue: `queue_header` and `wf-queue --header-set lessons_every=N` set the interval between LESSONS blocks;
+  clearing it restores the default of 5. Picks, additions, edits and header writes refuse invalid intervals.
+  Combined header changes are applied atomically, so they can repair an invalid interval.
+  Pins: `src/queue-header-review-base.test.ts` (CLI and write validation) and `src/tools.test.ts` (MCP and combined repair).
+
 - When exec recovery restarts an action, it clears the saved process group before deleting the old run's files and keeps the action pending. The finished legacy sleeper interruption regression in `src/engine-task-codex.test.ts` covers the handoff to a replacement wait.
 
 - Codex (ENG-CODEX-TRY-ACCOUNT-NOT-TRUST-LIMIT). Each stage starts with its first configured account. Only limit answers from the current attempt can trigger a wait. The stage retries the whole chain at the earliest reported reset, or blocks if no reset was supplied. The plan pane, dashboard, `sessions` and `status` show the stage, limits and retry time while it waits. Regression pins cover stale limits in `src/codex-try-account-not-trust-limit.test.ts` and `src/codex-account-chain.test.ts`, admission in `src/codex-all-stages.test.ts`, and in-run fallback and earliest reset in `src/codex-band-launch.test.ts`. `src/engine-task-codex.test.ts` pins wait wiring, and `src/codex-wait.test.ts`, `src/pane-held-row.test.ts` and `src/dashboard-next-unblocked.test.ts` pin the wait displays. An upgrade cancels legacy sleepers and retries the chain from the first account. On restart, `status` reports a current wait while it recovers in the background. Restart, missing-reset and documented exit-76 fallback regressions are pinned in `src/engine-task-codex.test.ts` and `src/codex-wait.test.ts`.

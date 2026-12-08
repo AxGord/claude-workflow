@@ -121,11 +121,16 @@ The full documentation is the site **https://axgord.github.io/claude-workflow/**
 | [Workflow YAML](https://axgord.github.io/claude-workflow/workflow-yaml) | The file format, three-tier loading, `extends:` |
 | [Action states](https://axgord.github.io/claude-workflow/action-states) | `exec`, `fetch`, routing, fan-out, guards, restart |
 | [Thread pool](https://axgord.github.io/claude-workflow/pool) | Why parallel agents queue: leases, budget, priority, `wf-run` |
-| [Task queue and dispatch](https://axgord.github.io/claude-workflow/queue) | `queue_next`, `queue_add_batch`, `wf-queue`, hand edits of a queue file refused, the task's sync and its linear land, the model table, drivers, agent types, the curator (`wf-curator`; its hygiene rules fill or refuse a line at `queue_add`), the routing census (`wf-routing-census`) |
+| [Task queue and dispatch](https://axgord.github.io/claude-workflow/queue) | Queue tools and dispatch |
 | [Dashboard and plan pane](https://axgord.github.io/claude-workflow/dashboard) | The plan pane, the live map, the status line |
 | [How this differs from Claude Code's built-in Workflow](https://axgord.github.io/claude-workflow/vs-claude-code-workflow) | A side-by-side of the built-in Workflow tool and this plugin, and how their files coexist |
 | [FAQ](https://axgord.github.io/claude-workflow/faq) | Troubleshooting |
 | [Development](https://axgord.github.io/claude-workflow/development) | Commands, source layout, the site, the replay, the banner |
+
+The queue documentation covers `queue_next`, `queue_add_batch`, `wf-queue`, and the refusal of hand edits.
+Set `lessons_every` through `queue_header` or `wf-queue`. It also covers task sync and linear landing,
+the model table, drivers, agent types, the curator (`wf-curator`; hygiene at `queue_add`), and the routing census
+(`wf-routing-census`).
 
 ## Contributing
 

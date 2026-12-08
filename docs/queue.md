@@ -225,13 +225,16 @@ Each admitted task is set `running` under the queue's lock (`<file>.lock`, an at
   - The fields are checked as `queue_add` checks them, so an edit that leaves a pending line (not parked, not `model: —`) with no `difficulty:` is refused, while a line written before the rule stays editable. The status stays `queue_mark`'s.
   - Setting or widening `after:` on a running line answers with a warning: `after:` gates only admission, so the line keeps running and its driver is not told. The warning names the dependencies not done; the edit is still recorded for a rerun. All dependencies done, or a pending line: no warning.
   - An edit of `text`, `touches`, `owner` or `sweep` that changes the brief, or of `repo` to another value, rewrites `base` (at the HEAD of the line's repo then) and `text_hash`; any other edit leaves them.
-- `queue_header({ queue?, file?, batch_size?, reason?, until?, archive_after_days?, reserve_slots?, exclusive_hold?, overlap?, base?, review_base?, land_test?, record_file?, land_branch?, land_mode?, merge_driver?, sync_build? })` — header keys, under the lock:
+- `queue_header` sets header keys under the lock. It takes `queue`, `file`, `batch_size`, `reason`, `until`,
+  `archive_after_days`, `lessons_every`, `reserve_slots`, `exclusive_hold`, `overlap`, `base`, `review_base`,
+  `land_test`, `record_file`, `land_branch`, `land_mode`, `merge_driver` and `sync_build` (all optional):
   - the window: `batch_size: N` with `reason:` (`0` pauses ordinary lines; the two go together);
   - with `until: "<TASK-ID> done"` the window is temporary:
     - the header keeps the window and reason it replaced as `window_until:`;
     - the mark of that line that leaves `running` (`done`, `failed` or `released`, by `queue_mark`, `wf-queue` or the engine's own terminal mark) puts them back and says so in its answer (`batch_size 4 → 3  # …`);
     - a line already `done`, `failed` or `dropped`, or an unknown one, is refused (the window would never end), and so is a second temporary window while one is pending;
     - a plain window set meanwhile drops the pending revert, and the answer names it;
+  - and/or `lessons_every: N` (a whole number ≥ 1; `null` removes it, restoring default 5);
   - and/or `archive_after_days: N` (a whole number ≥ 1; `null` removes the key);
   - and/or `reserve_slots: N` (a whole number ≥ 0; `0` or `null` = none, § Reserve slots);
   - and/or `exclusive_hold: yes|no` (`no` turns off the hold of a waiting exclusive line, see the pick rules; `null` removes the key = on);
@@ -296,7 +299,10 @@ A queue write that makes a line admissible fills the free slot of a dispatcher a
   - `--add-batch <FILE|-> [--after ID|--before ID] [--split ID]` (`queue_add_batch`: a YAML list of tasks, or a mapping with `tasks:`; `-` reads stdin; exit 2 and the file untouched when any line fails);
   - `--edit <ID> [--set key=value]… [--append-note T] [--from W]` (`key=` removes);
   - `--batch-size <N> --reason T [--until "<ID> done"]` (the temporary window above);
-  - `--header-set archive_after_days=N|reserve_slots=N|exclusive_hold=yes|no|overlap=paths|files|base=/repo=sha[,…]|review_base=/repo=sha[,…]|land_test=CMD|record_file=FILE|land_branch=B|land_mode=linear|merge|merge_driver=NAME=CMD|sync_build=CMD [--reason T]` (`key=` removes the key; another key is refused; the reason is echoed, not written);
+  - `--header-set KEY=VALUE [--reason T]` sets `archive_after_days`, `lessons_every`, `reserve_slots`,
+    `exclusive_hold`, `overlap`, `base`, `review_base`, `land_test`, `record_file`, `land_branch`, `land_mode`,
+    `merge_driver` or `sync_build`. `key=` removes the key; another key is refused. The reason is echoed,
+    not written.
   - `--archive --older-than <days> [--include-unended] [--dry-run]`;
   - `--restore <ID>` (an archived line back into the queue);
   - `--lessons <ID> --records FILE… [--triage FILE] [--repo DIR] [--workflow NAME]` (a landed task's lesson records as queue lines and triage rows; see "Lesson records");
@@ -995,8 +1001,12 @@ dispatcher:
 | `NEEDS-PARENT task=<ID> session=<P> reason=hold condition met: …` (or `reason=hold <age>, condition not met: …; still hold?` past the deadline) | the condition of the parent's hold on a blocked task is met, or its deadline passed unmet | a route as for any `NEEDS-PARENT`; or `hold` again |
 | `NEEDS-PARENT task=<ID> session=<P> reason=stale …` | a task session stale for `stale_task_after` minutes (queue header, whole number of 1 or more, default 60); `collect` lists it after the `STALE:` line, handed back once per session | `status` of P, answer its driver, or tell the user |
 | `REPORT task=<ID> session=<P> see=<file>` | a curator or research task ended with nothing to route; the dispatcher already freed its slot | read the file and tell the user; nothing to answer |
-| `LESSONS lands=<n> session=<D>` + the drivers' last lines | every `lessons_every` lands (a queue header key, a whole number of 1 or more, default 5; `queue_next` refuses another value) | judge each line as the `collect` prompt says for a landed task |
+| `LESSONS lands=<n> session=<D>` + drivers' last lines | Every `lessons_every` lands | Judge each line |
 | `HANDOVER session=<D> state=<s> …` | a state it does not drive: `paused`, `pick_failed`, `cross_check`, `report` | drive that state; back at `dispatch` or `collect`, send `continue` |
+
+`lessons_every` is a whole number of 1 or more, default 5. Set it with `queue_header` or
+`wf-queue --header-set lessons_every=N`; `lessons_every=` removes it. Picks and writes refuse invalid values.
+For each LESSONS line, follow the `collect` prompt for a landed task.
 
 - A decision that still reaches the dispatcher, `task=<ID>: <decision>`, is relayed to the driver as `MAIN DECISION (quoted, the main conversation's own word): task=<ID>: <decision>`. The driver takes a decision in that form as the parent's own answer to its NEEDS-PARENT (a bare relay was once read as the dispatcher asking, and answered with a second NEEDS-PARENT).
 - The lessons are copied, never judged or turned into queue lines by the agent. The last block handed is also in the context key `lessons_handed`.

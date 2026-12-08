@@ -1680,14 +1680,18 @@ export function archiveAfterDays(queue: Queue): number | undefined {
 
 /**
  * The header's `lessons_every: N` (a whole number ≥ 1): how many lands the dispatcher agent lets pass between its LESSONS
- * messages (it reads the key from the file, so the pick is where a bad value is refused); absent = the agent's default.
+ * messages; absent = the agent's default.
  */
 export function lessonsEvery(queue: Queue): number | undefined {
   const raw = queue.header.lessons_every?.trim();
   if (raw === undefined || raw === "") return undefined;
+  return parseLessonsEvery(queue.file, raw);
+}
+
+function parseLessonsEvery(file: string, raw: string): number {
   if (!/^[1-9]\d*$/.test(raw))
     throw new QueueError(
-      `${queue.file}: lessons_every: "${raw}" is not a whole number of lands (1 or more)`,
+      `${file}: lessons_every: "${raw}" is not a whole number of lands (1 or more)`,
     );
   return Number(raw);
 }
@@ -2796,6 +2800,7 @@ export async function addQueueLine(
     return at;
   };
   const check = (next: Queue): void => {
+    lessonsEvery(next);
     const line = lineOf(next, id);
     checkFields(next, line);
     const why = difficultyRequired(line);
@@ -2970,6 +2975,7 @@ export async function addQueueLines(
     return at;
   };
   const check = (next: Queue): void => {
+    lessonsEvery(next);
     for (const p of placed)
       try {
         const line = lineOf(next, p.id);
@@ -3120,6 +3126,7 @@ export async function editQueueLine(
       return { id, task: new YAML.Document(node).toString(YAML_OUT).trimEnd(), changed };
     },
     next => {
+      lessonsEvery(next);
       const line = lineOf(next, id);
       checkFields(next, line, new Set(Object.keys(set)));
       // an edit is refused only when it MAKES the line lack a difficulty: a line written before the rule stays editable
@@ -3196,43 +3203,50 @@ export async function setQueueWindow(
   const task = until === undefined ? undefined : UNTIL_RE.exec(until.trim())?.[1];
   if (until !== undefined && (task === undefined || !ID_RE.test(task)))
     throw new QueueError(`until is "<TASK-ID> done", not "${until}"`);
-  return writing(file, e => {
-    const pending = windowUntilOf(e.queue.header);
-    const was = { size: e.queue.batchSize, reason: e.queue.batchComment ?? "" };
-    if (task !== undefined) {
-      const line = lineOf(e.queue, task);
-      if (isClosedStatus(line.status))
-        throw new QueueError(`${task} is ${line.status}: a window until its mark would never end`);
-      if (pending !== undefined)
-        throw new QueueError(
-          `a window until ${pending.task} done is pending (it restores batch_size ${pending.batch_size}): set a plain window first, or wait for its mark`,
-        );
-    }
-    if (task === undefined) e.doc.delete(WINDOW_UNTIL);
-    e.doc.set("batch_size", batchSize);
-    if (e.doc.has("reason")) e.doc.set("reason", why);
-    else {
-      const top = e.doc.contents as YAMLMap;
-      const at = top.items.findIndex(p => String((p.key as Scalar).value) === "batch_size");
-      top.items.splice(at + 1, 0, e.doc.createPair("reason", why));
-    }
-    if (task !== undefined) {
-      const top = e.doc.contents as YAMLMap;
-      const at = top.items.findIndex(p => String((p.key as Scalar).value) === "tasks");
-      top.items.splice(
-        at < 0 ? top.items.length : at,
-        0,
-        e.doc.createPair(WINDOW_UNTIL, { task, batch_size: was.size, reason: was.reason }),
+  return writing(file, e => applyQueueWindow(e, batchSize, why, task), lessonsEvery);
+}
+
+function applyQueueWindow(
+  e: Editable,
+  batchSize: number,
+  why: string,
+  task?: string,
+): HeaderResult {
+  const pending = windowUntilOf(e.queue.header);
+  const was = { size: e.queue.batchSize, reason: e.queue.batchComment ?? "" };
+  if (task !== undefined) {
+    const line = lineOf(e.queue, task);
+    if (isClosedStatus(line.status))
+      throw new QueueError(`${task} is ${line.status}: a window until its mark would never end`);
+    if (pending !== undefined)
+      throw new QueueError(
+        `a window until ${pending.task} done is pending (it restores batch_size ${pending.batch_size}): set a plain window first, or wait for its mark`,
       );
-    }
-    return {
-      from: was.size,
-      to: batchSize,
-      reason: why,
-      ...(task !== undefined ? { until: task } : {}),
-      ...(task === undefined && pending !== undefined ? { droppedUntil: pending.task } : {}),
-    };
-  });
+  }
+  if (task === undefined) e.doc.delete(WINDOW_UNTIL);
+  e.doc.set("batch_size", batchSize);
+  if (e.doc.has("reason")) e.doc.set("reason", why);
+  else {
+    const top = e.doc.contents as YAMLMap;
+    const at = top.items.findIndex(p => String((p.key as Scalar).value) === "batch_size");
+    top.items.splice(at + 1, 0, e.doc.createPair("reason", why));
+  }
+  if (task !== undefined) {
+    const top = e.doc.contents as YAMLMap;
+    const at = top.items.findIndex(p => String((p.key as Scalar).value) === "tasks");
+    top.items.splice(
+      at < 0 ? top.items.length : at,
+      0,
+      e.doc.createPair(WINDOW_UNTIL, { task, batch_size: was.size, reason: was.reason }),
+    );
+  }
+  return {
+    from: was.size,
+    to: batchSize,
+    reason: why,
+    ...(task !== undefined ? { until: task } : {}),
+    ...(task === undefined && pending !== undefined ? { droppedUntil: pending.task } : {}),
+  };
 }
 
 /** `batch_size 3 → 4  # why`, plus the temporary window's end or the one a plain window replaced. */
@@ -3254,6 +3268,7 @@ export function formatWindow(r: HeaderResult): string {
  */
 export const SETTABLE_HEADER_KEYS: readonly string[] = [
   "archive_after_days",
+  "lessons_every",
   "exclusive_hold",
   "overlap",
   "base",
@@ -3321,6 +3336,16 @@ function checkHeaderValue(key: string, value: HeaderValue): void {
     throw new QueueError(`${key} is one non-empty line (null removes it)`);
 }
 
+/** Validate an explicit interval before a multi-key header call writes anything. */
+export function validateLessonsEveryValue(file: string, value: HeaderValue): void {
+  const raw = String(value);
+  parseLessonsEvery(file, raw);
+  if (typeof value !== "number")
+    throw new QueueError(
+      `${file}: lessons_every: "${raw}" is not a whole number of lands (1 or more)`,
+    );
+}
+
 /**
  * One header key of {@link SETTABLE_HEADER_KEYS} under the lock: `value` set or changed, `null`
  * removes it. The window (`batch_size` / `reason`) and every other key stay as they are; an unknown
@@ -3331,27 +3356,59 @@ export async function setQueueHeaderKey(
   key: string,
   value: HeaderValue | null,
 ): Promise<HeaderKeyResult> {
-  if (!SETTABLE_HEADER_KEYS.includes(key))
-    throw new QueueError(
-      `${key} is not a header key a tool sets (${SETTABLE_HEADER_KEYS.join(", ")}; the window is batch_size + reason)`,
-    );
-  if (value !== null) checkHeaderValue(key, value);
-  const stored = value === null ? null : typeof value === "object" ? [...value] : value;
-  return writing(file, e => {
-    const from = e.queue.header[key]?.trim() || undefined;
-    if (stored === null) e.doc.delete(key);
-    else if (e.doc.has(key)) e.doc.set(key, e.doc.createNode(stored));
-    else {
-      const top = e.doc.contents as YAMLMap;
-      const at = top.items.findIndex(p => String((p.key as Scalar).value) === "tasks");
-      top.items.splice(
-        at < 0 ? top.items.length : at,
-        0,
-        e.doc.createPair(key, e.doc.createNode(stored)),
+  return (await setQueueHeader(file, undefined, [[key, value]])).keys[0];
+}
+
+/** Apply a window and header keys atomically, validating their combined state before writing. */
+export async function setQueueHeader(
+  file: string,
+  window: { batchSize: number; reason: string; until?: string } | undefined,
+  keys: readonly (readonly [string, HeaderValue | null])[],
+): Promise<{ window?: HeaderResult; keys: HeaderKeyResult[] }> {
+  let task: string | undefined;
+  let why = "";
+  if (window !== undefined) {
+    if (!Number.isInteger(window.batchSize) || window.batchSize < 0)
+      throw new QueueError(`batch_size is a whole number ≥ 0, not ${window.batchSize}`);
+    why = window.reason.trim();
+    if (why === "" || /[\n\r]/.test(why)) throw new QueueError("the reason is one non-empty line");
+    task = window.until === undefined ? undefined : UNTIL_RE.exec(window.until.trim())?.[1];
+    if (window.until !== undefined && (task === undefined || !ID_RE.test(task)))
+      throw new QueueError(`until is "<TASK-ID> done", not "${window.until}"`);
+  }
+  for (const [key, value] of keys) {
+    if (!SETTABLE_HEADER_KEYS.includes(key))
+      throw new QueueError(
+        `${key} is not a header key a tool sets (${SETTABLE_HEADER_KEYS.join(", ")}; the window is batch_size + reason)`,
       );
-    }
-    return { key, from, to: stored ?? undefined };
-  });
+    if (value !== null && key === "lessons_every") validateLessonsEveryValue(file, value);
+    else if (value !== null) checkHeaderValue(key, value);
+  }
+  return writing(
+    file,
+    e => {
+      const result =
+        window === undefined ? undefined : applyQueueWindow(e, window.batchSize, why, task);
+      const results = keys.map(([key, value]) => {
+        const stored = value === null ? null : typeof value === "object" ? [...value] : value;
+        const from = e.queue.header[key]?.trim() || undefined;
+        if (stored === null) e.doc.delete(key);
+        else if (e.doc.has(key)) e.doc.set(key, e.doc.createNode(stored));
+        else {
+          const top = e.doc.contents as YAMLMap;
+          const at = top.items.findIndex(p => String((p.key as Scalar).value) === "tasks");
+          top.items.splice(
+            at < 0 ? top.items.length : at,
+            0,
+            e.doc.createPair(key, e.doc.createNode(stored)),
+          );
+        }
+        return { key, from, to: stored ?? undefined };
+      });
+      return { window: result, keys: results };
+    },
+    lessonsEvery,
+  );
 }
 
 /** `archive_after_days 30 → 7`, `exclusive_hold (none) → no`: what a header key set did. */

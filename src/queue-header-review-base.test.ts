@@ -5,7 +5,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { readQueue, setQueueHeaderKey } from "./queue.js";
+import {
+  addQueueLine,
+  editQueueLine,
+  lessonsEvery,
+  readQueue,
+  setQueueHeaderKey,
+  setQueueWindow,
+} from "./queue.js";
 import { cleanupDir } from "./test-helpers.js";
 
 const dirs: string[] = [];
@@ -92,5 +99,34 @@ describe("review_base: a header key a writer can set and clear", () => {
     expect(headerOf(file)).toContain("/work/other=ccc333");
     const prompt = fs.readFileSync(path.resolve("templates/batch.yaml"), "utf8");
     expect(prompt).toMatch(/ALL in ONE `queue_header`\s+call/u);
+  });
+});
+
+describe("lessons_every writers", () => {
+  it("CLI sets and clears the interval, refusing invalid values without writing", async () => {
+    const file = queueFile("batch_size: 1\n");
+    expect((await cli(file, "--header-set", "lessons_every=10")).code).toBe(0);
+    expect(lessonsEvery(readQueue(file))).toBe(10);
+    const before = fs.readFileSync(file, "utf8");
+    for (const bad of ["0", "x", "1.5"]) {
+      const result = await cli(file, "--header-set", `lessons_every=${bad}`);
+      expect(result.code).toBe(2);
+      expect(result.err).toContain("is not a whole number of lands (1 or more)");
+      expect(fs.readFileSync(file, "utf8")).toBe(before);
+    }
+    expect((await cli(file, "--header-set", "lessons_every=")).code).toBe(0);
+    expect(lessonsEvery(readQueue(file))).toBeUndefined();
+  });
+
+  it("add, edit and header writes refuse an invalid existing interval, while a header repair works", async () => {
+    const file = queueFile("batch_size: 1\nlessons_every: x\n");
+    const before = fs.readFileSync(file, "utf8");
+    await expect(addQueueLine(file, { id: "B", difficulty: 3 })).rejects.toThrow("lessons_every");
+    await expect(editQueueLine(file, "A", { text: "changed" })).rejects.toThrow("lessons_every");
+    await expect(setQueueWindow(file, 2, "reason")).rejects.toThrow("lessons_every");
+    await expect(setQueueHeaderKey(file, "overlap", "files")).rejects.toThrow("lessons_every");
+    expect(fs.readFileSync(file, "utf8")).toBe(before);
+    await setQueueHeaderKey(file, "lessons_every", null);
+    expect(lessonsEvery(readQueue(file))).toBeUndefined();
   });
 });

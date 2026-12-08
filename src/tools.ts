@@ -50,9 +50,8 @@ import {
   planPick,
   readQueue,
   resolveQueueFile,
-  setQueueHeaderKey,
+  setQueueHeader,
   type HeaderValue,
-  setQueueWindow,
   type HeaderResult,
   type MarkTarget,
   type PickResult,
@@ -1868,6 +1867,7 @@ export function registerTools(
         "Set a task queue's header under its lock. The window: `batch_size: N` with `reason: <reason>` (both required together; " +
         "`0` is the pause: running tasks finish, nothing new is admitted). And/or `archive_after_days: N` (a whole number ≥ 1; " +
         "`null` removes the key = no automatic archiving; a pick archives the done / failed / dropped lines that ended over N days ago). " +
+        "And/or `lessons_every: N` (a whole number ≥ 1; null removes it = default 5). " +
         "And/or `exclusive_hold: yes|no` (`no` turns off the hold of a waiting exclusive line: while a pending `exclusive: true` line waits only for running " +
         "lines of its repo, no later line of that repo is admitted; `null` removes the key = on). " +
         'And/or the run\'s own keys, each `null` removes: `base: ["<absolute repo path>=<sha>"]` (one entry per repo the tasks touch), `review_base: ["<absolute repo path>=<sha>"]` (the diff baseline of the cross-check per repo: its next visit reviews only the delta from it; one entry per repo in ONE call: a set replaces the whole list), `land_test: <command run after each merge>`, ' +
@@ -1900,6 +1900,13 @@ export function registerTools(
             .optional()
             .describe(
               "Days after which a pick archives a done / failed / dropped line; null removes the key",
+            ),
+          lessons_every: z
+            .union([z.number(), z.string()])
+            .nullable()
+            .optional()
+            .describe(
+              "Lands between LESSONS blocks; a whole number ≥ 1; null removes it = default 5",
             ),
           exclusive_hold: z
             .enum(["yes", "no"])
@@ -2002,22 +2009,27 @@ export function registerTools(
         const keys = HEADER_KEY_ARGS.filter(k => args[k] !== undefined);
         if (!window && keys.length === 0)
           throw new QueueError(
-            "queue_header needs batch_size + reason, a header key (archive_after_days, reserve_slots, exclusive_hold, base, review_base, land_test, record_file, land_branch, land_mode, merge_driver, sync_build, overlap, executor), or several",
+            "queue_header needs batch_size + reason, a header key (archive_after_days, lessons_every, reserve_slots, exclusive_hold, base, review_base, land_test, record_file, land_branch, land_mode, merge_driver, sync_build, overlap, executor), or several",
           );
         if (window && (args.batch_size === undefined || args.reason === undefined))
           throw new QueueError("batch_size and reason go together");
         if (args.until !== undefined && !window)
           throw new QueueError("until goes with batch_size + reason: it ends a temporary window");
         const file = resolveQueueFile(args);
+        const result = await setQueueHeader(
+          file,
+          args.batch_size !== undefined && args.reason !== undefined
+            ? { batchSize: args.batch_size, reason: args.reason, until: args.until }
+            : undefined,
+          keys.map(k => [k, args[k] as HeaderValue | null] as const),
+        );
         const lines: string[] = [];
-        if (args.batch_size !== undefined && args.reason !== undefined) {
-          const r = await setQueueWindow(file, args.batch_size, args.reason, args.until);
-          lines.push(formatWindow(r), ...windowNudgeLines(storage, file, r));
-        }
-        for (const k of keys)
+        if (result.window !== undefined)
           lines.push(
-            formatHeaderKey(await setQueueHeaderKey(file, k, args[k] as HeaderValue | null)),
+            formatWindow(result.window),
+            ...windowNudgeLines(storage, file, result.window),
           );
+        lines.push(...result.keys.map(formatHeaderKey));
         return { content: [{ type: "text", text: lines.join("\n") }] };
       } catch (err) {
         return queueError(err);
@@ -2029,6 +2041,7 @@ export function registerTools(
 /** The `queue_header` arguments that set one header key, in the order they are written. */
 const HEADER_KEY_ARGS = [
   "archive_after_days",
+  "lessons_every",
   "reserve_slots",
   "exclusive_hold",
   "overlap",

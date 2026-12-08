@@ -11,7 +11,7 @@ import {
 } from "./tools.js";
 import { Engine, type StatusResult } from "./engine.js";
 import { Executor } from "./executor.js";
-import { readQueue } from "./queue.js";
+import { lessonsEvery, readQueue } from "./queue.js";
 import {
   InMemoryStorage,
   createTestLoader,
@@ -383,6 +383,64 @@ describe("ENG-1a: status context, failed outcome, start cwd", () => {
         "archive_after_days 30 → (none)",
       );
       expect(readQueue(file).header.archive_after_days).toBeUndefined();
+      expect((await call("queue_header", { queue: "n", lessons_every: 10 })).text).toContain(
+        "→ 10",
+      );
+      expect(lessonsEvery(readQueue(file))).toBe(10);
+      const beforeLessons = fs.readFileSync(file, "utf8");
+      for (const bad of [0, "x", 1.5]) {
+        const rejected = await call("queue_header", { queue: "n", lessons_every: bad });
+        expect(rejected.isError).toBe(true);
+        expect(rejected.text).toContain("is not a whole number of lands (1 or more)");
+        expect(fs.readFileSync(file, "utf8")).toBe(beforeLessons);
+      }
+      expect(
+        (
+          await call("queue_header", {
+            queue: "n",
+            batch_size: 4,
+            reason: "test",
+            lessons_every: 0,
+          })
+        ).isError,
+      ).toBe(true);
+      expect(fs.readFileSync(file, "utf8")).toBe(beforeLessons);
+      expect((await call("queue_header", { queue: "n", lessons_every: null })).text).toContain(
+        "→ (none)",
+      );
+      expect(lessonsEvery(readQueue(file))).toBeUndefined();
+      const originalQueue = fs.readFileSync(file, "utf8");
+      fs.writeFileSync(file, "batch_size: 1\nlessons_every: x\ntasks: []\n");
+      const repaired = await call("queue_header", {
+        queue: "n",
+        batch_size: 2,
+        reason: "repair",
+        archive_after_days: 7,
+        lessons_every: 10,
+      });
+      expect(repaired.isError).not.toBe(true);
+      expect(readQueue(file)).toMatchObject({
+        batchSize: 2,
+        header: { archive_after_days: "7", lessons_every: "10" },
+      });
+      fs.writeFileSync(file, "batch_size: 1\nlessons_every: x\ntasks: []\n");
+      const beforeRepair = fs.readFileSync(file, "utf8");
+      expect(
+        (
+          await call("queue_header", {
+            queue: "n",
+            batch_size: 2,
+            reason: "repair",
+            lessons_every: 10,
+            base: ["relative=1"],
+          })
+        ).isError,
+      ).toBe(true);
+      expect(fs.readFileSync(file, "utf8")).toBe(beforeRepair);
+      expect((await call("queue_header", { queue: "n", lessons_every: null })).isError).not.toBe(
+        true,
+      );
+      fs.writeFileSync(file, originalQueue);
       expect((await call("queue_header", { queue: "n", reserve_slots: 1 })).text).toBe(
         "reserve_slots (none) → 1",
       );
