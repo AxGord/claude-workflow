@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- CI: docs-width hook tests now use an isolated linked worktree, so the main-checkout commit-scope guard no longer blocks them in a standalone checkout. `src/docs-width-ci-repro.test.ts` pins the standalone CI case; `src/docs-width-precommit.test.ts` pins staged deletion and overlong prose through the real hook.
+
 - Vitest isolates home, Claude configuration and checkout settings from personal configuration while retaining
   test-created project settings fixtures and normal Playwright browser discovery.
   Regression: `src/local-settings-isolation.test.ts` covers hostile checkouts and config, browser discovery and symlinked fixtures;

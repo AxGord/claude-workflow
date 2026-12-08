@@ -135,7 +135,8 @@ the model table, drivers, agent types, the curator (`wf-curator`; hygiene at `qu
 ## Contributing
 
 Run the full leased check before committing. README prose is checked with
-`node scripts/check-docs-width.mjs README.md`. See [Development](docs/development.md).
+`node scripts/check-docs-width.mjs README.md`. See [Development](docs/development.md). The hook tests use an isolated
+linked worktree so they exercise the width check in both CI and local checkouts.
 The hook checks staged content, skips a deleted README, and the host gate preserves width diagnostics.
 Vitest isolates home, Claude and checkout settings; test-created fixtures keep their settings.
 Playwright still finds its normal browser cache.

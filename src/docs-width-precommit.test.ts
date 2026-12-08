@@ -14,37 +14,59 @@ afterEach(() => {
   }
 });
 
+function hookFixture() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "docs-width-hook-"));
+  temporaryPaths.push(dir);
+  const env = { ...process.env, CLAUDE_SKILLS_DIR: path.join(dir, "no-live-skills") };
+  for (const key of Object.keys(env)) {
+    if (key.startsWith("GIT_") || key === "WF_ENGINE_USER_COMMIT") delete env[key];
+  }
+  const repo = path.join(dir, "repo");
+  const worktree = path.join(dir, "worktree");
+  execFileSync("git", ["clone", "--quiet", "--no-hardlinks", ROOT, repo], { env });
+  execFileSync("git", ["-C", repo, "worktree", "add", "--quiet", "--detach", worktree], { env });
+  for (const file of [
+    "pre-commit.sh",
+    "check-commit-scope.sh",
+    "check-docs-width.mjs",
+    "check-skill-sync.sh",
+  ]) {
+    fs.copyFileSync(path.join(ROOT, "scripts", file), path.join(worktree, "scripts", file));
+  }
+  return { worktree, env: { ...env, GIT_INDEX_FILE: path.join(dir, "index") } };
+}
+
 describe("the pre-commit hook", () => {
   it("allows a staged README deletion", () => {
-    const index = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "docs-width-")), "index");
-    temporaryPaths.push(path.dirname(index));
-    const env = { ...process.env, GIT_INDEX_FILE: index };
-    execFileSync("git", ["read-tree", "HEAD"], { cwd: ROOT, env });
-    execFileSync("git", ["update-index", "--force-remove", "README.md"], { cwd: ROOT, env });
-    const result = spawnSync("sh", ["scripts/pre-commit.sh"], { cwd: ROOT, env, encoding: "utf8" });
+    const { worktree, env } = hookFixture();
+    execFileSync("git", ["read-tree", "HEAD"], { cwd: worktree, env });
+    execFileSync("git", ["update-index", "--force-remove", "README.md"], { cwd: worktree, env });
+    const result = spawnSync("sh", ["scripts/pre-commit.sh"], {
+      cwd: worktree,
+      env,
+      encoding: "utf8",
+    });
     expect(result.status).toBe(0);
     expect(result.stderr).not.toContain("README.md");
   });
   it("refuses a staged README prose line over 120 characters", () => {
-    const index = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "docs-width-")), "index");
-    temporaryPaths.push(path.dirname(index));
-    const env = { ...process.env, GIT_INDEX_FILE: index };
-    execFileSync("git", ["read-tree", "HEAD"], { cwd: ROOT, env });
+    const { worktree, env } = hookFixture();
+    execFileSync("git", ["read-tree", "HEAD"], { cwd: worktree, env });
 
     const prose = "x".repeat(121);
     const blob = execFileSync("git", ["hash-object", "-w", "--stdin"], {
-      cwd: ROOT,
+      cwd: worktree,
       env,
       input: `# README\n${prose}\n`,
       encoding: "utf8",
     }).trim();
     execFileSync("git", ["update-index", "--add", "--cacheinfo", `100644,${blob},README.md`], {
-      cwd: ROOT,
+      cwd: worktree,
       env,
     });
 
     const result = spawnSync("sh", ["scripts/pre-commit.sh"], {
-      cwd: ROOT,
+      cwd: worktree,
       env,
       encoding: "utf8",
     });
