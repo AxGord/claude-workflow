@@ -192,6 +192,7 @@ states:
       report: report
 
   dispatch:
+    resets_visits: [cross_check]
     # The reply of the transition that re-enters this state is the one-line `Revisit #N` (`status` answers in full): the recipe rides on every visit.
     full_on_revisit: true
     prompt: |-
@@ -333,7 +334,11 @@ states:
 
   cross_check:
     max_visits: 3
+    on_exhausted: report
+    full_on_revisit: true
     prompt: |
+      Cross-check visit {{cycle_visits.cross_check}} of 3 since the last admission.
+
       All workers finished. A `batch-task` reviewed each task alone
       before its land; this is the run's fresh-eyes review of the WHOLE
       (a task workflow without its own review — a project heir — gets
@@ -390,9 +395,9 @@ states:
          "<repo2-abs-path>=<sha2>"]`; `wf-queue --header-set
          review_base=<repo1>=<sha1>,<repo2>=<sha2>`) — then append the findings as
          new pending tasks (`queue_add`) and → `refill` (the pick admits them like any
-         other line). At most 3 visits — on the 3rd (the
-         engine's `Revisit #3` header) no `refill`: fix inline or list what
-         remains for the report as a human decision (a 4th entry throws).
+         other line). On cycle visit 3 of 3 (shown above), skip `refill`.
+         Fix inline or list what remains for the report as a human decision.
+         A fourth attempt to enter this cycle goes directly to `report`.
       5. No findings → `done`.
     transitions:
       done: report

@@ -621,6 +621,13 @@ export class Loader {
         }
       }
 
+      for (const target of state.resets_visits ?? []) {
+        if (!stateNames.has(target) || target === name)
+          errors.push(
+            `state "${name}" resets_visits must name another existing state: "${target}"`,
+          );
+      }
+
       if (state.on_exhausted !== undefined) {
         if (!stateNames.has(state.on_exhausted))
           errors.push(`state "${name}" on_exhausted → unknown state "${state.on_exhausted}"`);

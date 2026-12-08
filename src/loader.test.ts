@@ -410,6 +410,22 @@ describe("Loader strict schema", () => {
     expect(errors).toContain('state "b" on_exhausted needs max_visits');
   });
 
+  it("resets_visits names other existing states", () => {
+    const wf = (resets_visits: unknown) => ({
+      initial: "a",
+      states: { a: { prompt: "A", resets_visits }, b: { terminal: true } },
+    });
+    const { loader, errors } = loadWithErrors({
+      ok: wf(["b"]),
+      unknown: wf(["missing"]),
+      self: wf(["a"]),
+      invalid: wf("b"),
+    });
+    expect(loader.get("ok")!.states.a.resets_visits).toEqual(["b"]);
+    for (const name of ["unknown", "self", "invalid"]) expect(loader.get(name)).toBeUndefined();
+    expect(errors).toContain('state "a" resets_visits must name another existing state: "missing"');
+  });
+
   it("every bundled template loads under the strict schema", () => {
     const errors: string[] = [];
     vi.spyOn(console, "error").mockImplementation((...a: unknown[]) => {

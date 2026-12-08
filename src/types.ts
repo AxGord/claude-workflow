@@ -359,6 +359,8 @@ export const StateDefinitionSchema = z
     // with no pipeline behind it. A line already marked is left as it is.
     queue_mark: z.enum(["failed", "released"]).optional(),
     max_visits: z.number().int().positive().optional(),
+    // Reset these other states’ max_visits budgets on entry.
+    resets_visits: z.array(z.string()).optional(),
     // a move past max_visits enters this state instead of being refused
     on_exhausted: z.string().optional(),
     sub_workflow: z.string().optional(),
@@ -535,6 +537,8 @@ export interface StackFrame {
   readonly total_transitions: number;
   /** The visits each state had when an answer left a human wait: `max_visits` of the other states counts from there, so an owner's round does not use up the worker's or reviewer's cap. */
   readonly round_base?: Record<string, number>;
+  /** Lifetime visit count at each explicit budget reset. */
+  readonly visit_base?: Record<string, number>;
 }
 
 export interface HistoryEntry {

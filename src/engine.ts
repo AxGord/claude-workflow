@@ -920,7 +920,7 @@ export class Engine {
     const updatedFrame: StackFrame = {
       ...roundFrame,
       current_state: targetStateName,
-      state_visits: { ...frame.state_visits, [targetStateName]: targetVisits },
+      ...this._visitsOnEntry(roundFrame, targetState, targetStateName, targetVisits),
       total_transitions: frame.total_transitions + 1,
     };
 
@@ -2742,7 +2742,7 @@ export class Engine {
     const updatedFrame: StackFrame = {
       ...frame,
       current_state: targetStateName,
-      state_visits: { ...frame.state_visits, [targetStateName]: targetVisits },
+      ...this._visitsOnEntry(frame, resolvedTarget, targetStateName, targetVisits),
       total_transitions: frame.total_transitions + 1,
     };
 
@@ -2795,6 +2795,19 @@ export class Engine {
     return this._buildStatus(updated, taskOps, actionPrompt);
   }
 
+  private _visitsOnEntry(
+    frame: StackFrame,
+    state: StateDefinition | undefined,
+    name: string,
+    visits: number,
+  ): Pick<StackFrame, "state_visits" | "visit_base"> {
+    const stateVisits = { ...frame.state_visits, [name]: visits };
+    if (!state?.resets_visits?.length) return { state_visits: stateVisits };
+    const visitBase = { ...frame.visit_base };
+    for (const reset of state.resets_visits) visitBase[reset] = stateVisits[reset] ?? 0;
+    return { state_visits: stateVisits, visit_base: visitBase };
+  }
+
   /**
    * The state a move into `requested` enters. Past its max_visits the move
    * follows that state's `on_exhausted` route, and on through the next one's
@@ -2805,10 +2818,12 @@ export class Engine {
     let name = requested;
     let state = this._resolveState(session, frame.workflow, name);
     let visits = (frame.state_visits[name] ?? 0) + 1;
-    // a human wait's own cap counts every round; any other state's counts this round's visits
-    const inRound = (n: string, s: StateDefinition | undefined, v: number): number =>
-      s?.human ? v : v - (frame.round_base?.[n] ?? 0);
-    while (state?.max_visits && inRound(name, state, visits) > state.max_visits) {
+    // A human wait's own cap ignores answer rounds. An explicit reset starts a new budget
+    // for any state, and for other states a more recent answer also starts a new budget.
+    const budgetVisits = (): number =>
+      visits -
+      Math.max(frame.visit_base?.[name] ?? 0, state?.human ? 0 : (frame.round_base?.[name] ?? 0));
+    while (state?.max_visits && budgetVisits() > state.max_visits) {
       const next = state.on_exhausted;
       if (!next) throw new Error(`State "${name}" max_visits (${state.max_visits}) exceeded`);
       passed.push(name);
@@ -2824,13 +2839,14 @@ export class Engine {
   }
 
   private _buildTemplateVars(session: SessionState, withResume = true): Record<string, unknown> {
+    const frame = session.stack[session.active_frame];
     // visits/root_workflow let action states route on engine-known facts
     // (fix loops taken, running as a spawned sub-agent) with no agent turn.
     const vars: Record<string, unknown> = {
       session_id: session.session_id,
       parent_session_id: session.parent_session_id ?? "",
       context: session.context,
-      visits: session.stack[session.active_frame].state_visits,
+      visits: frame.state_visits,
       root_workflow: session.stack[0].workflow,
       // the main checkout of the session's cwd, as `start` resolved it; a session
       // stored before the key existed maps its cwd now (a removed worktree then falls back)
@@ -2841,6 +2857,15 @@ export class Engine {
               typeof session.context.cwd === "string" ? session.context.cwd : process.cwd(),
             ),
     };
+    Object.defineProperty(vars, "cycle_visits", {
+      get: () =>
+        Object.fromEntries(
+          Object.entries(frame.state_visits).map(([name, visits]) => [
+            name,
+            visits - (frame.visit_base?.[name] ?? 0),
+          ]),
+        ),
+    });
     // read only by a template that names it: it walks the session's sub-tree
     Object.defineProperty(vars, "stale_sessions", {
       get: () => this.staleLines(session.session_id, true).join("\n") || "none",
@@ -3196,7 +3221,7 @@ export class Engine {
     } catch (err) {
       return unroutable(err as Error);
     }
-    const { name: targetStateName, visits: targetVisits, exhausted } = entered;
+    const { name: targetStateName, state: enteredState, visits: targetVisits, exhausted } = entered;
 
     // A rerouted move shows the exhausted-route state's own prompt: the action's
     // prompt was written for the state it routes to by default.
@@ -3212,7 +3237,7 @@ export class Engine {
     const updatedFrame: StackFrame = {
       ...frame,
       current_state: targetStateName,
-      state_visits: { ...frame.state_visits, [targetStateName]: targetVisits },
+      ...this._visitsOnEntry(frame, enteredState, targetStateName, targetVisits),
       total_transitions: frame.total_transitions + 1,
     };
 
@@ -3500,7 +3525,12 @@ export class Engine {
     const updatedParent: StackFrame = {
       ...parentFrame,
       current_state: nextStateName,
-      state_visits: { ...parentFrame.state_visits, [nextStateName]: nextVisits },
+      ...this._visitsOnEntry(
+        parentFrame,
+        this._resolveState(session, parentFrame.workflow, nextStateName),
+        nextStateName,
+        nextVisits,
+      ),
       total_transitions: parentFrame.total_transitions + 1,
     };
 

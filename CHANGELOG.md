@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- State `resets_visits` starts new visit budgets on entry and preserves the lifetime counts used for agent links.
+  Batch admissions reset the cross-check budget and its prompt shows `cycle_visits`. Exhaustion routes to the
+  report, including when resuming a persisted empty pick whose budget was already spent.
+  Pins in `src/resume-unrouted-pick-visit-cap.test.ts` cover resumed picks across admissions, agent visit
+  identity, cycle prompt numbering, the fourth empty refill, and the persisted exhausted pick.
+  `src/loader.test.ts` pins reset target validation. Restart the server.
+
 - Recover an unrouted exec on a session touch and a stalled dispatcher pick on a queue write; report recovery errors. Pin: `src/pick-unrouted-rerun.test.ts`.
   Queue writes recover recorded picks even with no admissible lines, and servers claim markerless execs under the session file lock before rerunning them. The same test file covers both cases.
 
