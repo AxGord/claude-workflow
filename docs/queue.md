@@ -20,7 +20,7 @@ description: The queue file, the picker, the model table and the task driver
 A long run of tasks is a YAML queue FILE the engine admits from — one format for every project. The top-level keys are the header (any other key is free: `wf-queue --header <key>` reads it), `tasks:` the list:
 
 ```yaml
-batch_size: 3                 # the window; 0 pauses
+batch_size: 3                 # the window; 0 pauses ordinary lines
 reason: three at once         # why the window is what it is (queue_header writes both)
 base: [/abs/repo=<sha>]
 review_base: [/abs/repo=<sha>] # optional: the cross-check's diff baseline per repo (set before a refill; same shape as `base`)
@@ -139,7 +139,7 @@ The header key `reserve_slots: N` (`queue_header` / `wf-queue --header-set reser
 - The pick fills the ordinary window first. Only while the running lines are at or above `batch_size` and fewer than `batch_size + N` run, it admits into a reserve slot an answered wait (a `resume=` row) or a pending `urgent` line. A `high`, `normal` or `low` pending line never takes one.
 - Every other pick rule applies unchanged: overlap, `after:`, the exclusive hold, `breaking`, `parked`.
 - No slot is labelled; the running count is what matters. When a line ends the count falls: ordinary lines get in again only once fewer than `batch_size` run.
-- `batch_size: 0` (the pause) pauses the reserve too.
+- `batch_size: 0` pauses ordinary lines; answered waits and urgent lines still use the reserve. Set both window and reserve to 0 for a full pause.
 - A row admitted into a reserve slot ends with the column `reserve` (`queue_next`: `| reserve`). A pending line that would fit only there says `not admitted: reserve is for answered/urgent lines` in `--explain`.
 - The summary reads `batch_size 3 (+1 reserve)`; the plan pane, its status band and the dashboard draw `3 / 3+1`: left of the slash every running line, right what is allowed (the window, plus the reserve). A left number above the right's sum (a window cut under running lines) is warning-coloured.
 
@@ -181,7 +181,7 @@ A pick fills the window (`batch_size` minus the running tasks) in `priority:` or
   - `queue_edit` refuses only what the edit makes worse: a violation the line already had stays editable, and a forbidden word is looked for in the text the edit writes;
   - a project with no `hygiene` job, or a config that does not read, is not judged.
 
-Each admitted task is set `running` under the queue's lock (`<file>.lock`, an atomic mkdir), so two picks — two tools, two processes — never admit one task. `batch_size: 0` is the pause: nothing new is admitted, running tasks finish; the pick answers `window 0 — paused: <the reason>`.
+Each admitted task is set `running` under the queue's lock (`<file>.lock`, an atomic mkdir), so two picks — two tools, two processes — never admit one task. With `batch_size: 0`, ordinary lines pause while answered waits and urgent lines can use the reserve. With both window and reserve at 0, nothing new is admitted, running tasks finish, and the pick answers `window 0 — paused: <the reason>`.
 
 **The tools**
 
@@ -226,7 +226,7 @@ Each admitted task is set `running` under the queue's lock (`<file>.lock`, an at
   - Setting or widening `after:` on a running line answers with a warning: `after:` gates only admission, so the line keeps running and its driver is not told. The warning names the dependencies not done; the edit is still recorded for a rerun. All dependencies done, or a pending line: no warning.
   - An edit of `text`, `touches`, `owner` or `sweep` that changes the brief, or of `repo` to another value, rewrites `base` (at the HEAD of the line's repo then) and `text_hash`; any other edit leaves them.
 - `queue_header({ queue?, file?, batch_size?, reason?, until?, archive_after_days?, reserve_slots?, exclusive_hold?, overlap?, base?, review_base?, land_test?, record_file?, land_branch?, land_mode?, merge_driver?, sync_build? })` — header keys, under the lock:
-  - the window: `batch_size: N` with `reason:` (`0` pauses; the two go together);
+  - the window: `batch_size: N` with `reason:` (`0` pauses ordinary lines; the two go together);
   - with `until: "<TASK-ID> done"` the window is temporary:
     - the header keeps the window and reason it replaced as `window_until:`;
     - the mark of that line that leaves `running` (`done`, `failed` or `released`, by `queue_mark`, `wf-queue` or the engine's own terminal mark) puts them back and says so in its answer (`batch_size 4 → 3  # …`);
@@ -287,7 +287,7 @@ A queue write that makes a line admissible fills the free slot of a dispatcher a
   - 0: admitted;
   - 10: none, but running tasks run;
   - 11: none and nothing runs (done);
-  - 12: none, nothing runs and `batch_size: 0`;
+  - 12: none, nothing runs and both `batch_size` and `reserve_slots` are 0;
   - 2: error.
 - Further forms:
   - `--done|--failed|--release|--running|--promote|--shelve <ID> [--note T] [--from W]`; `--drop <ID> --note REASON`: `queue_mark` `dropped` (the reason is required); `--failed|--release <ID> --if-running`: a line that is not `running` is left as it is (no refusal), which is how a pipeline's last step marks a line it may already have marked; `--running <ID> --retry`: failed→running, `difficulty:` +1; `--running <ID> --force REASON`: mark a line the picker would not admit;

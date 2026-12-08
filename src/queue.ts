@@ -1,5 +1,5 @@
 // A task queue in a YAML file, shared by every project: the top-level keys are the header —
-// `batch_size: N` (the window; `0` = paused) with `reason:` (why it is that), `overlap:`, `base:`,
+// `batch_size: N` (the window; `0` pauses ordinary lines) with `reason:` (why it is that), `overlap:`, `base:`,
 // `archive_after_days: N` (a pick first archives the done / failed / dropped lines that ended over N days ago),
 // `reserve_slots: N` (extra slots above the window for an answered or `urgent` line, `0` / absent = none),
 // `executor: claude|codex` (the default of a line without its own) and any other `key: value` a workflow reads (`--header`) — and `tasks:`, a list of
@@ -1070,7 +1070,7 @@ export function planPick(
   const prio = (x: QueueLine): string => priorityOf(x) ?? "normal";
   // the ordinary window first; above it up to `reserve_slots` more lines run, an answered wait or an `urgent` pending line only
   const count = (): number => running.length + admitted.length;
-  const reserve = queue.batchSize > 0 ? queue.reserveSlots : 0;
+  const reserve = queue.reserveSlots;
   const reserveOpen = (): boolean => count() < queue.batchSize + reserve;
   const holdOn = exclusiveHoldOn(queue);
   let codexHoldRead = opts.codexHold !== undefined;
@@ -1151,7 +1151,7 @@ export function planPick(
       deadAfter.push({ id: l.id, dead: afterBlock.dead });
     const above = !hand && opts.ignoreWindow !== true && count() >= queue.batchSize;
     const viaReserve = above && reserveOpen() && priorityOf(l) === "urgent";
-    if (!hand && queue.batchSize === 0) why = "paused (batch_size 0)";
+    if (!hand && queue.batchSize === 0 && reserve === 0) why = "paused (batch_size 0)";
     else if (above && !viaReserve) why = reserveOpen() ? RESERVE_WHY : "window full";
     else if (!hand && (l.meta.model ?? "").startsWith("—")) why = "parent-run (model —)";
     else if (l.paused) why = "parked";
@@ -1265,7 +1265,7 @@ export function planPick(
       ? QUEUE_EXIT.ADMITTED
       : running.length > 0 || awaiting.length > 0
         ? QUEUE_EXIT.WAIT
-        : queue.batchSize === 0
+        : queue.batchSize === 0 && reserve === 0
           ? QUEUE_EXIT.PAUSED
           : QUEUE_EXIT.DONE;
   return {
@@ -2525,7 +2525,7 @@ export async function takeAwaiting(
       return { got: "none" };
     const running = e.queue.lines.filter(l => l.status === "running").length;
     const { batchSize, reserveSlots } = e.queue;
-    if (batchSize === 0 || running >= batchSize + reserveSlots) return { got: "full" };
+    if (running >= batchSize + reserveSlots) return { got: "full" };
     const node = taskNode(e, line);
     node.set("status", "running");
     node.delete("human_wait");
@@ -3191,7 +3191,7 @@ export interface HeaderResult {
 const UNTIL_RE = /^(\S+) done$/;
 
 /**
- * The header's `batch_size: N` and `reason:` under the lock: the window, `0` = the pause. With
+ * The header's `batch_size: N` and `reason:` under the lock: the window, `0` pauses ordinary lines. With
  * `until: "<TASK-ID> done"` the window is temporary: the header keeps what it replaced as
  * `window_until:`, and the mark of that line that leaves `running` (done, failed, dropped or released) puts it
  * back. A plain window replaces a pending temporary one (its revert is dropped, the answer says so);
@@ -3413,7 +3413,9 @@ export function formatPickSummary(r: PickResult, explain: boolean | "all"): stri
       `pending ${r.pending}, admitted ${r.admitted.length}${r.dryRun ? " (dry run)" : ""}`,
   );
   if (r.batchSize === 0)
-    out.push(`window 0 — paused${r.batchComment ? `: ${r.batchComment}` : ""}`);
+    out.push(
+      `window 0 — ${r.reserveSlots ? "ordinary lines paused; answered waits and urgent lines use the reserve" : "paused"}${r.batchComment ? `: ${r.batchComment}` : ""}`,
+    );
   if (r.awaiting !== undefined && r.awaiting.length > 0)
     out.push(`awaiting a human (no slot held): ${r.awaiting.join(", ")}`);
   if (r.admitted.length === 0)

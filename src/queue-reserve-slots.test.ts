@@ -15,6 +15,8 @@ import {
   RESERVE_WHY,
   readQueue,
   setQueueHeaderKey,
+  takeAwaiting,
+  QUEUE_EXIT,
 } from "./queue.js";
 import { cleanupDir, createTestEngine } from "./test-helpers.js";
 import { formatQueueNext } from "./tools.js";
@@ -200,13 +202,41 @@ describe("reserve_slots: the count is what matters", () => {
     }
   });
 
-  it("batch_size 0 (the pause) pauses the reserve too", () => {
-    const q = queueOf("batch_size: 0\nreserve_slots: 2\n", [
-      { id: "U", priority: "urgent" },
-      { id: "W", status: "awaiting", answered: true },
-    ]);
-    expect(ids(q)).toEqual([]);
-    expect(pick(q).reasons).toEqual([{ id: "U", why: "paused (batch_size 0)" }]);
+  it("window 0 admits urgent work and explains why ordinary priorities wait", () => {
+    const head = "batch_size: 0\nreserve_slots: 1\n";
+    for (const priority of ["high", "normal", "low"]) {
+      const ordinary = pick(queueOf(head, [{ id: "P", priority }]));
+      expect(ordinary.code).toBe(QUEUE_EXIT.DONE);
+      expect(explainLines(ordinary.reasons, true)).toEqual([`  P: ${RESERVE_WHY}`]);
+    }
+    const r = pick(queueOf(head, [{ id: "U", priority: "urgent" }]));
+    expect(r.admitted.map(a => [a.id, a.reserve])).toEqual([["U", true]]);
+    expect(formatPickSummary({ ...r, dryRun: false }, true)).toContain(
+      "ordinary lines paused; answered waits and urgent lines use the reserve",
+    );
+    expect(ids(queueOf(head, [...running("R"), { id: "U", priority: "urgent" }]))).toEqual([]);
+  });
+
+  it("window and reserve 0 fully pause the pick", () => {
+    for (const head of ["batch_size: 0\n", "batch_size: 0\nreserve_slots: 0\n"]) {
+      const r = pick(queueOf(head, [{ id: "U", priority: "urgent" }]));
+      expect(r.admitted).toEqual([]);
+      expect(r.code).toBe(QUEUE_EXIT.PAUSED);
+      expect(r.reasons).toEqual([{ id: "U", why: "paused (batch_size 0)" }]);
+      expect(formatPickSummary({ ...r, dryRun: false }, true)).toContain("window 0 — paused");
+    }
+  });
+
+  it("window 0 resumes an answered wait through the reserve, including direct take", async () => {
+    const head = "batch_size: 0\nreserve_slots: 1\n";
+    const line = { id: "W", status: "awaiting", answered: true };
+    const q = queueOf(head, [line, { id: "U", priority: "urgent" }]);
+    expect(pick(q).admitted.map(a => [a.id, a.resume, a.reserve])).toEqual([["W", "s-W", true]]);
+    const file = path.join(tmp(), "queue.yaml");
+    fs.writeFileSync(file, `${head}tasks:\n${lineYaml(line)}`);
+    expect(await takeAwaiting(file, "W", "s-W")).toBe("taken");
+    fs.writeFileSync(file, `batch_size: 0\nreserve_slots: 0\ntasks:\n${lineYaml(line)}`);
+    expect(await takeAwaiting(file, "W", "s-W")).toBe("full");
   });
 
   it("the window ignored (describeQueue) marks nothing reserve, and the summary names the reserve", () => {

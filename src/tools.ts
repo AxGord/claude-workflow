@@ -1592,7 +1592,7 @@ export function registerTools(
         "one repo only, where no `touches:` = overlaps every task; `exclusive: true` = overlaps every task of its own repo (another repo is unaffected), and while it waits only for running lines of its repo, no later line of that repo is admitted (`held for exclusive <ID>`; header `exclusive_hold: no` turns that off); `breaking: true` = admitted only into an empty window, nothing else admitted while it runs; " +
         "header `overlap: files` = only file entries conflict, a directory or glob is a hint); sets each admitted task running under the queue's lock, so two calls never admit one task. `backlog` tasks are never admitted. Returns id, " +
         "model, effort, repo (absolute), workflow (when set: the line's own, else `research-task` for a research line whose repo or queue project has it), difficulty (1..10, when set: " +
-        "the task workflow's model_table maps it to model/effort), kind (bug|feature|research; feature when the task has none), sweep (when set: the line's command, data for the project's workflow, no pick rule reads it), executor (when the line or the header names one: `codex` = the task's context `executor`, which runs its model_table Codex rows, else the engine's default Codex rows, as Codex) and text per admitted task. `batch_size: 0` = paused: nothing is admitted. " +
+        "the task workflow's model_table maps it to model/effort), kind (bug|feature|research; feature when the task has none), sweep (when set: the line's command, data for the project's workflow, no pick rule reads it), executor (when the line or the header names one: `codex` = the task's context `executor`, which runs its model_table Codex rows, else the engine's default Codex rows, as Codex) and text per admitted task. `batch_size: 0` pauses ordinary lines; answered waits and urgent lines may use reserve slots. Both window and reserve at 0 pause all admission. " +
         "With the header's `reserve_slots: N` an answered human wait or an `urgent` pending line is also admitted into up to N slots above a full window (marked `reserve`); every other line waits. " +
         "When the project's curator config (`.claude/curator.yaml`, or the header's `curator:`) has a job due and a slot is free, the pick first adds a `CURATOR-<date>-<n>` line (workflow `curator`, priority high unless the config's `priority:` says otherwise, `touches: []`) and admits it like any line. " +
         "The exec form is `$WF_PLUGIN_ROOT/scripts/wf-queue`.",
@@ -1859,14 +1859,19 @@ export function registerTools(
         "`record_file: <file a landed task appends a record line to>`, `land_branch: <branch>`, `overlap: paths|files`, " +
         "`land_mode: linear|merge` (how bundled `batch-task` lands: linear, the default, = one fast-forwarded commit with a `Slice: <ID>` trailer; merge = `git merge --no-ff`), " +
         "`merge_driver: <name>=<command>` (the git merge driver its rebase runs), `sync_build: <command run in the task's worktree after its branch is rebased>`, `executor: claude|codex` (the executor of a line without its own: codex runs the task workflow's model_table Codex rows, else the engine's default ones, as Codex). " +
-        "And/or `reserve_slots: N` (a whole number ≥ 0, `0` or `null` = none: up to N lines run above the window, admitted only for an answered human wait or an `urgent` pending line; `batch_size: 0` pauses them too). " +
+        "And/or `reserve_slots: N` (a whole number ≥ 0, `0` or `null` = none: up to N lines run above the window, admitted only for an answered human wait or an `urgent` pending line; they remain available when `batch_size: 0`). " +
         '`until: "<TASK-ID> done"` with the window makes it temporary: the engine restores the window and reason it replaced at the mark of that line that leaves running (done, failed, dropped or released), so a raised window is never left raised; a plain window set meanwhile drops the pending revert. ' +
         "One call sets the window, either key or all; the other header keys are untouched. " +
         "When the window grows and a live dispatcher session holds the queue, the answer adds one line naming that session, its state and the call that makes it use the new window (`lines added` to its agent at `collect`, `retry` at `paused`; `transition` `refill` / `retry` when main drives it); a hand edit of the file is not noticed.",
       inputSchema: z
         .object({
           ...QUEUE_SEL,
-          batch_size: z.number().int().min(0).optional().describe("The window; 0 = paused"),
+          batch_size: z
+            .number()
+            .int()
+            .min(0)
+            .optional()
+            .describe("The window; 0 pauses ordinary lines"),
           reason: z
             .string()
             .min(1)
