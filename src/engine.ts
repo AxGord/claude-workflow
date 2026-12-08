@@ -797,6 +797,7 @@ export class Engine {
     transitionName: string,
     actor?: string,
     set?: Readonly<Record<string, unknown>>,
+    wakeOnDispatch = false,
   ): Promise<StatusResult> {
     let session = this._storage.read(sessionId);
     if (!session) throw new Error(`Session "${sessionId}" not found`);
@@ -851,6 +852,29 @@ export class Engine {
           ? { task_offset: Math.max(session.task_offset ?? 0, TASK_PRIORITY_OFFSETS.urgent) }
           : {}),
       };
+    }
+
+    // Every admitted line needs an active child before the dispatcher leaves dispatch.
+    const queueFile = session.context.queue_file;
+    if (
+      frame.current_state === "dispatch" &&
+      transitionName === "dispatched" &&
+      typeof queueFile === "string" &&
+      fs.existsSync(queueFile)
+    ) {
+      const activeTasks = new Set(
+        this._storage
+          .readAll()
+          .filter(s => s.parent_session_id === sessionId && s.stack.length > 0)
+          .map(s => s.context.task),
+      );
+      const missing = readQueue(queueFile)
+        .lines.filter(line => line.status === "running" && !activeTasks.has(line.id))
+        .map(line => line.id);
+      if (missing.length > 0)
+        throw new Error(
+          `Transition "dispatched" refused: running queue line(s) ${missing.join(", ")} have no active task session; start each line first`,
+        );
     }
 
     // a dispatching session's `collect` cannot end while a task holds a parent answer nobody relayed
@@ -929,6 +953,7 @@ export class Engine {
     let updated: SessionState = this._withEntry({
       ...session,
       ...skillUpdate,
+      wake_on_dispatch: wakeOnDispatch ? true : undefined,
       stack: session.stack.map((f, i) => (i === session.active_frame ? updatedFrame : f)),
       updated_at: now,
       history: [...session.history, historyEntry],
@@ -1529,13 +1554,6 @@ export class Engine {
       const moved = at === "collect" ? await this.settleOwedSlot(id) : undefined;
       const now = this._storage.read(id);
       const state = now ? now.stack[now.active_frame].current_state : at;
-      if (moved !== undefined && state === "dispatch") {
-        await this._storage.update(id, cur =>
-          cur && cur.stack.length > 0
-            ? this._withKey(cur, WAKE_OWED_KEY, new Date().toISOString(), "engine")
-            : null,
-        );
-      }
       out.push({
         session: id,
         agent: d.agent_id,
@@ -1634,7 +1652,7 @@ export class Engine {
       cur && cur.stack.length > 0 ? this._withKey(cur, SLOT_OWED_KEY, "", "engine") : null,
     );
     try {
-      return await this._transition(dispatcherId, "slot_free", "engine");
+      return await this._transition(dispatcherId, "slot_free", "engine", undefined, true);
     } catch {
       // max transitions or a refused move: the dispatcher agent's own slot_free decides
       await this._storage.update(dispatcherId, cur =>
@@ -2447,12 +2465,34 @@ export class Engine {
     return used ? { ...derived, context: used } : derived;
   }
 
-  /** `_withModel`, then the choice of the `resume:` step the entered state declares: for every write that ENTERS a state. */
+  /** Apply the model, resume choice, and any dispatch wake before persisting a state entry. */
   private _withEntry(
     session: SessionState,
     changed: ReadonlySet<string> = new Set(),
   ): SessionState {
-    return this._withResume(this._withModel(session, changed));
+    return this._withDispatchWake(this._withResume(this._withModel(session, changed)));
+  }
+
+  /** Carry the automatic pick's wake intent through automatic steps, including a resumed exec. */
+  private _withDispatchWake(session: SessionState): SessionState {
+    if (!session.wake_on_dispatch) return session;
+    const frame = session.stack[session.active_frame];
+    if (frame.current_state === "dispatch") {
+      return this._withKey(
+        { ...session, wake_on_dispatch: undefined },
+        WAKE_OWED_KEY,
+        session.updated_at,
+        "engine",
+      );
+    }
+
+    const state = this._resolveState(session, frame.workflow, frame.current_state);
+    if (state?.terminal) {
+      if (session.active_frame > 0 && !Object.keys(state.transitions ?? {}).length) return session;
+    } else if (this._isActionState(state) || this._isSkillGate(state) || state?.sub_workflow) {
+      return session;
+    }
+    return { ...session, wake_on_dispatch: undefined };
   }
 
   /**
@@ -3259,7 +3299,7 @@ export class Engine {
       ],
       global_state_visits: { ...prevGlobal, [globalKey]: (prevGlobal[globalKey] ?? 0) + 1 },
     };
-    const entered = this._withResume(updated);
+    const entered = this._withDispatchWake(this._withResume(updated));
 
     await this._storage.write(session.session_id, entered);
 

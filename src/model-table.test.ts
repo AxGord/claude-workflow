@@ -448,7 +448,7 @@ describe("model_table (loader)", () => {
     dirs.push(dir);
     const storage = new InMemoryStorage();
     const engine = new Engine(storage, new Loader(null, dir, null), new Executor());
-    const s = await engine.start("good");
+    const s = await engine.start("good", undefined, undefined, dir);
     await engine.setContext(s.sessionId, "difficulty", 3);
     expect(storage.read(s.sessionId)!.context).toMatchObject({
       model_recon: "haiku",
@@ -477,11 +477,12 @@ describe("model_table (loader)", () => {
 
 describe("model_table (engine)", () => {
   it("context_set difficulty sets model/effort and answers them; outside 1..10 is refused under a table only", async () => {
-    const { engine, storage } = createTestEngine({
+    const { engine, storage, dir } = createTestEngine({
       task: TASK,
       plain: TASK_WITHOUT_TABLE(),
     });
-    const s = await engine.start("task");
+    dirs.push(dir);
+    const s = await engine.start("task", undefined, undefined, dir);
     expect(await engine.setContext(s.sessionId, "difficulty", 2)).toBe(
       "difficulty 2 → haiku/low (row 1 of 3)",
     );
@@ -501,14 +502,15 @@ describe("model_table (engine)", () => {
     const moved = await engine.transition(s.sessionId, "go");
     expect(moved.prompt).toContain("work haiku/low");
 
-    const p = await engine.start("plain", undefined, s.sessionId);
+    const p = await engine.start("plain", undefined, s.sessionId, dir);
     expect(await engine.setContext(p.sessionId, "difficulty", "eleven")).toBeUndefined();
     expect(storage.read(p.sessionId)!.context.model).toBeUndefined();
   });
 
   it("escalates one row when a listed state's visits reach the number, through any entry", async () => {
-    const { engine, storage } = createTestEngine({ task: TASK });
-    const s = await engine.start("task");
+    const { engine, storage, dir } = createTestEngine({ task: TASK });
+    dirs.push(dir);
+    const s = await engine.start("task", undefined, undefined, dir);
     const sid = s.sessionId;
     await engine.setContext(sid, "difficulty", "3");
     await engine.transition(sid, "go");
@@ -543,8 +545,9 @@ describe("model_table (engine)", () => {
   });
 
   it("an exec's context_set of review_class picks the reviewer; the ledger keeps model, effort, review and tokens", async () => {
-    const { engine, storage } = createTestEngine({ task: TASK });
-    const s = await engine.start("task");
+    const { engine, storage, dir } = createTestEngine({ task: TASK });
+    dirs.push(dir);
+    const s = await engine.start("task", undefined, undefined, dir);
     const sid = s.sessionId;
     await engine.setContext(sid, "difficulty", 8);
     await engine.setContext(sid, "cls", "light");
@@ -572,7 +575,7 @@ describe("model_table (engine)", () => {
   });
 
   it("a sub-workflow without a table runs under the frame below that has one", async () => {
-    const { engine, storage } = createTestEngine({
+    const { engine, storage, dir } = createTestEngine({
       task: {
         ...TASK,
         states: {
@@ -582,7 +585,8 @@ describe("model_table (engine)", () => {
       },
       child: TASK_WITHOUT_TABLE(),
     });
-    const s = await engine.start("task");
+    dirs.push(dir);
+    const s = await engine.start("task", undefined, undefined, dir);
     expect(await engine.setContext(s.sessionId, "difficulty", 10)).toBe(
       "difficulty 10 → opus/high (row 3 of 3)",
     );
@@ -605,7 +609,7 @@ describe("model_table (engine)", () => {
       effort: "high",
     });
     expect(table.review?.light).toEqual({ model: "sonnet", effort: "medium" });
-    const s = await engine.start("batch-task");
+    const s = await engine.start("batch-task", undefined, undefined, empty);
     expect(await engine.setContext(s.sessionId, "difficulty", "9")).toBe(
       "difficulty 9 → opus/xhigh (row 4 of 4) [plan opus/xhigh, execute opus/xhigh, review opus/xhigh, review_verify sonnet/high, fix opus/high]",
     );
@@ -624,12 +628,12 @@ describe("model_table (engine)", () => {
     for (const wf of ["coding", "bug-fix"]) {
       const storage = new InMemoryStorage();
       const engine = new Engine(storage, new Loader(templates, empty, null), new Executor());
-      const none = await engine.start(wf);
+      const none = await engine.start(wf, undefined, undefined, empty);
       expect(storage.read(none.sessionId)!.context.model_execute).toBeUndefined();
       await engine.abort(none.sessionId);
       const picks = [] as string[];
       for (const d of [3, 8]) {
-        const s = await engine.start(wf);
+        const s = await engine.start(wf, undefined, undefined, empty);
         await engine.setContext(s.sessionId, "difficulty", d);
         const ctx = storage.read(s.sessionId)!.context;
         picks.push(
@@ -639,7 +643,7 @@ describe("model_table (engine)", () => {
       }
       expect(picks).toEqual(["sonnet/high opus/high", "opus/high opus/high"]);
       // no difficulty: the added lines are the only change to the prose rule, and they render empty
-      const plain = await engine.start(wf);
+      const plain = await engine.start(wf, undefined, undefined, empty);
       const def = new Loader(templates, empty, null).get(wf)!;
       for (const [name, rule] of [
         ["execute", "ALWAYS pass an explicit `model`"],
@@ -659,7 +663,7 @@ describe("model_table (engine)", () => {
       }
       await engine.abort(plain.sessionId);
       // a difficulty-4 session: the spawn keys and the ledger line
-      const four = await engine.start(wf);
+      const four = await engine.start(wf, undefined, undefined, empty);
       await engine.setContext(four.sessionId, "difficulty", 4);
       await engine.abort(four.sessionId);
       expect(storage.ledger.at(-1)).toMatchObject({
@@ -699,8 +703,9 @@ describe("model_table (engine)", () => {
         rev: { prompt: "{{context.model_review}}", transitions: { done: "done" } },
       },
     };
-    const { engine, storage } = createTestEngine({ task: AS_RUN });
-    const s = await engine.start("task");
+    const { engine, storage, dir } = createTestEngine({ task: AS_RUN });
+    dirs.push(dir);
+    const s = await engine.start("task", undefined, undefined, dir);
     const sid = s.sessionId;
     await engine.setContext(sid, "difficulty", 3);
     await engine.setContext(sid, "difficulty", 7);
@@ -721,8 +726,9 @@ describe("model_table (engine)", () => {
   });
 
   it("a write under a frame whose workflow is gone does not throw", async () => {
-    const { engine, storage } = createTestEngine({ task: TASK });
-    const s = await engine.start("task");
+    const { engine, storage, dir } = createTestEngine({ task: TASK });
+    dirs.push(dir);
+    const s = await engine.start("task", undefined, undefined, dir);
     const session = storage.read(s.sessionId)!;
     await storage.write(s.sessionId, {
       ...session,
@@ -738,7 +744,7 @@ describe("model_table (engine)", () => {
     dirs.push(empty);
     const storage = new InMemoryStorage();
     const engine = new Engine(storage, new Loader(templates, empty, null), new Executor());
-    const s = await engine.start("batch-task");
+    const s = await engine.start("batch-task", undefined, undefined, empty);
     await engine.setContext(s.sessionId, "difficulty", 5);
     const ctx = storage.read(s.sessionId)!.context;
     const stages = Object.fromEntries(
@@ -804,7 +810,7 @@ describe("model_table (engine)", () => {
     const storage = new InMemoryStorage();
     const engine = new Engine(storage, new Loader(templates, dir, null), new Executor());
     const run = async (upTo: "claim" | "work" | "review"): Promise<LedgerEntry> => {
-      const s = await engine.start("bt-heir");
+      const s = await engine.start("bt-heir", undefined, undefined, dir);
       await engine.setContext(s.sessionId, "task", "T1");
       await engine.setContext(s.sessionId, "difficulty", 5);
       if (upTo !== "claim") await engine.transition(s.sessionId, "prepare");

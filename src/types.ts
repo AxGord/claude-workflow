@@ -682,6 +682,8 @@ export interface SessionState {
    * that is gone, the step never started, and its new owner runs it again.
    */
   readonly pending_action?: PendingAction;
+  /** An automatic slot pick must record a wake in the same write that enters dispatch. */
+  readonly wake_on_dispatch?: true;
   /** Set while the step's exec waits for a pool lease past the pool's `starve_after`: since when, and why. */
   readonly pool_starved?: { readonly since: string; readonly note: string };
   /** Set while the session stands at a human wait state. */

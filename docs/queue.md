@@ -968,8 +968,11 @@ dispatcher:
 **What the agent does** (`templates/drivers/dispatch-driver.md`)
 
 - `dispatch`: one `start` per admitted line, the task driver's DRIVER block spawned verbatim, `link_agent`, then `dispatched` with the `tasks` key in the transition's `set`. A `tasks` entry (here or in `context_set`) whose `driver=` is not the agent linked with role `driver` to that task session is refused, and the error names that id; `driver=-` and a session with no linked driver are not checked.
+- `dispatched` is refused while a running queue line has no active child task session; the error names the lines to start.
 - `collect`: on a driver's `REPORT` line (a curator or research task that ended with nothing to route) it hands the line to the main conversation as a notice; no `CLOSED` message of the parent is awaited.
-- The engine drops a task session that ended completed from `tasks` at its end (a failed end keeps its entry and slot) and, the dispatcher standing at `collect`, takes `slot_free` for it: the pick runs at once. At `dispatch`, or while a task holds an unrelayed `parent_answer`, the engine records the slot as owed (`slot_owed`) and runs the pick when the dispatcher next enters `collect` or the last answer is cleared.
+- The engine drops a task session that ended completed from `tasks` at its end (a failed end keeps its entry and slot).
+  - The dispatcher standing at `collect`, the engine takes `slot_free` for it: the pick runs at once. If the pick reaches `dispatch`, the engine records `wake_owed` so the dispatcher is woken.
+  - At `dispatch`, or while a task holds an unrelayed `parent_answer`, the engine records the slot as owed (`slot_owed`) and runs the pick when the dispatcher next enters `collect` or the last answer is cleared.
 - The agent so reads `tasks` first and calls its own `slot_free` only for a task still listed.
 - `collect`: on a driver's `LANDED` or `CLOSED` line it first reads `tasks`: a task still listed gets `slot_free` with `tasks` and `lessons_pending` in the `set`, a task the engine already freed (it ended completed) gets `context_set` of `lessons_pending` and no `slot_free`; a `CLOSED` line for a `stopped` task also sends `LESSONS` at once.
 - `paused`, on main's message `retry` (`queue_header` names it when it raises the window) it takes `retry` with no `set`; every other message at a state it does not drive stays main's `continue`.

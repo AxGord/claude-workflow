@@ -289,7 +289,7 @@ describe("an ended pipeline's ledger line", () => {
     const at = (hhmm: string) => vi.setSystemTime(new Date(`2026-11-09T${hhmm}:00Z`));
     const kids: string[] = [];
     const spawn = async (parent: string, agentId: string, when: string) => {
-      const kid = (await engine.start("child", undefined, parent)).sessionId;
+      const kid = (await engine.start("child", undefined, parent, dir)).sessionId;
       kids.push(kid);
       at(when);
       await engine.linkAgent(kid, agentId);
@@ -297,7 +297,7 @@ describe("an ended pipeline's ledger line", () => {
 
     at("10:00");
     const p = (
-      await engine.start("pipe", undefined, undefined, undefined, undefined, {
+      await engine.start("pipe", undefined, undefined, dir, undefined, {
         slice: "T-A",
         difficulty: "5",
       })
@@ -375,9 +375,9 @@ describe("a driver linked at the dispatcher's dispatch", () => {
     });
     const at = (hhmm: string) => vi.setSystemTime(new Date(`2026-11-09T${hhmm}:00Z`));
     at("10:00");
-    const d = (await engine.start("disp")).sessionId;
+    const d = (await engine.start("disp", undefined, undefined, dir)).sessionId;
     const p = (
-      await engine.start("one", undefined, d, undefined, undefined, {
+      await engine.start("one", undefined, d, dir, undefined, {
         slice: "T-D",
         difficulty: "5",
       })
@@ -385,7 +385,7 @@ describe("a driver linked at the dispatcher's dispatch", () => {
     at("10:01");
     await engine.linkAgent(p, "a9948c645c0942477");
     await engine.transition(p, "go");
-    const w = (await engine.start("child", undefined, p)).sessionId;
+    const w = (await engine.start("child", undefined, p, dir)).sessionId;
     at("10:20");
     await engine.linkAgent(w, "aa95dcb8aebb202ef");
     at("10:40");

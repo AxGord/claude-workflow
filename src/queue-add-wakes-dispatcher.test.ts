@@ -81,7 +81,11 @@ function mount() {
     (parse(fs.readFileSync(queue, "utf8")) as { tasks: { id: string; status: string }[] }).tasks
       .filter(t => t.status === "running")
       .map(t => t.id);
-  return { dir, queue, call, write, session, storage, stateOf, running };
+  const startRunning = async (id: string) => {
+    for (const task of running())
+      await engine.start("batch-task", undefined, id, dir, undefined, { task, difficulty: 3 });
+  };
+  return { dir, queue, call, write, session, storage, stateOf, running, startRunning };
 }
 
 describe("a queue write wakes the dispatcher that holds the queue", () => {
@@ -164,11 +168,12 @@ describe("a queue write wakes the dispatcher that holds the queue", () => {
   });
 
   it("a write while the session dispatches is owed until collect, and no line is admitted twice", async () => {
-    const { call, write, session, queue, dir, stateOf, running } = mount();
+    const { call, write, session, queue, dir, stateOf, running, startRunning } = mount();
     write(3, task("RUN", "running", "r.ts"));
     const id = await session(true);
     await call("queue_add", { file: queue, task: line("A", dir) });
     expect(stateOf(id)).toBe("dispatch");
+    await startRunning(id);
 
     const second = await call("queue_add", { file: queue, task: line("B", dir) });
     expect(second.text).toContain("runs the pick when it next stands at collect");
@@ -183,10 +188,11 @@ describe("a queue write wakes the dispatcher that holds the queue", () => {
   });
 
   it("the dispatcher's own move clears the wake the pane would send", async () => {
-    const { call, write, session, queue, dir, storage } = mount();
+    const { call, write, session, queue, dir, storage, startRunning } = mount();
     write(3, task("RUN", "running", "r.ts"));
     const id = await session(true);
     await call("queue_add", { file: queue, task: line("A", dir) });
+    await startRunning(id);
     expect(storage.read(id)!.context[WAKE_OWED_KEY]).not.toBe("");
     await call("transition", { session_id: id, transition: "dispatched" });
     expect(storage.read(id)!.context[WAKE_OWED_KEY]).toBe("");

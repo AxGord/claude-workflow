@@ -222,7 +222,7 @@ describe("the keys follow the limits, with no key written", () => {
 
 describe("the engine reads the pool's limit records", () => {
   it("a stage moves to the next account when the first one's limit is recorded, and back after the reset", async () => {
-    const { engine, storage } = createTestEngine({
+    const { engine, storage, dir } = createTestEngine({
       task: {
         initial: "work",
         model_table: TABLE,
@@ -234,7 +234,8 @@ describe("the engine reads the pool's limit records", () => {
         },
       },
     });
-    const s = await engine.start("task");
+    dirs.push(dir);
+    const s = await engine.start("task", undefined, undefined, dir);
     await engine.setContext(s.sessionId, "difficulty", 5);
     await engine.setContext(s.sessionId, "executor", "codex");
     const ctx = () => storage.read(s.sessionId)!.context;

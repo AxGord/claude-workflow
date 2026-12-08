@@ -1,8 +1,10 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import fs from "node:fs";
+import path from "node:path";
 import { Engine } from "./engine.js";
 import { Executor } from "./executor.js";
 import { registerTools } from "./tools.js";
-import { InMemoryStorage, cleanupDir, createTestLoader } from "./test-helpers.js";
+import { InMemoryStorage, cleanupDir, createFixtureDir, createTestLoader } from "./test-helpers.js";
 import type { ModelTable } from "./types.js";
 
 const TABLE: ModelTable = {
@@ -34,7 +36,13 @@ const WF = {
 };
 
 const dirs: string[] = [];
+let project: string;
+beforeEach(() => {
+  project = createFixtureDir({});
+  dirs.push(project);
+});
 afterEach(() => {
+  vi.restoreAllMocks();
   for (const d of dirs.splice(0)) cleanupDir(d);
 });
 
@@ -62,9 +70,30 @@ const shape = (storage: InMemoryStorage, sid: string) =>
   storage.read(sid)!.history.map(h => ({ ...h, at: "", frame: 0 }));
 
 describe("transition `set`", () => {
+  it("uses the fixture project even when the process project has unrelated stage settings", async () => {
+    const other = createFixtureDir({});
+    dirs.push(other);
+    const settings = path.join(other, ".claude", "workflows");
+    fs.mkdirSync(settings, { recursive: true });
+    fs.writeFileSync(
+      path.join(settings, "settings.local.json"),
+      JSON.stringify({
+        codex: {
+          stage_bands: { unrelated: [{ upto: 10, chain: [{ account: "a", model: "m" }] }] },
+          accounts: { a: other },
+        },
+      }),
+    );
+    const { engine } = mount();
+    vi.spyOn(process, "cwd").mockReturnValue(other);
+    await expect(engine.start("wf", undefined, undefined, project)).resolves.toHaveProperty(
+      "sessionId",
+    );
+  });
+
   it("writes the keys before the move: the entered exec and prompt read them", async () => {
     const { engine, storage } = mount();
-    const { sessionId } = await engine.start("wf");
+    const { sessionId } = await engine.start("wf", undefined, undefined, project);
     const r = await engine.transition(sessionId, "prepare", "me", { task: "T-1", difficulty: 7 });
     expect(r.prompt).toBe("task=T-1 model=opus made=T-1");
     expect(storage.read(sessionId)!.context).toMatchObject({
@@ -78,8 +107,8 @@ describe("transition `set`", () => {
   it("history and the event log are what the same calls one by one leave", async () => {
     const a = mount();
     const b = mount();
-    const sa = (await a.engine.start("wf")).sessionId;
-    const sb = (await b.engine.start("wf")).sessionId;
+    const sa = (await a.engine.start("wf", undefined, undefined, project)).sessionId;
+    const sb = (await b.engine.start("wf", undefined, undefined, project)).sessionId;
     await a.engine.setContext(sa, "task", "T-1", "me");
     await a.engine.setContext(sa, "difficulty", 7, "me");
     await a.engine.transition(sa, "plain", "me");
@@ -106,7 +135,7 @@ describe("transition `set`", () => {
 
   it("a refused key refuses the whole call: no key, no history line, no move", async () => {
     const { engine, storage } = mount();
-    const { sessionId } = await engine.start("wf");
+    const { sessionId } = await engine.start("wf", undefined, undefined, project);
     const before = JSON.stringify(storage.read(sessionId));
     await expect(
       engine.transition(sessionId, "plain", "me", { task: "T-1", difficulty: "eleven" }),
@@ -116,7 +145,7 @@ describe("transition `set`", () => {
 
   it("a transition that is not available writes no key", async () => {
     const { engine, storage } = mount();
-    const { sessionId } = await engine.start("wf");
+    const { sessionId } = await engine.start("wf", undefined, undefined, project);
     const before = JSON.stringify(storage.read(sessionId));
     await expect(engine.transition(sessionId, "nope", "me", { task: "T-1" })).rejects.toThrow(
       "not available",
@@ -127,8 +156,8 @@ describe("transition `set`", () => {
   it("an empty set and no set both behave as a plain transition", async () => {
     const a = mount();
     const b = mount();
-    const sa = (await a.engine.start("wf")).sessionId;
-    const sb = (await b.engine.start("wf")).sessionId;
+    const sa = (await a.engine.start("wf", undefined, undefined, project)).sessionId;
+    const sb = (await b.engine.start("wf", undefined, undefined, project)).sessionId;
     await a.engine.transition(sa, "plain", "me");
     await b.engine.transition(sb, "plain", "me", {});
     expect(b.storage.read(sb)!.context).toEqual(a.storage.read(sa)!.context);
@@ -137,7 +166,7 @@ describe("transition `set`", () => {
 
   it("keys apply in the given order: the later one wins", async () => {
     const { engine, storage } = mount();
-    const { sessionId } = await engine.start("wf");
+    const { sessionId } = await engine.start("wf", undefined, undefined, project);
     await engine.transition(sessionId, "plain", "me", { k: "1", j: "x" });
     expect(
       storage
@@ -151,7 +180,7 @@ describe("transition `set`", () => {
 describe("transition `set` through the tool", () => {
   it("one call writes the keys and takes the move; the reply names the keys", async () => {
     const { engine, storage, call } = mount();
-    const { sessionId } = await engine.start("wf");
+    const { sessionId } = await engine.start("wf", undefined, undefined, project);
     const r = await call("transition", {
       session_id: sessionId,
       transition: "prepare",
@@ -165,7 +194,7 @@ describe("transition `set` through the tool", () => {
 
   it("a refused call is an error and writes nothing", async () => {
     const { engine, storage, call } = mount();
-    const { sessionId } = await engine.start("wf");
+    const { sessionId } = await engine.start("wf", undefined, undefined, project);
     const r = await call("transition", {
       session_id: sessionId,
       transition: "plain",
@@ -178,7 +207,7 @@ describe("transition `set` through the tool", () => {
 
   it("a call without `set` answers as before, and context_set is unchanged", async () => {
     const { engine, storage, call } = mount();
-    const { sessionId } = await engine.start("wf");
+    const { sessionId } = await engine.start("wf", undefined, undefined, project);
     const set = await call("context_set", { session_id: sessionId, key: "task", value: "T-3" });
     expect(set.text).toBe('Context "task" set successfully.');
     const r = await call("transition", { session_id: sessionId, transition: "plain" });

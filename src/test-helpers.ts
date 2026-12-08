@@ -96,12 +96,13 @@ export function createTestEngine(workflows: Record<string, object>): {
   storage: InMemoryStorage;
   loader: Loader;
   executor: Executor;
+  dir: string;
 } {
   const storage = new InMemoryStorage();
-  const { loader } = createTestLoader(workflows);
+  const { loader, dir } = createTestLoader(workflows);
   const executor = new Executor();
   const engine = new Engine(storage, loader, executor);
-  return { engine, storage, loader, executor };
+  return { engine, storage, loader, executor, dir };
 }
 
 /** A trust store in its own temp file that approves each of `files` as it is now (a project file with exec states loads only then). */

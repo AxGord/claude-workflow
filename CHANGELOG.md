@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Refuse `dispatched` when running queue lines lack active task sessions, and wake the dispatcher after a freed-slot pick reaches dispatch (`src/orphan-running-after-freed-slot.test.ts`).
+  Model-table and ledger test sessions use isolated project directories so local stage settings cannot break them; `src/transition-set.test.ts` pins isolation from unrelated stage settings.
+
 - Codex (ENG-CODEX-BANDS-PER-STAGE). Use `codex.stage_bands` to choose account, model and effort chains by difficulty for specific stages. Other stages keep the default choices. Invalid bands and unknown stages fail settings validation. Pins in `src/default-codex-rows.test.ts` cover stage-chain selection in both failure modes, default chains on other stages, unknown stage rejection, band validation and queue admission.
   `engine-task` selects the `fix` row for Codex fix rounds, including rebase conflicts. Regression tests `launches the fix round with its own configured chain and falls back on the fix row` and `refuses a stage-band typo repeated in another loaded workflow's overrides` cover the launch and cross-workflow validation.
 
