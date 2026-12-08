@@ -41,6 +41,7 @@ import { REBOUND_KEY, REPLACED_KEY, rebindLines } from "./refresh.js";
 import { activeLimit } from "./codex.js";
 import { projectNameOf, projectRoot, resolvePoolDir } from "./pool.js";
 import {
+  assertProjectCodexStages,
   projectCodexDefaults,
   projectCodexWhenAllLimited,
   projectDefaultPriority,
@@ -2397,6 +2398,7 @@ export class Engine {
           )
           .join("; "),
       );
+    assertProjectCodexStages(cwd, workflows);
   }
 
   /**

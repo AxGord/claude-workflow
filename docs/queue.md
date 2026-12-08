@@ -587,7 +587,7 @@ A task that opted in (`executor: codex`) whose workflow's table has no Codex row
 - Drivers and the dispatcher are not stages of a `model_table` and stay Claude.
 - The table's own row for each band is the row's `fallback`, so a stage that falls back, or a task that did not opt in, runs exactly the Claude rows it ran before.
 - In `claude` mode a table with any Codex row of its own gets no default.
-- The built-in rows use `codex.default_account` (a name or an [account chain](#an-account-chain)), else the only account `codex.accounts` maps. Set `codex.default_bands` to replace the built-in choices with a chain of account/model pairs for each band.
+- The built-in rows use `codex.default_account` (a name or an [account chain](#an-account-chain)), else the only account `codex.accounts` maps. Set `codex.default_bands` to replace the built-in choices with a chain of account/model pairs for each band. Set `codex.stage_bands` for stages that need their own chains.
 - In `claude` mode without an account, the stages use the Claude rows and the model history records the reason. In `wait` mode the stage retains its Codex model so the launcher can report the missing account.
 - In `claude` mode the order is the workflow table, eligible default Codex rows, then the shared and local settings rows. In `wait` mode the engine applies the defaults after settings overrides and fills every Claude band, preserving explicit Codex rows.
 
@@ -642,6 +642,24 @@ A task that opted in (`executor: codex`) whose workflow's table has no Codex row
 ```
 
 The band chain takes precedence over `codex.default_account` and applies wherever the engine supplies a default Codex row. The same stage tries the next entry's own model and effort on a limit or a model rejection. Without `default_bands`, a single name or list in `default_account` keeps using the built-in models.
+
+**Per-stage Codex bands.** Add `stage_bands` alongside `default_bands` under `codex`. Each stage uses the same band and account rules. Stages without an override use `default_bands` or the built-in choices. A name must belong to a loaded model table. A `model_table` override can add a stage name only after the override passes validation for its workflow.
+
+The local layer can replace one stage's bands while keeping the others.
+
+```json
+{
+  "codex": {
+    "stage_bands": {
+      "review_verify": [
+        { "upto": 10, "chain": [{ "account": "codex-w1", "model": "gpt-6.1-terra" }] }
+      ]
+    }
+  }
+}
+```
+
+The selected chain goes into `codex_account_chain_<stage>`. With `on_failure: wait`, queue admission considers the accounts in both shared defaults and per-stage bands.
 
 To switch a stage back to Claude, replace its rows with Claude rows, or delete the stage from the file. With no local file nothing changes. The file is read when a session resolves its table, so a running session sees an edit at its next write.
 
@@ -700,7 +718,7 @@ To switch a stage back to Claude, replace its rows with Claude rows, or delete t
 ```
 
 - `tokens_worker` and `executor_worker` are context keys for the workflow's own LANDED or record line to name; the engine adds them to no line. `tokens_worker` is then Codex's total for the thread, not a context size as a Claude worker's is.
-- A fix round on Codex runs `wf-codex` again: a Codex worker takes no `SendMessage`.
+- On `engine-task`, a Codex fix round runs `wf-codex` again with the `fix` row, including after a rebase conflict. A Claude rerun of that round uses the `fix` row's Claude fallback.
 - On `engine-task`, Codex workers run static checks and focused tests before committing. The host then runs the full leased check and returns any failure to the fix round.
 
 **The gates hold for Codex.** `wf-codex` points Codex's `hooks.PreToolUse` at `hooks/codex-gate.sh`. Codex sends Claude Code's payload shape with its own tools:

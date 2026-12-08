@@ -4,7 +4,7 @@
 // array of the local file replaces). Keys: `priority`, `memory_write_gate`, `agents` (`max_live`),
 // `codex` (`accounts`: the CODEX_HOME of each account a model_table Codex row names; `default_account`:
 // the default account chain; `default_bands`: difficulty bands with a model per account;
-// `on_failure`: whether to allow Claude fallback) and
+// `stage_bands`: overrides by stage; `on_failure`: whether to allow Claude fallback) and
 // `model_table` (per workflow, per stage: rows that replace the workflow's own rows of that stage).
 import fs from "node:fs";
 import path from "node:path";
@@ -38,6 +38,7 @@ import {
   type ModelTable,
   type PriorityLevel,
   type StateDefinition,
+  type WorkflowDefinition,
   accountChain,
 } from "./types.js";
 
@@ -54,7 +55,7 @@ const AgentsSettingsSchema = z.strictObject({
   max_live: z.number().int().positive(),
 });
 
-const CodexDefaultBandsSchema = z
+const CodexBandsSchema = z
   .array(
     z.strictObject({
       upto: z.number().int().min(DIFFICULTY_MIN).max(DIFFICULTY_MAX),
@@ -76,13 +77,15 @@ const CodexDefaultBandsSchema = z
  * `default_account` = the account of the engine's default Codex rows, or an ordered chain of accounts (a
  * stage runs on the first whose usage limit is not ahead; absent: the one account there is);
  * `default_bands` takes precedence and supplies an ordered chain of account/model choices per band;
+ * `stage_bands` overrides those choices for the named stages;
  * `on_failure` = allow Claude fallback (default) or stay on Codex (`wait`).
  * `when_all_limited` is the old spelling. The local layer wins under either spelling.
  */
 const CodexSettingsSchema = z.strictObject({
   accounts: z.record(CodexAccountSchema, z.string().min(1)).optional(),
   default_account: CodexAccountsSchema.optional(),
-  default_bands: CodexDefaultBandsSchema.optional(),
+  default_bands: CodexBandsSchema.optional(),
+  stage_bands: z.record(z.string().regex(STAGE_NAME), CodexBandsSchema).optional(),
   when_all_limited: z.enum(WHEN_ALL_LIMITED_MODES).optional(),
   on_failure: z.enum(WHEN_ALL_LIMITED_MODES).optional(),
 });
@@ -178,7 +181,24 @@ function readProjectSettings(cwd: string): ProjectSettings {
       local.codex?.default_bands === undefined
         ? PROJECT_SETTINGS_FILE
         : PROJECT_LOCAL_SETTINGS_FILE;
-    validateCodexBands(codex.default_bands, codex.accounts ?? {}, path.join(root, file));
+    validateCodexBands(
+      codex.default_bands,
+      codex.accounts ?? {},
+      path.join(root, file),
+      "codex.default_bands",
+    );
+  }
+  for (const [stage, bands] of Object.entries(codex?.stage_bands ?? {})) {
+    const file =
+      local.codex?.stage_bands?.[stage] === undefined
+        ? PROJECT_SETTINGS_FILE
+        : PROJECT_LOCAL_SETTINGS_FILE;
+    validateCodexBands(
+      bands,
+      codex?.accounts ?? {},
+      path.join(root, file),
+      `codex.stage_bands.${stage}`,
+    );
   }
   return settings;
 }
@@ -187,9 +207,10 @@ function readProjectSettings(cwd: string): ProjectSettings {
 const warnedBandModels = new Set<string>();
 
 function validateCodexBands(
-  bands: z.infer<typeof CodexDefaultBandsSchema>,
+  bands: z.infer<typeof CodexBandsSchema>,
   accounts: Readonly<Record<string, string>>,
   file: string,
+  setting: string,
 ): void {
   for (const { upto, chain } of bands) {
     for (const entry of chain) {
@@ -197,7 +218,7 @@ function validateCodexBands(
       try {
         home = accountHome(entry.account, accounts);
       } catch (err) {
-        throw new Error(`${file}: codex.default_bands (upto ${upto}): ${(err as Error).message}`, {
+        throw new Error(`${file}: ${setting} (upto ${upto}): ${(err as Error).message}`, {
           cause: err,
         });
       }
@@ -206,7 +227,7 @@ function validateCodexBands(
       if (!warnedBandModels.has(key) && cachedModelSupport(home, model) === false) {
         warnedBandModels.add(key);
         console.error(
-          `${file}: codex.default_bands warning: account "${entry.account}" model "${model}" is absent from models_cache.json`,
+          `${file}: ${setting} warning: account "${entry.account}" model "${model}" is absent from models_cache.json`,
         );
       }
     }
@@ -252,9 +273,22 @@ export function codexAdmissionHold(
     const codex = readProjectSettings(cwd).codex;
     if (codex?.on_failure !== "wait") return undefined;
     const homes = codex.accounts ?? {};
-    const accounts = codex.default_bands
-      ? [...new Set(codex.default_bands.flatMap(band => band.chain.map(entry => entry.account)))]
-      : (defaultCodexAccounts(codex) ?? Object.keys(homes));
+    const bands = [
+      ...(codex.default_bands ?? []),
+      ...Object.values(codex.stage_bands ?? {}).flat(),
+    ];
+    const fallback = codex.default_bands ? [] : (defaultCodexAccounts(codex) ?? []);
+    const accounts =
+      bands.length === 0
+        ? fallback.length > 0
+          ? fallback
+          : Object.keys(homes)
+        : [
+            ...new Set([
+              ...fallback,
+              ...bands.flatMap(band => band.chain.map(entry => entry.account)),
+            ]),
+          ];
     for (const account of accounts) accountHome(account, homes);
     const limits = accounts.map(a => activeLimit(poolDir, a, now));
     const held = limits.filter((l): l is LimitRecord => l !== undefined);
@@ -311,18 +345,61 @@ export function projectCodexDefaults(
 ): { table: ModelTable; notice?: string } {
   if (defaultCodexStagesOf(table, wait).length === 0) return { table };
   const codex = readProjectSettings(cwd).codex;
-  if (codex?.default_bands !== undefined)
-    return { table: withDefaultCodexRows(table, undefined, wait, codex.default_bands) };
   // In wait mode keep the Codex route even with a missing mapping. The stage launcher
   // checks its entire chain and reports the configuration error before starting Codex.
-  const chain = defaultCodexAccounts(codex, !wait);
-  if (chain === undefined && !wait)
-    return {
-      table,
-      notice:
-        "no Codex account: settings codex.accounts maps none (or several and no codex.default_account), so every stage runs its Claude row",
-    };
-  return { table: withDefaultCodexRows(table, chain?.length === 1 ? chain[0] : chain, wait) };
+  const chain = codex?.default_bands === undefined ? defaultCodexAccounts(codex, !wait) : undefined;
+  const over = withDefaultCodexRows(table, chain?.length === 1 ? chain[0] : chain, wait, {
+    defaults: codex?.default_bands,
+    stages: codex?.stage_bands,
+  });
+  return over === table
+    ? {
+        table,
+        notice:
+          "no Codex account: settings codex.accounts maps none (or several and no codex.default_account), so every stage runs its Claude row",
+      }
+    : { table: over };
+}
+
+/** A stage override can apply to any loaded model table, including stages added in settings. */
+export function assertProjectCodexStages(
+  cwd: string,
+  workflows: ReadonlyMap<string, Pick<WorkflowDefinition, "model_table" | "states">>,
+): void {
+  const settings = readProjectSettings(cwd);
+  const stages = Object.keys(settings.codex?.stage_bands ?? {});
+  if (stages.length === 0) return;
+  const known = new Set<string>();
+  for (const [name, { model_table, states }] of workflows) {
+    if (!model_table) continue;
+    known.add("execute");
+    const declared = Object.keys(model_table.stages ?? {});
+    for (const stage of declared) known.add(stage);
+    const overrides = settings.model_table?.[name];
+    if (
+      overrides &&
+      stages.some(
+        stage =>
+          stage !== "execute" && !declared.includes(stage) && Object.hasOwn(overrides, stage),
+      )
+    ) {
+      const validated = projectModelTable(cwd, name, model_table, states);
+      for (const stage of Object.keys(validated.stages ?? {})) known.add(stage);
+    }
+  }
+  const unknown = stages.filter(stage => !known.has(stage));
+  if (unknown.length === 0) return;
+  const localFile = projectLocalSettingsPath(cwd);
+  const local = readSettingsFile(localFile);
+  throw new Error(
+    unknown
+      .map(stage => {
+        const file =
+          local.codex?.stage_bands?.[stage] === undefined ? projectSettingsPath(cwd) : localFile;
+        return `${file}: codex.stage_bands.${stage} is not a stage of any loaded model_table`;
+      })
+      .join("; "),
+  );
 }
 
 /** The settings files that carry `model_table` rows for the workflow `name`, for an error to name. */

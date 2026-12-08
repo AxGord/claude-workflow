@@ -280,10 +280,12 @@ function sh(name: string, env: Record<string, string>): { status: number | null;
 
 describe("engine-task on an account chain", () => {
   it("hands every Codex run its stage's whole chain", () => {
-    for (const name of ["repro_codex", "work_codex", "fix_codex"]) {
+    for (const name of ["repro_codex", "work_codex"]) {
       expect(states[name].context_set!.codex_account, name).toBe("{{context.accounts}}");
       expect(states[name].context_set!.codex_chain, name).toBe("{{context.codex_account_chain}}");
     }
+    expect(states.fix_codex.context_set!.codex_account).toBe("{{context.accounts_fix}}");
+    expect(states.fix_codex.context_set!.codex_chain).toBe("{{context.codex_account_chain_fix}}");
     expect(states.review_codex.context_set!.codex_account).toBe("{{context.accounts_review}}");
     expect(states.review_codex.context_set!.codex_chain).toBe(
       "{{context.codex_account_chain_review}}",

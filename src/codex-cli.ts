@@ -220,7 +220,7 @@ export function parseCodexArgs(argv: readonly string[], cwd: string): CodexCliOp
   }
   if (account === "" && !limitOnly && !waitReset)
     throw new Error(
-      "empty Codex account chain: configure codex.default_bands, codex.default_account or one codex.accounts entry in project settings",
+      "empty Codex account chain: configure codex.stage_bands, codex.default_bands, codex.default_account or one codex.accounts entry in project settings",
     );
   if (!account && !chain && !limitMode)
     throw new Error("--account, --chain or --limit is required");

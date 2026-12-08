@@ -67,6 +67,7 @@ const CODEX_STATES = [
   "codex_back",
   "repro_claude",
   "work_claude",
+  "fix_claude",
   "review_claude",
   "repro_codex_end",
   "work_codex_end",
@@ -148,12 +149,12 @@ describe("engine-task's Codex path: wiring", () => {
     expect(brief).not.toMatch(/check-leased\.sh|`npm run check`/);
   });
 
-  it("a rebase supplies its cause to the same fix brief and execute model", () => {
+  it("a rebase supplies its cause to the same fix brief and fix model", () => {
     const brief = states.work_codex.context_set!.codex_brief;
     expect(states.fix_codex.context_set!.codex_brief).toBe(brief);
     expect(states.rebase_codex.on_success).toBe("fix_codex");
     expect(brief).toContain("{{context.fix_cause}}");
-    expect(states.fix_codex.context_set!.codex_model).toBe("{{context.model}}");
+    expect(states.fix_codex.context_set!.codex_model).toBe("{{context.model_fix}}");
     expect(states.work_codex.context_set!.codex_model).toBe("{{context.model}}");
     expect(states.review_codex.context_set!.codex_model).toBe("{{context.review_model}}");
   });
@@ -311,15 +312,22 @@ describe("engine-task's Codex path: codex_run", () => {
     );
     const mode = plugin("echo claude");
     const back = (S: string): number | null => sh("codex_back", { ...mode.env, S }).status;
-    expect([back("repro"), back("execute"), back("fix"), back("review")]).toEqual([10, 11, 11, 12]);
+    expect([back("repro"), back("execute"), back("fix"), back("review")]).toEqual([10, 11, 14, 12]);
     expect(states.codex_back.cases).toEqual({
       "10": "repro_claude",
       "11": "work_claude",
       "12": "review_claude",
       "13": "review_verify_claude",
+      "14": "fix_claude",
     });
     // each Claude rerun hands the Codex brief to a fresh agent and leaves by the route its stage's own state takes
-    for (const name of ["repro_claude", "work_claude", "review_claude", "review_verify_claude"])
+    for (const name of [
+      "repro_claude",
+      "work_claude",
+      "fix_claude",
+      "review_claude",
+      "review_verify_claude",
+    ])
       expect(states[name].prompt).toContain("{{context.codex_brief}}");
     expect(states.work_claude.transitions).toEqual({ check: "work_check", blocked: "blocked" });
     expect(states.review_claude.transitions).toEqual({ filed: "review_filed" });

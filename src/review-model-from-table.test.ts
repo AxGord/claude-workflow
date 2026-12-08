@@ -43,6 +43,8 @@ function project(): string {
       "      - { upto: 10, model: sonnet, effort: low }",
       "    review_verify:",
       "      - { upto: 10, model: haiku, effort: low }",
+      "    fix:",
+      "      - { upto: 10, model: haiku, effort: low }",
       "",
     ].join("\n"),
   );

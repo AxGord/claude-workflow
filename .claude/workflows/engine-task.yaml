@@ -170,7 +170,7 @@ states:
       {{stderr}}
       Worktree {{context.wt}}, branch `{{context.branch}}` from master; its `node_modules` is a symlink to the main
       checkout's (ignored, never committed). Visit {{visits.work}} of 3.
-      Executor first: every round runs on `model` (`{{context.model}}`), the row the difficulty and the escalations gave. When it starts with `codex:` no round is an Agent spawn or a SendMessage: the first round takes ONE `transition` `codex`; a fix round ONE `transition` `codex_fix` with `set: {fix_cause: "<the cause verbatim: the gate's output, the review's FIXES list or the land's failure>"}`. The engine runs it and routes on to `check` itself The engine applies the project's Codex failure policy before any Claude rerun.
+      Executor first: the first round uses `model` (`{{context.model}}`). When it starts with `codex:`, take ONE `transition` `codex`. On a fix round read the current `model_fix` and `effort_fix` with `status`. When `model_fix` starts with `codex:`, take ONE `transition` `codex_fix` with `set: {fix_cause: "<the cause verbatim: the gate's output, the review's FIXES list or the land's failure>"}`. The engine runs the Codex round, routes it to `check`, and applies the project's failure policy before a Claude rerun.
       First visit — spawn ONE worker: Agent, model {{context.model}}, effort {{context.effort}} (`-` → high),
       prompt:
 
@@ -196,10 +196,10 @@ states:
         another agent asks: put the row and its exact new text in your report. {{rules.worker_waits}}
 
       context_set `worker_agent` = its id.
-      A later visit (a fix round) — the worker has NOT seen the cause yet: SendMessage `{{context.worker_agent}}` with it
+      A later visit on Claude — the worker has NOT seen the cause yet: SendMessage `{{context.worker_agent}}` with it
       verbatim (the gate's output, the review's FIXES list, or the land's failure) BEFORE anything else; it amends its
-      ONE commit. `worker_agent` empty (the first round ran on Codex and fell back): a Claude fix round is a fresh
-      worker, Agent, model {{context.model}}, effort {{context.effort}}, the prompt above plus the cause verbatim and
+      ONE commit. If `worker_agent` is empty, the Claude fix round uses a fresh
+      worker, Agent, using `model_fix` / `effort_fix` (if empty, use `model` / `effort`), the prompt above plus the cause verbatim and
       "the branch already holds the previous round's ONE commit: amend it". Never `check` on entering this state: the tree is still the one that was reviewed or failed.
       Then END your turn on this task. Only the worker's DONE for THIS round → `check`, with `set: {lessons: <the JSON of the `LESSONS:` line of its final message, verbatim; leave the key out when it has none>}` (the engine reads the tree; you
       have no Bash; a check on the unamended reviewed commit is refused); the worker is stuck, or the work is wrong and
@@ -254,10 +254,9 @@ states:
     on_exhausted: blocked
     prompt: |-
       {{stdout}}
-      The worker said DONE but its tree is not ready. SendMessage `{{context.worker_agent}}`: "Your tree is not ready:
-      <the lines above>. Finish this round: ONE commit (amend), clean worktree, then DONE in a response after the
-      commit's output." END your turn; on its DONE → `check`; stuck → `blocked`. A Codex worker (`worker_agent` empty and the round
-      ran on Codex): no SendMessage, ONE `transition` `codex_fix` with `set: {fix_cause: "Your tree is not ready: <the lines above>. Finish with one commit over master and a clean worktree."}`.
+      The worker said DONE but its tree is not ready. Read `model_fix` and `effort_fix` with `status`. If `model_fix` starts with `codex:`, take ONE `transition` `codex_fix` with `set: {fix_cause: "Your tree is not ready: <the lines above>. Finish with one commit over master and a clean worktree."}`.
+      Otherwise SendMessage `{{context.worker_agent}}`: "Your tree is not ready: <the lines above>. Finish this round: ONE commit (amend), clean worktree, then DONE in a response after the commit's output."
+      If `worker_agent` is empty, spawn a fresh Claude worker with `model_fix` / `effort_fix` (if empty, use `model` / `effort`), the worker brief from `work`, and the refusal above. END your turn; on the Claude worker's DONE → `check`; stuck → `blocked`.
     transitions: { check: work_check, blocked: blocked, codex_fix: fix_codex }
 
   project_gate:
@@ -814,11 +813,11 @@ states:
     on_exhausted: blocked
     prompt: |-
       Master moved under the reviewed branch `{{context.branch}}` and the rebase conflicts.
-      If `{{context.model}}` starts with `codex:`, take ONE `transition` `codex`. The engine supplies the
+      Read `model_fix` and `effort_fix` with `status`. If `model_fix` starts with `codex:`, take ONE `transition` `codex`. The engine supplies the
       conflict instructions and runs the Codex fix round, then checks the tree.
 
       For a Claude worker, SendMessage `{{context.worker_agent}}` (gone → a fresh worker: Agent,
-      model {{context.model}}, effort {{context.effort}}, on the worktree {{context.wt}}) with exactly:
+      using `model_fix` / `effort_fix` (if empty, use `model` / `effort`), on the worktree {{context.wt}}) with exactly:
 
         Master moved under your reviewed branch {{context.branch}} and `git rebase master` conflicts. A fresh worker reads `{{context.wt}}/docs/worker-guide.md` first: engine code is TypeScript, the rules in your context for the project this session was started in do not apply. In
         {{context.wt}}: rebase onto master and resolve every conflict KEEPING BOTH SIDES (master's change and
@@ -842,8 +841,8 @@ states:
   # transient failures. An exhausted or invalid chain blocks.
   # Exit 76 waits for the earliest reset in wait mode. In claude mode it reruns this stage on Claude,
   # and an ordinary failure sets executor_fallback for the rest of the task.
-  # The Codex worker and reviewer have no session of their own and no SendMessage: a fix round is a fresh run, on the execute row
-  # (as the Claude worker's fix rounds are), whose brief carries the cause (`fix_cause`); a review round is a fresh run whose
+  # The Codex worker and reviewer have no session of their own and no SendMessage: a fix round is a fresh run on the fix row
+  # whose brief carries the cause (`fix_cause`); a review round is a fresh run whose
   # brief carries the previous review.
   repro_codex:
     station: false
@@ -910,10 +909,10 @@ states:
     timeout: 10000
     context_set:
       codex_stage: fix
-      codex_model: "{{context.model}}"
-      codex_effort: "{{context.effort}}"
-      codex_account: "{{context.accounts}}"
-      codex_chain: "{{context.codex_account_chain}}"
+      codex_model: "{{context.model_fix}}"
+      codex_effort: "{{context.effort_fix}}"
+      codex_account: "{{context.accounts_fix}}"
+      codex_chain: "{{context.codex_account_chain_fix}}"
       codex_brief: *worker_codex_brief
     on_success: codex_run_mode
     on_error: blocked
@@ -1266,9 +1265,10 @@ states:
       [ "$mode" = claude ] || { echo "Codex $S stage blocked: $WHY"; exit 1; }
       case "$S" in
         repro) exit 10;;
-        execute|fix) exit 11;;
+        execute) exit 11;;
         review) exit 12;;
         review_verify) exit 13;;
+        fix) exit 14;;
       esac
       echo "unknown codex_stage: $S"; exit 2
     env:
@@ -1281,6 +1281,7 @@ states:
       "11": work_claude
       "12": review_claude
       "13": review_verify_claude
+      "14": fix_claude
     default: blocked
 
   # The Claude rerun of a stage whose Codex run failed: the Codex brief (a first round has an empty cause, a fix or rebase round
@@ -1306,14 +1307,27 @@ states:
     on_exhausted: blocked
     prompt: |-
       The Codex round of {{context.task}} fell back to Claude ({{context.codex_fell_back}}). Worktree {{context.wt}}, branch `{{context.branch}}`.
-      Spawn ONE worker: Agent, model {{context.model}}, effort {{context.effort}} (`-` → high), prompt: the line "You run as a Claude Code agent, not under Codex CLI: ignore what the text says of Codex; the previous Codex round's work, if any, is on the branch." and then this text verbatim (a first round has an empty cause; a fix round's cause is in it):
+      Spawn ONE worker: Agent, model {{context.model}}, effort {{context.effort}} (`-` → high), prompt: the line "You run as a Claude Code agent, not under Codex CLI: ignore what the text says of Codex; the previous Codex round's work, if any, is on the branch." and then this text verbatim:
 
       {{context.codex_brief}}
 
       context_set `worker_agent` = its id. END your turn. Only the worker's DONE → `check`, with `set: {lessons: <the JSON of the `LESSONS:` line of its final message, verbatim; leave the key out when it has none>}`; stuck → `blocked`.
-    transitions:
+    transitions: &worker_fallback_transitions
       check: work_check
       blocked: blocked
+
+  fix_claude:
+    claude_fallback: true
+    max_visits: 2
+    on_exhausted: blocked
+    prompt: |-
+      The Codex fix round of {{context.task}} fell back to Claude ({{context.codex_fell_back}}). Worktree {{context.wt}}, branch `{{context.branch}}`.
+      Spawn ONE worker: Agent, model {{context.model_fix}}, effort {{context.effort_fix}} (`-` → high). Tell the worker it runs as a Claude Code agent and that the previous round's work is on the branch. Then pass this brief with its fix cause verbatim:
+
+      {{context.codex_brief}}
+
+      context_set `worker_agent` = its id. END your turn. Only the worker's DONE → `check`, with `set: {lessons: <the JSON of the `LESSONS:` line of its final message, verbatim; leave the key out when it has none>}`; stuck → `blocked`.
+    transitions: *worker_fallback_transitions
 
   review_claude:
     claude_fallback: true

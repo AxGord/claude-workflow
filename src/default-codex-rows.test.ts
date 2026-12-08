@@ -121,6 +121,70 @@ describe("configured Codex difficulty bands", () => {
     });
   });
 
+  it.each(["claude", "wait"])(
+    "uses a stage's chain and keeps defaults elsewhere in %s mode",
+    async on_failure => {
+      const dir = project({
+        codex: {
+          accounts: homes,
+          default_bands: bands,
+          stage_bands: { review: [{ upto: 10, chain: [expert, personal] }] },
+          on_failure,
+        },
+      });
+      const result = await resolved(dir, 3, { executor: "codex" });
+      expect(result.rows.review).toBe("codex:expert-model/ultra@worker");
+      expect(result.chains.review).toBe(JSON.stringify([expert, personal]));
+      for (const stage of STAGES.filter(stage => stage !== "review")) {
+        expect(result.rows[stage]).toBe("codex:personal-model/high@personal");
+        expect(result.chains[stage]).toBe(JSON.stringify(bands[0].chain));
+      }
+    },
+  );
+
+  it("refuses an unknown stage-band name when starting a task", async () => {
+    const dir = project({
+      codex: { accounts: homes, stage_bands: { reveiw: bands } },
+    });
+    const { engine } = createTestEngine({ task: TASK });
+    await expect(engine.start("task", undefined, undefined, dir)).rejects.toThrow(
+      /settings.local.json: codex.stage_bands.reveiw is not a stage/,
+    );
+  });
+
+  it("refuses a stage-band typo repeated in another loaded workflow's overrides", async () => {
+    const dir = project({
+      codex: { accounts: homes, stage_bands: { reveiw: bands } },
+      model_table: { other: { reveiw: [{ upto: 10, model: "sonnet", effort: "high" }] } },
+    });
+    const { engine, storage } = createTestEngine({ task: TASK, other: TASK });
+    await expect(engine.start("task", undefined, undefined, dir)).rejects.toThrow(
+      /settings.local.json: model_table.other: stage "reveiw" is not a stage/,
+    );
+    expect(storage.list()).toEqual([]);
+  });
+
+  it("accepts a stage-band name added by a valid override in another loaded workflow", async () => {
+    const dir = project({
+      codex: { accounts: homes, stage_bands: { split: bands } },
+      model_table: { other: { split: [{ upto: 10, model: "sonnet", effort: "high" }] } },
+    });
+    const { engine } = createTestEngine({
+      task: TASK,
+      other: {
+        ...TASK,
+        model_table: { rows: BATCH.stages!.execute },
+        states: {
+          ...TASK.states,
+          claim: { ...TASK.states.claim, prompt: "{{context.model_split}}" },
+        },
+      },
+    });
+    await expect(engine.start("task", undefined, undefined, dir)).resolves.toMatchObject({
+      currentStateName: "claim",
+    });
+  });
+
   it("validates band order, coverage and mappings while warning about a readable cache mismatch", () => {
     const bad = [
       { default_bands: [bands[1], bands[0], bands[2]], match: /ascending upto/ },
@@ -134,6 +198,10 @@ describe("configured Codex difficulty bands", () => {
     for (const { default_bands, match } of bad) {
       const root = project({ codex: { accounts: homes, default_bands } });
       expect(() => projectCodexDefaults(root, BATCH)).toThrow(match);
+      const stageRoot = project({
+        codex: { accounts: homes, stage_bands: { review: default_bands } },
+      });
+      expect(() => projectCodexDefaults(stageRoot, BATCH)).toThrow(match);
     }
     const cache = project();
     fs.writeFileSync(
@@ -171,12 +239,13 @@ describe("configured Codex difficulty bands", () => {
     },
   );
 
-  it("holds admission only when every account of the configured default bands is limited", () => {
+  it("holds admission only when every account in the default and stage bands is limited", () => {
     const root = project({
       codex: {
-        accounts: { ...homes, unused: "/fixtures/unused" },
+        accounts: { ...homes, reviewer: "/fixtures/reviewer", unused: "/fixtures/unused" },
         default_account: "unused",
         default_bands: bands,
+        stage_bands: { review: [{ upto: 10, chain: [{ ...expert, account: "reviewer" }] }] },
         on_failure: "wait",
       },
     });
@@ -191,6 +260,8 @@ describe("configured Codex difficulty bands", () => {
     record("worker");
     expect(codexAdmissionHold(root, pool)).toBeUndefined();
     record("personal");
+    expect(codexAdmissionHold(root, pool)).toBeUndefined();
+    record("reviewer");
     expect(codexAdmissionHold(root, pool)).toContain("2100-01-01T00:00:00Z");
   });
 });
@@ -346,6 +417,7 @@ async function resolved(dir: string, d: number, set: Record<string, unknown> = {
         ];
       }),
     ),
+    chains: Object.fromEntries(STAGES.map(stage => [stage, c[`codex_account_chain_${stage}`]])),
     history: session.history.filter(h => h.event === "model").map(h => h.detail),
   };
 }

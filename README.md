@@ -35,7 +35,7 @@ before Claude Code's built-in Workflow tool became available (v2.1.146, 20 May 2
 - **State machines in YAML** — states, transitions, prompts, nested sub-workflows ([Workflow YAML][yaml])
 - **Action states** — `exec` runs a command, `fetch` an HTTP request, routed by exit code ([Action states][action])
 - **Thread pool** — heavy builds and tests, agents' own included, share one machine-wide budget ([Thread pool][pool])
-- **Task queue** — worktrees, drivers, Codex account/model chains by difficulty, Codex-only stages ([Queue][queue])
+- **Task queue** — worktrees, drivers, Codex account/model chains by difficulty/stage, Codex-only stages [Queue][queue]
 - **Subagents** — driver, experimental dispatcher (off unless `WF_DISPATCHER`), recon, reviewer ([Agent types][agents])
 - **22 bundled workflows**, **31 bundled skills** (15 by default, 16 on request) ([Concepts][concepts])
 - **Survives a restart** — sessions are suspended, not lost; `claude --resume` continues them ([Restart][restart])
@@ -132,6 +132,8 @@ The full documentation is the site **https://axgord.github.io/claude-workflow/**
 Run the full leased check before committing. See [Development](docs/development.md).
 
 On `engine-task`, Codex workers run static checks and focused tests before committing.
+The first Codex round uses the `execute` row.
+Codex fix rounds, including rebase conflicts, use the `fix` row and its `codex.stage_bands.fix` chain when configured.
 The host runs the full leased check after each commit, including a rebase conflict resolution.
 On macOS and Linux, `wf-codex` uses Python 3 to supervise detached children, including children
 with a clean environment. The account lease records the attempt so another launcher can finish cleanup before reuse.

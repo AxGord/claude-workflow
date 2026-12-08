@@ -80,6 +80,7 @@ interface Fixture {
   readonly route?: "codex" | "codex_fix";
   readonly supported?: Readonly<Record<string, readonly string[] | null>>;
   readonly defaultBands?: readonly { upto: number; chain: CodexChain }[];
+  readonly fixBands?: readonly { upto: number; chain: CodexChain }[];
   readonly difficulty?: string;
   readonly script?: string;
   readonly attemptTimeout?: number;
@@ -162,6 +163,7 @@ async function attemptStage(mode: WhenAllLimited, failure: Failure, fixture: Fix
           accounts,
           on_failure: mode,
           default_bands: fixture.defaultBands,
+          stage_bands: fixture.fixBands && { fix: fixture.fixBands },
           default_account: fixture.supported
             ? Object.keys(accounts)
             : failure.accounts === "unknown-default"
@@ -267,11 +269,15 @@ async function attemptStage(mode: WhenAllLimited, failure: Failure, fixture: Fix
         suspended_at: new Date().toISOString(),
       });
     }
+    const model =
+      fixture.route === "codex_fix" || stage === "rebase_fix"
+        ? start.context.model_fix
+        : start.context.model;
     const result = fixture.adoptFallback
       ? (await newEngine().resume(start.sessionId)).status
       : stage === "repro_route"
         ? await engine.transition(start.sessionId, "run")
-        : start.currentStateName === stage && String(start.context.model).startsWith("codex:")
+        : start.currentStateName === stage && String(model).startsWith("codex:")
           ? await engine.transition(start.sessionId, fixture.route ?? "codex")
           : start;
     const choices = fs.existsSync(launches)
@@ -505,6 +511,28 @@ it("keeps a fix round on Codex after an earlier Claude fallback was recorded", a
   expect(result.currentStateName).toBe("blocked");
   expect(result.context.codex_stage).toBe("fix");
   expect(result.context.executor_fallback).toBeUndefined();
+});
+
+it("launches the fix round with its own configured chain and falls back on the fix row", async () => {
+  const execute = { account: "worker", model: "execute-model", effort: "low" } as const;
+  const fix = { account: "repair", model: "fix-model", effort: "medium" } as const;
+  const { result, choices } = await attemptStage("claude", EXIT_77, {
+    route: "codex_fix",
+    difficulty: "10",
+    supported: { worker: null, repair: null },
+    defaultBands: [{ upto: 10, chain: [execute] }],
+    fixBands: [{ upto: 10, chain: [fix] }],
+  });
+  expect(choices).toEqual(['repair fix-model "medium"']);
+  expect(result.context).toMatchObject({
+    codex_stage: "fix",
+    codex_model: "codex:fix-model",
+    codex_effort: "medium",
+    codex_account: "repair",
+    codex_chain: JSON.stringify([fix]),
+  });
+  expect(result.currentStateName).toBe("fix_claude");
+  expect(result.prompt).toContain("model opus, effort high");
 });
 
 it("uses the session project policy when the worktree is missing at launch", async () => {

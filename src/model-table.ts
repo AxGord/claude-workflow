@@ -343,32 +343,39 @@ function codexRowsOver(claude: Rows, bands: Rows): Rows {
   });
 }
 
+type CodexBands = readonly { upto: number; chain: CodexChain }[];
+
 /**
- * Fill default Codex rows using the configured account chain. Wait mode keeps explicit Codex rows
- * and permits an unconfigured chain, so the launcher can name that error on the Codex route.
+ * Fill default Codex rows, preferring the stage's bands over the shared or built-in bands.
+ * Wait mode keeps explicit Codex rows and permits an unconfigured chain, so the launcher
+ * can name that error on the Codex route.
  */
 export function withDefaultCodexRows(
   t: ModelTable,
   account: Rows[number]["account"],
   wait = false,
-  configured?: readonly { upto: number; chain: CodexChain }[],
+  configured?: { defaults?: CodexBands; stages?: Readonly<Record<string, CodexBands>> },
 ): ModelTable {
-  const stages = defaultCodexStagesOf(t, wait);
-  if (stages.length === 0) return t;
-  const bands =
-    configured?.map(
-      ({ upto, chain }): Row => ({
-        upto,
-        model: `${CODEX_MODEL_PREFIX}${codexModelId(chain[0].model)}`,
-        effort: chain[0].effort ?? "high",
-        account: chain.map(entry => entry.account) as [string, ...string[]],
-        accountChain: chain,
-      }),
-    ) ?? DEFAULT_CODEX_BANDS.map(band => ({ ...band, account }));
+  const builtIn = DEFAULT_CODEX_BANDS.map(band => ({ ...band, account }));
   const over: Record<string, Rows> = {};
-  for (const s of stages)
-    over[s] = codexRowsOver(s === "execute" ? executeRows(t) : t.stages![s], bands);
-  return withStageOverrides(t, over);
+  for (const stage of defaultCodexStagesOf(t, wait)) {
+    const overrides = configured?.stages;
+    const bands =
+      overrides && Object.hasOwn(overrides, stage) ? overrides[stage] : configured?.defaults;
+    if (bands === undefined && account === undefined && !wait) continue;
+    const rows =
+      bands?.map(
+        ({ upto, chain }): Row => ({
+          upto,
+          model: `${CODEX_MODEL_PREFIX}${codexModelId(chain[0].model)}`,
+          effort: chain[0].effort ?? "high",
+          account: chain.map(entry => entry.account) as [string, ...string[]],
+          accountChain: chain,
+        }),
+      ) ?? builtIn;
+    over[stage] = codexRowsOver(stage === "execute" ? executeRows(t) : t.stages![stage], rows);
+  }
+  return Object.keys(over).length === 0 ? t : withStageOverrides(t, over);
 }
 
 /** An account's usage limit still ahead: the account and when it resets (ISO). */
