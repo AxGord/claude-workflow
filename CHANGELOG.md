@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Documentation (ENG-DOCS-WIDTH-CHECK-BEFORE-COMMIT). `check-docs-width.mjs` shares the README prose-width rule with the docs-site test and pre-commit hook, so staged overlong prose names its file, line and 120-character limit before commit. The hook skips deleted README files, and the host gate preserves width diagnostics for blocked notes. `src/docs-width-precommit.test.ts` pins CLI output, clean input, the hook including deletion, and gate diagnostics and blocked-note instructions.
+
 - Refuse `dispatched` when running queue lines lack active task sessions, and wake the dispatcher after a freed-slot pick reaches dispatch (`src/orphan-running-after-freed-slot.test.ts`).
   Model-table and ledger test sessions use isolated project directories so local stage settings cannot break them; `src/transition-set.test.ts` pins isolation from unrelated stage settings.
 

@@ -275,7 +275,7 @@ states:
       [ -z "$dirty" ] || { echo "refused: the worktree is not clean"; echo "$dirty" | head -10; exit 3; }
       log=$(mktemp); "$CHECK" >"$log" 2>&1; rc=$?
       if [ "$rc" -eq 137 ]; then tail -20 "$log"; rm -f "$log"; echo "npm run check killed (exit 137, SIGKILL): not a red test"; exit 137; fi
-      if [ "$rc" -ne 0 ]; then tail -60 "$log"; rm -f "$log"; echo "npm run check failed (exit $rc)"; exit 1; fi
+      if [ "$rc" -ne 0 ]; then tail -60 "$log"; grep -aEo '[^[:space:]]+:[0-9]+ is [0-9]+ chars \(max [0-9]+\)' "$log" || true; rm -f "$log"; echo "npm run check failed (exit $rc)"; exit 1; fi
       grep -a ' Tests ' "$log" | tail -2; rm -f "$log"
       echo "gate green: $(git log --oneline -1)"
     timeout: 1800000
@@ -878,7 +878,8 @@ states:
         that branch (the author from the git global config, never another identity), with a clean worktree at the end.
         Before committing, run `npm run check:static` and the focused tests that exercise the change, for example
         `npm test -- src/<name>.test.ts --configLoader runner --no-cache --maxWorkers 1`. Report any focused test that
-        needs host process inspection, signals or a browser. Leave the full leased check, including `check:ci`, to the
+        needs host process inspection, signals or a browser. When README.md is staged, run
+        `node scripts/check-docs-width.mjs --staged README.md` when the staged README exists; it needs no lease and runs inside the sandbox. Leave the full leased check, including `check:ci`, to the
         engine's host gate after the commit. The gate's failures come back as the cause of the next fix round.
         Send DONE only in a response AFTER the commit's output is in front of you,
         never alongside the commands it reports. Do NOT
@@ -1468,7 +1469,8 @@ states:
       {{stdout}}
       {{stderr}}
       On `close` or `stop`: `queue_mark({file: "{{context.queue_file}}", id: "{{context.task}}", to:
-      "failed", note: "<the reason, one line>"})`; keep the worktree {{context.wt}} and the branch for the
+      "failed", note: "<the reason, one line>"})`; include any width diagnostics from the gate output verbatim:
+      quote each `<file>:<line> is <N> chars (max <M>)` in that one-line note. Keep the worktree {{context.wt}} and the branch for the
       user; then transition it (`stop` when the next lines depend on it).
       On the parent's message that the work is committed and green and it has amended the branch itself (the one
       missing edit, e.g. a CLAUDE.md row): no queue_mark, transition `parent_edited` (a precheck of the branch, then the gate, a review when none has passed the branch, then the land).

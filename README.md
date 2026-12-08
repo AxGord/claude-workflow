@@ -129,7 +129,9 @@ The full documentation is the site **https://axgord.github.io/claude-workflow/**
 
 ## Contributing
 
-Run the full leased check before committing. See [Development](docs/development.md).
+Run the full leased check before committing. README prose is checked with
+`node scripts/check-docs-width.mjs README.md`. See [Development](docs/development.md).
+The hook checks staged content, skips a deleted README, and the host gate preserves width diagnostics.
 
 On `engine-task`, Codex workers run static checks and focused tests before committing.
 The first Codex round uses the `execute` row.

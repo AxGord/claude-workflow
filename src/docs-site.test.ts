@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import YAML from "yaml";
 import { describe, expect, it } from "vitest";
+import { docsWidthViolations, formatDocsWidthViolation } from "../scripts/check-docs-width.mjs";
 import { Loader } from "./loader.js";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
@@ -210,10 +211,8 @@ describe("the README is a landing page, the reference lives on the site", () => 
   });
 
   it("keeps every line of prose short (no wall of text; tables, HTML and link definitions are exempt)", () => {
-    for (const { n, text } of lines) {
-      if (/^(\||\s*<|\[[^\]]+\]: )/.test(text)) continue;
-      expect(text.length, `README.md:${n} is ${text.length} chars`).toBeLessThanOrEqual(120);
-    }
+    const violations = docsWidthViolations("README.md", read("README.md"));
+    expect(violations.map(formatDocsWidthViolation)).toEqual([]);
   });
 
   it("Why names three or four problems, Features is six to eight one-line bullets", () => {

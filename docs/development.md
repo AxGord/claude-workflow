@@ -168,7 +168,15 @@ The hook is local, not tracked: `.git/hooks/pre-commit`, shared by the main chec
 printf '#!/bin/sh\nroot="$(git rev-parse --show-toplevel)"\n[ -f "$root/scripts/pre-commit.sh" ] && exec sh "$root/scripts/pre-commit.sh"\nexec sh "$root/scripts/check-skill-sync.sh"\n' > .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit
 ```
 
-It runs `scripts/pre-commit.sh`, which has two checks.
+It runs `scripts/pre-commit.sh`, which checks commit scope, staged README prose and bundled-skill sync.
+
+**Documentation width** (`scripts/check-docs-width.mjs [files]`)
+
+- README prose is limited to 120 characters. Code fences, tables, HTML and link definitions are exempt.
+- The pre-commit check reads staged README content and prints each offender as
+  `README.md:<line> is <N> chars (max 120)`. Run the same command with a file path before staging.
+- A staged README deletion is skipped. When the host gate fails, width diagnostics survive its log tail and
+  are quoted in the blocked queue note.
 
 **Commit scope** (`scripts/check-commit-scope.sh`)
 
