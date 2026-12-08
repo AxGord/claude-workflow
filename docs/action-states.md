@@ -20,7 +20,7 @@ When Claude Code exits (SessionEnd), its active sessions and their active descen
   - That step is finished by the first `status` / `transition` of the session (a `transition` then is not taken — it answers as an error with the state the session moved on to):
     - a running exec is waited for,
     - a finished one gives its recorded result,
-    - one killed or never started runs again.
+    - one killed or never started runs again, as does an exec whose result could not be routed and left no run record. A routing error is reported if it still cannot move.
   - The engine writes `pending_action` before an exec waits for its pool lease or spawns, so a server gone in between (e.g. waiting for a `resource:` lease) leaves the step to run again, lease wait included.
   - A previous server still alive (Claude crashed, the server did not exit) that gets its lease after the session left it — suspended or owned by another process — gives the lease back without starting the exec (`ExecContext.mayStart`).
   - Not covered:

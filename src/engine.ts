@@ -1528,9 +1528,9 @@ export class Engine {
   /**
    * A queue write that makes a line admissible fills the free slot by itself: for each dispatcher agent's session that
    * holds the queue, one standing at `collect` with a free slot takes the pick now (the same `slot_free` of a land, so
-   * the pick, its lock and its admission are the picker's own); one at `dispatch` or `pick` owes it until it next stands
-   * at `collect`. Nothing happens with no free slot or no admissible line (the next `slot_free` picks), or for a session
-   * the main conversation drives (its caller is that conversation). Idempotent: a second write finds the session
+   * the pick, its lock and its admission are the picker's own); one at `dispatch` or a running `pick` owes it until it next stands
+   * at `collect`; an unrouted `pick` is recovered even when no line is admissible. New picks still require admission.
+   * Sessions driven by the main conversation take their own transitions. A second write finds the session
    * past `collect` and the picker finds the line already running, so nothing is admitted twice.
    */
   public async pickOnQueueWrite(file: string): Promise<QueueWriteOutcome[]> {
@@ -1540,23 +1540,31 @@ export class Engine {
     } catch {
       return [];
     }
-    if (admitNow === 0) return [];
     const out: QueueWriteOutcome[] = [];
     for (const d of dispatcherSessionsOf(this._storage.readAll(), file)) {
       if (!dispatcherHolds(d) || !d.agent_id || d.pending_pop) continue;
       const id = d.session_id;
       const at = d.stack[d.active_frame].current_state;
       if (at !== "collect" && at !== "dispatch" && at !== "pick") continue;
-      await this._storage.update(id, cur =>
-        cur && cur.stack.length > 0 ? this._withKey(cur, SLOT_OWED_KEY, "1", "engine") : null,
-      );
-      const moved = at === "collect" ? await this.settleOwedSlot(id) : undefined;
+      const recover = at === "pick" && this.hasOrphanedExec(id);
+      if (admitNow === 0 && !recover) continue;
+      if (admitNow > 0)
+        await this._storage.update(id, cur =>
+          cur && cur.stack.length > 0 ? this._withKey(cur, SLOT_OWED_KEY, "1", "engine") : null,
+        );
+      let moved: StatusResult | null | undefined;
+      if (at === "collect") moved = await this.settleOwedSlot(id);
+      else if (recover) {
+        moved = await this.adoptOrphanedExec(id, true);
+        if (moved) moved = (await this.settleOwedSlot(id)) ?? moved;
+      }
       const now = this._storage.read(id);
       const state = now ? now.stack[now.active_frame].current_state : at;
+      if (admitNow === 0 && (!moved || state !== "dispatch")) continue;
       out.push({
         session: id,
         agent: d.agent_id,
-        kind: moved !== undefined ? "picked" : "owed",
+        kind: moved && state === "dispatch" ? "picked" : "owed",
         state,
       });
     }
@@ -1979,7 +1987,7 @@ export class Engine {
   /**
    * What `adoptOrphanedExec` will do: `exec` — take over the exec a previous
    * server left running or its recorded result; `rerun` — run the step again,
-   * its exec never started (`pending_action`) or is gone without a result.
+   * its exec never started, is gone without a result, or was left unrouted.
    */
   public orphanedStep(sessionId: string): "exec" | "rerun" | undefined {
     const found = this._orphanedExec(this._storage.read(sessionId));
@@ -1993,18 +2001,45 @@ export class Engine {
    * Null when there is nothing to take over (any more). Call it inside the
    * session's queue.
    */
-  public async adoptOrphanedExec(sessionId: string): Promise<StatusResult | null> {
-    const session = this._storage.read(sessionId);
+  public async adoptOrphanedExec(
+    sessionId: string,
+    wakeOnDispatch = false,
+  ): Promise<StatusResult | null> {
+    let session = this._storage.read(sessionId);
     const found = this._orphanedExec(session);
-    if (!found) return null;
+    if (!session || !found) return null;
+    if (found.markerless) {
+      const frame = session.active_frame;
+      const { workflow, current_state: state } = session.stack[frame];
+      const pending = { frame, state, at: new Date().toISOString(), server: thisServer() };
+      // Check and publish the claim under the session file's lock before starting the exec.
+      session = await this._storage.update(sessionId, cur => {
+        if (
+          !cur ||
+          cur.active_frame !== frame ||
+          cur.stack[frame]?.workflow !== workflow ||
+          cur.stack[frame].current_state !== state ||
+          !this._orphanedExec(cur)?.markerless
+        )
+          return null;
+        return { ...cur, pending_action: pending };
+      });
+      if (!session) return null;
+    }
     if (!this._snapshots.has(sessionId))
-      this._snapshots.set(sessionId, this._workflowsAt(Engine._cwdOf(session!)));
-    return this._executeActionState(session!, found.state, [], 0, found.run);
+      this._snapshots.set(sessionId, this._workflowsAt(Engine._cwdOf(session)));
+    return this._executeActionState(
+      wakeOnDispatch ? { ...session, wake_on_dispatch: true } : session,
+      found.state,
+      [],
+      0,
+      found.run,
+    );
   }
 
   private _orphanedExec(
     session: SessionState | null,
-  ): { state: StateDefinition; run?: RunningExec } | undefined {
+  ): { state: StateDefinition; run?: RunningExec; markerless: boolean } | undefined {
     if (!session || session.stack.length === 0 || session.suspended_at) return undefined;
     if (session.pending_pop || this._inFlight.has(session.session_id)) return undefined;
     if (session.context.claude_code_pid !== ownerPid()) return undefined;
@@ -2012,11 +2047,20 @@ export class Engine {
     const here = (at?: { frame: number; state: string }): boolean =>
       at?.frame === session.active_frame && at.state === frame?.current_state;
     const run = here(session.running_exec) ? session.running_exec : undefined;
-    if (!run && !here(session.pending_action)) return undefined;
+    // A failed route clears both markers while leaving the frame at the exec.
+    // No action owned by this engine may be taken over while it is in flight.
+    const markerless = !run && !here(session.pending_action);
     // another live server of the same owner runs it (a delegate's beside the owner's own): not orphaned
-    if (otherServerAlive(run?.server ?? session.pending_action?.server)) return undefined;
+    if (
+      otherServerAlive(
+        run?.server ?? (here(session.pending_action) ? session.pending_action?.server : undefined),
+      )
+    )
+      return undefined;
     const state = this._resolveState(session, frame.workflow, frame.current_state);
-    return state && this._isActionState(state) ? { state, run } : undefined;
+    return state && this._isActionState(state) && (!markerless || state.type === "exec")
+      ? { state, run, markerless }
+      : undefined;
   }
 
   /**
@@ -3854,7 +3898,7 @@ export class Engine {
         return `${head}: running in PID ${owner}]`;
       return `${head}: begun by a server that is gone — ${session.suspended_at ? "resume()" : "status() / transition() of this session"} takes it over or runs it again]`;
     }
-    return `${head}: not running — its last run was not routed; resume({ session_id: "${session.session_id}" }) runs it again]`;
+    return `${head}: not running — its last run was not routed; status() or transition() runs it again]`;
   }
 
   private _capWarning(session: SessionState, frame: StackFrame): string | undefined {

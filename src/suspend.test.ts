@@ -308,9 +308,9 @@ describe("suspend / resume", () => {
     const { sessionId } = await m.engine.start("w");
     await expect(m.engine.transition(sessionId, "next")).rejects.toThrow(/Max transitions/);
     expect(m.storage.read(sessionId)!.running_exec).toBeUndefined();
-    // nothing left for a later owner to run again
+    // The result is gone, so a later touch must rerun the unrouted exec.
     expect(m.storage.read(sessionId)!.pending_action).toBeUndefined();
-    expect(m.engine.hasOrphanedExec(sessionId)).toBe(false);
+    expect(m.engine.orphanedStep(sessionId)).toBe("rerun");
     expect(fs.readdirSync(m.runDir)).toEqual([]);
   });
 
@@ -716,7 +716,7 @@ describe("suspend / resume", () => {
       expect(s.pending_action).toMatchObject({ frame: 0, state: "gate" });
     });
 
-    it("a lease that timed out with no route for its exit 75 leaves nothing to run again", async () => {
+    it("a lease timeout with an unrouted exit leaves the exec eligible to rerun", async () => {
       const { pool, free } = await fullPool();
       const m = mount(
         {
@@ -746,7 +746,7 @@ describe("suspend / resume", () => {
       const s = m.storage.read(sessionId)!;
       expect(s.running_exec).toBeUndefined();
       expect(s.pending_action).toBeUndefined();
-      expect(m.engine.hasOrphanedExec(sessionId)).toBe(false);
+      expect(m.engine.orphanedStep(sessionId)).toBe("rerun");
     });
 
     for (const [why, change] of [
@@ -775,7 +775,7 @@ describe("suspend / resume", () => {
         expect(storage.read(sessionId)!.pending_action).toMatchObject({ frame: 0, state: "gate" });
       });
 
-    it("a step that threw in this live server leaves nothing to run again", async () => {
+    it("a step that threw in this live server can be rerun on a later touch", async () => {
       class Throwing extends Executor {
         override execute(): never {
           throw new Error("boom");
@@ -788,9 +788,9 @@ describe("suspend / resume", () => {
       const { sessionId } = await engine.start("w");
       await expect(engine.transition(sessionId, "next")).rejects.toThrow("boom");
       expect(storage.read(sessionId)!.pending_action).toBeUndefined();
-      expect(engine.hasOrphanedExec(sessionId)).toBe(false);
+      expect(engine.orphanedStep(sessionId)).toBe("rerun");
       expect(engine.getStatus(sessionId).prompt).toContain(
-        `[exec state "gate": not running — its last run was not routed; resume({ session_id: "${sessionId}" }) runs it again]`,
+        `[exec state "gate": not running — its last run was not routed; status() or transition() runs it again]`,
       );
     });
 

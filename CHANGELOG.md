@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Recover an unrouted exec on a session touch and a stalled dispatcher pick on a queue write; report recovery errors. Pin: `src/pick-unrouted-rerun.test.ts`.
+  Queue writes recover recorded picks even with no admissible lines, and servers claim markerless execs under the session file lock before rerunning them. The same test file covers both cases.
+
 - engine-task: parent-directed reviews have a separate two-visit budget and report exhaustion to the driver.
   `src/parent-edited-review.test.ts` pins review after the normal budget and approval routing;
   `src/parent-rejected-review-repro.test.ts` follows the parent review route. Restart the server.

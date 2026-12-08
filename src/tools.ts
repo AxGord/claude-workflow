@@ -509,7 +509,7 @@ export function formatResume(result: ResumeResult): string {
 function formatAdopted(status: StatusResult, how: "exec" | "rerun" | undefined): string {
   return [
     how === "rerun"
-      ? "INTERRUPTED STEP RUN AGAIN — a previous server began this action state and is gone, its exec never started or left no result (e.g. it waited for a pool lease); it ran now and is routed:"
+      ? "INTERRUPTED STEP RUN AGAIN — this action was left without a routable result; it ran now and is routed:"
       : "EXEC IN FLIGHT TAKEN OVER — the step a previous server left running is finished and routed:",
     formatStatus(status, { showSessionId: true, forceFullPrompt: true }),
   ].join("\n");
@@ -566,7 +566,7 @@ async function pickNote(engine: Engine, storage: Storage, file: string): Promise
     const lines = (await engine.pickOnQueueWrite(file)).map(o =>
       o.kind === "picked"
         ? `\nnote: the engine ran the pick for dispatcher session ${o.session} (now at ${o.state}); its agent is woken by the plan pane; in a conversation without the pane the lines hold slots with no task session until it is woken: SendMessage({ to: "${o.agent}", message: "dispatch" }) (an extra wake is harmless).`
-        : `\nnote: dispatcher session ${o.session} is at ${o.state}: the engine runs the pick when it next stands at collect; send it nothing.`,
+        : `\nnote: dispatcher session ${o.session} is at ${o.state}: the pick is owed; if this session cannot move, call status({ session_id: "${o.session}" }) or resume({ session_id: "${o.session}" }).`,
     );
     const n = planPick(readQueue(file)).admitted.length;
     if (n > 0) {
@@ -582,8 +582,8 @@ async function pickNote(engine: Engine, storage: Storage, file: string): Promise
       }
     }
     return lines.join("");
-  } catch {
-    return "";
+  } catch (e) {
+    return `\nnote: dispatcher pick could not be recovered: ${(e as Error).message}; inspect its status or resume it.`;
   }
 }
 
@@ -793,7 +793,7 @@ export function registerTools(
     "status",
     {
       description:
-        "Get current state, full stack, available transitions, and history for a session, including any active Codex limit wait during orphan recovery. With `key`: only that context value, in full. A repeat status of a session in the same context names the context keys that did not change and lists only the history entries since the last one; `full: true` gives everything.",
+        "Get current state, full stack, available transitions, and history for a session; an unrouted exec is taken over or run again, including any active Codex limit wait during recovery. With `key`: only that context value, in full. A repeat status of a session in the same context names the context keys that did not change and lists only the history entries since the last one; `full: true` gives everything.",
       annotations: ENGINE_STATE_ONLY,
       inputSchema: z
         .object({

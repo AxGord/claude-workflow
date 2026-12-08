@@ -176,7 +176,10 @@ describe("a queue write wakes the dispatcher that holds the queue", () => {
     await startRunning(id);
 
     const second = await call("queue_add", { file: queue, task: line("B", dir) });
-    expect(second.text).toContain("runs the pick when it next stands at collect");
+    expect(second.text).toContain(
+      `dispatcher session ${id} is at dispatch: the pick is owed; if this session cannot move, call ` +
+        `status({ session_id: "${id}" }) or resume({ session_id: "${id}" }).`,
+    );
     expect(stateOf(id)).toBe("dispatch");
     expect(running()).toEqual(["RUN", "A"]);
 

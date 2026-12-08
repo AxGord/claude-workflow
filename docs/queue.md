@@ -181,6 +181,8 @@ A pick fills the window (`batch_size` minus the running tasks) in `priority:` or
   - `queue_edit` refuses only what the edit makes worse: a violation the line already had stays editable, and a forbidden word is looked for in the text the edit writes;
   - a project with no `hygiene` job, or a config that does not read, is not judged.
 
+A queue write that can admit work also recovers an unrouted dispatcher `pick` and wakes its agent when it reaches `dispatch`. If recovery fails, the reply names the error.
+
 Each admitted task is set `running` under the queue's lock (`<file>.lock`, an atomic mkdir), so two picks — two tools, two processes — never admit one task. With `batch_size: 0`, ordinary lines pause while answered waits and urgent lines can use the reserve. With both window and reserve at 0, nothing new is admitted, running tasks finish, and the pick answers `window 0 — paused: <the reason>`.
 
 **The tools**
