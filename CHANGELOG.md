@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- engine-task: parent-directed reviews have a separate two-visit budget and report exhaustion to the driver.
+  `src/parent-edited-review.test.ts` pins review after the normal budget and approval routing;
+  `src/parent-rejected-review-repro.test.ts` follows the parent review route. Restart the server.
+
 - CI: docs-width hook tests now use an isolated linked worktree, so the main-checkout commit-scope guard no longer blocks them in a standalone checkout. `src/docs-width-ci-repro.test.ts` pins the standalone CI case; `src/docs-width-precommit.test.ts` pins staged deletion and overlong prose through the real hook.
 
 - Vitest isolates home, Claude configuration and checkout settings from personal configuration while retaining

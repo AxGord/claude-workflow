@@ -142,7 +142,8 @@ Vitest isolates home, Claude and checkout settings; test-created fixtures keep t
 Playwright still finds its normal browser cache.
 
 On `engine-task`, Codex workers run static checks and focused tests before committing.
-After `parent_edited` or `regate`, landing requires a MERGE review of the exact branch tip; otherwise review runs.
+After `parent_edited` or `regate`, landing requires a MERGE review of the exact branch tip.
+Otherwise a separate budget permits two parent-directed reviews; exhaustion returns a reason to the driver.
 The first Codex round uses the `execute` row.
 Codex fix rounds, including rebase conflicts, use the `fix` row and its `codex.stage_bands.fix` chain when configured.
 The host runs the full leased check after each commit, including a rebase conflict resolution.

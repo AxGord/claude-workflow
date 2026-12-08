@@ -30,7 +30,7 @@ describe("a test that runs git commit or git tag does not sign", () => {
       // on stdout can corrupt it.
       const out = path.join(dir, "report.json");
       // below the 300 s test guard, so a hung child fails with its own output
-      spawnChild(
+      const child = spawnChild(
         "npx",
         [
           "vitest",
@@ -50,13 +50,28 @@ describe("a test that runs git commit or git tag does not sign", () => {
           timeout: 270_000,
         },
       );
+      expect(
+        fs.existsSync(out),
+        `child exited ${child.status}\n${child.stdout}\n${child.stderr}`,
+      ).toBe(true);
       const report = JSON.parse(fs.readFileSync(out, "utf8")) as {
-        testResults: { name: string; status: string }[];
+        testResults: {
+          name: string;
+          status: string;
+          message?: string;
+          assertionResults: { failureMessages: string[] }[];
+        }[];
       };
       const failed = report.testResults
         .filter(t => t.status !== "passed")
         .map(t => path.basename(t.name));
-      expect(failed).toEqual([]);
+      const details = report.testResults
+        .filter(t => t.status !== "passed")
+        .map(t =>
+          [t.name, t.message, ...t.assertionResults.flatMap(a => a.failureMessages)].join("\n"),
+        )
+        .join("\n");
+      expect(failed, details).toEqual([]);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

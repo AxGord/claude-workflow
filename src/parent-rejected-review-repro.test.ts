@@ -47,7 +47,7 @@ it("reviews a parent amendment after the previous review rejected the branch", (
     ) as Workflow;
     let state = workflow.states.blocked.transitions.parent_edited;
     const visited = [state];
-    while (state !== "review" && state !== "project_land" && visited.length < 8) {
+    while (state !== "parent_review" && state !== "project_land" && visited.length < 8) {
       const step = workflow.states[state];
       const result = spawnSync("sh", ["-c", step.command], {
         cwd: dir,
@@ -62,7 +62,7 @@ it("reviews a parent amendment after the previous review rejected the branch", (
     console.log(
       `Rejected review ${reviewed}; amended HEAD ${git("rev-parse", "HEAD")}; route: ${visited.join(" -> ")}`,
     );
-    expect(state).toBe("review");
+    expect(state).toBe("parent_review");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

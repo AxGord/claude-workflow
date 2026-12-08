@@ -472,7 +472,7 @@ states:
     env: { APPROVED: "{{context.approved_review}}", QUEUE: "{{context.queue_file}}", TASK: "{{context.task}}" }
     timeout: 20000
     context_set: *start_review_context
-    cases: { "0": review, "10": project_land, "30": breaking_ready }
+    cases: { "0": parent_review, "10": project_land, "30": breaking_ready }
     default: blocked
 
   # context_set runs only after a success, so a refusal is recorded here: the precheck's output goes to `precheck_out`, which the
@@ -590,7 +590,7 @@ states:
   review:
     max_visits: 3
     on_exhausted: blocked
-    prompt: |-
+    prompt: &review_prompt |-
       Gate green on `{{context.branch}}`:
       {{stdout}}
       Executor first: `review_model` is `{{context.review_model}}` (empty → `model`). When it starts with `codex:` the round runs on Codex, never as an Agent or a SendMessage: ONE `transition` `codex` (every round is a fresh run; its brief carries the previous review and the reviewed commit); the engine files the answer itself and routes MERGE → land, FIXES → work The engine applies the project's Codex failure policy before any Claude rerun.
@@ -620,10 +620,24 @@ states:
       goes to the worker as its fix round, verbatim; a text with no verdict line, a paraphrase of yours, is refused to `review_refile`, never defaulted to a fix round). Re-entered
       after a rebase onto a moved master with the reviewed change unchanged (`git -C {{context.wt}} range-diff
       ORIG_HEAD...HEAD` shows only the base moved) → `merge` without a new reviewer.
-    transitions:
+    transitions: &review_transitions
       filed: review_filed
       merge: project_land
       codex: review_codex
+
+  parent_review:
+    max_visits: 2
+    on_exhausted: parent_review_exhausted
+    prompt: *review_prompt
+    transitions: *review_transitions
+
+  parent_review_exhausted:
+    station: false
+    type: exec
+    command: |-
+      echo "parent-directed review refused: its two review visits are exhausted; parent action is required"
+    on_success: blocked
+    on_error: blocked
 
   review_filed:
     station: false

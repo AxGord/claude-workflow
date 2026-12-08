@@ -115,6 +115,34 @@ async function sandbox() {
 const visited = (s: { history: { to: string }[] }) => s.history.map(h => h.to);
 
 describe("engine-task: parent-directed gates after a block", () => {
+  it("reviews a parent-edited tip after the normal review budget is exhausted and lands on approval", async () => {
+    const { to, engine, id, WT } = await sandbox();
+    for (let round = 0; round < 3; round++) {
+      expect((await to("check")).currentStateName).toBe("review");
+      const filed = await engine.transition(id, "filed", undefined, {
+        review_text: "FIXES:\n1. correct the code",
+        reviewed_sha: git(WT, "rev-parse", "HEAD"),
+      });
+      if (round < 2) {
+        expect(filed.currentStateName).toBe("work");
+        writeFileSync(join(WT, "src/y.ts"), `const l1 = ${20 + round};\n`);
+        git(WT, "commit", "-qa", "--amend", "--no-edit");
+      } else {
+        expect(filed.currentStateName).toBe("blocked");
+      }
+    }
+    writeFileSync(join(WT, "src/y.ts"), "const l1 = 42;\n");
+    git(WT, "commit", "-qa", "--amend", "--no-edit");
+    const s = await to("parent_edited");
+    expect(visited(s)).toContain("parent_edited_gate");
+    expect(s.currentStateName).toBe("parent_review");
+    const approved = await engine.transition(id, "filed", undefined, {
+      review_text: "Looks good.\nMERGE",
+      reviewed_sha: git(WT, "rev-parse", "HEAD"),
+    });
+    expect(visited(approved)).toContain("project_land");
+  }, 60000);
+
   it("a block at work, then parent_edited, goes through a review before the land", async () => {
     const { to } = await sandbox();
     await to("blocked"); // the worker blocks at `work`: no review has run
@@ -123,7 +151,7 @@ describe("engine-task: parent-directed gates after a block", () => {
     expect(path, JSON.stringify(path)).toContain("parent_edited_unreviewed");
     expect(path, JSON.stringify(path)).not.toContain("project_gate_rebased");
     expect(path, JSON.stringify(path)).not.toContain("project_land");
-    expect(s.currentStateName, JSON.stringify(path)).toBe("review");
+    expect(s.currentStateName, JSON.stringify(path)).toBe("parent_review");
   }, 60000);
 
   it("parent_edited after approval of the unchanged tip goes straight to the gate and the land", async () => {
@@ -144,7 +172,7 @@ describe("engine-task: parent-directed gates after a block", () => {
     expect(path, JSON.stringify(path)).toEqual(
       expect.arrayContaining(["parent_edited_check", "parent_edited_gate", "project_land"]),
     );
-    expect(path, JSON.stringify(path)).not.toContain("review");
+    expect(path, JSON.stringify(path)).not.toContain("parent_review");
     expect(gateRuns()).toBeGreaterThan(0);
     expect(gateRuns()).toBe(runsBefore + 1);
   }, 60000);
@@ -163,13 +191,13 @@ describe("engine-task: parent-directed gates after a block", () => {
     git(WT, "commit", "-qa", "--amend", "--no-edit");
     const tip = git(WT, "rev-parse", "HEAD");
     expect(tip).not.toBe(reviewed);
-    expect((await to("parent_edited")).currentStateName).toBe("review");
+    expect((await to("parent_edited")).currentStateName).toBe("parent_review");
     const stopped = await to("codex");
     expect(visited(stopped)).toContain("review_codex");
     expect(stopped.currentStateName).toBe("blocked");
 
     const next = await to("parent_edited");
-    expect(next.currentStateName).toBe("review");
+    expect(next.currentStateName).toBe("parent_review");
     expect(visited(next).slice(visited(stopped).length)).not.toContain("project_land");
     expect(storage.read(id)?.context).toMatchObject({
       reviewed_sha: reviewed,
@@ -177,6 +205,13 @@ describe("engine-task: parent-directed gates after a block", () => {
       review_pending_sha: tip,
       approved_review: "",
     });
+    expect((await to("codex")).currentStateName).toBe("blocked");
+    const exhausted = await to("parent_edited");
+    expect(exhausted.currentStateName).toBe("blocked");
+    expect(visited(exhausted)).toContain("parent_review_exhausted");
+    expect(storage.read(id)?.last_action_result?.stdout).toContain(
+      "parent-directed review refused",
+    );
   }, 60000);
 
   it.each([
@@ -209,7 +244,7 @@ describe("engine-task: parent-directed gates after a block", () => {
       const path = visited(next).slice(visited(blocked).length);
       expect(path, JSON.stringify(path)).toContain(gate);
       expect(path, JSON.stringify(path)).not.toContain("project_land");
-      expect(next.currentStateName, JSON.stringify(path)).toBe("review");
+      expect(next.currentStateName, JSON.stringify(path)).toBe("parent_review");
       expect(gateRuns()).toBe(runsBefore + 1);
     },
     60000,

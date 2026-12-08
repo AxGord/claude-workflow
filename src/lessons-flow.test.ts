@@ -37,10 +37,14 @@ describe.each(["batch-task", "engine-task"])("%s hands the lesson records over",
   const states = () => flows()[name].states;
 
   it("the worker's and the reviewer's record spec lists the dest words, each glossed, and the collect fold groups by them", () => {
-    const prompts = Object.values(states()).map(st => flat(st.prompt));
+    const s = states();
+    const prompts = Object.values(s).map(st => flat(st.prompt));
     const worker = prompts.filter(p => p.includes('"kind":"<kind>"'));
-    const reviewer = prompts.filter(p => p.includes("the worker's form, kinds and `dest` words"));
-    expect([worker.length, reviewer.length]).toEqual([1, 1]);
+    const reviewer = Object.values(s)
+      .map(st => st.prompt)
+      .filter(p => flat(p).includes("the worker's form, kinds and `dest` words"));
+    expect(worker.length).toBe(1);
+    expect(new Set(reviewer)).toEqual(new Set([s.review.prompt]));
     for (const w of ["tool", "workflow", "skill", "instructions", "docs", "decision", "memory"])
       expect(worker[0]).toMatch(new RegExp(`\\b${w} \\(`));
     expect(worker[0]).toContain('"dest":"<dest>"');
