@@ -35,7 +35,12 @@ import {
   usageLimitMessage,
   usageLine,
 } from "./codex.js";
-import { SUPERVISOR_ENV, reapAttempt } from "./codex-processes.js";
+import {
+  SUPERVISOR_ENV,
+  SUPERVISOR_PARENT_ENV,
+  SUPERVISOR_POOL_ENV,
+  reapAttempt,
+} from "./codex-processes.js";
 import { CODEX_AGENT_TYPE_ENV } from "./codex-gate.js";
 import { delegatedOwnerPid } from "./owner-pid.js";
 import { Pool, describeWait, resolvePoolDir } from "./pool.js";
@@ -556,6 +561,7 @@ async function attemptOn(
         ...process.env,
         CODEX_HOME: home,
         [SUPERVISOR_ENV]: attemptId,
+        [SUPERVISOR_POOL_ENV]: poolDir,
       };
       delete env.WF_CODEX_ATTEMPT;
       if (opts.agentType) env[CODEX_AGENT_TYPE_ENV] = opts.agentType;
@@ -572,9 +578,9 @@ async function attemptOn(
           env.WF_CODEX_LAUNCH_RESULT = opts.result;
         }
         ({ code, cpuMs } = await runCommand(
-          "python3",
+          process.execPath,
           [
-            path.join(PLUGIN_ROOT, "scripts/codex-supervise.py"),
+            fileURLToPath(new URL("./codex-supervisor.js", import.meta.url)),
             process.env.WF_CODEX_BIN || "codex",
             ...args,
           ],
@@ -590,8 +596,13 @@ async function attemptOn(
             cwd: opts.cwd,
             env,
             input: CODEX_PREAMBLE + brief,
+            measuringShellPidEnv: SUPERVISOR_PARENT_ENV,
             afterExit: async () => {
               try {
+                if (pool.codexCleanupPending(attemptId))
+                  throw new Error(
+                    `native cleanup unconfirmed for Codex account ${account}; lease held`,
+                  );
                 await reapAttempt(attemptId);
               } catch (error) {
                 cleanupFailed = true;

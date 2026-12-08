@@ -1,10 +1,9 @@
-import { spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { parseCodexArgs, runCodex } from "./codex-cli.js";
+import { publishCodexLaunch } from "./codex-processes.js";
 import { runCommand } from "./pool-command.js";
 import { cleanupDir } from "./test-helpers.js";
 
@@ -51,20 +50,8 @@ function fixture(mode: "wait" | "claude" = "wait") {
     );
     return runCodex(opts);
   }
-  // Run the supervisor's actual spawn/record step with a short-lived child.
-  // The host gate covers process-tree inspection and signal recovery.
   function spawned() {
-    const io = launch.mock.calls.at(-1)![6]!;
-    const child = spawnSync(
-      "python3",
-      [
-        "-c",
-        "import runpy, sys; sys.exit(runpy.run_path(sys.argv[1])['start'](['true']).wait())",
-        fileURLToPath(new URL("../scripts/codex-supervise.py", import.meta.url)),
-      ],
-      { env: io.env, encoding: "utf8" },
-    );
-    expect(child.status, child.stderr).toBe(0);
+    publishCodexLaunch(launch.mock.calls.at(-1)![6]!.env);
   }
   return {
     launch,

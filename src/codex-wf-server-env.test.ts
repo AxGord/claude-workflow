@@ -54,15 +54,12 @@ describe("Codex-run worker's wf server env", () => {
     fs.mkdirSync(path.join(plugin, "build"), { recursive: true });
     fs.writeFileSync(path.join(plugin, "package.json"), '{"type":"module"}');
     fs.writeFileSync(path.join(plugin, "build", "index.js"), STUB_SERVER);
-    fs.mkdirSync(path.join(plugin, "scripts"));
-    fs.copyFileSync(
-      path.join(SRC, "../scripts/codex-supervise.py"),
-      path.join(plugin, "scripts/codex-supervise.py"),
-    );
-    for (const entry of ["codex-cli", "wf-run"])
+    fs.symlinkSync(path.join(SRC, "../node_modules"), path.join(plugin, "node_modules"), "dir");
+    for (const entry of ["codex-cli", "codex-supervisor", "wf-run"])
       await build({
         entryPoints: [path.join(SRC, `${entry}.ts`)],
         bundle: true,
+        external: ["koffi"],
         platform: "node",
         format: "esm",
         target: "node18",
@@ -76,6 +73,7 @@ describe("Codex-run worker's wf server env", () => {
   afterAll(() => cleanupDir(scratch));
 
   async function launch(): Promise<void> {
+    const pool = fs.mkdtempSync(path.join(scratch, "pool-"));
     const code = await new Promise<number | null>(resolve => {
       const child = spawn(
         process.execPath,
@@ -97,7 +95,7 @@ describe("Codex-run worker's wf server env", () => {
           env: {
             PATH: process.env.PATH,
             HOME: scratch,
-            WF_POOL_DIR: path.join(scratch, "pool"),
+            WF_POOL_DIR: pool,
             WF_CODEX_BIN: path.join(scratch, "codex"),
             WF_OWNER_PID: "4242",
             WF_THREADS: "4",

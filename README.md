@@ -147,8 +147,15 @@ Otherwise a separate budget permits two parent-directed reviews; exhaustion retu
 The first Codex round uses the `execute` row.
 Codex fix rounds, including rebase conflicts, use the `fix` row and its `codex.stage_bands.fix` chain when configured.
 The host runs the full leased check after each commit, including a rebase conflict resolution.
-On macOS and Linux, `wf-codex` uses Python 3 to supervise detached children, including children
-with a clean environment. The account lease records the attempt so another launcher can finish cleanup before reuse.
+On macOS and Linux, `wf-codex` uses a Node supervisor for detached children, including children
+with a clean environment whose parent has exited. It escalates interrupts against Codex and preserves its
+exit status while cleanup finishes. On macOS, a fresh process scan confirms cleanup.
+Before spawning Codex, the account lease records the attempt, pending native cleanup and the kernel boot UUID
+when available (`kern.bootsessionuuid` on macOS, `/proc/sys/kernel/random/boot_id` on Linux).
+After launcher death, the pool reaps marked processes in other groups before reuse. Unconfirmed cleanup keeps
+the account locked on the same boot, even if the clock changes, because some descendants have no marker.
+Recovery frees a pending lease after a reboot only when the recorded and current boot UUIDs differ,
+even when the lease has no recorded process group. If either UUID is unavailable, the lease stays held.
 Each Codex stage starts at the first account in its configured chain and advances on a usage limit.
 In wait mode, the stage waits only after every entry reports a limit in that attempt.
 The plan pane, dashboard, `sessions` and `status` show the accounts, their resets and the retry time.

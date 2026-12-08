@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, afterEach } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from "vitest";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -26,7 +26,7 @@ import {
   type PoolState,
 } from "./pool.js";
 import { registerTools } from "./tools.js";
-import { bootTimeMs, isGroupAlive, isPidAlive, processStart } from "./process.js";
+import { bootTimeMs, isGroupAlive, isPidAlive, processStart, readBootId } from "./process.js";
 import { Executor } from "./executor.js";
 import { Engine } from "./engine.js";
 import { InMemoryStorage, createTestLoader, cleanupDir } from "./test-helpers.js";
@@ -59,6 +59,18 @@ const entry = (threads: number, extra: Partial<PoolEntry> = {}): PoolEntry => ({
 const alive = () => true;
 const cfg = { budget: 10, load_threshold: 0, starve_after: 900 };
 const ids = (es: readonly PoolEntry[]) => es.map(e => e.id);
+const bootA = "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11";
+const bootB = "b0eebc99-9c0b-4ef8-bb6d-6bb9bd380b22";
+
+it("reads the Darwin boot session UUID with a bounded sysctl call", () => {
+  const exec = vi.fn(() => `${bootA.toUpperCase()}\n`);
+  expect(readBootId("darwin", exec)).toBe(bootA);
+  expect(exec).toHaveBeenCalledExactlyOnceWith("/usr/sbin/sysctl", ["-n", "kern.bootsessionuuid"], {
+    encoding: "utf8",
+    timeout: 2000,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+});
 
 describe("schedule (one admission pass)", () => {
   it("admits while held + N + external fits the budget", () => {
@@ -516,6 +528,129 @@ const readPool = (dir: string): PoolState => {
 };
 
 describe("Pool", () => {
+  it("holds a dead launcher's account when native cleanup is still pending and the marker scan is empty", async () => {
+    const dir = poolDir();
+    const locks = ["codex:fixture"];
+    const previous = entry(0, {
+      locks,
+      started: 1,
+      owns_group: true,
+      codex_attempt: "attempt",
+    });
+    const waiting = entry(0, { locks, pid: process.pid });
+    fs.writeFileSync(
+      path.join(dir, "pool.json"),
+      JSON.stringify({ leases: [previous], waiting: [waiting] }),
+    );
+    const scan = vi.fn(() => true);
+    const pool = new Pool(dir, {
+      ...fakeProbes(),
+      isAlive: pid => pid === process.pid,
+      killAttemptMembers: scan,
+    });
+    await pool.setCodexCleanupPending("attempt", true);
+    expect(readPool(dir).leases).toEqual([{ ...previous, codex_cleanup_pending: true }]);
+    expect(ids((await pool.status()).leases)).toEqual([previous.id]);
+    expect(scan).toHaveBeenCalledWith("attempt");
+    await pool.setCodexCleanupPending("attempt", false);
+    expect(ids((await pool.status()).leases)).toEqual([waiting.id]);
+  });
+
+  it("refuses the same account after a wall-clock jump while native cleanup is pending on this boot", async () => {
+    const dir = poolDir();
+    const locks = ["codex:fixture"];
+    const pool = new Pool(dir, {
+      ...fakeProbes(),
+      bootId: () => bootA,
+      isAlive: pid => pid === process.pid,
+      isGroupAlive: () => false,
+      killAttemptMembers: () => true,
+    });
+    const now = Date.now;
+    const clock = vi.spyOn(Date, "now");
+    const uptime = vi.spyOn(os, "uptime").mockReturnValue(1_000);
+    try {
+      const previous = entry(0, {
+        locks,
+        started: 1,
+        owns_group: true,
+        pgid: 101,
+        boot_ms: bootTimeMs(),
+        codex_attempt: "attempt",
+        codex_cleanup_pending: true,
+        codex_cleanup_boot: bootA,
+      });
+      fs.writeFileSync(
+        path.join(dir, "pool.json"),
+        JSON.stringify({ leases: [previous], waiting: [] }),
+      );
+      clock.mockImplementation(() => now() + 120_000);
+      const next = await pool.acquire({ threads: 0, locks }, { waitTimeoutMs: 0 });
+      expect(next.status).toBe("timeout");
+      expect(readPool(dir).leases).toEqual([previous]);
+    } finally {
+      clock.mockRestore();
+      uptime.mockRestore();
+    }
+  });
+
+  it.each([
+    { reason: "the current boot ID is unavailable", recorded: bootA, current: undefined },
+    { reason: "the recorded boot ID is unavailable", recorded: undefined, current: bootB },
+    { reason: "the lease records an uptime estimate", recorded: 0, current: bootB },
+    { reason: "the lease records a Darwin boot timestamp", recorded: "1700000000", current: bootB },
+  ])("keeps pending cleanup when $reason", async ({ recorded, current }) => {
+    const dir = poolDir();
+    const locks = ["codex:fixture"];
+    const previous = entry(0, {
+      locks,
+      started: 1,
+      owns_group: true,
+      pgid: 101,
+      boot_ms: 0,
+      codex_attempt: "attempt",
+      codex_cleanup_pending: true,
+      ...(recorded !== undefined ? { codex_cleanup_boot: recorded } : {}),
+    });
+    fs.writeFileSync(
+      path.join(dir, "pool.json"),
+      JSON.stringify({ leases: [previous], waiting: [] }),
+    );
+    const pool = new Pool(dir, {
+      ...fakeProbes(),
+      bootId: () => current,
+      isAlive: pid => pid === process.pid,
+      isGroupAlive: () => false,
+      killAttemptMembers: () => true,
+    });
+    const next = await pool.acquire({ threads: 0, locks }, { waitTimeoutMs: 0 });
+    expect(next.status).toBe("timeout");
+    expect(readPool(dir).leases).toEqual([previous]);
+  });
+
+  it("releases pending cleanup from a previous boot even before a group was attached", async () => {
+    const dir = poolDir();
+    const locks = ["codex:fixture"];
+    const pool = new Pool(dir, { ...fakeProbes(), bootId: () => bootA });
+    const previous = await pool.acquire({
+      threads: 0,
+      locks,
+      ownsGroup: true,
+      codexAttempt: "attempt",
+    });
+    expect(previous.status).toBe("granted");
+    await pool.setCodexCleanupPending("attempt", true);
+    const [pending] = readPool(dir).leases;
+    expect(pending).toMatchObject({ codex_cleanup_pending: true, codex_cleanup_boot: bootA });
+    expect(pending.pgid).toBeUndefined();
+    expect(pending.boot_ms).toBeUndefined();
+
+    const restarted = new Pool(dir, { ...fakeProbes(), bootId: () => bootB });
+    const next = await restarted.acquire({ threads: 0, locks }, { waitTimeoutMs: 0 });
+    expect(next.status).toBe("granted");
+    if (next.status === "granted") expect(ids(readPool(dir).leases)).toEqual([next.lease.entry.id]);
+  });
+
   it("holds a dead launcher's account across a denied scan and a cleanup sweep before regrant", async () => {
     const dir = poolDir();
     const locks = ["codex:fixture"];

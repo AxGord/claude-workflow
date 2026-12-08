@@ -740,7 +740,10 @@ What Codex cannot hold the same way:
 - An `ask` (trust-write, knowledge-write `ask`) has no human in `codex exec`: it is a deny.
 - A rewrite needs an explicit allow in Codex, so every rewrite carries one.
 - The agent cap counts Claude agents only.
-- Inside Codex's sandbox `wf-run` may be unable to read the boot time and attach its command group to the lease. On the host, `wf-codex` uses a Python 3 supervisor. Linux reparents orphans to it. On macOS it records process identities and follows their original parents across reparenting. The pool records the attempt before launch and retries cleanup after launcher death before regranting the account.
+- Inside Codex's sandbox `wf-run` may be unable to read the boot time and attach its command group to the lease.
+- On the host, `wf-codex` uses a Node supervisor with Koffi bindings to the host process APIs. Linux reparents orphans to it. On macOS it starts a separate process responsibility lineage that survives intermediate parents exiting.
+- The supervisor relays SIGINT, SIGTERM and SIGHUP to Codex, sends SIGKILL if Codex is still running after one second, and returns its exit status after cleanup. On macOS, cleanup requires two empty process scans and a closing snapshot with no new PIDs.
+- The pool records the attempt before launch and reaps marked processes in other groups after launcher death. The supervisor records native cleanup as pending before it starts Codex and clears that record after a successful sweep. While native cleanup is unconfirmed, the account stays locked even when the marker scan is empty.
 - MCP calls (`wf`) meet no gate, as in Claude Code.
 
 **The bundled `batch-task` table**

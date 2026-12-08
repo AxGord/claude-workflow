@@ -1,4 +1,5 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, type ExecFileSyncOptionsWithStringEncoding } from "node:child_process";
+import fs from "node:fs";
 import os from "node:os";
 
 // Boot times read from uptime drift by clock adjustments: within this, two readings are one boot.
@@ -12,6 +13,45 @@ export function bootTimeMs(): number {
 /** `bootMs` (a `bootTimeMs()` reading) is this boot of the machine. */
 export function sameBoot(bootMs: number): boolean {
   return Math.abs(bootTimeMs() - bootMs) < SAME_BOOT_TOLERANCE_MS;
+}
+
+let stableBootId: string | undefined;
+
+/** A kernel boot identity that can be compared across processes after a clock adjustment. */
+export function bootId(): string | undefined {
+  return (stableBootId ??= readBootId());
+}
+
+/** Only a kernel UUID can establish that a pending lease is from another boot. */
+export function normalizeBootId(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const id = value.trim().toLowerCase();
+  return /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id) ? id : undefined;
+}
+
+export function readBootId(
+  platform = process.platform,
+  exec: (
+    file: string,
+    args: string[],
+    options: ExecFileSyncOptionsWithStringEncoding,
+  ) => string = execFileSync,
+): string | undefined {
+  try {
+    if (platform === "linux")
+      return normalizeBootId(fs.readFileSync("/proc/sys/kernel/random/boot_id", "utf8"));
+    if (platform === "darwin") {
+      const out = exec("/usr/sbin/sysctl", ["-n", "kern.bootsessionuuid"], {
+        encoding: "utf8",
+        timeout: 2000,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      return normalizeBootId(out);
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
 }
 
 /** When the process started, as `ps -o lstart` prints it; undefined when it is gone or `ps` fails. */

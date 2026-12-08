@@ -1,6 +1,23 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import fs from "node:fs";
 
 export const SUPERVISOR_ENV = "WF_CODEX_SUPERVISOR";
+export const SUPERVISOR_PARENT_ENV = "WF_CODEX_SUPERVISOR_PARENT";
+export const SUPERVISOR_POOL_ENV = "WF_CODEX_SUPERVISOR_POOL";
+
+export function spawnCodexWorker(command: string, args: readonly string[], env: NodeJS.ProcessEnv) {
+  const workerEnv: NodeJS.ProcessEnv = { ...env, WF_CODEX_ATTEMPT: env[SUPERVISOR_ENV] };
+  delete workerEnv[SUPERVISOR_ENV];
+  delete workerEnv[SUPERVISOR_PARENT_ENV];
+  delete workerEnv[SUPERVISOR_POOL_ENV];
+  delete workerEnv.WF_CODEX_LAUNCH_RESULT;
+  return spawn(command, args, { env: workerEnv, stdio: "inherit", detached: true });
+}
+
+export function publishCodexLaunch(env: NodeJS.ProcessEnv): void {
+  const result = env.WF_CODEX_LAUNCH_RESULT;
+  if (result) fs.renameSync(`${result}.${env[SUPERVISOR_ENV]}.tmp`, result);
+}
 
 /** One host sweep. A subsequent empty scan confirms delivery before the account can run again. */
 export function killAttemptMembers(id: string): boolean {
@@ -51,5 +68,13 @@ export async function reapAttempt(id: string): Promise<void> {
   while (!killAttemptMembers(id)) {
     if (Date.now() >= deadline) throw new Error("Codex subprocesses still alive after cleanup");
     await new Promise(resolve => setTimeout(resolve, 50));
+  }
+}
+
+export function killPid(pid: number): void {
+  try {
+    process.kill(pid, "SIGKILL");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
   }
 }

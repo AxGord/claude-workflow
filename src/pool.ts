@@ -22,10 +22,12 @@ import {
   type LeaseMeter,
 } from "./pool-usage.js";
 import {
+  bootId,
   bootTimeMs,
   isGroupAlive,
   isPidAlive,
   killProcessGroup,
+  normalizeBootId,
   processStart,
   sameBoot,
 } from "./process.js";
@@ -102,6 +104,7 @@ export interface PoolProbes {
   processStart?(pid: number): string | undefined;
   /** Signal marked descendants of a dead Codex launcher. True once its attempt is empty. */
   killAttemptMembers?(attempt: string): boolean;
+  bootId?(): string | undefined;
 }
 
 /** One process of the table: who it is, whose child, which group, how busy. */
@@ -171,6 +174,7 @@ export const systemProbes: PoolProbes = {
   processes: readProcesses,
   killAttemptMembers,
   processStart,
+  bootId,
 };
 
 /**
@@ -252,6 +256,10 @@ export interface PoolEntry {
   readonly owns_group?: true;
   /** Persisted before spawning Codex, including the window before the group is attached. */
   readonly codex_attempt?: string;
+  /** The native supervisor began a launch and has yet to confirm its process family is empty. */
+  readonly codex_cleanup_pending?: true;
+  /** The kernel boot UUID at launch. Older leases may carry a clock-derived value. */
+  readonly codex_cleanup_boot?: string | number;
   /** When the reaper first signalled the orphaned group (SIGKILL follows after ORPHAN_KILL_GRACE_MS). */
   readonly orphaned?: number;
   /** When the lease's process tree was first seen running well above its threads (logged once). */
@@ -1036,6 +1044,12 @@ function readState(raw: string, fp: string): PoolState {
   }
 }
 
+function sameCleanupBoot(e: PoolEntry, currentBootId: string | undefined): boolean | undefined {
+  if (!e.codex_cleanup_pending || currentBootId === undefined) return undefined;
+  const recorded = normalizeBootId(e.codex_cleanup_boot);
+  return recorded === undefined ? undefined : recorded === currentBootId;
+}
+
 export class Pool {
   readonly dir: string;
   private readonly _probes: PoolProbes;
@@ -1394,6 +1408,29 @@ export class Pool {
     return this._pass();
   }
 
+  /** Only the native supervisor clears this flag, after a successful sweep. */
+  async setCodexCleanupPending(attempt: string, pending: boolean): Promise<void> {
+    const boot = pending ? this._probes.bootId?.() : undefined;
+    await this._update(state => {
+      const index = state.leases.findIndex(e => e.codex_attempt === attempt);
+      if (index < 0) throw new Error("Codex supervisor lost its account lease");
+      const leases = state.leases.slice();
+      leases[index] = {
+        ...leases[index],
+        codex_cleanup_pending: pending ? true : undefined,
+        codex_cleanup_boot: boot,
+      };
+      return { ...state, leases };
+    }, attempt);
+  }
+
+  codexCleanupPending(attempt: string): boolean {
+    const fp = path.join(this.dir, POOL_FILE);
+    return readState(fs.readFileSync(fp, "utf8"), fp).leases.some(
+      e => e.codex_attempt === attempt && e.codex_cleanup_pending,
+    );
+  }
+
   private _remove(id: string, failed: boolean, cpuMs?: number): Promise<PoolView> {
     return this._update(state => {
       const lease = state.leases.find(e => e.id === id);
@@ -1467,23 +1504,36 @@ export class Pool {
   }
 
   /**
-   * A `wf-run` lease whose `wf-run` is dead (SIGKILLed: it could not release)
-   * while its detached group still runs: SIGTERM the group, SIGKILL it once it
-   * outlives the grace. The lease lives until the group is gone. A group
-   * recorded under another boot, or whose leader is another process than the
-   * one recorded (the pgid was reused), is not the leased one: the lease is
-   * dropped and nothing is signalled.
+   * A dead launcher's detached group keeps its lease until the group is reaped.
+   * Check the boot and group leader before signalling because process IDs can be reused.
+   * Pending Codex cleanup keeps the lease until native cleanup or a confirmed reboot.
    */
-  private _reapOrphans(state: PoolState, now: number): PoolState {
+  private _reapOrphans(
+    state: PoolState,
+    now: number,
+    currentBootId: string | undefined,
+  ): PoolState {
     let changed = false;
     const leases: PoolEntry[] = [];
     for (const e of state.leases) {
+      const cleanupBootMatches = sameCleanupBoot(e, currentBootId);
+      if (cleanupBootMatches === false) {
+        changed = true;
+        continue;
+      }
       if (!e.owns_group || e.pgid === undefined || this._probes.isAlive(e.pid)) {
         leases.push(e);
         continue;
       }
-      if (e.boot_ms === undefined || !sameBoot(e.boot_ms)) {
+      if (e.codex_cleanup_pending && cleanupBootMatches === undefined) {
+        leases.push(e);
+        continue;
+      }
+      if (e.boot_ms === undefined || !(cleanupBootMatches ?? sameBoot(e.boot_ms))) {
         changed = true;
+        // The group record alone cannot rule out unmarked survivors of a pending attempt.
+        if (e.codex_cleanup_pending || (e.codex_attempt && e.boot_ms === undefined))
+          leases.push({ ...e, pgid: undefined });
         continue;
       }
       if (!this._probes.isGroupAlive(e.pgid)) {
@@ -1500,7 +1550,7 @@ export class Pool {
             `orphan: pid ${e.pid} is dead, its group ${e.pgid} is another process's now — lease dropped, nothing signalled`,
           );
           // Wait for detached attempts even if the primary group has been reused.
-          if (e.codex_attempt) leases.push({ ...e, pgid: undefined });
+          if (e.codex_cleanup_pending || e.codex_attempt) leases.push({ ...e, pgid: undefined });
           continue;
         }
         killProcessGroup(e.pgid, "SIGTERM");
@@ -1623,7 +1673,10 @@ export class Pool {
   }
 
   /** Under the pool lock: apply `change`, run an admission pass, write the result. */
-  private async _update(change: (state: PoolState) => PoolState): Promise<PoolView> {
+  private async _update(
+    change: (state: PoolState) => PoolState,
+    supervisingAttempt?: string,
+  ): Promise<PoolView> {
     fs.mkdirSync(this.dir, { recursive: true });
     const fp = path.join(this.dir, POOL_FILE);
     if (!fs.existsSync(fp)) fs.writeFileSync(fp, "", { flag: "a" });
@@ -1631,16 +1684,27 @@ export class Pool {
     this._sampleProcesses(before, Date.now());
     // Host inspection can take seconds or be denied to a sandboxed pool caller. Do it outside the lock.
     // Attempts whose launcher dies after this snapshot stay held until the next pass.
+    // Recording native progress leaves the attempt's marker scan to a recovering caller.
     const drained = new Set<string>();
-    if (before.includes('"codex_attempt"')) {
-      for (const entry of readState(before, fp).leases) {
-        if (!entry.codex_attempt || this._probes.isAlive(entry.pid)) continue;
-        try {
-          if (this._probes.killAttemptMembers?.(entry.codex_attempt))
-            drained.add(entry.codex_attempt);
-        } catch {
-          // A subsequent host pass retries. Other accounts and thread leases may proceed.
-        }
+    const previousLeases = before.includes('"codex_attempt"') ? readState(before, fp).leases : [];
+    const currentBootId = previousLeases.some(
+      e => e.codex_cleanup_pending && normalizeBootId(e.codex_cleanup_boot) !== undefined,
+    )
+      ? normalizeBootId(this._probes.bootId?.())
+      : undefined;
+    for (const entry of previousLeases) {
+      if (
+        !entry.codex_attempt ||
+        entry.codex_attempt === supervisingAttempt ||
+        this._probes.isAlive(entry.pid) ||
+        sameCleanupBoot(entry, currentBootId) === false
+      )
+        continue;
+      try {
+        if (this._probes.killAttemptMembers?.(entry.codex_attempt))
+          drained.add(entry.codex_attempt);
+      } catch {
+        // A subsequent host pass retries. Other accounts and thread leases may proceed.
       }
     }
     const release = await lockfile.lock(fp, {
@@ -1655,9 +1719,13 @@ export class Pool {
           (e.boot_ms === undefined || sameBoot(e.boot_ms)) &&
           this._probes.isGroupAlive(e.pgid));
       const now = Date.now();
-      const state = this._reapOrphans(change(readState(raw, fp)), now);
+      const state = this._reapOrphans(change(readState(raw, fp)), now, currentBootId);
       const heldAttempts = new Set(
-        state.leases.filter(e => e.codex_attempt && !drained.has(e.codex_attempt)).map(e => e.id),
+        state.leases
+          .filter(
+            e => e.codex_cleanup_pending || (e.codex_attempt && !drained.has(e.codex_attempt)),
+          )
+          .map(e => e.id),
       );
       const load = this._load();
       const view = this._mark(

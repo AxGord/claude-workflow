@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import type { Writable } from "node:stream";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -45,6 +46,8 @@ interface CommandIO {
   readonly input: string;
   readonly stdout: (data: Buffer) => void;
   readonly stderr: (line: string) => void;
+  /** Tell the measured command which shell it must outlive to finish cleanup. */
+  readonly measuringShellPidEnv?: string;
   /** Reap descendants that created another process group, before waiting for the pipes to close. */
   readonly afterExit?: () => Promise<void>;
 }
@@ -93,13 +96,27 @@ export function runCommand(
   return new Promise((resolve, reject) => {
     const stdio = io ? "pipe" : "inherit";
     const options = { detached: true, cwd: io?.cwd, env };
+    const measureArgs = io?.measuringShellPidEnv
+      ? ['export "$1=$$"; shift; ' + CPU_MEASURE_SCRIPT, "wf-run", io.measuringShellPidEnv]
+      : [CPU_MEASURE_SCRIPT, "wf-run"];
     const child =
       timesFd === undefined
         ? spawn(cmd, args, { ...options, stdio })
-        : spawn("sh", ["-c", CPU_MEASURE_SCRIPT, "wf-run", cmd, ...args], {
+        : spawn("sh", ["-c", ...measureArgs, cmd, ...args], {
             ...options,
-            stdio: [stdio, stdio, stdio, timesFd],
+            stdio: [
+              stdio,
+              stdio,
+              stdio,
+              timesFd,
+              ...(io?.measuringShellPidEnv ? ["pipe" as const] : []),
+            ],
           });
+    // The supervisor is outside the shell group and relays signals to Codex.
+    const control = child.stdio[4] as Writable | undefined;
+    control?.on("error", () => {
+      /* The supervisor may have exited before a signal reached the pipe. */
+    });
     if (io) {
       child.stdout!.on("data", io.stdout);
       child.stderr!.setEncoding("utf8").on("data", io.stderr);
@@ -120,9 +137,10 @@ export function runCommand(
     let interruptTimer: NodeJS.Timeout | undefined;
     const forward = (signal: NodeJS.Signals): void => {
       if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
-      killProcessGroup(child.pid, signal);
-      // Let a Codex attempt clean up before the outer exec escalates its own interrupt.
-      if (io?.afterExit && signal !== "SIGKILL")
+      if (control) control.write(signal + "\n");
+      else killProcessGroup(child.pid, signal);
+      // Escalate against Codex while the shell waits for the supervisor to finish cleanup.
+      if (control && signal !== "SIGKILL")
         interruptTimer ??= setTimeout(() => forward("SIGKILL"), 1000);
     };
     const writeError = io?.stderr ?? ((s: string) => process.stderr.write(s));
@@ -157,6 +175,7 @@ export function runCommand(
     // The leader may exit while its descendants still hold output pipes or keep working.
     // End the attempt's group at exit; close follows once all output has drained.
     child.on("exit", () => {
+      control?.destroy();
       clearTimeout(timer);
       clearTimeout(interruptTimer);
       if ((io || opts.runTimeoutSec !== undefined) && child.pid && isGroupAlive(child.pid)) {

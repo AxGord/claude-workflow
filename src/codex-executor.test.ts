@@ -22,7 +22,7 @@ import {
 import { codexGateOutput, mergeOutputs, patchFiles } from "./codex-gate.js";
 import { applyModelTable, modelTableErrors } from "./model-table.js";
 import { ownerPid } from "./owner-pid.js";
-import { Pool } from "./pool.js";
+import { Pool, type PoolState } from "./pool.js";
 import { processStart } from "./process.js";
 import { editQueueLine, formatTask, planPick, readQueue, setQueueHeaderKey } from "./queue.js";
 import { cleanupDir, createTestEngine, isolatePoolDir } from "./test-helpers.js";
@@ -435,14 +435,35 @@ const end = () => {
   console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 1000, cached_input_tokens: 600, output_tokens: 50 } }));
   process.exit(0);
 };
-if (mode === "orphan" || mode === "clean-orphan" || mode === "launcher-death") {
+if (mode === "interrupt" || mode === "ignore-interrupt") {
+  for (const [signal, code] of [["SIGINT", 41], ["SIGTERM", 42], ["SIGHUP", 43]]) {
+    process.on(signal, () => {
+      fs.writeFileSync(path.join(home, "interrupt.signal"), signal);
+      if (mode === "interrupt") process.exit(code);
+    });
+  }
+  fs.writeFileSync(path.join(home, "interrupt.ready"), "");
+  setTimeout(() => process.exit(3), 5000);
+} else if (["orphan", "clean-orphan", "intermediate-orphan", "failed-cleanup", "launcher-death"].includes(mode)) {
   const ready = path.join(home, mode + ".pid");
-  const probe = require("node:child_process").spawn(process.execPath, ["-e", 'require("fs").writeFileSync(process.argv[1], String(process.pid)); setTimeout(() => {}, 15000);', ready], {
-    detached: true,
-    stdio: mode === "orphan" ? ["ignore", "inherit", "inherit"] : "ignore",
-    env: mode === "clean-orphan" ? {} : process.env,
-  });
-  probe.unref();
+  const script = 'require("fs").writeFileSync(process.argv[1], String(process.pid)); setTimeout(() => {}, 30000);';
+  const spawn = require("node:child_process").spawn;
+  if (mode === "intermediate-orphan") {
+    // Let the helper exit before Codex does. The detached leaf never carries the marker.
+    const helper = require("node:child_process").spawnSync(process.execPath, ["-e", \`
+      const leaf = require("node:child_process").spawn(process.execPath,
+        ["-e", process.argv[1], process.argv[2]], { detached: true, stdio: "ignore", env: {} });
+      leaf.unref();
+    \`, script, ready], { timeout: 5000 });
+    if (helper.status !== 0) process.exit(3);
+  } else {
+    const probe = spawn(process.execPath, ["-e", script, ready], {
+      detached: true,
+      stdio: mode === "orphan" ? ["ignore", "inherit", "inherit"] : "ignore",
+      env: mode === "clean-orphan" || mode === "failed-cleanup" ? {} : process.env,
+    });
+    probe.unref();
+  }
   const wait = setInterval(() => {
     if (fs.existsSync(ready) && mode !== "launcher-death") { clearInterval(wait); end(); }
     else if (Date.now() - start > 10000) process.exit(3);
@@ -450,6 +471,9 @@ if (mode === "orphan" || mode === "clean-orphan" || mode === "launcher-death") {
 } else if (process.env.FAKE_PREVIOUS_PID) {
   try { process.kill(Number(process.env.FAKE_PREVIOUS_PID), 0); }
   catch (err) { if (err.code === "ESRCH") end(); throw err; }
+  // The host may still be waiting to reap a killed orphan's exit status.
+  const stat = require("node:child_process").spawnSync("ps", ["-o", "stat=", "-p", process.env.FAKE_PREVIOUS_PID], { encoding: "utf8" });
+  if (stat.status === 0 && stat.stdout.trim().startsWith("Z")) end();
   console.error("account regranted with previous child alive");
   process.exit(3);
 } else if (process.env.FAKE_WAIT_FOR_QUEUE && first) {
@@ -468,6 +492,7 @@ describe("wf-codex", () => {
   const home = path.join(scratch, "codex-home");
   const pool = path.join(scratch, "pool");
   const fake = path.join(scratch, "codex");
+  const slowSupervisor = path.join(scratch, "slow-supervisor.cjs");
   const log = path.join(scratch, "fake.log");
   beforeAll(async () => {
     for (const d of [path.join(repo, ".git"), path.join(repo, ".claude", "workflows"), home])
@@ -477,23 +502,72 @@ describe("wf-codex", () => {
       JSON.stringify({ codex: { accounts: { w1: home, w2: home } } }),
     );
     fs.writeFileSync(fake, FAKE_CODEX, { mode: 0o755 });
+    fs.writeFileSync(
+      slowSupervisor,
+      `
+      const { spawn } = require("node:child_process");
+      const { Socket } = require("node:net");
+      const { createInterface } = require("node:readline");
+      const control = new Socket({ fd: 4, readable: true, writable: false });
+      const commands = createInterface({ input: control });
+      const worker = spawn(process.env.WF_CODEX_BIN, [], {
+        stdio: "inherit", env: { ...process.env, FAKE_MODE: "interrupt" },
+      });
+      commands.on("line", signal => {
+        if (worker.exitCode === null) worker.kill(signal);
+        else console.log(signal);
+      });
+      worker.on("exit", code => {
+        process.exitCode = code ?? 1;
+        // Keep the measuring shell waiting while the supervisor drains descendants.
+        setTimeout(() => {
+          commands.close();
+          control.destroy();
+          console.log("cleanup complete");
+        }, 1500);
+      });
+    `,
+    );
     fs.mkdirSync(plugin, { recursive: true });
     fs.writeFileSync(path.join(plugin, "package.json"), '{"type":"module"}');
-    fs.mkdirSync(path.join(plugin, "scripts"));
-    fs.copyFileSync(
-      path.join(SRC, "../scripts/codex-supervise.py"),
-      path.join(plugin, "scripts/codex-supervise.py"),
-    );
-    for (const entry of ["codex-cli", "wf-run"])
+    fs.symlinkSync(path.join(SRC, "../node_modules"), path.join(plugin, "node_modules"), "dir");
+    for (const entry of ["codex-cli", "codex-supervisor", "pool-command", "wf-run"])
       await build({
         entryPoints: [path.join(SRC, `${entry}.ts`)],
         bundle: true,
+        external: ["koffi"],
         platform: "node",
         format: "esm",
         target: "node18",
         banner: {
           js: 'import { createRequire as __cr } from "node:module"; const require = __cr(import.meta.url);',
         },
+        plugins: [
+          {
+            name: "native-sweep-fixture",
+            setup(builder) {
+              builder.onLoad({ filter: /\/codex-supervisor\.ts$/ }, ({ path: filename }) => {
+                const source = fs.readFileSync(filename, "utf8");
+                const sweep = "  while (!family.sweep()) {";
+                if (!source.includes(sweep)) throw new Error("native sweep fixture needs updating");
+                return {
+                  loader: "ts",
+                  contents: source.replace(
+                    sweep,
+                    `
+                  if (process.env.FAKE_MODE === "failed-cleanup") {
+                    family = { sweep() { throw new Error("fixture native sweep failure"); } };
+                  }
+                    // Leave the marked descendant for the pool to find after this supervisor exits.
+                    if (process.env.FAKE_MODE === "launcher-death") family = { sweep: () => true };
+                  ${sweep}
+                `,
+                  ),
+                };
+              });
+            },
+          },
+        ],
         outfile: path.join(plugin, "build", `${entry}.js`),
         logLevel: "silent",
       });
@@ -504,42 +578,24 @@ describe("wf-codex", () => {
     fs.rmSync(log, { force: true });
   });
 
-  const run = (
-    account: string,
-    env: Record<string, string> = {},
-    extra: string[] = [],
+  const launch = (
+    args: string[],
+    env: Record<string, string>,
     spawned?: (pid: number) => void,
   ): Promise<{ code: number | null; out: string; err: string }> =>
     new Promise(resolve => {
-      const child = spawn(
-        process.execPath,
-        [
-          path.join(plugin, "build", "codex-cli.js"),
-          "--account",
-          account,
-          "--model",
-          "codex:m1",
-          "--effort",
-          "high",
-          "--prompt",
-          "brief",
-          ...extra,
-          "--cwd",
-          repo,
-        ],
-        {
-          cwd: repo,
-          env: {
-            PATH: process.env.PATH,
-            HOME: scratch,
-            WF_POOL_DIR: pool,
-            WF_CODEX_BIN: fake,
-            FAKE_LOG: log,
-            WF_OWNER_PID: "4242",
-            ...env,
-          },
+      const child = spawn(process.execPath, args, {
+        cwd: repo,
+        env: {
+          PATH: process.env.PATH,
+          HOME: scratch,
+          WF_POOL_DIR: pool,
+          WF_CODEX_BIN: fake,
+          FAKE_LOG: log,
+          WF_OWNER_PID: "4242",
+          ...env,
         },
-      );
+      });
       spawned?.(child.pid!);
       let out = "";
       let err = "";
@@ -547,6 +603,62 @@ describe("wf-codex", () => {
       child.stderr.on("data", (b: Buffer) => (err += b.toString()));
       child.on("close", code => resolve({ code, out, err }));
     });
+  const run = (
+    account: string,
+    env: Record<string, string> = {},
+    extra: string[] = [],
+    spawned?: (pid: number) => void,
+  ) =>
+    launch(
+      [
+        path.join(plugin, "build", "codex-cli.js"),
+        "--account",
+        account,
+        "--model",
+        "codex:m1",
+        "--effort",
+        "high",
+        "--prompt",
+        "brief",
+        ...extra,
+        "--cwd",
+        repo,
+      ],
+      env,
+      spawned,
+    );
+
+  // Exercise the real measured launch and native reaper independently of the
+  // account ledger, whose recovery tests require host-wide ps and boot time.
+  const runSupervised = (mode: string, spawned?: (pid: number) => void) =>
+    launch(
+      [
+        "--input-type=module",
+        "-e",
+        `
+        import { pathToFileURL } from "node:url";
+        const { runCommand } = await import(pathToFileURL(process.argv[1]));
+        const { code } = await runCommand(
+          process.execPath, [process.argv[2], process.env.WF_CODEX_BIN],
+          { priority: 0, runTimeoutSec: 8 }, undefined, undefined, true,
+          {
+            env: { ...process.env, WF_CODEX_SUPERVISOR: "fixture" },
+            cwd: process.cwd(), input: "brief",
+            stdout: data => process.stdout.write(data), stderr: line => process.stderr.write(line),
+            measuringShellPidEnv: "WF_CODEX_SUPERVISOR_PARENT",
+            afterExit: async () => {},
+          },
+        );
+        process.exitCode = code;
+      `,
+        path.join(plugin, "build", "pool-command.js"),
+        mode === "slow-cleanup"
+          ? slowSupervisor
+          : path.join(plugin, "build", "codex-supervisor.js"),
+      ],
+      { CODEX_HOME: home, FAKE_MODE: mode },
+      spawned,
+    );
   const runs = (): { start: number; end: number; args: string[] }[] =>
     fs.existsSync(log)
       ? fs
@@ -567,17 +679,57 @@ describe("wf-codex", () => {
     expect(args).toContain('WF_OWNER_PID="4242"');
   });
 
-  it.each(["orphan", "clean-orphan"])("reaps the detached %s before returning", async mode => {
-    const file = path.join(home, mode + ".pid");
-    try {
-      const result = await run("w1", { FAKE_MODE: mode });
-      expect(result.code, result.err).toBe(0);
-      const pid = Number(fs.readFileSync(file, "utf8"));
-      expect(() => process.kill(pid, 0)).toThrowError(/ESRCH/);
-    } finally {
-      stopProbe(file);
-    }
-  });
+  it.each(["orphan", "clean-orphan", "intermediate-orphan"])(
+    "reaps the detached %s before returning",
+    async mode => {
+      const file = path.join(home, mode + ".pid");
+      try {
+        const result =
+          mode === "intermediate-orphan"
+            ? await runSupervised(mode)
+            : await run("w1", { FAKE_MODE: mode });
+        const pid = Number(fs.readFileSync(file, "utf8"));
+        expect(() => process.kill(pid, 0)).toThrowError(/ESRCH/);
+        expect(result.code, result.err).toBe(0);
+      } finally {
+        stopProbe(file);
+      }
+    },
+  );
+
+  it.each([
+    { signal: "SIGINT", code: 41, mode: "interrupt" },
+    { signal: "SIGTERM", code: 42, mode: "interrupt" },
+    { signal: "SIGHUP", code: 43, mode: "interrupt" },
+    { signal: "SIGTERM", code: 42, mode: "slow-cleanup" },
+    { signal: "SIGTERM", code: 137, mode: "ignore-interrupt" },
+  ] as const)(
+    "relays $signal to Codex and returns exit $code ($mode)",
+    async ({ signal, code, mode }) => {
+      const ready = path.join(home, "interrupt.ready");
+      const observed = path.join(home, "interrupt.signal");
+      let launcher = 0;
+      const result = runSupervised(mode, pid => {
+        launcher = pid;
+      });
+      try {
+        for (let i = 0; i < 250 && !fs.existsSync(ready); i++)
+          await new Promise(resolve => setTimeout(resolve, 20));
+        expect(fs.existsSync(ready)).toBe(true);
+        process.kill(launcher, signal);
+        const done = await result;
+        expect(fs.existsSync(observed), done.err).toBe(true);
+        expect(fs.readFileSync(observed, "utf8")).toBe(signal);
+        expect(done.code, done.err).toBe(code);
+        if (mode === "slow-cleanup") expect(done.out).toContain("SIGKILL\ncleanup complete\n");
+      } finally {
+        await result;
+        fs.rmSync(ready, { force: true });
+        fs.rmSync(observed, { force: true });
+      }
+    },
+    15000,
+  );
 
   function stopProbe(file: string): void {
     if (!fs.existsSync(file)) return;
@@ -592,7 +744,30 @@ describe("wf-codex", () => {
     fs.rmSync(file);
   }
 
-  it("recovers a detached child after launcher death before regranting its account", async () => {
+  const leases = () =>
+    (JSON.parse(fs.readFileSync(path.join(pool, "pool.json"), "utf8")) as PoolState).leases;
+
+  it("holds the account when the native sweep fails with an unmarked child alive", async () => {
+    const file = path.join(home, "failed-cleanup.pid");
+    try {
+      const first = await run("w1", { FAKE_MODE: "failed-cleanup" });
+      expect(first.err).toContain("fixture native sweep failure");
+      expect(first.err).toContain("native cleanup unconfirmed for Codex account w1; lease held");
+      expect(first.code).toBe(2);
+      const pid = Number(fs.readFileSync(file, "utf8"));
+      expect(() => process.kill(pid, 0)).not.toThrow();
+      const [held] = leases();
+      expect(held).toMatchObject({ codex_cleanup_pending: true, locks: ["codex:w1"] });
+      const next = await run("w1", { FAKE_PREVIOUS_PID: String(pid) }, ["--wait-timeout", "1"]);
+      expect(next.code, next.err).toBe(75);
+      expect(leases()).toEqual([held]);
+      expect(runs()).toHaveLength(1);
+    } finally {
+      stopProbe(file);
+    }
+  }, 15000);
+
+  it("the pool reaps a live marked child in another group after launcher death before regrant", async () => {
     const file = path.join(home, "launcher-death.pid");
     let launcher = 0;
     const first = run("w1", { FAKE_MODE: "launcher-death" }, [], pid => {
@@ -601,9 +776,21 @@ describe("wf-codex", () => {
     try {
       for (let i = 0; i < 250 && !fs.existsSync(file); i++)
         await new Promise(resolve => setTimeout(resolve, 20));
+      expect(fs.existsSync(file)).toBe(true);
+      const [held] = leases();
+      expect(held.codex_attempt).toBeTruthy();
       const pid = Number(fs.readFileSync(file, "utf8"));
       process.kill(launcher, "SIGKILL");
       expect((await first).code).toBeNull();
+      await vi.waitFor(
+        () => {
+          const [previous] = leases();
+          expect(previous?.codex_attempt).toBe(held.codex_attempt);
+          expect(previous?.codex_cleanup_pending).toBeUndefined();
+        },
+        { timeout: 5000 },
+      );
+      expect(() => process.kill(-pid, 0)).not.toThrow();
       const next = await run("w1", { FAKE_PREVIOUS_PID: String(pid) }, ["--wait-timeout", "8"]);
       expect(next.code, next.err).toBe(0);
     } finally {

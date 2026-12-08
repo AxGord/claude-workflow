@@ -3,14 +3,14 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { parseCodexArgs, runCodex } from "./codex-cli.js";
+import { publishCodexLaunch } from "./codex-processes.js";
+import { runCommand } from "./pool-command.js";
 
-vi.mock("./codex-processes.js", async importOriginal => ({
-  ...(await importOriginal<typeof import("./codex-processes.js")>()),
-  reapAttempt: () => Promise.resolve(undefined),
-}));
+vi.mock("./pool-command.js", { spy: true });
 
 const dirs: string[] = [];
 afterEach(() => {
+  vi.restoreAllMocks();
   for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -21,7 +21,6 @@ it("records the local reset named in Codex's dated usage-limit message", async (
   const home = path.join(dir, "home");
   const pool = path.join(dir, "pool");
   const result = path.join(dir, "result.json");
-  const fakeCodex = path.join(dir, "codex");
   fs.mkdirSync(path.join(repo, ".git"), { recursive: true });
   fs.mkdirSync(path.join(repo, ".claude", "workflows"), { recursive: true });
   fs.mkdirSync(home, { recursive: true });
@@ -29,21 +28,25 @@ it("records the local reset named in Codex's dated usage-limit message", async (
     path.join(repo, ".claude", "workflows", "settings.json"),
     JSON.stringify({ codex: { accounts: { "codex-w1": home } } }),
   );
-  fs.writeFileSync(
-    fakeCodex,
-    `#!/usr/bin/env node
-process.stdin.resume();
-process.stdin.on("end", () => {
-  console.log(JSON.stringify({ type: "turn.failed", error: { message: "You've hit your usage limit. ... or try again at Dec 8th, 2026 12:40 AM." } }));
-  process.exit(1);
-});
-`,
-    { mode: 0o755 },
+  vi.mocked(runCommand).mockImplementation(
+    (_cmd, _args, _options, _threads, _attach, _quiet, io) => {
+      publishCodexLaunch(io!.env);
+      io!.stdout(
+        Buffer.from(
+          JSON.stringify({
+            type: "turn.failed",
+            error: {
+              message: "You've hit your usage limit. ... or try again at Dec 8th, 2026 12:40 AM.",
+            },
+          }),
+        ),
+      );
+      return Promise.resolve({ code: 1 });
+    },
   );
   const env = { ...process.env };
   Object.assign(process.env, {
     WF_POOL_DIR: pool,
-    WF_CODEX_BIN: fakeCodex,
     WF_OWNER_PID: String(process.pid),
   });
   try {

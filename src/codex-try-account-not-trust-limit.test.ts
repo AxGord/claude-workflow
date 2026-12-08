@@ -3,15 +3,14 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { parseCodexArgs, runCodex } from "./codex-cli.js";
+import { runCommand } from "./pool-command.js";
 import { cleanupDir } from "./test-helpers.js";
 
-vi.mock("./codex-processes.js", async importOriginal => ({
-  ...(await importOriginal<typeof import("./codex-processes.js")>()),
-  reapAttempt: () => Promise.resolve(undefined),
-}));
+vi.mock("./pool-command.js", { spy: true });
 
 const dirs: string[] = [];
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   for (const dir of dirs.splice(0)) cleanupDir(dir);
 });
@@ -21,8 +20,6 @@ it("tries the first Codex account even when a previous run recorded a future res
   dirs.push(root);
   const settings = path.join(root, ".claude", "workflows");
   const pool = path.join(root, "pool");
-  const fakeCodex = path.join(root, "codex");
-  const attempts = path.join(root, "attempts.txt");
   const accounts = {
     "codex-main": path.join(root, "codex-main"),
     "codex-w1": path.join(root, "codex-w1"),
@@ -44,22 +41,8 @@ it("tries the first Codex account even when a previous run recorded a future res
       reason: "You've hit your usage limit.",
     }),
   );
-  fs.writeFileSync(
-    fakeCodex,
-    [
-      "#!/usr/bin/env node",
-      'const fs = require("node:fs");',
-      'const path = require("node:path");',
-      "process.stdin.resume();",
-      'process.stdin.on("end", () => {',
-      '  fs.appendFileSync(path.join(__dirname, "attempts.txt"), path.basename(process.env.CODEX_HOME) + "\\n");',
-      "});",
-      "",
-    ].join("\n"),
-    { mode: 0o755 },
-  );
+  const launch = vi.mocked(runCommand).mockResolvedValue({ code: 0 });
   vi.stubEnv("WF_POOL_DIR", pool);
-  vi.stubEnv("WF_CODEX_BIN", fakeCodex);
   vi.stubEnv("WF_OWNER_PID", String(process.pid));
 
   const exit = await runCodex(
@@ -79,5 +62,7 @@ it("tries the first Codex account even when a previous run recorded a future res
   );
 
   expect(exit).toBe(0);
-  expect(fs.readFileSync(attempts, "utf8").trim().split("\n")).toEqual(["codex-main"]);
+  expect(launch.mock.calls.map(([, , , , , , io]) => io!.env.CODEX_HOME)).toEqual([
+    accounts["codex-main"],
+  ]);
 });
