@@ -28,7 +28,17 @@ let seq = 0;
 const git = (cwd: string, ...a: string[]) =>
   execFileSync(
     "git",
-    ["-c", "commit.gpgsign=false", "-c", "user.email=t@t", "-c", "user.name=t", ...a],
+    [
+      "-c",
+      "commit.gpgsign=false",
+      "-c",
+      "tag.gpgsign=false",
+      "-c",
+      "user.email=t@t",
+      "-c",
+      "user.name=t",
+      ...a,
+    ],
     { cwd, encoding: "utf8" },
   ).trim();
 
@@ -50,6 +60,9 @@ async function sandbox() {
   const WT = join(base, ".wt", "main", TASK);
   mkdirSync(main);
   git(main, "init", "-q", "-b", "master");
+  // Workflow commands run Git separately from the helper and inherit this repository config.
+  git(main, "config", "commit.gpgsign", "false");
+  git(main, "config", "tag.gpgsign", "false");
   writeFileSync(join(main, "CHANGELOG.md"), "## Unreleased\n");
   mkdirSync(join(main, "src"));
   writeFileSync(join(main, "src/y.ts"), "const l1 = 1;\n");
@@ -65,12 +78,13 @@ async function sandbox() {
   chmodSync(stub, 0o755);
 
   const def = parse(readFileSync(WORKFLOW, "utf8")) as Def;
-  for (const s of ["project_gate", "project_gate_rebased", "regate_gate"]) {
-    def.states[s].env = { CHECK: stub };
+  for (const s of ["project_gate", "project_gate_rebased", "parent_edited_gate", "regate_gate"]) {
+    def.states[s].env = { ...def.states[s].env, CHECK: stub };
     delete def.states[s].resource;
   }
   def.states.project_land.command = `echo 'stub: would land'; exit 9`;
   delete def.states.project_land.resource;
+  def.states.codex_run_mode.command = "exit 1";
   const project = join(base, "project-workflows");
   mkdirSync(project);
   writeFileSync(join(project, "engine-task.yaml"), stringify(def));
@@ -95,12 +109,12 @@ async function sandbox() {
   git(WT, "commit", "-q", "-m", "the change");
   const gateRuns = () =>
     existsSync(counter) ? readFileSync(counter, "utf8").trim().split("\n").length : 0;
-  return { to, gateRuns, engine, id, WT };
+  return { to, gateRuns, engine, storage, id, WT };
 }
 
 const visited = (s: { history: { to: string }[] }) => s.history.map(h => h.to);
 
-describe("engine-task: parent_edited from a block no review round has passed", () => {
+describe("engine-task: parent-directed gates after a block", () => {
   it("a block at work, then parent_edited, goes through a review before the land", async () => {
     const { to } = await sandbox();
     await to("blocked"); // the worker blocks at `work`: no review has run
@@ -112,25 +126,92 @@ describe("engine-task: parent_edited from a block no review round has passed", (
     expect(s.currentStateName, JSON.stringify(path)).toBe("review");
   }, 60000);
 
-  it("a block after a review round, then parent_edited, goes straight to the gate and the land", async () => {
+  it("parent_edited after approval of the unchanged tip goes straight to the gate and the land", async () => {
     const { to, engine, id, WT, gateRuns } = await sandbox();
     const sha = git(WT, "rev-parse", "HEAD");
     const r = await to("check"); // work -> work_check -> project_gate -> review_route -> review
     expect(r.currentStateName, JSON.stringify(visited(r))).toBe("review");
     await engine.transition(id, "filed", undefined, {
-      review_text: "VERDICT MERGE fine",
+      review_text: "Looks good.\nMERGE",
       reviewed_sha: sha,
     });
     const l = await to("close"); // the land stub fails -> land_failed
     expect(l.currentStateName, JSON.stringify(visited(l))).toBe("blocked");
     const before = visited(l).length;
+    const runsBefore = gateRuns();
     const s = await to("parent_edited");
     const path = visited(s).slice(before);
     expect(path, JSON.stringify(path)).toEqual(
-      expect.arrayContaining(["parent_edited_check", "project_gate_rebased", "project_land"]),
+      expect.arrayContaining(["parent_edited_check", "parent_edited_gate", "project_land"]),
     );
     expect(path, JSON.stringify(path)).not.toContain("review");
-    expect(path, JSON.stringify(path)).not.toContain("parent_edited_unreviewed");
     expect(gateRuns()).toBeGreaterThan(0);
+    expect(gateRuns()).toBe(runsBefore + 1);
   }, 60000);
+
+  it("parent_edited reviews a new tip after its Codex review stops without filing", async () => {
+    const { to, engine, storage, id, WT } = await sandbox();
+    const reviewed = git(WT, "rev-parse", "HEAD");
+    expect((await to("check")).currentStateName).toBe("review");
+    await engine.transition(id, "filed", undefined, {
+      review_text: "Looks good.\nMERGE",
+      reviewed_sha: reviewed,
+    });
+    expect((await to("close")).currentStateName).toBe("blocked");
+
+    writeFileSync(join(WT, "src/y.ts"), "const l1 = 12;\n");
+    git(WT, "commit", "-qa", "--amend", "--no-edit");
+    const tip = git(WT, "rev-parse", "HEAD");
+    expect(tip).not.toBe(reviewed);
+    expect((await to("parent_edited")).currentStateName).toBe("review");
+    const stopped = await to("codex");
+    expect(visited(stopped)).toContain("review_codex");
+    expect(stopped.currentStateName).toBe("blocked");
+
+    const next = await to("parent_edited");
+    expect(next.currentStateName).toBe("review");
+    expect(visited(next).slice(visited(stopped).length)).not.toContain("project_land");
+    expect(storage.read(id)?.context).toMatchObject({
+      reviewed_sha: reviewed,
+      review_text: "Looks good.\nMERGE",
+      review_pending_sha: tip,
+      approved_review: "",
+    });
+  }, 60000);
+
+  it.each([
+    { route: "parent_edited", gate: "parent_edited_gate", amend: true },
+    { route: "regate", gate: "regate_gate", amend: false },
+  ])(
+    "$route runs another review after FIXES",
+    async ({ route, gate, amend }) => {
+      const { to, engine, id, WT, gateRuns } = await sandbox();
+      const reviewed = git(WT, "rev-parse", "HEAD");
+      const first = await to("check");
+      expect(first.currentStateName, JSON.stringify(visited(first))).toBe("review");
+      const filed = await engine.transition(id, "filed", undefined, {
+        review_text: "FIXES:\n1. correct the code",
+        reviewed_sha: reviewed,
+      });
+      expect(filed.currentStateName, JSON.stringify(visited(filed))).toBe("work");
+      const blocked = await to("blocked");
+      expect(blocked.currentStateName).toBe("blocked");
+      if (amend) {
+        writeFileSync(join(WT, "src/y.ts"), "const l1 = 12;\n");
+        git(WT, "commit", "-qa", "--amend", "--no-edit");
+        expect(git(WT, "rev-parse", "HEAD")).not.toBe(reviewed);
+      } else {
+        expect(git(WT, "rev-parse", "HEAD")).toBe(reviewed);
+      }
+
+      const runsBefore = gateRuns();
+      const next = await to(route);
+      const path = visited(next).slice(visited(blocked).length);
+      expect(path, JSON.stringify(path)).toContain(gate);
+      expect(path, JSON.stringify(path)).not.toContain("project_land");
+      expect(next.currentStateName, JSON.stringify(path)).toBe("review");
+      expect(gateRuns()).toBe(runsBefore + 1);
+    },
+    60000,
+  );
 });

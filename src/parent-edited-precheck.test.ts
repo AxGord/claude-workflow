@@ -28,7 +28,17 @@ let seq = 0;
 const git = (cwd: string, ...a: string[]) =>
   execFileSync(
     "git",
-    ["-c", "commit.gpgsign=false", "-c", "user.email=t@t", "-c", "user.name=t", ...a],
+    [
+      "-c",
+      "commit.gpgsign=false",
+      "-c",
+      "tag.gpgsign=false",
+      "-c",
+      "user.email=t@t",
+      "-c",
+      "user.name=t",
+      ...a,
+    ],
     { cwd, encoding: "utf8" },
   ).trim();
 
@@ -50,6 +60,9 @@ async function sandbox() {
   const WT = join(base, ".wt", "main", TASK);
   mkdirSync(main);
   git(main, "init", "-q", "-b", "master");
+  // Workflow commands run Git separately from the helper and inherit this repository config.
+  git(main, "config", "commit.gpgsign", "false");
+  git(main, "config", "tag.gpgsign", "false");
   writeFileSync(join(main, "CHANGELOG.md"), "## Unreleased\n");
   mkdirSync(join(main, "src"));
   writeFileSync(join(main, "src/y.ts"), "const l1 = 1;\n");
@@ -65,7 +78,7 @@ async function sandbox() {
   chmodSync(stub, 0o755);
 
   const def = parse(readFileSync(WORKFLOW, "utf8")) as Def;
-  for (const s of ["project_gate", "project_gate_rebased", "regate_gate"]) {
+  for (const s of ["project_gate", "project_gate_rebased", "parent_edited_gate", "regate_gate"]) {
     def.states[s].env = { CHECK: stub };
     delete def.states[s].resource;
   }
@@ -140,7 +153,7 @@ describe("engine-task: parent_edited from blocked checks the branch before the g
     git(WT, "commit", "-q", "--amend", "-a", "--no-edit");
     git(WT, "rebase", "master");
     const ok = await to("parent_edited");
-    expect(ok.history.map(h => h.to)).toContain("project_gate");
+    expect(ok.history.map(h => h.to)).toContain("parent_edited_gate");
     expect(precheckOut()).toBe("");
     expect(gateRuns()).toBe(1);
   }, 60000);
@@ -171,7 +184,7 @@ describe("engine-task: parent_edited from blocked checks the branch before the g
     const { to, gateRuns } = await sandbox();
     const s = await to("parent_edited");
     const path = s.history.map(h => h.to);
-    expect(path, JSON.stringify(path)).toContain("project_gate");
+    expect(path, JSON.stringify(path)).toContain("parent_edited_gate");
     expect(gateRuns()).toBe(1);
   }, 60000);
 });

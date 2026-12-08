@@ -314,34 +314,40 @@ states:
     # Anything else, or no review yet → `review`.
     cwd: "{{context.wt}}"
     command: |-
-      [ -n "$TEXT" ] && [ -n "$REVIEWED" ] || exit 0
-      git cat-file -e "$REVIEWED^{commit}" 2>/dev/null && git cat-file -e "$REVIEWED^" 2>/dev/null && git rev-parse -q --verify HEAD^ >/dev/null || exit 0
-      [ "$(git rev-parse HEAD)" != "$(git rev-parse "$REVIEWED")" ] || exit 0
+      [ -z "$EXACT" ] || exit 40
+      head=$(git rev-parse HEAD) || exit 1
+      start_review() { printf %s "$head"; exit 0; }
+      [ -n "$TEXT" ] && [ -n "$REVIEWED" ] || start_review
+      git cat-file -e "$REVIEWED^{commit}" 2>/dev/null && git cat-file -e "$REVIEWED^" 2>/dev/null && git rev-parse -q --verify HEAD^ >/dev/null || start_review
+      [ "$head" != "$(git rev-parse "$REVIEWED")" ] || start_review
       code() { git diff -U0 --no-color --no-ext-diff "$1^" "$1" -- . ':!CHANGELOG.md' ':!README.md' ':(exclude,glob)docs/**/*.md' | grep -Ev '^(index |@@ )'; }
       v=$(printf '%s\n' "$TEXT" | grep -E '^(VERDICT +)?(MERGE|FIXES)' | tail -1 | sed -E 's/^VERDICT +//')
       [ -n "$v" ] || { printf '%s\n' "$TEXT" | sed '/^[[:space:]]*$/d' | tail -1 | grep -Eq '(^|[^A-Za-z])MERGE[.[:space:]]*$' && v=MERGE; }
       # A MERGE verdict over a FIXES line with an item (after `FIXES:` on its own line, or a numbered or bulleted line after it) is a contradiction (c=1): the engine cannot tell which half is right. review_filed refuses it to the parent (exit 12); after the parent's `filed` the text counts as FIXES here, so the fix round is taken whatever the last line says.
-      c=; case "$v" in MERGE*) printf '%s\n' "$TEXT" | awk '/^(VERDICT +)?FIXES/{f=1; r=$0; if (sub(/^(VERDICT +)?FIXES:[[:space:]]*/,"",r) && r!="" && tolower(r)!~/^none[.[:space:]]*$/) c=1; next} f&&/^[[:space:]]*([0-9]+[.)]|[-*])[[:space:]]/{c=1} END{exit !c}' && c=1;; esac
+      c=; case "$v" in MERGE) printf '%s\n' "$TEXT" | awk '/^(VERDICT +)?FIXES/{f=1; r=$0; if (sub(/^(VERDICT +)?FIXES:[[:space:]]*/,"",r) && r!="" && tolower(r)!~/^none[.[:space:]]*$/) c=1; next} f&&/^[[:space:]]*([0-9]+[.)]|[-*])[[:space:]]/{c=1} END{exit !c}' && c=1;; esac
       [ -z "$c" ] || v=FIXES
       short=$(git rev-parse --short "$REVIEWED")
       a=$(code "$REVIEWED") || a=; b=$(code HEAD) || b=
       if [ "$a" != "$b" ]; then
         case "$v" in
-          MERGE*) if [ "$(git rev-parse HEAD^)" != "$(git rev-parse "$REVIEWED^")" ]; then
-                    echo "kind: rebase. MERGE was given at $short; the land's rebase moved the base and the resolution changed code. The resolution is what differs: git range-diff $short^..$short HEAD^..HEAD; files changed since $short:"; git diff --name-only "$REVIEWED" HEAD | head -10; exit 25
+          MERGE) if [ "$(git rev-parse HEAD^)" != "$(git rev-parse "$REVIEWED^")" ]; then
+                    echo "kind: rebase. MERGE was given at $short; the land's rebase moved the base and the resolution changed code. The resolution is what differs: git range-diff $short^..$short HEAD^..HEAD; files changed since $short:"; git diff --name-only "$REVIEWED" HEAD | head -10; printf 'review tip: %s\n' "$head"; exit 25
                   fi;;
         esac
-        exit 0
+        start_review
       fi
       case "$v" in
-        MERGE*) if awk -v id="$TASK" '$0=="  - id: "id{f=1;next} f&&/^  - id:/{exit} f&&/^    breaking: true$/{b=1} END{exit !b}' "$QUEUE"; then exit 30; fi
+        MERGE) if awk -v id="$TASK" '$0=="  - id: "id{f=1;next} f&&/^  - id:/{exit} f&&/^    breaking: true$/{b=1} END{exit !b}' "$QUEUE"; then exit 30; fi
                 echo "no code change since the reviewed commit $short, MERGE already given: to the land"; exit 10;;
-        *) echo "kind: fixes. No code change since the reviewed commit $short; files changed:"; git diff --name-only "$REVIEWED" HEAD | head -10; exit 20;;
+        *) echo "kind: fixes. No code change since the reviewed commit $short; files changed:"; git diff --name-only "$REVIEWED" HEAD | head -10; printf 'review tip: %s\n' "$head"; exit 20;;
       esac
-    env: { TEXT: "{{context.review_text}}", REVIEWED: "{{context.reviewed_sha}}", QUEUE: "{{context.queue_file}}", TASK: "{{context.task}}" }
+    env: { EXACT: "{{context.parent_exact_review}}", TEXT: "{{context.review_text}}", REVIEWED: "{{context.reviewed_sha}}", QUEUE: "{{context.queue_file}}", TASK: "{{context.task}}" }
     timeout: 20000
-    cases: { "0": review, "10": project_land, "20": review_verify, "25": review_verify, "30": breaking_ready }
-    default: review
+    context_set: &start_review_context
+      review_pending_sha: "{{stdout}}"
+      approved_review: ""
+    cases: { "0": review, "10": project_land, "20": review_verify, "25": review_verify, "30": breaking_ready, "40": parent_review_route }
+    default: blocked
 
   review_verify:
     max_visits: 2
@@ -352,14 +358,15 @@ states:
       `kind: fixes` — its FIXES list was answered by a record (a check done, a CHANGELOG or doc line); `kind: rebase` — MERGE was
       given and the land's rebase conflicted. Either way this is not a review visit: it does not count against `review`.
       Executor first: `model_review_verify` is `{{context.model_review_verify}}`. When it starts with `codex:` this round runs on Codex, never as an Agent or a SendMessage: ONE `transition` `codex` with `set: {verify_note: <the lines above, verbatim>}` (a fresh run whose brief carries the review it verifies); the engine files the answer itself and routes MERGE → land, FIXES → work The engine applies the project's Codex failure policy before any Claude rerun.
-      Otherwise SendMessage `{{context.reviewer_agent}}` (gone → `blocked`: the parent reads the diff; empty because the review ran on Codex → ONE fresh
+      Otherwise, before contacting the reviewer, set `review_pending_sha` to the full `review tip` SHA above and clear
+      `approved_review`. SendMessage `{{context.reviewer_agent}}` (gone → `blocked`: the parent reads the diff; empty because the review ran on Codex → ONE fresh
       reviewer instead: Agent, model {{context.model_review_verify}}, effort {{context.effort_review_verify}}, the text below preceded by the review it verifies, `{{context.review_text}}`; context_set `reviewer_agent` = its id): "Verify-only round for
       {{context.task}}. kind fixes: the worker amended and no code changed (`git -C {{context.wt}} diff {{context.reviewed_sha}}
       HEAD` lists only the files above); check that the amendment answers YOUR FIXES list, no more. kind rebase: master moved,
       the rebase conflicted and the worker resolved it; check ONLY the resolution with the range-diff named above (both sides
       kept, nothing of your reviewed change lost). Run every command in the foreground. Last line MERGE or FIXES: and a
-      numbered list." Then context_set `reviewed_sha` = HEAD of {{context.wt}}, `review_text` = its final message verbatim, `review_lessons` (the JSON of its `LESSONS:` line; leave out when none), and
-      `filed` (as `review` does).
+      numbered list." On its answer, take `filed` with the same keys as `review`, including `reviewed_sha` set to
+      `review_pending_sha` (the SHA captured before contacting the reviewer).
     transitions:
       filed: review_filed
       blocked: blocked
@@ -372,9 +379,7 @@ states:
     # description of work the worker had not done yet sent the line to `gate_failed` (exit 3, a red mark). The branch is read here
     # first: clean worktree, exactly one commit over master, master an ancestor. Green prints nothing (so `precheck_out` is
     # emptied) and goes to the gate; any refusal goes through `parent_edited_refused` back to `blocked` with its reason in `precheck_out`, no gate run.
-    # A branch no review round has passed (`review_text` empty: the worker blocked at `work`, say) exits 10 to
-    # `parent_edited_unreviewed`, which runs the ordinary gate and `review_route`: the parent's edit is not a verdict. A branch with a
-    # filed review keeps the straight path to `project_gate_rebased` and the land.
+    # Every parent edit goes through a gate and an exact-tip approval check.
     # No `cwd`: a wiped worktree must reach this script (a missing cwd fails the spawn).
     command: |-
       [ -d "$WT" ] || { echo "worktree $WT is missing"; exit 2; }
@@ -394,16 +399,14 @@ states:
       git merge-base --is-ancestor master HEAD || out="$out
       not rebased onto master $(git rev-parse --short master)"
       [ -z "$out" ] || { echo "parent_edited refused, the gate was not run:$out"; exit 3; }
-      [ -n "$TEXT" ] || exit 10
+      exit 10
     env:
       WT: "{{context.wt}}"
-      TEXT: "{{context.review_text}}"
     timeout: 60000
     context_set:
       precheck_out: ""
     on_timeout: parent_edited_refused
     cases:
-      "0": project_gate_rebased
       "10": parent_edited_unreviewed
     default: parent_edited_refused
 
@@ -412,12 +415,65 @@ states:
     type: exec
     # A success is the only place `context_set` runs, so the stale precheck refusal is cleared here (exit 10 of the precheck is no success).
     command: |-
-      echo "no review round has passed this branch: the gate, then a review, before the land"
+      echo "parent edit: gate, then check whether the tip has an approved review"
     timeout: 20000
     context_set:
       precheck_out: ""
-    on_success: project_gate
+    on_success: parent_edited_gate
     on_error: blocked
+
+  parent_edited_gate:
+    station: false
+    type: exec
+    cwd: "{{context.wt}}"
+    command: |-
+      n=$(git rev-list --count master..HEAD) || exit 2
+      [ "$n" = 1 ] || { echo "refused: $n commits over master, expected one"; exit 3; }
+      dirty=$(git status --porcelain)
+      [ -z "$dirty" ] || { echo "refused: the worktree is not clean"; echo "$dirty" | head -10; exit 3; }
+      log=$(mktemp); "$CHECK" >"$log" 2>&1; rc=$?
+      if [ "$rc" -eq 137 ]; then tail -20 "$log"; rm -f "$log"; echo "npm run check killed (exit 137, SIGKILL): not a red test"; exit 137; fi
+      if [ "$rc" -ne 0 ]; then tail -60 "$log"; grep -aEo '[^[:space:]]+:[0-9]+ is [0-9]+ chars \(max [0-9]+\)' "$log" || true; rm -f "$log"; echo "npm run check failed (exit $rc)"; exit 1; fi
+      grep -a ' Tests ' "$log" | tail -2; rm -f "$log"
+      echo "gate green: $(git log --oneline -1)"
+    timeout: 1800000
+    env: { CHECK: "{{context.cwd}}/scripts/check-leased.sh" }
+    max_output: 16384
+    on_timeout: gate_failed
+    context_set:
+      parent_exact_review: "yes"
+    cases:
+      "0": parent_review_route
+      "137": parent_edited_gate_retry
+    default: gate_failed
+
+
+  parent_edited_gate_retry:
+    station: false
+    type: exec
+    max_visits: 1
+    on_exhausted: gate_failed
+    command: |-
+      echo "gate killed (exit 137): running it again once"
+    timeout: 20000
+    on_success: parent_edited_gate
+    on_error: gate_failed
+
+  parent_review_route:
+    station: false
+    type: exec
+    # The approval record is written only after filing a canonical MERGE for the captured tip.
+    cwd: "{{context.wt}}"
+    command: |-
+      head=$(git rev-parse HEAD) || exit 1
+      if [ "$APPROVED" != "MERGE $head" ]; then printf %s "$head"; exit 0; fi
+      if awk -v id="$TASK" '$0=="  - id: "id{f=1;next} f&&/^  - id:/{exit} f&&/^    breaking: true$/{b=1} END{exit !b}' "$QUEUE"; then exit 30; fi
+      exit 10
+    env: { APPROVED: "{{context.approved_review}}", QUEUE: "{{context.queue_file}}", TASK: "{{context.task}}" }
+    timeout: 20000
+    context_set: *start_review_context
+    cases: { "0": review, "10": project_land, "30": breaking_ready }
+    default: blocked
 
   # context_set runs only after a success, so a refusal is recorded here: the precheck's output goes to `precheck_out`, which the
   # `blocked` prompt shows. No gate ran and nothing is marked red.
@@ -448,12 +504,14 @@ states:
       if [ "$rc" -ne 0 ]; then tail -60 "$log"; rm -f "$log"; echo "npm run check failed (exit $rc)"; exit 1; fi
       grep -a ' Tests ' "$log" | tail -2; rm -f "$log"
       echo "gate green: $(git log --oneline -1)"
+      [ -z "$EXACT" ] || exit 10
     timeout: 1800000
-    env: { CHECK: "{{context.cwd}}/scripts/check-leased.sh" }
+    env: { EXACT: "{{context.parent_exact_review}}", CHECK: "{{context.cwd}}/scripts/check-leased.sh" }
     max_output: 16384
     on_timeout: gate_failed
     cases:
       "0": project_land
+      "10": parent_review_route
       "137": project_gate_rebased_retry
     default: gate_failed
 
@@ -472,7 +530,7 @@ states:
   regate_gate:
     type: exec
     # The parent's `regate` from `blocked`: the gate of project_gate on the branch as it stands (a red test outside the task's
-    # diff, the fix visits spent). Green goes where any green gate goes (review_route: a review visit or the land); red
+    # diff, the fix visits spent). Green checks for approval of the exact tip before land; red
     # returns to `blocked` through `regate_red`; a third visit follows `on_exhausted` back to `blocked` and runs nothing.
     # A kill (exit 137) is not retried here: the parent started this regate and holds its two visits, so a silent re-run would
     # spend one of them unseen. The output names `exit 137, SIGKILL`, and `regate_red` says it is no red test.
@@ -493,8 +551,10 @@ states:
     env: { CHECK: "{{context.cwd}}/scripts/check-leased.sh" }
     max_output: 16384
     on_timeout: regate_red
+    context_set:
+      parent_exact_review: "yes"
     cases:
-      "0": review_route
+      "0": parent_review_route
     default: regate_red
 
   regate_red:
@@ -538,8 +598,7 @@ states:
       round for {{context.task}}: the worker amended. Re-check YOUR list against `git -C {{context.wt}} diff
       {{context.reviewed_sha}} HEAD` only, then whatever that diff newly touches. A gap you missed in round 1 that the
       diff does not touch is an open item for a follow-up line, not a FIXES item. Run every command in the foreground.
-      Last line MERGE or FIXES: and a numbered list." Then context_set `reviewed_sha` = HEAD of {{context.wt}} and handle
-      its answer as below. (A reviewer that no longer answers → spawn a fresh one as on the first entry.)
+      Last line MERGE or FIXES: and a numbered list." Handle its answer as below. (A reviewer that no longer answers → spawn a fresh one as on the first entry.)
       First entry — spawn ONE reviewer: Agent, model {{context.review_model}}, effort {{context.review_effort}} (both empty → {{context.model}}, {{context.effort}}), prompt:
 
         Review engine slice {{context.task}} READ-ONLY: change no file, make no commit, call no workflow tool
@@ -554,9 +613,9 @@ states:
         refuse the call — a FIXES item; on a security or allow-list line, a bypass outside the families the line names
         is an open item for a follow-up line, not a FIXES item. {{rules.reviewer_waits}} Lessons of your own, only when you have one: ONE line `LESSONS: <compact one-line JSON>` just before the verdict line, the worker's form, kinds and `dest` words ({"lessons":[{"id","kind","dest"?,"touches","repro","text"}]}); never the worker's own items. Last line, on a line of its own with nothing else on it — the verdict: `MERGE` or `FIXES:` and a numbered list.{{context.repro_review_note}}
 
-      After spawning: context_set `reviewer_agent` = its id and `reviewed_sha` = HEAD of {{context.wt}}.
+      After spawning: context_set `reviewer_agent` = its id.
 
-      On the reviewer's answer: ONE `transition` `filed` with `set: {review_text: <its final message verbatim>, review_lessons: <the JSON of its `LESSONS:` line, verbatim; leave the key out when none>}` (the engine
+      On the reviewer's answer: ONE `transition` `filed` with `set: {reviewed_sha: <review_pending_sha>, review_text: <its final message verbatim>, review_lessons: <the JSON of its `LESSONS:` line, verbatim; leave the key out when none>}` (the engine
       files it under the queue's backups/slice-logs/<task>/ and routes MERGE → land, FIXES → work; on FIXES the list
       goes to the worker as its fix round, verbatim; a text with no verdict line, a paraphrase of yours, is refused to `review_refile`, never defaulted to a fix round). Re-entered
       after a rebase onto a moved master with the reviewed change unchanged (`git -C {{context.wt}} range-diff
@@ -571,24 +630,39 @@ states:
     type: exec
     # The reviewer's text outlives the driver: a closed task's follow-up and the curator read it.
     command: |-
-      d="$(dirname "$QUEUE")/../backups/slice-logs/$TASK"; mkdir -p "$d"
-      n=$(( $(ls "$d"/review-*.md 2>/dev/null | wc -l) + 1 )); printf '%s\n' "$TEXT" > "$d/review-$n.md"; echo "wrote $d/review-$n.md"
+      d="$(dirname "$QUEUE")/../backups/slice-logs/$TASK"; mkdir -p "$d" || exit 11
+      n=$(( $(ls "$d"/review-*.md 2>/dev/null | wc -l) + 1 )); printf '%s\n' "$TEXT" > "$d/review-$n.md" || exit 11; echo "wrote $d/review-$n.md" >&2
       printf '%s\n' "$TEXT" | grep '^CLAUDE.md:' >> "$d/claude-md.txt" || true
       v=$(printf '%s\n' "$TEXT" | grep -E '^(VERDICT +)?(MERGE|FIXES)' | tail -1 | sed -E 's/^VERDICT +//')
       # A verdict written inline at the end of the last line: only MERGE is read there; a text with no verdict line at all is refused (exit 11), never sent to a fix round.
       [ -n "$v" ] || { printf '%s\n' "$TEXT" | sed '/^[[:space:]]*$/d' | tail -1 | grep -Eq '(^|[^A-Za-z])MERGE[.[:space:]]*$' && v=MERGE; }
+      last=$(printf '%s\n' "$TEXT" | sed '/^[[:space:]]*$/d' | tail -1)
+      case "$v" in
+        MERGE*) if [ "$last" != MERGE ] && { [ -n "$PENDING" ] || [ "$v" != MERGE ]; }; then
+                  echo "refused: the approval verdict must be MERGE on its own final line"; exit 11
+                fi;;
+      esac
       # A MERGE verdict over a FIXES line with an item (after `FIXES:` on its own line, or a numbered or bulleted line after it) is a contradiction (c=1), refused below (exit 12) to the parent; the same reading in work_check and review_route counts it as FIXES once the parent filed it.
-      c=; case "$v" in MERGE*) printf '%s\n' "$TEXT" | awk '/^(VERDICT +)?FIXES/{f=1; r=$0; if (sub(/^(VERDICT +)?FIXES:[[:space:]]*/,"",r) && r!="" && tolower(r)!~/^none[.[:space:]]*$/) c=1; next} f&&/^[[:space:]]*([0-9]+[.)]|[-*])[[:space:]]/{c=1} END{exit !c}' && c=1;; esac
+      c=; case "$v" in MERGE) printf '%s\n' "$TEXT" | awk '/^(VERDICT +)?FIXES/{f=1; r=$0; if (sub(/^(VERDICT +)?FIXES:[[:space:]]*/,"",r) && r!="" && tolower(r)!~/^none[.[:space:]]*$/) c=1; next} f&&/^[[:space:]]*([0-9]+[.)]|[-*])[[:space:]]/{c=1} END{exit !c}' && c=1;; esac
       # A text with no verdict line is not the reviewer's own (a driver's paraphrase): a fix round needs the reviewer's FIXES list, so it is refused, never defaulted to `work`.
       [ -n "$v" ] || { echo "refused: review_text carries no verdict line (a line starting VERDICT, MERGE or FIXES, or a trailing MERGE): it is not the reviewer's own text"; exit 11; }
       [ -z "$c" ] || { echo "refused: review_text contradicts itself: a FIXES list with numbered items, and MERGE as its verdict. The parent decides: filed (the fix round) or merge"; exit 12; }
       case "$v" in
-        MERGE*) if awk -v id="$TASK" '$0=="  - id: "id{f=1;next} f&&/^  - id:/{exit} f&&/^    breaking: true$/{b=1} END{exit !b}' "$QUEUE"; then exit 20; fi; exit 0;;
+        MERGE) if [ -n "$PENDING" ] && [ "$PENDING" = "$REVIEWED" ] && [ "$last" = MERGE ]; then
+                 printf 'MERGE %s' "$REVIEWED"
+               fi;;
         *) exit 10;;
       esac
-    env: { TEXT: "{{context.review_text}}", QUEUE: "{{context.queue_file}}", TASK: "{{context.task}}" }
+    env:
+      TEXT: "{{context.review_text}}"
+      QUEUE: "{{context.queue_file}}"
+      TASK: "{{context.task}}"
+      PENDING: "{{context.review_pending_sha}}"
+      REVIEWED: "{{context.reviewed_sha}}"
     timeout: 10000
-    cases: { "0": project_land, "10": work, "11": review_refile, "12": review_contradiction, "20": breaking_ready }
+    context_set:
+      approved_review: "{{stdout}}"
+    cases: { "0": review_contradiction_merge, "10": work, "11": review_refile, "12": review_contradiction }
     default: work
 
   review_contradiction:
@@ -608,7 +682,7 @@ states:
   review_contradiction_merge:
     station: false
     type: exec
-    # The parent's `merge` on a contradiction: a `breaking: true` line waits for the parent's own land (breaking_ready), as review_filed's MERGE does; any other goes to the land.
+    # A filed MERGE or the parent's answer to a contradiction. Breaking lines wait for the parent's land.
     command: |-
       if awk -v id="$TASK" '$0=="  - id: "id{f=1;next} f&&/^  - id:/{exit} f&&/^    breaking: true$/{b=1} END{exit !b}' "$QUEUE"; then exit 20; fi; exit 0
     env: { QUEUE: "{{context.queue_file}}", TASK: "{{context.task}}" }
@@ -623,7 +697,7 @@ states:
       {{stdout}}
       The `review_text` you filed is not the reviewer's own message. SendMessage `{{context.reviewer_agent}}` (gone ->
       `blocked`: the parent reads the review): "Resend your final message for {{context.task}} verbatim, its last line
-      MERGE or FIXES: and a numbered list." Then ONE `transition` `filed` with `set: {review_text: <its message,
+      MERGE or FIXES: and a numbered list." Then ONE `transition` `filed` with `set: {reviewed_sha: <review_pending_sha>, review_text: <its message,
       verbatim, never your summary>, review_lessons: <the JSON of its `LESSONS:` line; leave the key out when none>}`.
     transitions:
       filed: review_filed
@@ -654,9 +728,14 @@ states:
       if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
         echo "refused: $main has uncommitted changes"; git status --short --untracked-files=no | head -5; exit 3
       fi
-      git merge-base --is-ancestor master "$BRANCH" || { echo "master moved past $BRANCH's base: rebase"; exit 5; }
+      target=$BRANCH
+      if [ -n "$EXACT" ]; then
+        target=$(git rev-parse --verify "refs/heads/$BRANCH") || exit 7
+        [ "$APPROVED" = "MERGE $target" ] || { echo "tip has no filed approval: run the gate and review again"; exit 8; }
+      fi
+      git merge-base --is-ancestor master "$target" || { echo "master moved past $BRANCH's base: rebase"; exit 5; }
       base=$(git rev-parse HEAD)
-      git merge --ff-only -q "$BRANCH" || { echo "ff-merge of $BRANCH failed"; exit 1; }
+      git merge --ff-only -q "$target" || { echo "ff-merge of $BRANCH failed"; exit 1; }
       merged=$(git rev-parse HEAD)
       # The pre-merge sha survives a failed land: a retry finds the merge done (base == merged) and syncs from it.
       mark="$(git rev-parse --path-format=absolute --git-common-dir)/land-before-$TASK"
@@ -688,6 +767,8 @@ states:
     env:
       TASK: "{{context.task}}"
       BRANCH: "{{context.branch}}"
+      EXACT: "{{context.parent_exact_review}}"
+      APPROVED: "{{context.approved_review}}"
     timeout: 600000
     resource: { locks: ["{{context.cwd}}-land"] }
     max_output: 16384
@@ -698,6 +779,7 @@ states:
       "0": mark_done
       "4": land_state_4
       "5": project_rebase
+      "8": parent_edited_gate
     default: land_failed
 
   # The driver has no shell: the main checkout's state after a timeout or a failed take-back is printed here,
@@ -941,7 +1023,8 @@ states:
       printf %s "$sha"
     timeout: 10000
     context_set:
-      reviewed_sha: "{{stdout}}"
+      review_pending_sha: "{{stdout}}"
+      approved_review: ""
       codex_stage: review
       codex_model: "{{context.review_model}}"
       codex_effort: "{{context.review_effort}}"
@@ -976,7 +1059,8 @@ states:
       printf %s "$sha"
     timeout: 10000
     context_set:
-      reviewed_sha: "{{stdout}}"
+      review_pending_sha: "{{stdout}}"
+      approved_review: ""
       codex_stage: review_verify
       codex_model: "{{context.model_review_verify}}"
       codex_effort: "{{context.effort_review_verify}}"
@@ -1332,7 +1416,7 @@ states:
 
       {{context.codex_brief}}
 
-      context_set `reviewer_agent` = its id. On its answer: ONE `transition` `filed` with `set: {review_text: <its final message verbatim>, review_lessons: <the JSON of its `LESSONS:` line, verbatim; leave the key out when none>}`.
+      context_set `reviewer_agent` = its id. On its answer: ONE `transition` `filed` with `set: {reviewed_sha: <review_pending_sha>, review_text: <its final message verbatim>, review_lessons: <the JSON of its `LESSONS:` line, verbatim; leave the key out when none>}`.
     transitions:
       filed: review_filed
 
@@ -1346,7 +1430,7 @@ states:
 
       {{context.codex_brief}}
 
-      context_set `reviewer_agent` = its id. On its answer: ONE `transition` `filed` with `set: {review_text: <its final message verbatim>, review_lessons: <the JSON of its `LESSONS:` line, verbatim; leave the key out when none>}`.
+      context_set `reviewer_agent` = its id. On its answer: ONE `transition` `filed` with `set: {reviewed_sha: <review_pending_sha>, review_text: <its final message verbatim>, review_lessons: <the JSON of its `LESSONS:` line, verbatim; leave the key out when none>}`.
     transitions:
       filed: review_filed
 
@@ -1406,6 +1490,7 @@ states:
     timeout: 10000
     max_output: 65536
     context_set:
+      reviewed_sha: "{{context.review_pending_sha}}"
       review_text: "{{stdout}}"
     cases:
       "0": review_codex_lessons
@@ -1465,7 +1550,7 @@ states:
       quote each `<file>:<line> is <N> chars (max <M>)` in that one-line note. Keep the worktree {{context.wt}} and the branch for the
       user; then transition it (`stop` when the next lines depend on it).
       On the parent's message that the work is committed and green and it has amended the branch itself (the one
-      missing edit, e.g. a CLAUDE.md row): no queue_mark, transition `parent_edited` (a precheck of the branch, then the gate, a review when none has passed the branch, then the land).
+      missing edit, e.g. a CLAUDE.md row): no queue_mark, transition `parent_edited` (a precheck of the branch, then the gate; review unless the exact tip has an approved verdict, then the land).
       When the parent's answer asks the WORKER for work (rebase onto master, amend, stage a file): SendMessage the worker, wait for its
       DONE, and only then take `parent_edited`; the parent's description of what the worker will do is not the work done. The precheck
       refuses back to this state, with no gate run and no red mark, unless the worktree is clean, the branch is exactly one commit over

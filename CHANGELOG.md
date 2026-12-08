@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- engine-task: `parent_edited` and `regate` require a filed `MERGE` verdict on the exact tip before landing.
+  Starting another review clears the approval. Regression tests in `src/parent-edited-review.test.ts`,
+  `src/parent-rejected-review-repro.test.ts` and `src/parent-edited-precheck.test.ts` cover both gates, interrupted
+  reviews, ambiguous verdicts and parent amendments after a rejected review.
+  The workflow needs a server restart and the live `wf-yaml-authoring` skill needs a sync.
+
 - Queue: `queue_header` and `wf-queue --header-set lessons_every=N` set the interval between LESSONS blocks;
   clearing it restores the default of 5. Picks, additions, edits and header writes refuse invalid intervals.
   Combined header changes are applied atomically, so they can repair an invalid interval.

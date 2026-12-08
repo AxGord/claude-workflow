@@ -139,6 +139,7 @@ Run the full leased check before committing. README prose is checked with
 The hook checks staged content, skips a deleted README, and the host gate preserves width diagnostics.
 
 On `engine-task`, Codex workers run static checks and focused tests before committing.
+After `parent_edited` or `regate`, landing requires a MERGE review of the exact branch tip; otherwise review runs.
 The first Codex round uses the `execute` row.
 Codex fix rounds, including rebase conflicts, use the `fix` row and its `codex.stage_bands.fix` chain when configured.
 The host runs the full leased check after each commit, including a rebase conflict resolution.
