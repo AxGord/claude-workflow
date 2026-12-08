@@ -17,7 +17,7 @@ export default defineConfig({
     ...(grant > 0 ? { maxWorkers: grant } : {}),
     globalSetup: ["src/site-workflows-setup.ts"],
     include: ["src/**/*.test.ts"],
-    setupFiles: ["src/test-git-env.ts", "src/test-owner-env.ts", "src/test-kill-tripwire.ts"],
+    setupFiles: ["src/test-settings-env.ts", "src/test-git-env.ts", "src/test-owner-env.ts", "src/test-kill-tripwire.ts"],
     testTimeout: 60_000,
     hookTimeout: 60_000,
   },

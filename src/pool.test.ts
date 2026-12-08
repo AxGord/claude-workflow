@@ -1397,9 +1397,17 @@ describe("session priority levels", () => {
     expect(levelOf(explicit.sessionId)).toBe("high");
     await engine.abort(explicit.sessionId);
 
-    const viaWorktree = await engine.start("p", undefined, undefined, wt);
-    expect(levelOf(viaWorktree.sessionId)).toBe("urgent");
-    await engine.abort(viaWorktree.sessionId);
+    // This linked worktree deliberately reads the fixture main checkout.
+    const isolatedRoot = process.env.WF_TEST_SETTINGS_ROOT;
+    process.env.WF_TEST_SETTINGS_ROOT = proj;
+    try {
+      const viaWorktree = await engine.start("p", undefined, undefined, wt);
+      expect(levelOf(viaWorktree.sessionId)).toBe("urgent");
+      await engine.abort(viaWorktree.sessionId);
+    } finally {
+      if (isolatedRoot === undefined) delete process.env.WF_TEST_SETTINGS_ROOT;
+      else process.env.WF_TEST_SETTINGS_ROOT = isolatedRoot;
+    }
 
     for (const bad of ['{ "priority": "max" }', '{ "prio": "high" }', "not json"]) {
       const broken = projectWithSettings(bad);

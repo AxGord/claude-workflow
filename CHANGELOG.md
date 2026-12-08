@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Vitest isolates home, Claude configuration and checkout settings from personal configuration while retaining
+  test-created project settings fixtures and normal Playwright browser discovery.
+  Regression: `src/local-settings-isolation.test.ts` covers hostile checkouts and config, browser discovery and symlinked fixtures;
+  `src/pool.test.ts` covers an explicitly selected linked-worktree fixture.
+
 - Plan pane: Next fills five picks with answered waits, ready tasks, then work unblocked by running tasks.
   The preview preserves ready tasks' claims, and the dashboard lists ready tasks before unblocked tasks.
   Regression tests: `src/pane-next-fills-with-unblocked.test.ts`, `src/queue.test.ts`,

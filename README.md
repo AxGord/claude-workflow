@@ -137,6 +137,8 @@ the model table, drivers, agent types, the curator (`wf-curator`; hygiene at `qu
 Run the full leased check before committing. README prose is checked with
 `node scripts/check-docs-width.mjs README.md`. See [Development](docs/development.md).
 The hook checks staged content, skips a deleted README, and the host gate preserves width diagnostics.
+Vitest isolates home, Claude and checkout settings; test-created fixtures keep their settings.
+Playwright still finds its normal browser cache.
 
 On `engine-task`, Codex workers run static checks and focused tests before committing.
 After `parent_edited` or `regate`, landing requires a MERGE review of the exact branch tip; otherwise review runs.

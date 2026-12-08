@@ -110,14 +110,38 @@ const ProjectSettingsSchema = z.strictObject({
 });
 type ProjectSettings = z.infer<typeof ProjectSettingsSchema>;
 
+// Tests may isolate incidental checkout lookups while retaining standalone temporary fixtures.
+function settingsRoot(cwd: string): string {
+  let root = projectRoot(cwd);
+  const isolated = process.env.WF_TEST_SETTINGS_ROOT;
+  if (!isolated) return root;
+  try {
+    root = fs.realpathSync(root);
+  } catch {
+    // A caller may name a path that does not exist yet.
+  }
+  const fixtures = process.env.WF_TEST_FIXTURES_ROOT;
+  if (!fixtures) return isolated;
+  const relative = path.relative(fs.realpathSync(fixtures), root);
+  const fixture = relative !== "" && !relative.startsWith("..") && !path.isAbsolute(relative);
+  let resolvedCwd = path.resolve(cwd);
+  try {
+    resolvedCwd = fs.realpathSync(resolvedCwd);
+  } catch {
+    // A caller may name a path that does not exist yet.
+  }
+  const withinRoot = path.relative(root, resolvedCwd);
+  return fixture && !withinRoot.startsWith("..") && !path.isAbsolute(withinRoot) ? root : isolated;
+}
+
 /** The settings file of the project `cwd` belongs to. */
 export function projectSettingsPath(cwd: string): string {
-  return path.join(projectRoot(cwd), ".claude", "workflows", PROJECT_SETTINGS_FILE);
+  return path.join(settingsRoot(cwd), ".claude", "workflows", PROJECT_SETTINGS_FILE);
 }
 
 /** The user's local settings file of the project `cwd` belongs to. */
 export function projectLocalSettingsPath(cwd: string): string {
-  return path.join(projectRoot(cwd), ".claude", "workflows", PROJECT_LOCAL_SETTINGS_FILE);
+  return path.join(settingsRoot(cwd), ".claude", "workflows", PROJECT_LOCAL_SETTINGS_FILE);
 }
 
 /** `file` parsed against the schema, `{}` when it does not exist; any other fault throws naming the file. */
@@ -165,7 +189,7 @@ function deepMerge(base: Json, over: Json): Json {
  * the wrong level, leave a gate off or run a stage on the wrong model.
  */
 function readProjectSettings(cwd: string): ProjectSettings {
-  const root = path.join(projectRoot(cwd), ".claude", "workflows");
+  const root = path.join(settingsRoot(cwd), ".claude", "workflows");
   const shared = readSettingsFile(path.join(root, PROJECT_SETTINGS_FILE));
   const local = readSettingsFile(path.join(root, PROJECT_LOCAL_SETTINGS_FILE));
   const settings: ProjectSettings = deepMerge(shared, local);
@@ -355,7 +379,7 @@ export function assertProjectCodexStages(
 
 /** The settings files that carry `model_table` rows for the workflow `name`, for an error to name. */
 export function modelTableSources(cwd: string, name: string): string {
-  const root = path.join(projectRoot(cwd), ".claude", "workflows");
+  const root = path.join(settingsRoot(cwd), ".claude", "workflows");
   return [PROJECT_SETTINGS_FILE, PROJECT_LOCAL_SETTINGS_FILE]
     .map(f => path.join(root, f))
     .filter(f => readSettingsFile(f).model_table?.[name] !== undefined)

@@ -8,6 +8,7 @@ build/
 !.mcp.json
 docs/.vitepress/cache/
 docs/.vitepress/.temp/
+docs/.vitepress/.build.lock/
 docs/.vitepress/dist/
 video/.venv/
 video/cache/

@@ -368,8 +368,14 @@ describe("agent cap: the hook script", () => {
     fs.mkdirSync(wt, { recursive: true });
     fs.writeFileSync(path.join(wt, ".git"), `gitdir: ${main}/.git/worktrees/wt-tree\n`);
     fs.mkdirSync(path.join(main, ".git", "worktrees", "wt-tree"), { recursive: true });
-    expect(run(payload(wt, "sess-wt")).stdout).toBe("");
-    expect(run(payload(wt, "sess-wt")).stdout).toContain('"deny"');
+    const isolated = process.env.WF_TEST_SETTINGS_ROOT;
+    delete process.env.WF_TEST_SETTINGS_ROOT;
+    try {
+      expect(run(payload(wt, "sess-wt")).stdout).toBe("");
+      expect(run(payload(wt, "sess-wt")).stdout).toContain('"deny"');
+    } finally {
+      process.env.WF_TEST_SETTINGS_ROOT = isolated;
+    }
   });
 });
 

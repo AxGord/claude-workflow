@@ -23,7 +23,8 @@ const TYPES: Record<string, string> = {
 /** The playwright version's own browser when installed, else any installed headless shell (layout is the same). */
 export function browserPath(): string | undefined {
   if (fs.existsSync(chromium.executablePath())) return undefined;
-  const cache = path.join(os.homedir(), "Library/Caches/ms-playwright");
+  const cache =
+    process.env.PLAYWRIGHT_BROWSERS_PATH || path.join(os.homedir(), "Library/Caches/ms-playwright");
   for (const d of fs.existsSync(cache) ? fs.readdirSync(cache).sort().reverse() : []) {
     if (!d.startsWith("chromium_headless_shell-")) continue;
     for (const sub of fs.readdirSync(path.join(cache, d))) {
@@ -37,7 +38,8 @@ export function browserPath(): string | undefined {
 export const browserInstalled = (): boolean =>
   fs.existsSync(chromium.executablePath()) || browserPath() !== undefined;
 
-const LOCK = path.join(os.tmpdir(), `wf-site-build-${path.basename(ROOT)}.lock`);
+// The build directory is shared by this checkout's workers even when their TMPDIRs differ.
+export const BUILD_LOCK_PATH = path.join(ROOT, "docs", ".vitepress", ".build.lock");
 
 const alive = (pid: number): boolean => {
   try {
@@ -72,7 +74,7 @@ function stale(lock: string): boolean {
 }
 
 /** VitePress builds into one `.temp` under the docs: two builds at once (test files, or a nested vitest run) break each other, so builds take turns across processes. */
-export async function withBuildLock<T>(work: () => T, lock: string = LOCK): Promise<T> {
+export async function withBuildLock<T>(work: () => T, lock: string = BUILD_LOCK_PATH): Promise<T> {
   for (;;) {
     try {
       fs.mkdirSync(lock);
