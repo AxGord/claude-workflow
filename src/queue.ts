@@ -1327,8 +1327,8 @@ export interface QueueLineView {
   /** A ready line's place in the picker's order (priority, then file order). */
   readonly pickOrder?: number;
   /**
-   * While no pending line is admittable now: a pending line's place in the order the picker admits it once the running lines
-   * have ended (it is kept out only by them). Absent on every other line.
+   * A pending line's place in the pick after running lines end and ready lines are admitted.
+   * Absent on ready lines and lines still blocked in that pass.
    */
   readonly unblockOrder?: number;
   /** A pending line's place among the pending lines in the picker's visiting order (priority, then file order), whatever keeps it out now: the top of the waiting ones is the line that goes next once its wait clears. */
@@ -1356,23 +1356,24 @@ export function landedShaOf(l: QueueLine): string | undefined {
   return undefined;
 }
 
-/**
- * With nothing admittable now and lines running: the ids the picker would admit once the running lines are done, by their place
- * in that pass. The pass is the picker's own, run on the queue with the running lines marked done (window ignored).
- */
+/** Preview the next pick after running lines finish, keeping the ready lines' admission claims. */
 function unblockedByRunning(
   queue: Queue,
-  now: Pick<ReturnType<typeof planPick>, "admitted">,
+  ready: ReadonlyMap<string, number>,
 ): ReadonlyMap<string, number> {
-  if (now.admitted.length > 0 || !queue.lines.some(l => l.status === "running")) return new Map();
+  if (!queue.lines.some(l => l.status === "running")) return new Map();
   const after = planPick(
     {
       ...queue,
-      lines: queue.lines.map(l => (l.status === "running" ? { ...l, status: "done" as const } : l)),
+      lines: queue.lines.map(l => {
+        if (l.status === "running") return { ...l, status: "done" };
+        if (ready.has(l.id)) return { ...l, status: "running" };
+        return l;
+      }),
     },
     { ignoreWindow: true },
   );
-  return new Map(after.admitted.map((a, i) => [a.id, i]));
+  return new Map(after.admitted.filter(a => a.resume === undefined).map((a, i) => [a.id, i]));
 }
 
 /** `effectiveWorkflow` of a line whose repo and workflow read; undefined otherwise. */
@@ -1401,7 +1402,7 @@ export function describeQueue(queue: Queue): {
   const why = new Map(plan.reasons.map(r => [r.id, r.why]));
   const fresh = plan.admitted.filter(a => a.resume === undefined);
   const ready = new Map(fresh.map((a, i) => [a.id, i]));
-  const unblock = unblockedByRunning(queue, { admitted: fresh });
+  const unblock = unblockedByRunning(queue, ready);
   const byId = new Map(queue.lines.map(l => [l.id, l]));
   const admit = new Map(
     queue.lines

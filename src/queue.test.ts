@@ -1747,14 +1747,16 @@ describe("describeQueue", () => {
         body("P-1", "after: RUN | touches: src/b.ts"),
       ]),
     ).toEqual(["P-1"]);
-    // a line admittable now: no line is marked; a pause: none either; nothing pending: none
+    // Ready work keeps its claim even when the running line that also blocked a task finishes.
     expect(
       unblock([
         "- [>] RUN | repo: /tmp | touches: src/a.ts | text of run is long enough to be prose here",
         body("FREE", "touches: src/b.ts"),
         body("HELD", "touches: src/a.ts"),
+        body("STILL-HELD", "touches: src"),
+        body("AFTER-FREE", "after: FREE | touches: other.ts"),
       ]),
-    ).toEqual([]);
+    ).toEqual(["HELD"]);
     expect(
       describeQueue(
         parseMd(

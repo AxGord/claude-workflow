@@ -285,20 +285,21 @@ function resumePicks(awaiting: readonly AwaitingLine[]): TreeGroup<QueueLine>[] 
 /**
  * The split of the pending lines between Next and Waiting: Next is the first `NEXT_PICKS` picks of the picker's list (top row and what
  * hangs under it), never tied to the window or the pane's height; an answered wait, which the picker resumes before any pending line,
- * is a pick at the head of them. Every other pending, unparked line is in Waiting, once, in the picker's order (`admitIds`),
+ * is a pick at the head of them. Ready lines come next, then lines the running ones unblock.
+ * Every other pending, unparked line is in Waiting, once, in the picker's order (`admitIds`),
  * as a tree by the same rule: a line kept out only by one pending line that is itself in Waiting hangs under it, any other waits as a root
  * with its reason (a ready line past the five says `ready`). Next + Waiting is every pending line that is not parked, plus the answered waits Next resumes;
  * `nextPending` leaves those out, so `nextPending + waitingCount + parked` is `pending`.
  */
 export function planLayout(q: QueueView): PlanLayout {
-  const top = q.ready.length > 0 ? q.ready : q.unblocked
+  const top = [...q.ready, ...q.unblocked]
   const next = [...resumePicks(q.awaiting ?? []), ...nextGroups(top, q.blocked ?? [])].slice(0, NEXT_PICKS)
   const inNext = new Set(next.flatMap(g => g.ids))
   const known = new Set(q.waiting.map(w => w.id))
   // a ready line past the picks is not in `waiting` (an older snapshot has none of them); it waits for a free slot
   const behind: WaitingLine[] = top
     .filter(l => !inNext.has(l.id) && !known.has(l.id))
-    .map(l => ({ id: l.id, why: q.ready.length > 0 ? 'ready' : (l.wait ?? ''), difficulty: l.difficulty, priority: l.priority ?? '' }))
+    .map(l => ({ id: l.id, why: l.wait ?? 'ready', difficulty: l.difficulty, priority: l.priority ?? '' }))
   const place = new Map((q.admitIds ?? []).map((id, i) => [id, i]))
   const rank = (id: string) => place.get(id) ?? Number.MAX_SAFE_INTEGER
   const lines = [...q.waiting.filter(w => !inNext.has(w.id)), ...behind].sort((a, b) => rank(a.id) - rank(b.id))
@@ -940,7 +941,6 @@ export function paneTree(input: PaneInput): PaneNode {
     // a section lays out as one: when ANY of its rows does not fit the pane, EVERY row takes two lines
     const runTwo = !fitsOneLine(q.running.map(l => `  ${BAR_W} ${markOf(l.id)} ${l.id}  ${whereOf(l.id)} ${sinceOf(l.id)}`), columns)
     const nextMore = isOpen('next-more')
-    // nothing admittable now: Next lists what the running lines unblock, in the picker's order
     // a line kept out only by one Next line hangs under it (a snapshot of an older pane has no `blocked`); the count is every line, hung ones too
     const nextGroupsAll = layout!.next
     const nextCount = layout!.nextCount

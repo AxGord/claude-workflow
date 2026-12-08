@@ -23,10 +23,10 @@ The pane's parts:
   - `⏭ Next`: the next five picks, in the picker's order: priority, then file order. Each is a top row with what hangs under it; fewer when fewer lines can start.
     - Next holds five top rows (`NEXT_PICKS` of `hooks/pane-view.ts`), whatever `batch_size` is and never as many as the pane's height, so its count does not move on a resize. A ready line past them is in Waiting, not folded here.
     - An answered wait is a pick too: the picker resumes it before any pending line, so its row heads Next (`answered <route>, resumes first`), by priority, then the longest wait, and takes one of the five. It is drawn there only, never also under `Awaiting you`.
-    - While no line is admittable but lines run, it lists what the running ones unblock instead: the pending lines kept out only by them, in the order the picker admits them once they end.
-      - GET `/api/queue` gives each such line `unblockOrder`, from the picker's own pass with the running lines done.
+    - Ready lines come after answered waits. Next fills any remaining picks with lines the running ones unblock.
+      - GET `/api/queue` gives these lines `unblockOrder` from a picker pass with current running lines done and ready lines admitted.
       - A parked, backlog or parent-run line is not listed, nor is anything under a pause; an `after:`-a-pending line is listed only under its blocker (below).
-      - Past the window the unblocked lines wait in the Waiting tab too.
+      - Unblocked lines past the five picks are in Waiting.
     - A row of that list ends in a dim tail, what keeps it from starting: `waits: <id> (overlap)` (also `(exclusive)`, `(breaking)`), `after: <id> (running)`, `breaking`. It is cut from the picker's own refusal (`waitTail`; `/api/queue` gives it as `wait`), and cut with `…` before the id is. A line next to admit has none.
     - Next is a tree by `after:`. A pending line kept out only by ONE pending line (from `reason` of `/api/queue`) that is itself a Next row hangs under it as `└ `, the blocker above it since it runs first.
       - A line's pending blockers are reduced first: one that another blocker already waits on, directly or through a chain of `after:`, is implied and dropped.
@@ -34,7 +34,7 @@ The pane's parts:
       - A line with two or more independent blockers, or whose blocker is running, is not hung: it stays out of Next, or stays a flat top row with its tail. A hung row has no tail of its own (its blocker is the row above).
     - It has the pane-height cap, counted in lines, hung ones too, and the `+N more` fold of what the cap hides; nothing to list = `nothing ready`.
     - The priority is a coloured one-cell glyph after the id, one space after the id, never padded to a column: `⇈` urgent red, `↑` high orange, `↓` low grey, normal none and a blank cell.
-    - The dashboard's plan rows use the same glyphs, and its `next:` strip lists the same unblocked rows.
+    - The dashboard's plan rows use the same glyphs, and its `next:` strip lists ready rows followed by unblocked rows.
   - `✓ Done · 14d (n) · $done · parent $P (S%) · branch`: the queue repo's `git log --first-parent` lines carrying a `Slice:` trailer, and the lines that closed with no commit (a report row, below), the Cost tab's 14 days. The heading's parts:
     - The log is of the branch the queue's lands target: the header's `land_branch:` when set, else the repo's checked-out branch (`git branch --show-current`), else `main`. The heading names the branch when it is not `main`.
     - A land made before the repo wrote the trailer, which git does not show, is read from the ledger's task runs that went through a `land` state in the window, of whatever workflow.

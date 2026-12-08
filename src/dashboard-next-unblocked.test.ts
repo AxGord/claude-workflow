@@ -92,6 +92,21 @@ describe("ENG-DASHBOARD-NEXT-UNBLOCKED", () => {
   });
 });
 
+it("the dashboard Next strip lists ready tasks before work unblocked by running tasks", () => {
+  const md = [
+    "# Plan",
+    "batch_size: 2",
+    "## Tasks",
+    "- [>] RUN | repo: /tmp | touches: src | Update source",
+    "- [ ] HELD | repo: /tmp | touches: src/held.ts | priority: high | Update held file",
+    "- [ ] READY | repo: /tmp | touches: docs | Update documentation",
+    "",
+  ].join("\n");
+  const html = renderPlan(describeQueue(parseQueue(markdownToYaml(md), "/tmp/q.md")));
+  const next = html.slice(html.indexOf("next:"), html.indexOf("Running ("));
+  expect(next).toMatch(/READY.*HELD/s);
+});
+
 it("the dashboard running task row shows a Codex limit wait only while it is active", () => {
   const queue = {
     file: "q.yaml",

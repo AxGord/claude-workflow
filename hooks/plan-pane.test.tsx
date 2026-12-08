@@ -1253,6 +1253,23 @@ test('ENG-PANE-NEXT-FIVE: an answered wait is a pick at the head of Next (by pri
   expect('line' in first && first.line.wait).toBe('answered ok, resumes first')
 })
 
+test('Next fills the picks after a resume and a ready line, keeping children with their blocker', () => {
+  const view = queueView('/q.yaml', {
+    batchSize: 2,
+    lines: [
+      ...treeQueue([{ id: 'RUN', status: 'running' }, { id: 'READY', ready: true }]),
+      { ...TREE_BASE, id: 'RESUME', status: 'awaiting', humanWait: { since: '2026-12-01T10:00:00Z', session: 'resume', answered: 'a', route: 'ok' } },
+      ...treeQueue(['U1', 'U2', 'U3', 'U4'].map(id => ({ id, reason: 'after: RUN (running)', wait: 'after: RUN (running)' })))
+        .map((l, i) => ({ ...l, unblockOrder: i })),
+      ...treeQueue([{ id: 'NEXT-KID', after: ['U3'] }, { id: 'WAIT-KID', after: ['U4'] }]),
+    ] as never,
+  })
+  const layout = planLayout(view)
+  expect(idsOf(layout.next)).toEqual(['RESUME', 'READY', 'U1', 'U2', 'U3', 'NEXT-KID'])
+  expect(idsOf(layout.waiting)).toEqual(['U4', 'WAIT-KID'])
+  expect(layout.nextPending + layout.waitingCount).toBe(view.pending)
+})
+
 test('planLayout: a ready line past the five Next holds is a Waiting root with reason `ready`, placed by the picker\'s order after a blocked higher line; what hangs under it hangs in Waiting', () => {
   const layout = planLayout(queueView('/q.yaml', windowQueue()))
   const roots = layout.waiting.map(g => g.entries[0] && 'line' in g.entries[0] ? [g.entries[0].line.id, g.entries[0].line.why] : [])

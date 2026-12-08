@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Plan pane: Next fills five picks with answered waits, ready tasks, then work unblocked by running tasks.
+  The preview preserves ready tasks' claims, and the dashboard lists ready tasks before unblocked tasks.
+  Regression tests: `src/pane-next-fills-with-unblocked.test.ts`, `src/queue.test.ts`,
+  `src/dashboard-next-unblocked.test.ts` and `hooks/plan-pane.test.tsx`. Goes live after a restart.
+
 - engine-task: `parent_edited` and `regate` require a filed `MERGE` verdict on the exact tip before landing.
   Starting another review clears the approval. Regression tests in `src/parent-edited-review.test.ts`,
   `src/parent-rejected-review-repro.test.ts` and `src/parent-edited-precheck.test.ts` cover both gates, interrupted
