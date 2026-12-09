@@ -11,7 +11,7 @@ const PERIOD_MS = 15000
 const STALE_MS = 3 * 24 * 3600 * 1000
 
 // Bump the tag when Snapshot changes shape: a reload then declines the old value.
-const snap = atom({ plugin: 'workflow', key: 'snapshot' } as const, null, { shape: 'snap-15' })
+const snap = atom({ plugin: 'workflow', key: 'snapshot' } as const, null, { shape: 'snap-18' })
 const view = atom({ plugin: 'workflow', key: 'view' } as const, 'plan', { shape: 'view-1' })
 /** Whether the pane is open: the band above the prompt hides while it is (the pane holds the same and more). */
 const paneOpen = atom({ plugin: 'workflow', key: 'paneOpen' } as const, false, { shape: 'pane-open-1' })
@@ -107,6 +107,7 @@ export function parseSession(text: string): Parsed | null {
   const stack = Array.isArray(j.stack) ? j.stack : []
   const claude = typeof j.claude_session_id === 'string' ? j.claude_session_id : ''
   const ctx = (j.context ?? {}) as Record<string, unknown>
+  const mainWake = ctx.main_wake_owed as Partial<NonNullable<SessionRow['mainWake']>> | undefined
   const queueFile = !j.parent_session_id && typeof ctx.queue_file === 'string' ? ctx.queue_file : ''
   if (stack.length === 0) return { mtime: 0, row: null, claude, queueFile: '', execRc: '', step: null }
   const frame = stack[j.active_frame ?? 0] ?? stack[stack.length - 1]
@@ -143,7 +144,8 @@ export function parseSession(text: string): Parsed | null {
       visit: Number(frame?.state_visits?.[state] ?? 0),
       ...(codexWait ? { codexWait } : {}),
       ...(held !== '' ? { held } : {}),
-      ...(typeof ctx.wake_owed === 'string' && ctx.wake_owed !== '' ? { wake: ctx.wake_owed } : {}),
+      ...(!j.suspended_at && !j.agent_id && typeof mainWake?.id === 'string' && typeof mainWake?.message === 'string' && ctx.owner_wake_claimed !== `main:${mainWake.id}` ? { mainWake: { id: mainWake.id, message: mainWake.message } } : {}),
+      ...(!j.suspended_at && typeof ctx.wake_owed === 'string' && ctx.wake_owed !== '' && ctx.owner_wake_claimed !== `agent:${ctx.wake_owed}` ? { wake: ctx.wake_owed } : {}),
       recent: done.slice(-RECENT),
       next: [],
       ...(typeof j.agent_id === 'string' && Number.isFinite(agentAt) ? { agentAt } : {}),
@@ -166,7 +168,7 @@ export function landShasOf(api: { lines?: { id: string; landedSha?: string }[] }
 type ApiLine = { id: string; status: QueueLine['status']; difficulty?: string; mark?: string; model?: string; after?: string; exclusive: boolean; paused: boolean; reason?: string; wait?: string; pickOrder?: number; unblockOrder?: number; admitOrder?: number; priority?: string; lastNote?: string; lastNoteDate?: string; landedSha?: string; ended?: string; humanWait?: { since: string; session: string; question?: string; show?: string[]; route?: string; answered?: string } }
 
 /** The Plan tab's queue, from the engine's /api/queue answer: the picker's own reasons, no parsing of the file here. */
-export function queueView(file: string, api: { batchSize: number; reserveSlots?: number; lines: ApiLine[] }, now: number = Date.now()): QueueView {
+export function queueView(file: string, api: { batchSize: number; windowWakePending?: true; reserveSlots?: number; lines: ApiLine[] }, now: number = Date.now()): QueueView {
   const lines: (QueueLine & { reason: string })[] = api.lines.map(l => ({
     id: l.id,
     status: l.status,
@@ -240,6 +242,7 @@ export function queueView(file: string, api: { batchSize: number; reserveSlots?:
   return {
     file,
     window: api.batchSize,
+    ...(api.windowWakePending === true ? { windowWakePending: true as const } : {}),
     ...(typeof api.reserveSlots === 'number' && api.reserveSlots > 0 ? { reserve: api.reserveSlots } : {}),
     done: lines.filter(l => l.status === 'done').length,
     failed: failedLines.filter(l => l.recent).length,
@@ -827,11 +830,17 @@ async function refreshPool($: any, s: Snapshot): Promise<void> {
   else if ((await read($, poolCountsAtom)) !== null) await update($, poolCountsAtom, () => null)
 }
 
+async function paneStateDir($: any): Promise<string> {
+  const dir = (await $.env.get('STATE_DIR')) || (await $.env.get('WF_STATE_DIR'))
+  if (dir) return dir
+  const home = (await $.env.get('HOME')) ?? ''
+  return `${home}/.claude/workflow-state`
+}
+
 async function build($: any): Promise<Snapshot> {
   const now = await $.clock.now()
   const sid = await $.session.id()
-  const home = (await $.env.get('HOME')) ?? ''
-  const dir = (await $.env.get('WF_STATE_DIR')) ?? `${home}/.claude/workflow-state`
+  const dir = await paneStateDir($)
   await loadGraph($, now)
   const entries = await $.fs.list(dir).catch(() => [])
   const sessions: SessionRow[] = []
@@ -905,8 +914,18 @@ async function build($: any): Promise<Snapshot> {
   }
 }
 
-async function refresh($: any): Promise<Snapshot> {
-  const s = await build($)
+async function refresh($: any, recoverWindow = true): Promise<Snapshot> {
+  let s = await build($)
+  for (const pending of [...wakeFinalizations]) await finalizeWake($, pending)
+  const q = s.queue
+  if (recoverWindow && q?.windowWakePending) {
+    const cli = await queueCli($)
+    if (cli) {
+      const wake = await windowChange(() => processWindowWake($, cli, q.file))
+      if (wake?.stdout) s = await build($)
+      if (wake?.recoveryNeeded && s.queue?.windowWakePending) s = { ...s, windowWakeRecovery: true }
+    }
+  }
   await update($, snap, () => s)
   // a day's fold key leaves with the day: the folded atom does not grow
   await update($, folded, f => pruneLandFolds(f, new Set(s.lands.map(l => l.at.slice(0, 5)))))
@@ -930,6 +949,7 @@ async function refresh($: any): Promise<Snapshot> {
     })
   }
   await sendOwedWakes($, s)
+  await sendMainWakes($, s.sessions)
   // clear Claude Code's own status line text; the pane holds the detail
   $.ui.status(undefined)
   // last: the pool read (about 0.6 s) delays nothing above; only the caller waits for it
@@ -1045,19 +1065,141 @@ export function wakesOwed(rows: readonly SessionRow[], sentKeys: ReadonlySet<str
 /** The owed wakes already sent, so a refresh that still reads the same `wake_owed` sends nothing twice; it keeps only keys a session still carries. */
 const wakesSent = new Set<string>()
 
-/** Sends each owed dispatcher wake with `$.session.send`; a wake that is not delivered stays owed for the next refresh. */
-async function sendOwedWakes($: any, s: Snapshot): Promise<void> {
+type WakeCommand = (action: 'claim' | 'prepare' | 'release' | 'confirm', token?: string) => string[]
+type WakeFinalization = { argv: string[]; running: boolean }
+const wakeFinalizations = new Set<WakeFinalization>()
+
+async function runWakeCommand($: any, argv: string[]): Promise<string | undefined> {
+  try {
+    const reply = await $.process.run(argv, { timeoutMs: 20000 })
+    if (reply.exitCode !== 0) throw new Error(String(reply.stderr || reply.stdout).trim() || `exit ${reply.exitCode}`)
+    return String(reply.stdout).trim()
+  } catch (err) {
+    await $.ui.log(`plan pane wake ${argv[2] === '--window-wake' ? argv[3] : argv[2]}: ${String(err).split('\n')[0]}`)
+  }
+}
+
+async function finalizeWake($: any, pending: WakeFinalization): Promise<boolean> {
+  if (pending.running) return false
+  pending.running = true
+  try {
+    const done = await runWakeCommand($, pending.argv) !== undefined
+    if (done) wakeFinalizations.delete(pending)
+    return done
+  } finally {
+    pending.running = false
+  }
+}
+
+async function sendClaimedWake($: any, command: WakeCommand, send: () => Promise<boolean>): Promise<boolean> {
+  const token = await runWakeCommand($, command('claim'))
+  if (!token) return false
+  const delivered = (await runWakeCommand($, command('prepare', token))) === 'ok' && await send().catch(() => false)
+  const pending = { argv: command(delivered ? 'confirm' : 'release', token), running: false }
+  wakeFinalizations.add(pending)
+  const finalized = await finalizeWake($, pending)
+  return finalized && delivered
+}
+
+async function ownerWakeCommand($: any, session: string, key: string): Promise<WakeCommand | undefined> {
+  const root = (await $.process.hookEnv())?.CLAUDE_PLUGIN_ROOT
+  if (!root) return undefined
+  const [dir, owner] = await Promise.all([paneStateDir($), $.session.id()])
+  return (action, token) => ['node', `${root}/build/session-cli.js`, `${action}-owner-wake`, dir, owner, session, key, ...(token ? [token] : [])]
+}
+
+async function sendMainWake($: any, text: string, wakeId: string): Promise<boolean> {
+  const sessionId = await $.session.id()
+  const result = await $.session.send({ to: { sessionId }, text: `${text}\n\nWake ID: ${wakeId}` }).catch(() => undefined)
+  return result?.isDelivered === true
+}
+
+async function sendMainWakes($: any, rows: readonly SessionRow[]): Promise<number> {
+  let delivered = 0
+  for (const row of rows) {
+    const wake = row.mainWake
+    if (!wake) continue
+    const command = await ownerWakeCommand($, row.id, `main:${wake.id}`)
+    if (command && await sendClaimedWake($, command, () => sendMainWake($, wake.message, wake.id))) delivered++
+  }
+  return delivered
+}
+
+/** Sends an existing agent its wake, or asks main to replace an agent the host says is gone. */
+async function sendDispatcherWake($: any, agent: string, text: string, row?: SessionRow): Promise<boolean> {
+  const result = await $.session.send({ to: { agentId: agent }, text }).catch(() => undefined)
+  if (result?.isDelivered === true) return true
+  if (!row?.wake || (row.state !== 'dispatch' && row.state !== 'collect') ||
+      !String(result?.reason ?? '').includes('no live teammate of this session has the address')) return false
+  const id = JSON.stringify(row.id)
+  const refill = row.state === 'collect' && text === 'lines added' ? ' Then send the new dispatcher `refill`.' : ''
+  return sendMainWake($, `Dispatcher session ${row.id} is at ${row.state} and its linked agent is gone. Read status({ session_id: ${id}, key: "dispatcher_call" }), then spawn and link the replacement using that DRIVER block.${refill}`, `${row.id}:${row.wake}`)
+}
+
+const wakesSending = new Set<string>()
+
+/** Sends each owed dispatcher wake. An undelivered wake stays owed for the next refresh. */
+async function sendOwedWakes($: any, s: Snapshot): Promise<number> {
   const live = new Set(s.sessions.flatMap(r => (r.wake !== undefined ? [`${r.id}:${r.wake}`] : [])))
   for (const k of wakesSent) if (!live.has(k)) wakesSent.delete(k)
+  let delivered = 0
   for (const w of wakesOwed(s.sessions, wakesSent)) {
-    const res = await $.session.send({ to: { agentId: w.agent }, text: DISPATCH_WAKE }).catch(() => undefined)
-    if (res?.isDelivered === true) wakesSent.add(w.key)
+    if (wakesSending.has(w.key)) continue
+    wakesSending.add(w.key)
+    try {
+      const row = s.sessions.find(r => `${r.id}:${r.wake}` === w.key)
+      const command = row && await ownerWakeCommand($, row.id, `agent:${row.wake}`)
+      const message = row?.wake?.startsWith('window-refill:') ? 'lines added' : DISPATCH_WAKE
+      if (command && await sendClaimedWake($, command, () => sendDispatcherWake($, w.agent, message, row))) {
+        wakesSent.add(w.key)
+        delivered++
+      }
+    } finally {
+      wakesSending.delete(w.key)
+    }
   }
+  return delivered
+}
+
+async function queueCli($: any): Promise<string | undefined> {
+  const root = ((await $.process.hookEnv()) as { CLAUDE_PLUGIN_ROOT?: string } | undefined)?.CLAUDE_PLUGIN_ROOT
+  if (typeof root === 'string' && root !== '') return `${root}/scripts/wf-queue`
+}
+
+const WINDOW_WAKE_RECOVERY = 'Run /wf-window recover in the conversation that should start the dispatcher.'
+
+type WindowWakeResult = { stdout: string; woken: number; startPending: boolean; recoveryNeeded?: true }
+async function processWindowWake($: any, cli: string, file: string, recover = false): Promise<WindowWakeResult | undefined> {
+  const argv = [cli, file, '--window-wake']
+  const wake = await $.process.run(argv, { timeoutMs: 120000 }).catch(() => undefined)
+  if (wake?.exitCode !== 0) return undefined
+  const stdout = String(wake.stdout)
+  const start = stdout.split('\n').find(line => line.startsWith('note: The queue ') && line.includes('Start a dispatcher session'))
+  const request = /^window_wake_start(_unowned)? (\S+)$/m.exec(stdout)
+  const unowned = request?.[1] !== undefined
+  let woken = 0
+  if (recover && !unowned) return { stdout, woken, startPending: false }
+  if (start) {
+    const id = request?.[2]
+    if (!id) return { stdout, woken, startPending: true }
+    if (unowned && !recover) return { stdout, woken, startPending: true, recoveryNeeded: true }
+    const conversation = await $.session.id()
+    const command: WakeCommand = (action, token) => [
+      ...argv, unowned && action === 'claim' ? 'recover' : action, id, token ?? conversation,
+    ]
+    if (!await sendClaimedWake($, command, () => sendMainWake($, start.slice('note: '.length), id)))
+      return { stdout, woken, startPending: true }
+    woken++
+  }
+  for (const w of wakesOf(stdout)) {
+    if (await sendDispatcherWake($, w.agent, w.message)) woken++
+  }
+  return { stdout, woken, startPending: false }
 }
 
 /** The queue view of the last refresh; a command run before any refresh has read one waits for the first. */
 async function queueNow($: any): Promise<QueueView | null> {
-  return ((await read($, snap)) ?? (await refresh($)))?.queue ?? null
+  return ((await read($, snap)) ?? (await refresh($, false)))?.queue ?? null
 }
 
 /** The queue with its reserve set to `n` (the key is absent for 0, as `queueView` leaves it). */
@@ -1073,37 +1215,54 @@ function knobsText(q: QueueView): string {
 
 /**
  * Sets the window (`batch_size`) or the reserve (`reserve_slots`) of the queue the pane shows through this engine's own
- * `wf-queue`: no model turn, nothing in any context. A window that grew also wakes the dispatcher agent that holds the
- * queue (the call `wf-queue` names, sent with `$.session.send`); without one, or for the reserve, it takes effect at the
- * next land. Returns the command's text and the toast of a button press: the toast is ONE short line, no newline, since
+ * `wf-queue`. A grown window can wake the dispatcher agent or message the main conversation that owns the session.
+ * A reserve change still takes effect at the next pick. Returns the command's text and the toast of a button press: the toast is ONE short line, no newline, since
  * `$.ui.toast` shows a single clipped line and draws a `\n` as `�`; its reason stays in the queue header.
  */
 async function setKnob($: any, knob: 'window' | 'reserve', n: number, why: string): Promise<{ text: string; toast: string }> {
   const both = (line: string): { text: string; toast: string } => ({ text: line, toast: toastLine(line) })
   const q = await queueNow($)
   if (!q) return both('No work queue in this session.')
-  const root = ((await $.process.hookEnv()) as { CLAUDE_PLUGIN_ROOT?: string } | undefined)?.CLAUDE_PLUGIN_ROOT
-  if (typeof root !== 'string' || root === '') return both("This engine's wf-queue is not found (no plugin root): run wf-queue by hand.")
+  const cli = await queueCli($)
+  if (!cli) return both("This engine's wf-queue is not found (no plugin root): run wf-queue by hand.")
   const was = knob === 'window' ? q.window : (q.reserve ?? 0)
   const grew = n > was
   const label = knob === 'window' ? 'window' : 'reserve'
-  const argv = [`${root}/scripts/wf-queue`, q.file, ...(knob === 'window' ? ['--batch-size', String(n), '--reason', why] : ['--header-set', `reserve_slots=${n}`])]
+  const argv = [cli, q.file, ...(knob === 'window'
+    ? ['--batch-size', String(n), '--reason', why, '--defer-wake', '--conversation', await $.session.id()]
+    : ['--header-set', `reserve_slots=${n}`])]
   const res = await $.process.run(argv, { timeoutMs: 20000 }).catch((err: unknown) => ({ exitCode: -1, stdout: '', stderr: String(err) }))
   if (res.exitCode !== 0) {
     const why1 = String(res.stderr || res.stdout).trim().split('\n')[0] ?? 'wf-queue failed'
     return { text: `${knob === 'window' ? 'batch_size' : 'reserve_slots'} not changed: ${why1}`, toast: toastLine(`not changed: ${why1}`) }
   }
-  // the number shows at once, so the next press (run after this one: see `knobPress`) steps from it
+  // the number shows at once, so the next press (run after this one: see `windowChange`) steps from it
   await update($, snap, cur => (cur?.queue ? { ...cur, queue: knob === 'window' ? { ...cur.queue, window: n } : withReserve(cur.queue, n) } : cur))
   const head = String(res.stdout).trim().split('\n')[0] ?? ''
   const moved = `${label} ${was} → ${n}`
-  if (!grew) return { text: head, toast: moved }
+  const pending = knob === 'window' && String(res.stdout).includes('note: dispatcher wake pending.')
+  if (!grew && !pending) return { text: head, toast: moved }
   let woken = 0
   if (knob === 'window') {
-    for (const w of wakesOf(String(res.stdout))) {
-      const sent = await $.session.send({ to: { agentId: w.agent }, text: w.message }).catch(() => undefined)
-      if (sent?.isDelivered === true) woken++
+    const wakePending = () => ({ text: `${head}\nDispatcher wake did not finish. The pane retries on refresh.`, toast: toastLine(`${moved} · wake pending`) })
+    const wake = pending ? await processWindowWake($, cli, q.file) : undefined
+    if (wake?.recoveryNeeded) return { text: `${head}\n${WINDOW_WAKE_RECOVERY}`, toast: 'Run /wf-window recover' }
+    if (pending && (!wake || wake.startPending)) return wakePending()
+    const stdout = wake?.stdout ?? String(res.stdout)
+    woken += wake?.woken ?? 0
+    if (pending || stdout.includes('note: The queue can admit work. Dispatcher session') ||
+        stdout.includes('the plan pane sends its owed wake.')) {
+      const snapshot = await build($)
+      woken += await sendMainWakes($, snapshot.sessions)
+      woken += await sendOwedWakes($, snapshot)
     }
+    if (!pending) {
+      for (const w of wakesOf(stdout)) {
+        if (await sendDispatcherWake($, w.agent, w.message)) woken++
+      }
+    }
+    const failed = stdout.split('\n').find(line => line.startsWith('note: the automatic pick failed'))
+    if (failed) return { text: `${head}\n${failed}`, toast: toastLine(`${moved} · pick failed`) }
   }
   return {
     text: `${head}\n${woken > 0 ? 'the dispatcher is woken: the grown window admits at once' : 'takes effect at the next land (a window that grows admits nothing by itself)'}`,
@@ -1120,20 +1279,41 @@ function toastLine(text: string): string {
   return line.length <= TOAST_WIDTH ? line : `${line.slice(0, TOAST_WIDTH - 1)}…`
 }
 
-/** A `/wf-window` or `/wf-reserve` run: no N prints the header's numbers, a bad N is refused, else the header is set. */
+async function recoverWindowWake($: any): Promise<string> {
+  const q = await queueNow($)
+  if (!q) return 'No work queue in this session.'
+  const cli = await queueCli($)
+  if (!cli) return "This engine's wf-queue is not found (no plugin root)."
+  const wake = await processWindowWake($, cli, q.file, true)
+  if (!wake) return 'Could not check the pending dispatcher wake.'
+  if (wake.woken) return 'Dispatcher start request sent to this conversation.'
+  if (wake.startPending) return 'Dispatcher wake recovery did not finish. If assigned here, the pane retries it on refresh.'
+  return 'No unowned dispatcher-start request is pending.'
+}
+
+/** Sets or prints a window or reserve. `/wf-window recover` takes ownership of an older start request. */
 async function knobCommand($: any, knob: 'window' | 'reserve', args: string): Promise<{ text: string; isTextDisplayOnly: true }> {
   const name = knob === 'window' ? '/wf-window' : '/wf-reserve'
+  if (knob === 'window' && args.trim() === 'recover') {
+    return { text: await windowChange(() => recoverWindowWake($)), isTextDisplayOnly: true }
+  }
   if (args.trim() === '') {
     const q = await queueNow($)
     return { text: q ? knobsText(q) : 'No work queue in this session.', isTextDisplayOnly: true }
   }
   const n = countOf(args)
   if (n === undefined) return { text: `${name} N: N is a whole number ≥ 0, not "${args.trim()}".`, isTextDisplayOnly: true }
-  return { text: (await setKnob($, knob, n, `owner, ${name}`)).text, isTextDisplayOnly: true }
+  const set = () => setKnob($, knob, n, `owner, ${name}`)
+  return { text: (await (knob === 'window' ? windowChange(set) : set())).text, isTextDisplayOnly: true }
 }
 
-/** Presses of the Running row's `−` / `+`, one after the other: each steps from the result of the press before it, not from the last refresh. */
-let knobPresses: Promise<void> = Promise.resolve()
+// Serialize window changes and refresh recovery through delivery and acknowledgment.
+let windowChanges: Promise<unknown> = Promise.resolve()
+function windowChange<T>(change: () => Promise<T>): Promise<T> {
+  const next = windowChanges.then(change, change)
+  windowChanges = next
+  return next
+}
 
 /** A press on the Running row's `−` / `+`: one step off the window the last press or refresh left; a step below 0 does nothing. The answer is a toast. The reserve has no button. */
 function knobPress($: any, delta: number): Promise<void> {
@@ -1144,8 +1324,7 @@ function knobPress($: any, delta: number): Promise<void> {
     if (n === undefined) return
     $.ui.toast((await setKnob($, 'window', n, 'owner, plan pane')).toast)
   }
-  knobPresses = knobPresses.then(step, step)
-  return knobPresses
+  return windowChange(step)
 }
 
 /** Presses of the Pool tab's budget `−` / `+`, one after the other: each steps from the pool as the press before it left it. */
@@ -1188,7 +1367,7 @@ export const register: Register = on => {
     await $.command.register({ name: 'wf-plan', description: 'Toggle the workflow plan pane (running pipelines, next lines, lands)' })
     await $.command.register({ name: 'wf-map', description: "Print the live workflow map's URL (the engine's dashboard)" })
     // after the two above: a built-in that holds either name must not keep them off
-    await registerCommand($, 'wf-window', "Set the plan queue's window (batch_size), or print it with no N", '[N]')
+    await registerCommand($, 'wf-window', "Set or print the plan queue's window, or recover an unowned dispatcher start", '[N|recover]')
     await registerCommand($, 'wf-reserve', "Set the plan queue's reserve slots (reserve_slots), or print them with no N", '[N]')
     void refresh($)
     $.clock.every(PERIOD_MS, () => void refresh($))

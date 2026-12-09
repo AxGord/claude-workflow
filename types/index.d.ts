@@ -15,8 +15,10 @@ export type SessionRow = {
   /** the condition of the parent's hold on this blocked task (`context.parent_hold`); absent: no hold */
   held?: string
   codexWait?: string
-  /** `context.wake_owed`: the engine ran the pick of a queue write while this dispatcher agent idled, so its agent is owed a `dispatch` message (the pane sends it once per value); absent: none */
+  /** `context.wake_owed`: the agent is owed a `dispatch` message after a pick or a window raise at dispatch. */
   wake?: string
+  /** One queue-write wake owed to the owner of an agentless dispatcher session. */
+  mainWake?: { id: string; message: string }
   /** the last moves, oldest first */
   recent: { from: string; to: string; at: number }[]
   /** where the current state can go, from the workflow's graph (`name→target`, exec `code→target`); empty unknown */
@@ -63,6 +65,7 @@ export type FailedSpend = { usd: number; parentUsd: number; missing: number; unm
 
 export type QueueView = {
   file: string
+  windowWakePending?: true
   window: number
   /** the header's `reserve_slots:` (extra slots above the window for an answered or urgent line); absent = none */
   reserve?: number
@@ -157,6 +160,8 @@ export type Snapshot = {
   at: number
   sessions: SessionRow[]
   queue: QueueView | null
+  /** The queue has an unowned dispatcher-start wake that the user can recover. */
+  windowWakeRecovery?: true
   lands: Land[]
   /** the branch `lands` was read from (the queue header's `land_branch:`, else the queue repo's checked-out branch, else `main`) */
   landBranch?: string

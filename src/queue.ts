@@ -56,6 +56,7 @@ import {
 } from "./queue-hygiene.js";
 import { waitTail } from "./queue-wait.js";
 import { DIFFICULTY_MAX, TASK_PRIORITY_OFFSETS } from "./types.js";
+import { changeWakeClaim, type WakeAction, type WakeClaim } from "./wake-claim.js";
 
 export const QUEUE_EXIT = {
   ADMITTED: 0,
@@ -1388,6 +1389,7 @@ function workflowView(queue: Queue, line: QueueLine): string | undefined {
 export function describeQueue(queue: Queue): {
   readonly file: string;
   readonly batchSize: number;
+  readonly windowWakePending?: true;
   /** The header's `reserve_slots:`, set only when above 0. */
   readonly reserveSlots?: number;
   /** The header's `land_branch:` (the branch the queue's lands target), set only when the header names one. */
@@ -1413,6 +1415,7 @@ export function describeQueue(queue: Queue): {
   return {
     file: queue.file,
     batchSize: queue.batchSize,
+    ...(pendingWindowWake(queue) ? { windowWakePending: true as const } : {}),
     ...(queue.reserveSlots > 0 ? { reserveSlots: queue.reserveSlots } : {}),
     ...(landBranch !== "" ? { landBranch } : {}),
     ...(queue.archived.size > 0 ? { archivedIds: [...queue.archived.keys()] } : {}),
@@ -2275,6 +2278,8 @@ export async function markQueue(
 
 /** The header key a temporary window keeps what it replaced in. */
 const WINDOW_UNTIL = "window_until";
+/** The pending window raise, including the pane conversation that can claim a dispatcher-start wake. */
+const WINDOW_WAKE = "window_wake";
 
 interface WindowUntil {
   readonly task: string;
@@ -2304,6 +2309,7 @@ function endWindow(e: Editable, id: string): WindowRestored | undefined {
   if (w.reason !== "") e.doc.set("reason", w.reason);
   else e.doc.delete("reason");
   e.doc.delete(WINDOW_UNTIL);
+  e.doc.delete(WINDOW_WAKE);
   return { task: id, from: e.queue.batchSize, to: w.batch_size, reason: w.reason };
 }
 
@@ -3181,6 +3187,89 @@ export interface HeaderResult {
   readonly droppedUntil?: string;
 }
 
+interface WindowWake {
+  readonly id: string;
+  readonly conversation?: string;
+  readonly claim?: WakeClaim;
+  readonly from: number;
+  readonly to: number;
+}
+
+/** The CLI's unfinished window wake, written atomically with the new window. */
+export function pendingWindowWake(queue: Queue): WindowWake | undefined {
+  try {
+    const wake = JSON.parse(queue.header[WINDOW_WAKE] ?? "null") as WindowWake | null;
+    if (
+      wake &&
+      typeof wake.id === "string" &&
+      Number.isInteger(wake.from) &&
+      wake.from < wake.to &&
+      wake.to === queue.batchSize
+    )
+      return wake;
+  } catch {
+    // A hand-edited or older queue can have no usable wake record.
+  }
+}
+
+/** Finish a processed wake unless the queue still needs a dispatcher-start request. */
+export async function finishWindowWake(
+  file: string,
+  id: string,
+  canStart: (queue: Queue) => boolean,
+): Promise<boolean> {
+  const result = await withQueueLock(file, () =>
+    replanning(file, () => {
+      const e = editable(file);
+      const wake = pendingWindowWake(e.queue);
+      if (wake?.id !== id) return "finished";
+      if (canStart(e.queue)) return "pending";
+      e.doc.delete(WINDOW_WAKE);
+      return writeText(e.queue, e.doc.toString(YAML_OUT)) ? "finished" : false;
+    }),
+  );
+  return result === "finished";
+}
+
+export function updateWindowWakeClaim(
+  file: string,
+  action: WakeAction | "recover",
+  id: string,
+  credential: string,
+  canStart: (queue: Queue) => boolean,
+): Promise<string> {
+  return withQueueLock(file, () =>
+    replanning(file, () => {
+      const e = editable(file);
+      const wake = pendingWindowWake(e.queue);
+      if (wake?.id !== id) return "";
+      // Recovery assigns an unowned wake under the same lock as its first claim.
+      if (action === "recover") {
+        if (wake.conversation !== undefined || !credential.trim() || !canStart(e.queue)) return "";
+      } else if (action === "claim" && wake.conversation !== credential) return "";
+      const change = changeWakeClaim(
+        wake.claim,
+        action === "recover" ? "claim" : action,
+        id,
+        credential,
+      );
+      if (!change) return "";
+      if (action === "prepare" && !canStart(e.queue)) {
+        e.doc.delete(WINDOW_WAKE);
+        return writeText(e.queue, e.doc.toString(YAML_OUT)) ? "" : false;
+      }
+      if (action === "confirm") e.doc.delete(WINDOW_WAKE);
+      else
+        e.doc.set(WINDOW_WAKE, {
+          ...wake,
+          ...(action === "recover" ? { conversation: credential } : {}),
+          claim: change.claim,
+        });
+      return writeText(e.queue, e.doc.toString(YAML_OUT)) ? change.reply : false;
+    }),
+  );
+}
+
 /** `until` of a temporary window: `<TASK-ID> done`. */
 const UNTIL_RE = /^(\S+) done$/;
 
@@ -3196,7 +3285,8 @@ export async function setQueueWindow(
   batchSize: number,
   reason: string,
   until?: string,
-): Promise<HeaderResult> {
+  recordWake?: Pick<WindowWake, "id" | "conversation">,
+): Promise<HeaderResult & { wakePending?: boolean }> {
   if (!Number.isInteger(batchSize) || batchSize < 0)
     throw new QueueError(`batch_size is a whole number ≥ 0, not ${batchSize}`);
   const why = reason.trim();
@@ -3204,7 +3294,30 @@ export async function setQueueWindow(
   const task = until === undefined ? undefined : UNTIL_RE.exec(until.trim())?.[1];
   if (until !== undefined && (task === undefined || !ID_RE.test(task)))
     throw new QueueError(`until is "<TASK-ID> done", not "${until}"`);
-  return writing(file, e => applyQueueWindow(e, batchSize, why, task), lessonsEvery);
+  return writing(
+    file,
+    e => {
+      const wake = recordWake === undefined ? undefined : pendingWindowWake(e.queue);
+      if (
+        wake?.to === batchSize &&
+        task !== undefined &&
+        task === windowUntilOf(e.queue.header)?.task &&
+        why === e.queue.batchComment
+      )
+        return { from: batchSize, to: batchSize, reason: why, until: task, wakePending: true };
+      const result = applyQueueWindow(e, batchSize, why, task);
+      const pending =
+        result.from === result.to
+          ? wake
+          : recordWake !== undefined && result.from < result.to
+            ? { ...recordWake, from: result.from, to: result.to }
+            : undefined;
+      if (!pending) return result;
+      e.doc.set(WINDOW_WAKE, pending);
+      return { ...result, wakePending: true };
+    },
+    lessonsEvery,
+  );
 }
 
 function applyQueueWindow(
@@ -3225,6 +3338,7 @@ function applyQueueWindow(
       );
   }
   if (task === undefined) e.doc.delete(WINDOW_UNTIL);
+  if (was.size !== batchSize) e.doc.delete(WINDOW_WAKE);
   e.doc.set("batch_size", batchSize);
   if (e.doc.has("reason")) e.doc.set("reason", why);
   else {

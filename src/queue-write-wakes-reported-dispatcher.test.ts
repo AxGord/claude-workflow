@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
-import { Engine, WAKE_OWED_KEY } from "./engine.js";
+import { Engine, MAIN_WAKE_OWED_KEY, WAKE_OWED_KEY } from "./engine.js";
 import { Executor } from "./executor.js";
 import { Loader } from "./loader.js";
 import { ownerPid, OWNER_PID_ENV } from "./owner-pid.js";
@@ -180,7 +180,7 @@ it("reopening the window at report runs the linked dispatcher's pick once", asyn
 });
 
 it("reopening the window at report names the transition for a main-driven dispatcher", async () => {
-  const { id, state, statusOf, header, dryRun, move } = await campaign(false);
+  const { id, state, statusOf, header, dryRun, move, storage } = await campaign(false);
   const reply = await header(1);
   expect(state()).toBe("report");
   expect(statusOf("NEXT")).toBe("pending");
@@ -188,7 +188,13 @@ it("reopening the window at report names the transition for a main-driven dispat
   expect(preview).toContain("WOULD ADMIT NEXT");
   expect(reply).toContain(`transition({ session_id: "${id}", transition: "refill" })`);
 
+  const owed = storage.read(id)!.context[MAIN_WAKE_OWED_KEY] as { id: string; message: string };
+  expect(owed?.message).toContain(id);
+  await header(2);
+  expect(storage.read(id)!.context[MAIN_WAKE_OWED_KEY]).toEqual(owed);
+
   await move("refill");
+  expect(storage.read(id)!.context[MAIN_WAKE_OWED_KEY]).toBeUndefined();
   expect(state()).toBe("dispatch");
   expect(statusOf("NEXT")).toBe("running");
 });

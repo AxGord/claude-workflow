@@ -65,6 +65,7 @@ const ran: string[] = []
 
 /** What a `wf-queue` run answers (the engine's own script, run by `/wf-window`, `/wf-reserve` and the Plan tab's buttons); undefined: the script is not stubbed (exit 1). */
 let wfQueue: ((argv: string[]) => { exitCode: number; stdout: string; stderr: string }) | undefined
+let sessionCli: ((argv: string[]) => { exitCode: number; stdout: string; stderr: string }) | undefined
 /** What a `wf-run` run answers (the Pool tab's budget buttons run `wf-run --budget-by`); undefined: the script is not stubbed (exit 1). */
 let wfRun: ((argv: string[]) => { exitCode: number; stdout: string; stderr: string }) | undefined
 /** While set, a `wf-queue` run waits for it: a slow script, so a second press comes in before the first one is done. */
@@ -72,21 +73,26 @@ let wfQueueGate: Promise<void> | undefined
 
 /** Every `$.session.send` of a test (a dispatcher woken), and every toast and log line. */
 const sent: unknown[] = []
+let missingRecipient: string | undefined
+let rejectNextSend = false
 const toasts: string[] = []
 const logs: string[] = []
 /** Command names `command.register` refuses (a built-in holds them). */
 const takenNames = new Set<string>()
 
 /** `ticking`: the clock moves only when the test advances it, and the 15 s refresh fires on that (returned). */
-function engine(on: any, withQueue: boolean, landed?: { git: string | ((req: unknown) => string); ledger: string }, ticking = false) {
+function engine(on: any, withQueue: boolean, landed?: { git: string | ((req: unknown) => string); ledger: string }, ticking = false, conversation = () => SID) {
   panes.splice(0)
   fetched.splice(0)
   ran.splice(0)
   sent.splice(0)
+  missingRecipient = undefined
+  rejectNextSend = false
   toasts.splice(0)
   logs.splice(0)
   takenNames.clear()
   wfQueue = undefined
+  sessionCli = undefined
   wfRun = undefined
   wfQueueGate = undefined
   sessionText = SESSION
@@ -100,7 +106,7 @@ function engine(on: any, withQueue: boolean, landed?: { git: string | ((req: unk
   workflowsReply = undefined
   waitFileText = undefined
   const clock = ticking ? mock.clock(on, { now: NOW }) : undefined
-  on('session.id', () => ({ value: SID }))
+  on('session.id', () => ({ value: conversation() }))
   if (!ticking) on('clock.now', () => ({ value: NOW + clockShift }))
   on('env.get', (_: unknown, e: { name: string }) => ({ value: e.name === 'WF_STATE_DIR' ? STATE_DIR : undefined }))
   on('fs.list', () => ({
@@ -119,9 +125,15 @@ function engine(on: any, withQueue: boolean, landed?: { git: string | ((req: unk
     return { value: e.path.endsWith('ledger.jsonl') ? (landed?.ledger ?? '') : withQueue ? sessionText : sessionText.replace(`"queue_file":"${QUEUE}"`, '"x":1') }
   })
   on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_ROOT: '/engine' } }))
-  on('session.send', (_: unknown, e: unknown) => {
+  on('session.send', (_: unknown, e: { to: string }) => {
+    if (rejectNextSend) {
+      rejectNextSend = false
+      throw new Error('send interrupted')
+    }
     sent.push(e)
-    return { isDelivered: true }
+    return missingRecipient === e.to
+      ? { isDelivered: false, reason: 'no live teammate of this session has the address' }
+      : { isDelivered: true }
   })
   on('ui.toast', (_: unknown, e: { text: string }) => {
     toasts.push(e.text)
@@ -139,6 +151,9 @@ function engine(on: any, withQueue: boolean, landed?: { git: string | ((req: unk
       return { value: wfQueue(argv) }
     }
     if (argv[0]?.endsWith('/scripts/wf-run') && wfRun) return { value: wfRun(argv) }
+    if (argv[1]?.endsWith('/build/session-cli.js')) {
+      return { value: sessionCli?.(argv) ?? { exitCode: 0, stdout: 'ok\n', stderr: '' } }
+    }
     return { value: landed ? { exitCode: 0, stdout: typeof landed.git === 'function' ? landed.git(e) : landed.git, stderr: '' } : { exitCode: 1, stdout: '', stderr: '' } }
   })
   on('http.fetch', (_: unknown, e: { url: string }) => {
@@ -2412,7 +2427,7 @@ test('/wf-window N and /wf-reserve N set the header through wf-queue on the queu
   expect(rsv.text).toContain('reserve_slots (none) → 1')
   const runs = ran.map(r => JSON.parse(r) as { argv: string[] }).filter(r => r.argv[0] === WF_QUEUE).map(r => r.argv)
   expect(runs).toEqual([
-    [WF_QUEUE, QUEUE_FILE, '--batch-size', '4', '--reason', 'owner, /wf-window'],
+    [WF_QUEUE, QUEUE_FILE, '--batch-size', '4', '--reason', 'owner, /wf-window', '--defer-wake', '--conversation', SID],
     [WF_QUEUE, QUEUE_FILE, '--header-set', 'reserve_slots=1'],
   ])
 })
@@ -2445,6 +2460,7 @@ test('a window that grows wakes the dispatcher agent wf-queue names; one that sh
   expect(sent).toMatchObject([{ to: 'agent-9', text: 'lines added' }])
   expect(grown.text).toContain('the dispatcher is woken')
   sent.splice(0)
+  missingRecipient = undefined
   const shrunk = await $.command.run({ command: 'wf-window', args: '1' })
   expect(sent).toEqual([])
   expect(shrunk.text).not.toContain('takes effect')
@@ -2471,6 +2487,50 @@ test("a wf-queue that fails is shown as not changed, and the window's own refusa
   expect(out.text).toContain('batch_size not changed: wf-queue: batch_size is a whole number')
 })
 
+test('a failed refill still displays the committed window and retrying the same size finishes its wake', async ($, on) => {
+  engine(on, true)
+  let wakeCalls = 0
+  wfQueue = argv => {
+    if (argv.includes('--batch-size')) {
+      return { exitCode: 0, stdout: 'batch_size committed\nnote: dispatcher wake pending.\n', stderr: '' }
+    }
+    expect(argv.slice(1)).toEqual([QUEUE_FILE, '--window-wake'])
+    wakeCalls++
+    return { exitCode: wakeCalls === 1 ? 1 : 0, stdout: '', stderr: '' }
+  }
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  const first = await $.command.run({ command: 'wf-window', args: '3' })
+  expect(first.text).toContain('batch_size committed\nDispatcher wake did not finish')
+  expect((await $.command.run({ command: 'wf-window', args: '' })).text).toContain('batch_size 3')
+  await $.command.run({ command: 'wf-window', args: '3' })
+  expect(wakeCalls).toBe(2)
+})
+
+test('a linked report refill has its own timeout and sends only the dispatcher wake', async ($, on) => {
+  engine(on, true)
+  const session = JSON.parse(SESSION)
+  session.agent_id = 'agent-report'
+  session.stack[0].current_state = 'report'
+  sessionText = JSON.stringify(session)
+  wfQueue = argv => {
+    if (argv.includes('--batch-size')) {
+      expect(argv).toContain('--defer-wake')
+      return { exitCode: 0, stdout: 'batch_size 2 → 3\nnote: dispatcher wake pending.\n', stderr: '' }
+    }
+    expect(argv.slice(1)).toEqual([QUEUE_FILE, '--window-wake'])
+    session.stack[0].current_state = 'dispatch'
+    session.context.wake_owed = 'linked-report'
+    sessionText = JSON.stringify(session)
+    sessionTouch++
+    return { exitCode: 0, stdout: '', stderr: '' }
+  }
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  expect((await $.command.run({ command: 'wf-window', args: '3' })).text).toContain('the dispatcher is woken')
+  expect(sent).toMatchObject([{ to: 'agent-report', text: 'dispatch' }])
+  const wakeRun = ran.map(r => JSON.parse(r)).find(r => r.argv.includes('--window-wake'))
+  expect(wakeRun.init.timeoutMs).toBeGreaterThan(60000)
+})
+
 test('the Running row buttons step the window through wf-queue; the pane has no reserve button', async ($, on) => {
   engine(on, true)
   wfQueue = () => ({ exitCode: 0, stdout: 'ok\n', stderr: '' })
@@ -2480,8 +2540,8 @@ test('the Running row buttons step the window through wf-queue; the pane has no 
   await ui.press({ key: 'window-inc' })
   await ui.press({ key: 'window-dec' })
   expect(wfRuns()).toEqual([
-    [QUEUE_FILE, '--batch-size', '3', '--reason', 'owner, plan pane'],
-    [QUEUE_FILE, '--batch-size', '1', '--reason', 'owner, plan pane'],
+    [QUEUE_FILE, '--batch-size', '3', '--reason', 'owner, plan pane', '--defer-wake', '--conversation', SID],
+    [QUEUE_FILE, '--batch-size', '1', '--reason', 'owner, plan pane', '--defer-wake', '--conversation', SID],
   ])
   expect(toasts).toHaveLength(2)
   // the pane draws no reserve button: its old key is no button
@@ -2591,4 +2651,134 @@ test('a refresh sends `dispatch` to the dispatcher agent whose session carries w
   await $.command.run({ command: 'wf-plan', args: '' })
   await $.command.run({ command: 'wf-plan', args: '' })
   expect(sent).toMatchObject([{ to: 'agent-owed', text: 'dispatch' }])
+})
+
+test('a cold pane refresh honors a persisted delivered owner wake', async ($, on) => {
+  engine(on, true)
+  const session = JSON.parse(SESSION)
+  session.context.main_wake_owed = { id: 'previous-pane', message: 'spawn the dispatcher' }
+  session.context.owner_wake_claimed = 'main:previous-pane'
+  sessionText = JSON.stringify(session)
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  await $.command.run({ command: 'wf-plan', args: '' })
+  expect(sent).toEqual([])
+  expect(ran.some(request => request.includes('claim-owner-wake'))).toBe(false)
+})
+
+test('a failed release is logged and retried before the next owner send', async ($, on) => {
+  engine(on, true)
+  const session = JSON.parse(SESSION)
+  session.context.main_wake_owed = { id: 'retry', message: 'spawn the dispatcher' }
+  sessionText = JSON.stringify(session)
+  rejectNextSend = true
+  const actions: string[] = []
+  let claimed = false
+  let releases = 0
+  const releaseFailed = Promise.withResolvers<void>()
+  sessionCli = argv => {
+    const action = argv[2]!
+    if (action === 'claim-owner-wake') {
+      if (claimed || session.context.owner_wake_claimed) return { exitCode: 0, stdout: '', stderr: '' }
+      claimed = true
+    } else {
+      expect(argv.at(-1)).toBe('token')
+    }
+    actions.push(action)
+    if (action === 'release-owner-wake') {
+      if (++releases === 1) {
+        releaseFailed.resolve()
+        return { exitCode: 1, stdout: '', stderr: 'session lock unavailable' }
+      }
+      claimed = false
+    }
+    if (action === 'confirm-owner-wake') {
+      session.context.owner_wake_claimed = 'main:retry'
+      sessionText = JSON.stringify(session)
+      sessionTouch++
+    }
+    return { exitCode: 0, stdout: action === 'claim-owner-wake' ? 'token' : 'ok', stderr: '' }
+  }
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  await releaseFailed.promise
+  expect(sent).toEqual([])
+  for (let i = 0; i < 3; i++) await $.command.run({ command: 'wf-plan', args: '' })
+  expect(logs.join('\n')).toContain('release-owner-wake: Error: session lock unavailable')
+  expect(actions).toEqual(['claim-owner-wake', 'prepare-owner-wake', 'release-owner-wake',
+    'release-owner-wake', 'claim-owner-wake', 'prepare-owner-wake', 'confirm-owner-wake'])
+  expect(sent).toMatchObject([{ to: SID, text: 'spawn the dispatcher\n\nWake ID: retry' }])
+})
+
+test('refresh shows an unowned start wake and /wf-window recover sends it once', async ($, on) => {
+  engine(on, true)
+  const originalQueue = { ...API_QUEUE }
+  API_QUEUE.windowWakePending = true
+  const actions: string[] = []
+  wfQueue = argv => {
+    expect(argv.slice(1, 3)).toEqual([QUEUE_FILE, '--window-wake'])
+    const action = argv[3]
+    if (!action) return { exitCode: 0, stdout: API_QUEUE.windowWakePending
+      ? 'note: The queue can admit work. Start a dispatcher session\nwindow_wake_start_unowned legacy-start\n' : '', stderr: '' }
+    expect(argv.slice(4)).toEqual(['legacy-start', action === 'recover' ? SID : 'token'])
+    actions.push(action)
+    if (action === 'confirm') API_QUEUE.windowWakePending = false
+    return { exitCode: 0, stdout: action === 'recover' ? 'token' : 'ok', stderr: '' }
+  }
+  try {
+    await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+    await $.command.run({ command: 'wf-plan', args: '' })
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    const texts = (await ui.findAll({ type: 'Text' })).map((t: any) => t.text as string)
+    expect(texts).toContain('Dispatcher start pending · /wf-window recover')
+    expect(actions).toEqual([])
+    expect(sent).toEqual([])
+
+    const reply = await $.command.run({ command: 'wf-window', args: 'recover' })
+    expect(reply.text).toBe('Dispatcher start request sent to this conversation.')
+    await $.command.run({ command: 'wf-plan', args: '' })
+    await $.command.run({ command: 'wf-plan', args: '' })
+    expect(actions).toEqual(['recover', 'prepare', 'confirm'])
+    expect(sent).toMatchObject([{ to: SID, text: 'The queue can admit work. Start a dispatcher session\n\nWake ID: legacy-start' }])
+    await ui.unmount()
+  } finally {
+    Object.assign(API_QUEUE, originalQueue)
+    delete API_QUEUE.windowWakePending
+  }
+})
+
+test('the sending pane retries a failed start acknowledgment on refresh', async ($, on) => {
+  engine(on, true)
+  const actions: string[] = []
+  let confirmations = 0
+  wfQueue = argv => {
+    if (argv[2] === '--batch-size') return { exitCode: 0, stdout: 'batch_size 2 → 3\nnote: dispatcher wake pending.\n', stderr: '' }
+    expect(argv.slice(1, 3)).toEqual([QUEUE_FILE, '--window-wake'])
+    const action = argv[3]
+    if (!action) return { exitCode: 0, stdout: 'note: The queue can admit work. Start a dispatcher session\nwindow_wake_start start-id\n', stderr: '' }
+    expect(argv.slice(4)).toEqual(['start-id', action === 'claim' ? SID : 'token'])
+    actions.push(action)
+    if (action === 'confirm' && ++confirmations === 1)
+      return { exitCode: 1, stdout: '', stderr: 'queue lock unavailable' }
+    return { exitCode: 0, stdout: action === 'claim' ? 'token' : 'ok', stderr: '' }
+  }
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  const window = await $.command.run({ command: 'wf-window', args: '3' })
+  expect(window.text).toContain('Dispatcher wake did not finish')
+  expect(logs.join('\n')).toContain('confirm: Error: queue lock unavailable')
+  await $.command.run({ command: 'wf-plan', args: '' })
+  expect(actions).toEqual(['claim', 'prepare', 'confirm', 'confirm'])
+  expect(sent).toMatchObject([{ to: SID, text: 'The queue can admit work. Start a dispatcher session\n\nWake ID: start-id' }])
+})
+
+test('a gone dispatcher’s owed wake asks main to spawn its replacement once', async ($, on) => {
+  engine(on, true)
+  missingRecipient = 'agent-gone'
+  sessionText = JSON.stringify({ ...(JSON.parse(SESSION) as Record<string, unknown>), agent_id: missingRecipient, context: { queue_file: QUEUE, wake_owed: '2026-11-07T10:04:31Z' } })
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  await $.command.run({ command: 'wf-plan', args: '' })
+  await $.command.run({ command: 'wf-plan', args: '' })
+  expect(sent).toHaveLength(2)
+  expect(sent[0]).toMatchObject({ to: 'agent-gone', text: 'dispatch' })
+  expect(sent[1]).toMatchObject({ to: SID })
+  expect((sent[1] as { text: string }).text).toContain('status({ session_id: "wf-root", key: "dispatcher_call" })')
+  expect((sent[1] as { text: string }).text).toContain('Wake ID: wf-root:2026-11-07T10:04:31Z')
 })

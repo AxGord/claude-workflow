@@ -132,6 +132,16 @@ An MCP queue write that opens a slot at a dispatcher's `report` runs its `refill
 agent. When the main conversation drives the dispatcher, the reply names the session and transition.
 Only one server claims the refill. If the pick fails, the reply names the session, its new state
 and any retry the owning conversation can take.
+The plan pane commits a wider queue window before it runs a refill. Refresh recovers
+pending wakes. If the window opens a slot, the pane wakes the dispatcher agent or asks
+main to replace a dead link. For an agentless session it gives main the refill or spawn
+instructions. With no dispatcher session, the pane asks the conversation that raised
+the window to start one while work is still admissible. Delivery to main is at least once.
+After a sender exits, a pane in the same conversation can resend an unacknowledged wake
+with the same ID. If an older pane left a start request without a conversation ID,
+run `/wf-window recover` in the conversation that should start the dispatcher.
+Without the pane, the CLI prints the `SendMessage` call for a linked dispatcher at `dispatch`.
+
 Set `lessons_every` through `queue_header` or `wf-queue`. It also covers task sync and linear landing,
 the model table, drivers, agent types, the curator (`wf-curator`; hygiene at `queue_add`), and the routing census
 (`wf-routing-census`).

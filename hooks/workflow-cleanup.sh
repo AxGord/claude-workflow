@@ -8,7 +8,7 @@
 # retained terminal sessions so the state dir never grows unbounded.
 # Modifies JSON files directly — does NOT depend on MCP server being alive.
 read -t 1 -r INPUT
-STATE_DIR="${STATE_DIR:-$HOME/.claude/workflow-state}"
+STATE_DIR="${STATE_DIR:-${WF_STATE_DIR:-$HOME/.claude/workflow-state}}"
 NOW=$(date -u +"%Y-%m-%dT%H:%M:%S.000Z")
 # Mirror of KEEP_TERMINAL_SESSIONS in src/types.ts
 KEEP_TERMINAL=3

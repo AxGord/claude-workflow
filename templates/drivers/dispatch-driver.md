@@ -9,6 +9,9 @@ Main decides, and it hears from you in the cases of § Hand-backs only.
 Spawned as the `workflow:dispatcher` agent type (`agents/dispatcher.md`), from the DRIVER block `start` of D
 rendered (`src/driver.ts`, kept in D's context as `dispatcher_call`).
 
+An admissible queue write can ask main to spawn or replace you. Main takes any named refill before spawning when
+it needs to bring the session to `dispatch`. Read the session's current state on startup as usual.
+
 ## Start
 1. `status({session_id: D})` ONCE. After that every `transition` reply IS the next prompt: never call
    `status` on D again, except after a context reset or a message from main.
@@ -123,7 +126,8 @@ then needs nothing.
     your own request. Never relay it bare, reworded or as a question.
   - a worker's, reviewer's or driver's line it relays → as the next bullet.
   - `dispatch` (the engine's own wake, sent by the plan pane after a queue write, or by main when the pane is absent): the engine took the pick of a queue write itself
-    (`queue_add`, `queue_edit` …) while you idled at `collect`, so D now stands at `dispatch` with the admitted lines. `status({session_id: D})`
+    (`queue_add`, `queue_edit` …) while you idled at `collect` or `report`, or a wider window found D already at `dispatch`.
+    `status({session_id: D})`
     and start them first, § `dispatch`; no `refill`, no transition before that. D at `collect` instead: `status({session_id: D})` once and
     handle the `NEEDS-PARENT … reason=stale` lines it lists as `collect` says (the engine's watchdog sends this wake when a task session has
     stood stale past `stale_task_after` with nobody calling the engine); no such line: nothing to do. A wake that finds D

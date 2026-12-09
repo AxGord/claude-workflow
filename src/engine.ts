@@ -164,9 +164,12 @@ const SLOT_OWED_KEY = "slot_owed";
 /**
  * The dispatcher's context key set when the engine ran a pick for a queue write while the dispatcher agent was idle at
  * `collect` or `report`: its value is the time of the pick, the session now stands at `dispatch` and its agent has to be woken to
- * start the admitted lines. The plan pane sends that wake; the dispatcher's next transition clears the key.
+ * start the admitted lines. A CLI window raise can also wake a dispatcher at `collect` or `dispatch`.
+ * The plan pane sends that wake; the dispatcher's next transition clears the key.
  */
 export const WAKE_OWED_KEY = "wake_owed";
+export const MAIN_WAKE_OWED_KEY = "main_wake_owed";
+export const OWNER_WAKE_CLAIM_KEY = "owner_wake_claimed";
 
 /** Milliseconds between two passes of the stale watchdog (`Engine.watchdogPass`). */
 const WATCHDOG_PASS_MS = 60_000;
@@ -175,8 +178,9 @@ const WATCHDOG_PASS_MS = 60_000;
 export interface QueueWriteOutcome {
   readonly session: string;
   readonly agent: string | undefined;
-  /** `picked`: the engine ran the pick; `owed`: it runs at `collect` with no answer held; `refill`: main takes the report route; `failed`: the automatic refill ended at `pick_failed`. */
-  readonly kind: "picked" | "owed" | "refill" | "failed";
+  /** `picked`: the engine ran the pick; `owed`: it runs at `collect` with no answer held; `main`: the owner must act; `failed`: the automatic refill ended at `pick_failed`. */
+  readonly kind: "picked" | "owed" | "main" | "failed";
+  readonly message?: string;
   /** Whether the failed pick declares a retry route. */
   readonly retry?: boolean;
   /** the state the session stands at after the write */
@@ -1584,11 +1588,18 @@ export class Engine {
    * holds the queue, one standing at `collect` with a free slot takes the pick now (the same `slot_free` of a land, so
    * the pick, its lock and its admission are the picker's own); one at `dispatch` or a running `pick` owes it until it next stands
    * at `collect`; an unrouted `pick` is recovered even when no line is admissible. New picks still require admission.
-   * At `report`, take the workflow's `refill: pick` when work is admissible, or tell main to take it if main drives
-   * the session. Header writes use only this report path and keep their existing nudges in other states.
+   * At `report`, take the workflow's `refill: pick` for a linked dispatcher when work is admissible.
+   * For an agentless session at `report`, `collect` or `dispatch`, record the owner's wake instead.
+   * Header writes keep the existing agent nudges outside report.
    * The picker locks the queue and skips lines already running.
    */
-  public async pickOnQueueWrite(file: string, reportOnly = false): Promise<QueueWriteOutcome[]> {
+  public async pickOnQueueWrite(
+    file: string,
+    reportOnly = false,
+    notifyMain = true,
+    windowWakeId?: string,
+    paneWindowWake = false,
+  ): Promise<QueueWriteOutcome[]> {
     let admitNow: number;
     try {
       admitNow = planPick(readQueue(file)).admitted.length;
@@ -1602,16 +1613,50 @@ export class Engine {
       const frame = d.stack[d.active_frame];
       const at = frame.current_state;
       const agent = dispatcherHolds(d) ? d.agent_id : undefined;
-      if (at === "report") {
+      if (notifyMain && !agent && admitNow > 0 && ["report", "collect", "dispatch"].includes(at)) {
+        const outcome = await this.serializeSession(id, () => this._oweMainWake(id, file));
+        if (outcome) out.push(outcome);
+        continue;
+      }
+      if (at === "report" && agent) {
         const outcome = await this.serializeSession(id, () =>
           this._refillReportedDispatcher(id, file),
         );
         if (outcome) out.push(outcome);
         continue;
       }
-      if (reportOnly || !agent) continue;
+      if (
+        agent &&
+        (at === "dispatch" || (paneWindowWake && at === "collect")) &&
+        windowWakeId &&
+        admitNow > 0
+      ) {
+        const marked = await this._storage.update(id, current => {
+          if (
+            !current ||
+            !dispatcherSessionsOf([current], file).length ||
+            current.pending_pop ||
+            current.agent_id !== agent ||
+            current.stack[current.active_frame].current_state !== at
+          )
+            return null;
+          const markSlot = at === "dispatch" && current.context[SLOT_OWED_KEY] !== "1";
+          const wakeId =
+            at === "collect" ? `window-refill:${windowWakeId}` : `window:${windowWakeId}`;
+          const owedWake = current.context[WAKE_OWED_KEY];
+          const owesWake = at === "collect" ? owedWake === wakeId : Boolean(owedWake);
+          if (!markSlot && owesWake) return null;
+          const next = markSlot ? this._withKey(current, SLOT_OWED_KEY, "1", "engine") : current;
+          return owesWake ? next : this._withKey(next, WAKE_OWED_KEY, wakeId, "engine");
+        });
+        if (marked || d.context[WAKE_OWED_KEY])
+          out.push({ session: id, agent, kind: "owed", state: at });
+        continue;
+      }
+      if (!agent) continue;
       if (at !== "collect" && at !== "dispatch" && at !== "pick") continue;
       const recover = at === "pick" && this.hasOrphanedExec(id);
+      if (reportOnly && !(windowWakeId && recover && d.wake_on_dispatch)) continue;
       if (admitNow === 0 && !recover) continue;
       if (admitNow > 0)
         await this._storage.update(id, cur =>
@@ -1636,13 +1681,74 @@ export class Engine {
     return out;
   }
 
+  private async _oweMainWake(id: string, file: string): Promise<QueueWriteOutcome | undefined> {
+    let outcome: QueueWriteOutcome | undefined;
+    await this._storage.update(id, current => {
+      if (!current || current.pending_pop || !dispatcherSessionsOf([current], file).length)
+        return null;
+      const frame = current.stack[current.active_frame];
+      const at = frame.current_state;
+      if (!["report", "collect", "dispatch"].includes(at)) return null;
+      if (dispatcherHolds(current) && current.agent_id) return null;
+      if (planPick(readQueue(file)).admitted.length === 0) return null;
+
+      const definition = this._workflowsAt(Engine._cwdOf(current)).get(frame.workflow);
+      const routes = definition && this._resolveState(current, frame.workflow, at)?.transitions;
+      const route =
+        routes?.refill || !definition ? "refill" : routes?.slot_free ? "slot_free" : undefined;
+      const dispatcher = definition?.dispatcher;
+      const saved = current.context[DISPATCHER_CALL_KEY];
+      const call =
+        typeof saved === "string" && saved !== ""
+          ? saved
+          : dispatcher && dispatcherOn(dispatcher)
+            ? this._dispatcherCall(current, dispatcher)
+            : undefined;
+      const transition = route && `transition({ session_id: "${id}", transition: "${route}" })`;
+      const drive =
+        at === "dispatch"
+          ? `Run status({ session_id: "${id}" }) and follow its dispatch prompt.`
+          : transition
+            ? `Run ${transition} and follow the dispatch prompt.`
+            : `Run status({ session_id: "${id}" }) and use the workflow's route to pick and dispatch.`;
+      const spawn = `spawn and link the dispatcher using this DRIVER block:\n${call}`;
+      const action = !call
+        ? drive
+        : at === "dispatch"
+          ? `Now ${spawn}`
+          : `${transition ? `Run ${transition}.` : drive} Once at dispatch, ${spawn}`;
+      const notice = `The queue can admit work. Dispatcher session ${id} is at ${at}.`;
+      // The pane reads the full prompt from the session. The write reply also feeds the
+      // pane's agent-nudge parser, so keep the DRIVER block out of that reply.
+      outcome = {
+        session: id,
+        agent: undefined,
+        kind: "main",
+        state: at,
+        message: `${notice} ${drive}`,
+      };
+      if (current.context[MAIN_WAKE_OWED_KEY]) return null;
+      return {
+        ...current,
+        context: {
+          ...current.context,
+          ...(call && !saved ? { [DISPATCHER_CALL_KEY]: call } : {}),
+          [MAIN_WAKE_OWED_KEY]: {
+            id: randomBytes(12).toString("hex"),
+            message: `${notice} ${action}`,
+          },
+        },
+      };
+    });
+    return outcome;
+  }
+
   private async _refillReportedDispatcher(
     id: string,
     file: string,
   ): Promise<QueueWriteOutcome | undefined> {
     let move: ReturnType<Engine["_prepareTransition"]> | undefined;
     let agent: string | undefined;
-    let needsRefill = false;
     // Publish the move and its pending action together. Other servers can neither claim the same
     // report nor see a markerless pick and recover it while this server is about to start it.
     const claimed = await this._storage.update(id, current => {
@@ -1656,10 +1762,7 @@ export class Engine {
       if (planPick(readQueue(file)).admitted.length === 0) return null;
 
       agent = dispatcherHolds(dispatcher) ? dispatcher.agent_id : undefined;
-      if (!agent) {
-        needsRefill = true;
-        return null;
-      }
+      if (!agent) return null;
       if (report.human) return null;
       move = this._prepareTransition(dispatcher, "refill", "engine", [], true);
       const { updated, targetState } = move;
@@ -1675,7 +1778,6 @@ export class Engine {
         },
       };
     });
-    if (needsRefill) return { session: id, agent, kind: "refill", state: "report" };
     if (!claimed || !move) return;
     const result = await this._finishTransition({ ...move, updated: claimed });
     const state = result.currentStateName;
@@ -2629,6 +2731,15 @@ export class Engine {
     session: SessionState,
     changed: ReadonlySet<string> = new Set(),
   ): SessionState {
+    if (
+      session.context[MAIN_WAKE_OWED_KEY] !== undefined ||
+      session.context[OWNER_WAKE_CLAIM_KEY] !== undefined
+    ) {
+      const context = { ...session.context };
+      delete context[MAIN_WAKE_OWED_KEY];
+      delete context[OWNER_WAKE_CLAIM_KEY];
+      session = { ...session, context };
+    }
     return this._withDispatchWake(this._withResume(this._withModel(session, changed)));
   }
 
@@ -3948,7 +4059,7 @@ export class Engine {
     stateName: string,
   ): StateDefinition | undefined {
     // Check added states first (they may not exist in base YAML)
-    const overrides = session.overrides[workflowName];
+    const overrides = session.overrides?.[workflowName];
     if (overrides?.add_states?.[stateName]) {
       return Engine._noActionFromOverlay(stateName, overrides.add_states[stateName]);
     }

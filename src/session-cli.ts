@@ -8,8 +8,9 @@ import type { SessionState } from "./types.js";
 import type { IsRoute } from "./agent-link.js";
 import type { Loader } from "./loader.js";
 import { workflowLoader } from "./workflow-dirs.js";
-import { Engine } from "./engine.js";
+import { Engine, MAIN_WAKE_OWED_KEY, OWNER_WAKE_CLAIM_KEY, WAKE_OWED_KEY } from "./engine.js";
 import { Executor } from "./executor.js";
+import { changeWakeClaim, type WakeAction } from "./wake-claim.js";
 import {
   STATUS_TOOL,
   dispatcherSplit,
@@ -130,9 +131,59 @@ export function cliLoader(): Loader {
   return workflowLoader();
 }
 
-/** What `pickup` / `active` print for `argv` (the hook's arguments after the script), or "". */
+async function ownerWake(
+  storage: Storage,
+  action: WakeAction,
+  owner: string,
+  id: string,
+  key: string,
+  token?: string,
+): Promise<string> {
+  let reply = "";
+  await storage.update(id, current => {
+    if (!current?.stack.length || current.claude_session_id !== owner || current.suspended_at)
+      return null;
+    const context = { ...current.context };
+    const main = context[MAIN_WAKE_OWED_KEY] as { id?: string } | undefined;
+    const agentWake = context[WAKE_OWED_KEY];
+    if (
+      !(main?.id && !current.agent_id && key === `main:${main.id}`) &&
+      !(
+        typeof agentWake === "string" &&
+        agentWake &&
+        current.agent_id &&
+        key === `agent:${agentWake}`
+      )
+    )
+      return null;
+    const change = changeWakeClaim(context[OWNER_WAKE_CLAIM_KEY], action, key, token);
+    if (!change) return null;
+    reply = change.reply;
+    if (change.claim === undefined) delete context[OWNER_WAKE_CLAIM_KEY];
+    else context[OWNER_WAKE_CLAIM_KEY] = change.claim;
+    return { ...current, context };
+  });
+  return reply;
+}
+
+/** What the hook and pane commands print for `argv`, or "". */
 export async function cliReport(argv: readonly string[]): Promise<string> {
   const [command, stateDir, ...rest] = argv;
+  const action = /^((?:claim|prepare|release|confirm))-owner-wake$/.exec(command)?.[1];
+  if (action === "claim" || action === "prepare" || action === "release" || action === "confirm") {
+    if (!stateDir || rest.length !== (action === "claim" ? 3 : 4) || !rest.every(Boolean))
+      throw new Error(
+        `usage: session-cli.js ${command} <state-dir> <conversation> <session> <key>${action === "claim" ? "" : " <token>"}`,
+      );
+    return ownerWake(
+      new Storage(stateDir, { eventLog: false }),
+      action,
+      rest[0],
+      rest[1],
+      rest[2],
+      rest[3],
+    );
+  }
   const pid = Number(rest.at(-1));
   if (!stateDir || !Number.isInteger(pid) || pid <= 1)
     throw new Error(

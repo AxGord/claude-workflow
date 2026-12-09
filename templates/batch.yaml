@@ -320,9 +320,9 @@ states:
       - an owner's answer was recorded (`answer`; its reply names this session) → `refill`: the answered line resumes first.
       - lines were added, unparked, re-prioritised or freed of their `after:` while a slot is free (`queue_add` / `queue_add_batch` /
         `queue_edit` / `queue_mark`): the engine takes the pick of a queue write itself for a dispatcher agent's session (it admits nothing when no
-        slot is free or no line is admissible), so no message is owed and this state is left for `dispatch`. A session this conversation drives is
-        told the `refill` call in the answer; so is `queue_header` when it raises the window and names this session → `refill` (the pick runs
-        again without a land). Never poll for it.
+        slot is free or no line is admissible) and the pane wakes the agent at `dispatch`. For an agentless session, the write
+        names the refill and the pane wakes its main conversation. Take `refill`, then follow the dispatch prompt or spawn and
+        link the dispatcher from the DRIVER block when the opt-in is on. Never poll for work.
       - task sessions still running, none ended → END your turn here, no transition.
       - none of YOURS runs and the last pick admitted nothing (exit 10: the running tasks left belong to
         other sessions, or block by overlap) → `stalled`.

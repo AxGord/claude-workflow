@@ -19,14 +19,13 @@ import {
 } from "./types.js";
 import { Pool, formatStatus as formatPoolStatus, projectRoot, resolvePoolDir } from "./pool.js";
 import { withProgress, type ProgressSink } from "./progress.js";
-import { dispatcherSessionsOf, windowNudge } from "./window-nudge.js";
+import { dispatcherSessionsOf, startDispatcherMessage, windowNudge } from "./window-nudge.js";
 import { activeParents, askStanding, askStandingNote, staleNote } from "./stale.js";
 import { scopeVerdict } from "./session-scope.js";
 import { ownerPid } from "./owner-pid.js";
 import {
   RESUME_TOOL,
   activeSubtree,
-  dispatcherHolds,
   dispatcherSplit,
   drivenByRootAgent,
   subAgentLines,
@@ -565,30 +564,24 @@ async function pickNote(
   storage: Storage,
   file: string,
   reportOnly = false,
+  notifyMain = true,
 ): Promise<string> {
   try {
-    const lines = (await engine.pickOnQueueWrite(file, reportOnly)).map(o =>
+    const lines = (await engine.pickOnQueueWrite(file, reportOnly, notifyMain)).map(o =>
       o.kind === "picked"
         ? `\nnote: the engine ran the pick for dispatcher session ${o.session} (now at ${o.state}); its agent is woken by the plan pane; in a conversation without the pane the lines hold slots with no task session until it is woken: SendMessage({ to: "${o.agent}", message: "dispatch" }) (an extra wake is harmless).`
-        : o.kind === "refill"
-          ? `\nnote: a pick would admit work now; this conversation drives dispatcher session ${o.session} (report): transition({ session_id: "${o.session}", transition: "refill" }).`
+        : o.kind === "main"
+          ? `\nnote: ${o.message}`
           : o.kind === "failed"
             ? `\nnote: the automatic pick failed for dispatcher session ${o.session} (now at ${o.state}); inspect status({ session_id: "${o.session}" })${o.retry ? ` and ${dispatcherRetry(storage, o.session)}` : ""}.`
             : `\nnote: dispatcher session ${o.session} is at ${o.state}: the pick is owed; if this session cannot move, call status({ session_id: "${o.session}" }) or resume({ session_id: "${o.session}" }).`,
     );
-    const n = reportOnly ? 0 : planPick(readQueue(file)).admitted.length;
-    if (n > 0) {
-      for (const s of dispatcherSessionsOf(storage.readAll(), file)) {
-        if (
-          (dispatcherHolds(s) && s.agent_id) ||
-          s.stack[s.active_frame].current_state !== "collect"
-        )
-          continue;
-        lines.push(
-          `\nnote: a pick would admit ${n} line(s) now; this conversation drives dispatcher session ${s.session_id}: transition({ session_id: "${s.session_id}", transition: "refill" }).`,
-        );
-      }
-    }
+    if (
+      notifyMain &&
+      !dispatcherSessionsOf(storage.readAll(), file, true).length &&
+      planPick(readQueue(file)).admitted.length > 0
+    )
+      lines.push(`\nnote: ${startDispatcherMessage(file)}`);
     return lines.join("");
   } catch (e) {
     return `\nnote: dispatcher pick could not be recovered: ${(e as Error).message}; inspect its status or resume it.`;
@@ -1648,7 +1641,7 @@ export function registerTools(
         '`running` also refuses a pending line the picker would not admit (overlap, after, exclusive, breaking, parked) and names why; `force: "<reason>"` marks it anyway and notes the reason. ' +
         "`note` is appended to the task's `notes:` as `{from, date, text}` (`from` defaults to `mark`). " +
         "A mark to failed or dropped that leaves pending or backlog lines with an `after:` on it (no `split_into`: they can never be admitted) answers with a line naming them and the fix: drop the after, or retarget it to the requeued or split line. " +
-        "A promotion that opens admission at report uses the declared `refill: pick` route for a linked dispatcher. The reply names the `refill` transition for main or directs an available retry to the owning conversation if the automatic pick fails.",
+        "A promotion that opens admission at report uses the declared `refill: pick` route for a linked dispatcher. An automatic pick failure directs an available retry to the owning conversation. An agentless session at report, collect or dispatch owes main a wake with the next action.",
       inputSchema: z
         .object({
           ...QUEUE_SEL,
@@ -1712,7 +1705,7 @@ export function registerTools(
         "The line records where it was written: `base` (HEAD of the line's repo — `repo:` or the queue's project; left out when that is not a git repo) and `text_hash` (short sha256 of text + touches + owner (+ sweep when set)), both set by queue_add / queue_edit only; `ended` (queue_mark's) and `restored` (the archive restore's) are never set on a new line. " +
         "Refused unless it reads as a pick reads it: a new id, known keys only, every id in `after:` a task of the queue " +
         "(none a failed or dropped line with no `split_into`: it could never be admitted; no cycle), a one-word `workflow:`, a `repo:` that resolves, a `difficulty:` of 1..10 (REQUIRED on a pending line: `difficulty: <1-10> is required on a pending line`; backlog, `parked` and `model: —` lines need none), a `kind:` of bug|feature|research (a research line without `workflow:` runs `research-task` when its repo or the queue's project has one; the answer says `runs workflow <name>` and warns on a research line with a non-research workflow). The project's hygiene rules (its curator config's `hygiene` job: `require`, `rules`, `forbid_words`) apply too: a rule whose pattern admits exactly one value (`^research-task$`) FILLS a missing key and the answer says `filled by the project's hygiene rules: …`; any other violation refuses the write and names the rule. Goes after `after_id`, before `before_id`, " +
-        "else last. A queue addressed by `queue` or by default that does not exist yet is CREATED (`batch_size: 1`, `tasks: []`) and the answer says so (a full `file` path that does not exist is an error, never created). A write that makes a line admissible while a slot is free is picked by the engine for a dispatcher agent's session; the plan pane wakes its agent, and the answer names the `SendMessage` `dispatch` for a conversation without the pane. At report this uses the declared `refill: pick` route; the reply names the `refill` transition for a main-driven session or directs an available retry to the owning conversation if the automatic pick fails.",
+        "else last. A queue addressed by `queue` or by default that does not exist yet is CREATED (`batch_size: 1`, `tasks: []`) and the answer says so (a full `file` path that does not exist is an error, never created). A write that makes a line admissible while a slot is free is picked by the engine for a dispatcher agent's session; the plan pane wakes its agent, and the answer names the `SendMessage` `dispatch` for a conversation without the pane. At report this uses the declared `refill: pick` route; an automatic pick failure directs an available retry to the owning conversation. An agentless session at report, collect or dispatch owes main a wake with the next action. The plan pane claims it durably before sending to main; the session’s next move clears it.",
       inputSchema: z
         .object({
           ...QUEUE_SEL,
@@ -1760,7 +1753,7 @@ export function registerTools(
         "The whole list is judged as `queue_add` judges one line (its project hygiene rules fill a single-value gap and refuse any other violation), and as one list: every id new and unique, `after:` naming a task of the queue or of the list (no cycle across both), `difficulty:` on every pending line, the keys, `repo:`, `workflow:` and `kind:` as `queue_add` checks them. " +
         "Any failing line refuses the call and the answer names EVERY failing line with its reason; the file is not touched. The lines go in order after `after_id`, before `before_id`, else last; the queue must exist. " +
         "`split: <ID>` is the split mark: that line must be `running`; in the same write it ends `failed` (with `ended`, a note `split into …` and `split_into: [the new ids]`) and every new line gets `split_from: <ID>`. " +
-        "A split line is not retried (`queue_mark` `retry` refuses it), and a line with `after: [<ID>]` waits for the split line's slices, not for the line itself. `split_from` may also be set by a plain `queue_add`; `split_into` is the engine's. A write that makes a line admissible while a slot is free is picked by the engine for a dispatcher agent's session; the plan pane wakes its agent, and the answer names the `SendMessage` `dispatch` for a conversation without the pane. At report this uses the declared `refill: pick` route; the reply names the `refill` transition for a main-driven session or directs an available retry to the owning conversation if the automatic pick fails.",
+        "A split line is not retried (`queue_mark` `retry` refuses it), and a line with `after: [<ID>]` waits for the split line's slices, not for the line itself. `split_from` may also be set by a plain `queue_add`; `split_into` is the engine's. A write that makes a line admissible while a slot is free is picked by the engine for a dispatcher agent's session; the plan pane wakes its agent, and the answer names the `SendMessage` `dispatch` for a conversation without the pane. At report this uses the declared `refill: pick` route; an automatic pick failure directs an available retry to the owning conversation. An agentless session at report, collect or dispatch owes main a wake with the next action. The plan pane claims it durably before sending to main; the session’s next move clears it.",
       inputSchema: z
         .object({
           ...QUEUE_SEL,
@@ -1811,7 +1804,7 @@ export function registerTools(
         "Change one task's fields in a YAML task queue under the queue's lock: `set: { field: value }` " +
         '(difficulty, kind: bug|feature|research — anything else is refused, priority: urgent|high|normal|low — anything else is refused, model, effort, executor: claude|codex — anything else is refused, repo, workflow, after, touches, split_from, owner, sweep (one non-empty line: a command for the workflow of the project, no pick rule), on_end_tell_parent (one non-empty line: the step the parent owes when the line ends; the dispatcher hands it back once as `OWED …`), exclusive, breaking, parked, text (`ended` is set by queue_mark only, read-only here; so is `restored` (written by the archive restore); so are `base` / `text_hash`: an edit that changes text, touches, owner, sweep or repo rewrites both — base = HEAD of its repo now — and any other edit leaves them); `""` or null removes the field; `after`/`touches` a list or a comma-separated string) and/or `append_note` ' +
         "(appended to `notes:` as `{from, date, text}`, `from` default `parent`). The status is queue_mark's. " +
-        "A set field keeps its place; values are checked as queue_add checks them (the project's hygiene rules too: a missing key with one admissible value is filled in and the answer says so; an edit is refused only for a violation it makes), so an edit that leaves a pending line (not parked, not `model: —`) with no `difficulty:` is refused (a line already without one stays editable). Setting or widening `after` on a RUNNING line adds a warning: `after` gates only admission, so the line keeps running and its driver is not told (the edit is still recorded for a rerun). Returns the task as written (YAML). A write that makes a line admissible while a slot is free is picked by the engine for a dispatcher agent's session; the plan pane wakes its agent, and the answer names the `SendMessage` `dispatch` for a conversation without the pane. At report this uses the declared `refill: pick` route; the reply names the `refill` transition for a main-driven session or directs an available retry to the owning conversation if the automatic pick fails.",
+        "A set field keeps its place; values are checked as queue_add checks them (the project's hygiene rules too: a missing key with one admissible value is filled in and the answer says so; an edit is refused only for a violation it makes), so an edit that leaves a pending line (not parked, not `model: —`) with no `difficulty:` is refused (a line already without one stays editable). Setting or widening `after` on a RUNNING line adds a warning: `after` gates only admission, so the line keeps running and its driver is not told (the edit is still recorded for a rerun). Returns the task as written (YAML). A write that makes a line admissible while a slot is free is picked by the engine for a dispatcher agent's session; the plan pane wakes its agent, and the answer names the `SendMessage` `dispatch` for a conversation without the pane. At report this uses the declared `refill: pick` route; an automatic pick failure directs an available retry to the owning conversation. An agentless session at report, collect or dispatch owes main a wake with the next action. The plan pane claims it durably before sending to main; the session’s next move clears it.",
       inputSchema: z
         .object({
           ...QUEUE_SEL,
@@ -1871,7 +1864,7 @@ export function registerTools(
         "And/or `reserve_slots: N` (a whole number ≥ 0, `0` or `null` = none: up to N lines run above the window, admitted only for an answered human wait or an `urgent` pending line; they remain available when `batch_size: 0`). " +
         '`until: "<TASK-ID> done"` with the window makes it temporary: the engine restores the window and reason it replaced at the mark of that line that leaves running (done, failed, dropped or released), so a raised window is never left raised; a plain window set meanwhile drops the pending revert. ' +
         "One call sets the window, either key or all; the other header keys are untouched. " +
-        "When the window grows and a live dispatcher session holds the queue, the answer adds one line naming that session, its state and the call that makes it use the new window (`lines added` to its agent at `collect`, `retry` at `paused`; `transition` `refill` / `retry` when main drives it); a hand edit of the file is not noticed. At report, if a pick can admit work and the workflow declares `refill: pick`, the engine runs that route for a linked dispatcher agent or names the transition for main. If that automatic pick fails, the answer names the resulting state and directs an available retry to the owning conversation.",
+        "When the window grows and a live dispatcher session holds the queue, the answer adds one line naming that session, its state and the call that makes it use the new window (`lines added` to its agent at `collect`, `retry` at `paused`; `transition` `refill` / `retry` when main drives it); a hand edit of the file is not noticed. At report, if a pick can admit work and the workflow declares `refill: pick`, the engine runs that route for a linked dispatcher agent. If it fails, the reply directs an available retry to the owning conversation. An admissible window raise records an owner wake for an agentless dispatcher at report, collect or dispatch. The plan pane claims it before sending. Delivery to main is at least once: after a sender exits, an unacknowledged wake can be resent with the same ID. If no dispatcher session holds the queue, the reply asks main to start one.",
       inputSchema: z
         .object({
           ...QUEUE_SEL,
@@ -2024,7 +2017,8 @@ export function registerTools(
             ...windowNudgeLines(storage, file, result.window),
           );
         lines.push(...result.keys.map(formatHeaderKey));
-        const note = await pickNote(engine, storage, file, true);
+        const windowGrew = result.window !== undefined && result.window.to > result.window.from;
+        const note = await pickNote(engine, storage, file, true, windowGrew);
         return { content: [{ type: "text", text: lines.join("\n") + note }] };
       } catch (err) {
         return queueError(err);

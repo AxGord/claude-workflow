@@ -1,27 +1,34 @@
 // Window-change nudges outside `report`: a dispatcher at `collect` moves on a land's
 // `slot_free` or main's `refill`, and one at `paused` only on `retry`. `queue_header` and
 // `wf-queue --batch-size` therefore name the live dispatcher session that holds the queue and the
-// one call that makes it pick. The MCP queue_header handles report through the engine.
+// one call that makes it pick. Both use Engine.pickOnQueueWrite for report refills and wakes owed to main.
 import path from "node:path";
 import type { HeaderResult } from "./queue.js";
 import { dispatcherHolds, where } from "./takeover.js";
 import type { SessionState } from "./types.js";
 
+/** The owner of a queue with no active dispatcher must start one before it can pick. */
+export function startDispatcherMessage(file: string): string {
+  return `The queue ${JSON.stringify(file)} can admit work. Start a dispatcher session for this queue with the \`start\` tool, using the project's dispatch workflow or the bundled \`batch\`. Follow its queue setup and spawn and link the dispatcher if \`start\` returns a DRIVER block. Otherwise drive the session through pick and dispatch.`;
+}
+
 /**
  * The active dispatcher sessions of the queue `file`: a root session (no parent, not suspended) whose
  * context names that queue and a `task_workflow` (what the bundled `plan_queue` and a project heir's
- * set), and no `task` (a task session carries the queue file too).
+ * set), and no `task` (a task session carries the queue file too). Include suspended sessions
+ * when checking whether starting another dispatcher would create a duplicate.
  */
 export function dispatcherSessionsOf(
   sessions: readonly SessionState[],
   file: string,
+  includeSuspended = false,
 ): SessionState[] {
   const want = path.resolve(file);
   return sessions.filter(s => {
     const queue = s.context?.queue_file;
     return (
       s.stack?.length > 0 &&
-      s.suspended_at === undefined &&
+      (includeSuspended || s.suspended_at === undefined) &&
       s.parent_session_id === undefined &&
       typeof queue === "string" &&
       queue !== "" &&

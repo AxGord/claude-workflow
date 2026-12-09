@@ -116,11 +116,12 @@ describe("queue_header names the dispatcher a raised window must wake", () => {
     expect(idle.text).toBe("batch_size 2 → 4  # no lines");
   });
 
-  it("a queue with no dispatcher session answers as before", async () => {
+  it("a queue with no dispatcher session asks main to start one", async () => {
     const { call, write, queue } = mount();
     write(1, task("A", "pending", "a.ts"));
     const r = await call("queue_header", { file: queue, batch_size: 3, reason: "wider" });
-    expect(r.text).toBe("batch_size 1 → 3  # wider");
+    expect(r.text).toContain("batch_size 1 → 3  # wider");
+    expect(r.text).toContain("Start a dispatcher session");
   });
 });
 
@@ -209,14 +210,15 @@ describe("wf-queue --batch-size prints the same line", () => {
     return { code: process.exitCode, out: out.join("") };
   }
 
-  it("names a session stored in STATE_DIR; an empty state directory adds nothing", async () => {
+  it("names a session stored in STATE_DIR and asks main to start one when there is none", async () => {
     const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "wf-nudge-q-")));
     dirs.push(dir);
     const queue = path.join(dir, "q.yaml");
     const body = `batch_size: 1\noverlap: files\ntasks:\n${task("RUN", "running", "r.ts")}${task("A", "pending", "a.ts")}`;
     fs.writeFileSync(queue, body.replaceAll("REPO", dir));
     const none = await cli(queue, "--batch-size", "2", "--reason", "wider");
-    expect(none.out).toBe("batch_size 1 → 2  # wider\n");
+    expect(none.out).toContain("batch_size 1 → 2  # wider\n");
+    expect(none.out).toContain("Start a dispatcher session");
 
     const session = {
       session_id: "d1d1d1d1",
@@ -236,6 +238,80 @@ describe("wf-queue --batch-size prints the same line", () => {
     expect(named.out).toContain("batch_size 2 → 3  # wider still\n");
     expect(named.out).toContain("dispatcher session d1d1d1d1 (batch @ collect) holds this queue");
     expect(named.out).toContain('transition({ session_id: "d1d1d1d1", transition: "refill" })');
+  });
+
+  it("finishes an interrupted window wake when the CLI retries the committed size", async () => {
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "wf-window-retry-")));
+    dirs.push(dir);
+    const queue = path.join(dir, "q.yaml");
+    const session = path.join(state, "d1d1d1d1.json");
+    fs.writeFileSync(
+      queue,
+      `batch_size: 0\ntasks:\n${task("A", "pending", "a.ts")}`.replaceAll("REPO", dir),
+    );
+    const before = {
+      session_id: "d1d1d1d1",
+      stack: [{ workflow: "batch", current_state: "report", state_visits: {} }],
+      active_frame: 0,
+      history: [],
+      context: { queue_file: queue, task_workflow: "batch-task", cwd: dir },
+    };
+    fs.writeFileSync(session, JSON.stringify(before));
+    const args = [queue, "--batch-size", "1", "--reason", "wider"];
+    expect(await cli(...args, "--defer-wake")).toEqual({
+      code: 0,
+      out: "batch_size 0 → 1  # wider\nnote: dispatcher wake pending.\n",
+    });
+    expect(JSON.parse(fs.readFileSync(session, "utf8"))).toEqual(before);
+    expect((await cli(...args)).out).toMatch(/batch_size 1 → 1.*\n.*Dispatcher session d1d1d1d1/);
+    const after = fs.readFileSync(session, "utf8");
+    const saved = JSON.parse(after) as { context: { main_wake_owed: { id: string } } };
+    expect(saved.context.main_wake_owed.id).toBeTypeOf("string");
+    expect(await cli(...args)).toEqual({ code: 0, out: "batch_size 1 → 1  # wider\n" });
+    expect(fs.readFileSync(session, "utf8")).toBe(after);
+  });
+
+  it("recovers a pre-upgrade dispatcher-start wake only by explicit assignment", async () => {
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "wf-window-upgrade-")));
+    dirs.push(dir);
+    const queue = path.join(dir, "q.yaml");
+    const header =
+      "batch_size: 1\nreason: wider\nwindow_until: {task: A, batch_size: 0, reason: paused}\n";
+    const pending = `tasks:\n${task("A", "pending", "a.ts").replaceAll("REPO", dir)}`;
+    const legacy = `${header}window_wake: {id: legacy-start, from: 0, to: 1}\n${pending}`;
+    fs.writeFileSync(queue, legacy);
+    const wake = (...args: string[]) => cli(queue, "--window-wake", ...args);
+    const act = (action: string, credential: string) => wake(action, "legacy-start", credential);
+
+    expect((await wake()).out).toMatch(
+      /Start a dispatcher session[^\n]*\nwindow_wake_start_unowned legacy-start\n/,
+    );
+    expect(await act("claim", "foreign")).toEqual({ code: 0, out: "" });
+    expect(await wake("recover", "wrong-id", "foreign")).toEqual({ code: 0, out: "" });
+    expect(fs.readFileSync(queue, "utf8")).toBe(legacy);
+    const parked = legacy.replace("status: pending", "status: pending, parked: true");
+    fs.writeFileSync(queue, parked);
+    expect(await act("recover", "foreign")).toEqual({ code: 0, out: "" });
+    expect(fs.readFileSync(queue, "utf8")).toBe(parked);
+    fs.writeFileSync(queue, legacy);
+
+    const first = await act("recover", "owner");
+    expect(first.code).toBe(0);
+    const token = first.out.trim();
+    expect(token).toMatch(/^\S+$/);
+    expect((await wake()).out).toContain("\nwindow_wake_start legacy-start\n");
+    expect(await act("release", token)).toEqual({ code: 0, out: "ok\n" });
+    expect(await act("recover", "foreign")).toEqual({ code: 0, out: "" });
+    expect(await act("claim", "foreign")).toEqual({ code: 0, out: "" });
+    const retry = (await act("claim", "owner")).out.trim();
+    expect(retry).toMatch(/^\S+$/);
+    expect(retry).not.toBe(token);
+    expect(await act("prepare", retry)).toEqual({ code: 0, out: "ok\n" });
+    expect(await act("confirm", retry)).toEqual({ code: 0, out: "ok\n" });
+    expect(await wake()).toEqual({ code: 0, out: "" });
+    expect(fs.readFileSync(queue, "utf8")).toContain(
+      "window_until: { task: A, batch_size: 0, reason: paused }",
+    );
   });
 });
 

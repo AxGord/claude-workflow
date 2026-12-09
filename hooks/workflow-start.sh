@@ -11,7 +11,7 @@
 SKILLS_SRC="${CLAUDE_PLUGIN_ROOT}/templates/skills"
 SKILLS_DST="${CLAUDE_SKILLS_DIR:-$HOME/.claude/skills}"
 SKILLS_CLI="${CLAUDE_PLUGIN_ROOT}/build/skills-cli.js"
-STATE_DIR="${STATE_DIR:-$HOME/.claude/workflow-state}"
+STATE_DIR="${STATE_DIR:-${WF_STATE_DIR:-$HOME/.claude/workflow-state}}"
 SKILLS_NOTE=""
 trap '[ -n "$SKILLS_NOTE" ] && printf "%s\n" "$SKILLS_NOTE"' EXIT
 
@@ -56,7 +56,7 @@ if [[ -n "$ZED_ENVIRONMENT" ]]; then
   esac
 fi
 
-STATE_DIR="${STATE_DIR:-$HOME/.claude/workflow-state}"
+STATE_DIR="${STATE_DIR:-${WF_STATE_DIR:-$HOME/.claude/workflow-state}}"
 
 # Every SessionStart is a fresh context, and the server outlives all but
 # `startup` (clear, compact and an in-REPL resume/fork keep the process): a new

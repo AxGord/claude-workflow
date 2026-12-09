@@ -8,6 +8,31 @@
   limit wait starts a new action chain for the next attempt. `src/blocked-routes-back-to-codex-fix.test.ts`
   pins the brief and chain, invalid and stored brief refusal, fix budget exhaustion, review after both
   earlier review visits were spent, and review after two limit waits and gate exits 137 then 0. Restart the server.
+- A plan-pane window raise that admits work now tells main how to refill or spawn an agentless
+  dispatcher, or asks main to start a dispatcher session if the queue has none. Linked agents
+  receive their normal refill wake, and main gets replacement instructions when the host reports a
+  dead link at `dispatch`. The pane claims owner wakes and dispatcher-start requests by ID under
+  their respective locks. It logs and retries failed releases and acknowledgments on refresh.
+  Delivery to main is at least once. After a sender exits, a pane in the same conversation can
+  resend an unacknowledged wake with the same ID. Only the conversation that raised the window
+  can claim a dispatcher-start request. Refresh resumes the recorded wake after the window
+  commits and checks admission and dispatcher presence under the queue lock before discarding it.
+  For a start wake recorded without a conversation ID before upgrading, the pane shows
+  `/wf-window recover`. The command assigns the same wake to the current conversation and
+  delivers it while work is still admissible and the queue has no dispatcher.
+  The pane and CLI use `STATE_DIR` with `WF_STATE_DIR` as a fallback. A direct
+  CLI raise prints the `SendMessage` call for the linked agent after a report refill.
+  Restart Claude Code. `src/pane-asks-main-to-start-dispatcher.test.ts` pins one wake at an
+  agentless report, a live-agent refill at report, a collect nudge, a dead link at dispatch, silence
+  without admission, the opt-out refill at collect, owner-wake recovery after a failed
+  acknowledgment, dispatcher-start recovery on refresh, stale start cancellation, start-wake
+  ownership across two panes, admission reopening before the refresh takes the queue lock, a pane
+  write with only `WF_STATE_DIR` set, and the direct CLI's dispatch instruction.
+  `src/queue-write-wakes-reported-dispatcher.test.ts` pins retaining one wake across writes and
+  clearing it on the next move. `src/window-change-nudges-dispatcher.test.ts` pins explicit recovery
+  of a pre-upgrade record, including ownership after release. The plan-pane harness pins the
+  upgrade recovery prompt and delivery, failed release and acknowledgment retries, and asking
+  main to replace a linked agent the host reports as gone.
 
 - MCP queue writes reopen a dispatcher at `report` when work is admissible. A linked dispatcher runs its
   pick and is owed a wake. The reply gives a main-driven dispatcher its `refill` call. Projects that

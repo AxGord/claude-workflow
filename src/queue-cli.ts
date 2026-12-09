@@ -18,6 +18,8 @@
 //   wf-queue <q> --lessons-take [--triage <file>]   prints the triage file, then empties it (only once the rows are out), under the lock a land's append takes
 //   wf-queue <q> --done|--failed|--release <ID> ... --if-running (with --failed / --release: a line not running is left as it is, exit 0)
 //   wf-queue <q> --batch-size <N> --reason TEXT [--until "<ID> done"]   queue_header (the window; --until: temporary, the mark of <ID> that leaves running puts the old window back)
+//     --defer-wake [--conversation ID] commits the window only; --window-wake processes its recorded dispatcher wake.
+//     --window-wake recover ID CONVERSATION assigns and claims an unowned dispatcher-start wake.
 //   wf-queue <q> --header-set archive_after_days=N | lessons_every=N | reserve_slots=N | exclusive_hold=yes|no | overlap=paths|files | base=/repo=sha[,/repo2=sha2] | review_base=/repo=sha[,/repo2=sha2] | land_test=CMD | record_file=FILE | land_branch=BRANCH | land_mode=linear|merge | merge_driver=NAME=CMD | sync_build=CMD [--reason TEXT]   queue_header (a header key: N ≥ 1 / yes|no / a mode / a list / one line, `key=` removes; any other key refused; --reason is echoed, not written)
 //   wf-queue <q> --archive --older-than <days> [--include-unended] [--dry-run]   the manual archive (done/failed/dropped lines → <q>.archive.yaml); a pick does it by the header's archive_after_days
 //   wf-queue <q> --restore <ID>   one archived line back into the queue (CLI only, no MCP tool)
@@ -28,20 +30,25 @@
 // Exit: 0 admitted ≥1 · 10 nothing admitted, running tasks still run · 11 nothing admitted and nothing
 // runs (done; what stays pending is blocked) · 12 nothing runs and batch_size and reserve_slots are 0 (paused) · 2 error.
 import fs from "node:fs";
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { promisify } from "node:util";
+import lockfile from "proper-lockfile";
 import YAML from "yaml";
 import { fileLessons, formatLessons, takeTriage } from "./lessons-file.js";
 import { appendMarkdown, jsonToYaml, markdownToYaml } from "./queue-convert.js";
+import { Engine } from "./engine.js";
+import { Executor } from "./executor.js";
 import { Storage } from "./storage.js";
-import { stateDir } from "./workflow-dirs.js";
-import { windowNudge } from "./window-nudge.js";
+import { stateDir, workflowLoader } from "./workflow-dirs.js";
+import { dispatcherSessionsOf, startDispatcherMessage, windowNudge } from "./window-nudge.js";
 import {
   QUEUE_EXIT,
   QueueError,
   addQueueLine,
   addQueueLines,
   filledNote,
+  finishWindowWake,
   formatAddBatch,
   gateDue,
   archiveQueue,
@@ -52,6 +59,7 @@ import {
   formatTask,
   markQueue,
   pickQueue,
+  pendingWindowWake,
   planPick,
   readQueue,
   refuseArchivedIds,
@@ -62,15 +70,17 @@ import {
   formatWindow,
   setQueueHeaderKey,
   setQueueWindow,
+  updateWindowWakeClaim,
   STATUSES,
   type HeaderResult,
   type MarkTarget,
+  type Queue,
   type Status,
 } from "./queue.js";
 
 const USAGE =
   "usage: wf-queue [<queue.yaml>|--queue NAME] [--dry-run] [--explain|--explain-all] | --done|--failed|--release|--running|--promote|--shelve|--drop <ID> [--retry] [--force REASON] [--if-running] [--note TEXT] [--from WHO] | --header <key> | --gate <ID> | --path" +
-  ' | --add <YAML-MAPPING> [--after ID|--before ID] | --add-batch <FILE|-> [--after ID|--before ID] [--split ID] | --edit <ID> [--set key=value]… [--append-note TEXT] [--from WHO] | --lessons <ID> --records FILE… [--triage FILE] [--repo DIR] [--workflow NAME] | --lessons-take [--triage FILE] | --batch-size <N> --reason TEXT [--until "<ID> done"] | --header-set archive_after_days=N|lessons_every=N|reserve_slots=N|exclusive_hold=yes|no|overlap=paths|files|base=/repo=sha[,…]|review_base=/repo=sha[,…]|land_test=CMD|record_file=FILE|land_branch=B|land_mode=linear|merge|merge_driver=NAME=CMD|sync_build=CMD [--reason TEXT] | --archive --older-than <days> [--include-unended] [--dry-run] | --restore <ID>' +
+  ' | --add <YAML-MAPPING> [--after ID|--before ID] | --add-batch <FILE|-> [--after ID|--before ID] [--split ID] | --edit <ID> [--set key=value]… [--append-note TEXT] [--from WHO] | --lessons <ID> --records FILE… [--triage FILE] [--repo DIR] [--workflow NAME] | --lessons-take [--triage FILE] | --batch-size <N> --reason TEXT [--until "<ID> done"] [--defer-wake [--conversation ID]] | --window-wake [claim|recover ID CONVERSATION | prepare|release|confirm ID TOKEN] | --header-set archive_after_days=N|lessons_every=N|reserve_slots=N|exclusive_hold=yes|no|overlap=paths|files|base=/repo=sha[,…]|review_base=/repo=sha[,…]|land_test=CMD|record_file=FILE|land_branch=B|land_mode=linear|merge|merge_driver=NAME=CMD|sync_build=CMD [--reason TEXT] | --archive --older-than <days> [--include-unended] [--dry-run] | --restore <ID>' +
   " | --convert <old.md|config.json> [--into FILE.yaml] [--status S] [--dry-run]";
 
 /** `--flag value` pairs after an op; a flag outside `allowed`, a missing value, or a repeat of a non-list flag is a usage error. */
@@ -152,18 +162,85 @@ async function out(text: string): Promise<void> {
   await promisify(write)(text);
 }
 
+function windowStorage(dir: string): Storage | undefined {
+  return fs.existsSync(dir) ? new Storage(dir, { eventLog: false }) : undefined;
+}
+
+function canStartDispatcher(queue: Queue): boolean {
+  const sessions = windowStorage(stateDir())?.readAll() ?? [];
+  return (
+    !dispatcherSessionsOf(sessions, queue.file, true).length && planPick(queue).admitted.length > 0
+  );
+}
+
 /**
- * The dispatcher nudge of a window change (`windowNudge`), read from the state directory the engine
- * server writes (`STATE_DIR`); an absent directory or an unreadable session is no nudge, never an error.
+ * Use the server's state directory for a window write. A report refill can run here, an agentless
+ * session owes its owner a wake, and a queue with no dispatcher gets a start instruction.
  */
-function windowNudgeLines(file: string, r: HeaderResult): string[] {
+async function windowNudgeLines(
+  file: string,
+  r: Pick<HeaderResult, "from" | "to"> & { id: string },
+  pane: boolean,
+): Promise<{ lines: string[]; start?: string }> {
+  const dir = stateDir();
+  const admitted = planPick(readQueue(file)).admitted.length;
+  const storage = windowStorage(dir);
+  const sessions = storage?.readAll() ?? [];
+  const lines = windowNudge(sessions, file, r, admitted).filter(
+    line => !pane || !line.includes('message: "lines added"'),
+  );
+  if (admitted > 0 && !dispatcherSessionsOf(sessions, file, true).length)
+    return { lines, start: startDispatcherMessage(file) };
+  if (!storage) return { lines };
+
+  const engine = new Engine(
+    storage,
+    workflowLoader(),
+    new Executor(undefined, path.join(dir, "exec")),
+    { stateDir: dir },
+  );
+  for (const outcome of await engine.pickOnQueueWrite(file, true, true, r.id, pane)) {
+    if (outcome.kind === "main") lines.push(`note: ${outcome.message}`);
+    if (
+      outcome.kind === "picked" ||
+      (outcome.kind === "owed" && (pane || outcome.state === "dispatch"))
+    )
+      lines.push(
+        `note: dispatcher session ${outcome.session} is at ${outcome.state}; the plan pane sends its owed wake.` +
+          (pane
+            ? ""
+            : ` Without the pane, send SendMessage({ to: "${outcome.agent}", message: "dispatch" }).`),
+      );
+    if (outcome.kind === "failed")
+      lines.push(
+        `note: the automatic pick failed for dispatcher session ${outcome.session}; inspect its status${outcome.retry ? " and ask its owner to take `retry`" : ""}.`,
+      );
+  }
+  return { lines };
+}
+
+async function finishWindowNudges(file: string, includeStartId = false): Promise<string[]> {
+  // The pick takes the queue's write lock itself. Serialize wake processors with a separate lock.
+  const release = await lockfile.lock(`${file}.window-wake`, { realpath: false });
   try {
-    const dir = stateDir();
-    if (r.to <= r.from || !fs.existsSync(dir)) return [];
-    const sessions = new Storage(dir, { eventLog: false }).readAll();
-    return windowNudge(sessions, file, r, planPick(readQueue(file)).admitted.length);
-  } catch {
-    return [];
+    const queue = readQueue(file);
+    const wake = pendingWindowWake(queue);
+    if (!wake) return [];
+    const { lines, start } = wake.claim
+      ? { lines: [] }
+      : await windowNudgeLines(file, wake, includeStartId);
+    // A start instruction lives in the queue until the pane confirms delivery.
+    // Admission may return before the queue lock is acquired, so recheck before discarding it.
+    if (start || !(await finishWindowWake(file, wake.id, canStartDispatcher))) {
+      lines.push(`note: ${start ?? startDispatcherMessage(file)}`);
+      if (includeStartId)
+        lines.push(
+          `${wake.conversation === undefined ? "window_wake_start_unowned" : "window_wake_start"} ${wake.id}`,
+        );
+    }
+    return lines;
+  } finally {
+    await release();
   }
 }
 
@@ -358,13 +435,52 @@ async function main(args: string[]): Promise<number> {
     return 0;
   }
   if (op === "--batch-size") {
-    const o = options(args.slice(2), ["--reason", "--until"]);
+    const o = options(
+      args.slice(2),
+      ["--reason", "--until", "--conversation"],
+      [],
+      ["--defer-wake"],
+    );
     const n = args[1] !== undefined && /^\d+$/.test(args[1]) ? Number(args[1]) : Number.NaN;
     if (Number.isNaN(n)) throw new QueueError("--batch-size needs a whole number");
     const reason = o.get("--reason")?.[0];
     if (reason === undefined) throw new QueueError("--batch-size needs --reason TEXT");
-    const r = await setQueueWindow(file, n, reason, o.get("--until")?.[0]);
-    process.stdout.write(`${[formatWindow(r), ...windowNudgeLines(file, r)].join("\n")}\n`);
+    const conversation = o.get("--conversation")?.[0];
+    if (conversation !== undefined && (!conversation.trim() || !o.has("--defer-wake")))
+      throw new QueueError("--conversation needs a conversation ID and --defer-wake");
+    const r = await setQueueWindow(file, n, reason, o.get("--until")?.[0], {
+      id: randomUUID(),
+      ...(conversation !== undefined ? { conversation } : {}),
+    });
+    process.stdout.write(`${formatWindow(r)}\n`);
+    if (!r.wakePending) return 0;
+    if (o.has("--defer-wake")) process.stdout.write("note: dispatcher wake pending.\n");
+    else {
+      const lines = await finishWindowNudges(file).catch((e: unknown) => [
+        `note: dispatcher wake could not be recorded: ${(e as Error).message}`,
+      ]);
+      if (lines.length > 0) process.stdout.write(`${lines.join("\n")}\n`);
+    }
+    return 0;
+  }
+  if (op === "--window-wake") {
+    const [, action, id, credential] = args;
+    if (action !== undefined) {
+      if (!id || !credential || args.length !== 4) throw new QueueError(USAGE);
+      if (
+        action !== "claim" &&
+        action !== "recover" &&
+        action !== "prepare" &&
+        action !== "release" &&
+        action !== "confirm"
+      )
+        throw new QueueError(USAGE);
+      const reply = await updateWindowWakeClaim(file, action, id, credential, canStartDispatcher);
+      if (reply) process.stdout.write(`${reply}\n`);
+      return 0;
+    }
+    const lines = await finishWindowNudges(file, true);
+    if (lines.length > 0) process.stdout.write(`${lines.join("\n")}\n`);
     return 0;
   }
   if (op === "--header-set") {

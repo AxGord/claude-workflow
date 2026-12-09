@@ -46,9 +46,13 @@ export function workflowDirs(
   };
 }
 
-/** The state directory (`STATE_DIR`): the sessions, the ledger and the trust store live there. */
+/** The sessions, ledger and trust store use STATE_DIR, with WF_STATE_DIR as a fallback. */
 export function stateDir(env: NodeJS.ProcessEnv = process.env): string {
-  return resolveDir("STATE_DIR", path.join(os.homedir(), ".claude", "workflow-state"), env);
+  return resolveDir(
+    env.STATE_DIR ? "STATE_DIR" : "WF_STATE_DIR",
+    path.join(os.homedir(), ".claude", "workflow-state"),
+    env,
+  );
 }
 
 /** The Loader every process of the engine builds: bundled, global, project (its exec/fetch gated by the trust store). */

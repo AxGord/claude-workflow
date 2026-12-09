@@ -372,9 +372,9 @@ describe("ENG-1a: status context, failed outcome, start cwd", () => {
         queue: "n",
         task: { id: "B", difficulty: 3, after: ["A"], touches: "b", text: "Do B." },
       });
-      expect((await call("queue_header", { queue: "n", batch_size: 2, reason: "two" })).text).toBe(
-        "batch_size 1 → 2  # two",
-      );
+      const widened = await call("queue_header", { queue: "n", batch_size: 2, reason: "two" });
+      expect(widened.text).toContain("batch_size 1 → 2  # two");
+      expect(widened.text).toContain("Start a dispatcher session");
       expect((await call("queue_header", { queue: "n", archive_after_days: 30 })).text).toBe(
         "archive_after_days (none) → 30",
       );
