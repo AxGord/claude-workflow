@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- MCP queue writes reopen a dispatcher at `report` when work is admissible. A linked dispatcher runs its
+  pick and is owed a wake. The reply gives a main-driven dispatcher its `refill` call. Projects that
+  override `report` must add `refill: pick` under that state's `transitions`. Restart the server.
+  `src/queue-write-wakes-reported-dispatcher.test.ts` pins the linked pick and wake, the main-driven call,
+  an empty pick preview, a second write with no duplicate pick, and a project report without the route.
+  Refills share the MCP session mutation queue and atomically claim the move in the session file.
+  Failed picks name the session and state and direct an available retry to the owning conversation.
+  The same test file pins overlapping header writes in one engine, the single claim across two engines
+  sharing session files, and retry guidance for owning and foreign queue writers after a picker error.
+
 - State `resets_visits` starts new visit budgets on entry and preserves the lifetime counts used for agent links.
   Batch admissions reset the cross-check budget and its prompt shows `cycle_visits`. Exhaustion routes to the
   report, including when resuming a persisted empty pick whose budget was already spent.

@@ -163,7 +163,7 @@ const SLOT_OWED_KEY = "slot_owed";
 
 /**
  * The dispatcher's context key set when the engine ran a pick for a queue write while the dispatcher agent was idle at
- * `collect`: its value is the time of the pick, the session now stands at `dispatch` and its agent has to be woken to
+ * `collect` or `report`: its value is the time of the pick, the session now stands at `dispatch` and its agent has to be woken to
  * start the admitted lines. The plan pane sends that wake; the dispatcher's next transition clears the key.
  */
 export const WAKE_OWED_KEY = "wake_owed";
@@ -175,8 +175,10 @@ const WATCHDOG_PASS_MS = 60_000;
 export interface QueueWriteOutcome {
   readonly session: string;
   readonly agent: string | undefined;
-  /** `picked`: the engine ran the pick now; `owed`: it runs when the session next stands at `collect` with no answer held */
-  readonly kind: "picked" | "owed";
+  /** `picked`: the engine ran the pick; `owed`: it runs at `collect` with no answer held; `refill`: main takes the report route; `failed`: the automatic refill ended at `pick_failed`. */
+  readonly kind: "picked" | "owed" | "refill" | "failed";
+  /** Whether the failed pick declares a retry route. */
+  readonly retry?: boolean;
   /** the state the session stands at after the write */
   readonly state: string;
 }
@@ -415,6 +417,7 @@ export class Engine {
   private readonly _storage: Storage;
   private readonly _loader: Loader;
   private readonly _executor: Executor;
+  private readonly _sessionQueues = new Map<string, Promise<void>>();
   // Snapshot: sessions keep the workflow version they started with
   private readonly _snapshots: Map<string, Map<string, WorkflowDefinition>> = new Map();
   // Sessions whose processes the abort tool killed ahead of its queued abort:
@@ -773,6 +776,23 @@ export class Engine {
   }
 
   /**
+   * Serialize MCP mutations and automatic refills of the same session through their action chains.
+   * A context write and transition can arrive in parallel. Each session has its own queue, so an
+   * exec cannot hold up an unrelated tool call. Cascades into other sessions still run directly.
+   */
+  public serializeSession<T>(key: string | null, fn: () => Promise<T>): Promise<T> {
+    if (key === null) return fn();
+    // ast-grep-ignore: then-without-catch -- the caller gets the rejection through run
+    const run = (this._sessionQueues.get(key) ?? Promise.resolve()).then(fn);
+    const release = (): void => {
+      if (this._sessionQueues.get(key) === tail) this._sessionQueues.delete(key);
+    };
+    const tail: Promise<void> = run.then(release, release);
+    this._sessionQueues.set(key, tail);
+    return run;
+  }
+
+  /**
    * Take a transition. `set` = context keys written first, in order, each as `setContext` would
    * (own history line, `model_table` derivation), in the SAME write as the move: the entered
    * state sees them, and a refused key or a refused move writes none of it.
@@ -798,7 +818,7 @@ export class Engine {
     set?: Readonly<Record<string, unknown>>,
     wakeOnDispatch = false,
   ): Promise<StatusResult> {
-    let session = this._storage.read(sessionId);
+    const session = this._storage.read(sessionId);
     if (!session) throw new Error(`Session "${sessionId}" not found`);
     if (session.stack.length === 0)
       throw new Error(`Session "${sessionId}" has no active workflow`);
@@ -815,6 +835,21 @@ export class Engine {
       throw new Error(this._formatChildrenBlockError(sessionId));
     }
 
+    const move = this._prepareTransition(session, transitionName, actor, keys, wakeOnDispatch);
+    // The answered line takes a slot where the pick would admit it, or the move is refused before anything is written.
+    if (move.leaving !== undefined) await this._claimSlot(move.updated);
+    await this._storage.write(sessionId, move.updated);
+    return this._finishTransition(move);
+  }
+
+  private _prepareTransition(
+    session: SessionState,
+    transitionName: string,
+    actor: string | undefined,
+    keys: ReadonlyArray<readonly [string, unknown]>,
+    wakeOnDispatch: boolean,
+  ) {
+    const sessionId = session.session_id;
     const frame = session.stack[session.active_frame];
     const wf = this._getWorkflow(sessionId, frame.workflow);
     const state = this._resolveState(session, frame.workflow, frame.current_state);
@@ -949,7 +984,7 @@ export class Engine {
         }
       : {};
 
-    let updated: SessionState = this._withEntry({
+    const updated = this._withEntry({
       ...session,
       ...skillUpdate,
       wake_on_dispatch: wakeOnDispatch ? true : undefined,
@@ -959,9 +994,15 @@ export class Engine {
       global_state_visits: { ...prevGlobal, [globalKey]: (prevGlobal[globalKey] ?? 0) + 1 },
     });
 
-    // the answered line takes a slot where the pick would admit it, or the move is refused before anything is written
-    if (leaving !== undefined) await this._claimSlot(updated);
-    await this._storage.write(sessionId, updated);
+    return { updated, state, targetState, leaving };
+  }
+
+  private async _finishTransition(
+    move: ReturnType<Engine["_prepareTransition"]>,
+  ): Promise<StatusResult> {
+    let { updated } = move;
+    const { state, targetState, leaving } = move;
+    const sessionId = updated.session_id;
     if (leaving !== undefined) await this._takeHuman(updated, leaving.passes);
 
     const taskOps: TaskOp[] = [];
@@ -1530,10 +1571,11 @@ export class Engine {
    * holds the queue, one standing at `collect` with a free slot takes the pick now (the same `slot_free` of a land, so
    * the pick, its lock and its admission are the picker's own); one at `dispatch` or a running `pick` owes it until it next stands
    * at `collect`; an unrouted `pick` is recovered even when no line is admissible. New picks still require admission.
-   * Sessions driven by the main conversation take their own transitions. A second write finds the session
-   * past `collect` and the picker finds the line already running, so nothing is admitted twice.
+   * At `report`, take the workflow's `refill: pick` when work is admissible, or tell main to take it if main drives
+   * the session. Header writes use only this report path and keep their existing nudges in other states.
+   * The picker locks the queue and skips lines already running.
    */
-  public async pickOnQueueWrite(file: string): Promise<QueueWriteOutcome[]> {
+  public async pickOnQueueWrite(file: string, reportOnly = false): Promise<QueueWriteOutcome[]> {
     let admitNow: number;
     try {
       admitNow = planPick(readQueue(file)).admitted.length;
@@ -1542,9 +1584,19 @@ export class Engine {
     }
     const out: QueueWriteOutcome[] = [];
     for (const d of dispatcherSessionsOf(this._storage.readAll(), file)) {
-      if (!dispatcherHolds(d) || !d.agent_id || d.pending_pop) continue;
+      if (d.pending_pop) continue;
       const id = d.session_id;
-      const at = d.stack[d.active_frame].current_state;
+      const frame = d.stack[d.active_frame];
+      const at = frame.current_state;
+      const agent = dispatcherHolds(d) ? d.agent_id : undefined;
+      if (at === "report") {
+        const outcome = await this.serializeSession(id, () =>
+          this._refillReportedDispatcher(id, file),
+        );
+        if (outcome) out.push(outcome);
+        continue;
+      }
+      if (reportOnly || !agent) continue;
       if (at !== "collect" && at !== "dispatch" && at !== "pick") continue;
       const recover = at === "pick" && this.hasOrphanedExec(id);
       if (admitNow === 0 && !recover) continue;
@@ -1569,6 +1621,60 @@ export class Engine {
       });
     }
     return out;
+  }
+
+  private async _refillReportedDispatcher(
+    id: string,
+    file: string,
+  ): Promise<QueueWriteOutcome | undefined> {
+    let move: ReturnType<Engine["_prepareTransition"]> | undefined;
+    let agent: string | undefined;
+    let needsRefill = false;
+    // Publish the move and its pending action together. Other servers can neither claim the same
+    // report nor see a markerless pick and recover it while this server is about to start it.
+    const claimed = await this._storage.update(id, current => {
+      if (!current || current.pending_pop) return null;
+      const [dispatcher] = dispatcherSessionsOf([current], file);
+      if (!dispatcher) return null;
+      const { current_state: at, workflow } = dispatcher.stack[dispatcher.active_frame];
+      if (at !== "report") return null;
+      const report = this._resolveState(dispatcher, workflow, at);
+      if (report?.transitions?.refill !== "pick") return null;
+      if (planPick(readQueue(file)).admitted.length === 0) return null;
+
+      agent = dispatcherHolds(dispatcher) ? dispatcher.agent_id : undefined;
+      if (!agent) {
+        needsRefill = true;
+        return null;
+      }
+      if (report.human) return null;
+      move = this._prepareTransition(dispatcher, "refill", "engine", [], true);
+      const { updated, targetState } = move;
+      if (!this._isActionState(targetState) || targetState?.terminal) return updated;
+      const frame = updated.active_frame;
+      return {
+        ...updated,
+        pending_action: {
+          frame,
+          state: updated.stack[frame].current_state,
+          at: updated.updated_at,
+          server: thisServer(),
+        },
+      };
+    });
+    if (needsRefill) return { session: id, agent, kind: "refill", state: "report" };
+    if (!claimed || !move) return;
+    const result = await this._finishTransition({ ...move, updated: claimed });
+    const state = result.currentStateName;
+    if (state === "dispatch") return { session: id, agent, kind: "picked", state };
+    if (state === "pick_failed")
+      return {
+        session: id,
+        agent,
+        kind: "failed",
+        state,
+        retry: Boolean(result.availableTransitions.retry),
+      };
   }
 
   /**

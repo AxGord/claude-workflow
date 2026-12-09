@@ -128,6 +128,10 @@ The full documentation is the site **https://axgord.github.io/claude-workflow/**
 | [Development](https://axgord.github.io/claude-workflow/development) | Commands, source layout, the site, the replay, the banner |
 
 The queue documentation covers `queue_next`, `queue_add_batch`, `wf-queue`, and the refusal of hand edits.
+An MCP queue write that opens a slot at a dispatcher's `report` runs its `refill: pick` route for a linked
+agent. When the main conversation drives the dispatcher, the reply names the session and transition.
+Only one server claims the refill. If the pick fails, the reply names the session, its new state
+and any retry the owning conversation can take.
 Set `lessons_every` through `queue_header` or `wf-queue`. It also covers task sync and linear landing,
 the model table, drivers, agent types, the curator (`wf-curator`; hygiene at `queue_add`), and the routing census
 (`wf-routing-census`).

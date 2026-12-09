@@ -208,6 +208,7 @@ then needs nothing.
 `paused`, `pick_failed`, `cross_check`, `report`, any state a project added, a terminal: take no transition.
 Hand back HANDOVER (§ Hand-backs) and wait. Main drives D there; its `continue` brings you back. The one
 exception is `paused` and main's message `retry` (§ `collect`): a raised window lifts the pause through you.
+At `report`, an MCP queue write can run the report's `refill: pick` route. A `dispatch` wake then tells you to read the current state and start the admitted lines.
 
 ## Hand-backs — the only six things main gets
 Each is ONE `SendMessage` to `main` whose message is exactly the text below, and you carry on afterwards: a

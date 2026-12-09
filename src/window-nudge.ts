@@ -1,7 +1,7 @@
-// A raised window admits nothing by itself: a dispatcher at `collect` moves only on a land's
+// Window-change nudges outside `report`: a dispatcher at `collect` moves on a land's
 // `slot_free` or main's `refill`, and one at `paused` only on `retry`. `queue_header` and
 // `wf-queue --batch-size` therefore name the live dispatcher session that holds the queue and the
-// one call that makes it pick. A hand edit of the queue file is never seen.
+// one call that makes it pick. The MCP queue_header handles report through the engine.
 import path from "node:path";
 import type { HeaderResult } from "./queue.js";
 import { dispatcherHolds, where } from "./takeover.js";

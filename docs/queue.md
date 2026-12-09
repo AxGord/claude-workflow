@@ -243,7 +243,7 @@ Each admitted task is set `running` under the queue's lock (`<file>.lock`, an at
   - and/or the run's own keys, each `null` removes: `base: ["<abs repo>=<sha>"]`, `review_base: ["<abs repo>=<sha>"]`, `land_test: <command>`, `record_file: <file>`, `land_branch: <branch>`, `land_mode: linear|merge`, `merge_driver: <name>=<command>`, `sync_build: <command>`, `overlap: paths|files`. A bad value (a relative `base` or `review_base` path, a multi-line command, a `merge_driver` with no `<name>=`) is refused with nothing written. With the hand edit refused, this is how a flow sets them.
     - `review_base` has the shape of `base`: the sha the cross-check reviewed up to, so its next visit diffs only the refill's delta.
     - A set replaces the whole list: give one entry per repo in ONE call.
-  - A window that GROWS (`wf-queue --batch-size` too) admits nothing by itself: a dispatcher at `collect` moves only on a land's `slot_free` or main's `refill`, one at `paused` only on `retry`.
+  - A window that GROWS (`wf-queue --batch-size` too) nudges sessions outside `report`: a dispatcher at `collect` moves only on a land's `slot_free` or main's `refill`, one at `paused` only on `retry`.
     - When a live dispatcher session holds the queue (a root, not suspended session whose context names that `queue_file` and a `task_workflow`), the answer adds one line per such session: its id, its state and the exact call.
     - A dispatcher agent holds the session: `SendMessage({ to: "<agent id>", message: "lines added" })` at `collect` (only when a pick would admit lines now), `message: "retry"` at `paused` (always).
     - The main conversation driving the session itself: `transition` `refill` / `retry`.
@@ -271,7 +271,11 @@ A queue write that makes a line admissible fills the free slot of a dispatcher a
   - The lines are `running` and hold window slots with no task session until main sends `SendMessage({ to: "<agent id>", message: "dispatch" })`, which the answer of the write names.
   - An extra `dispatch` is harmless: the dispatcher reads `status` and finds nothing to do.
 - A session the main conversation drives is the caller's own: the answer names the one `refill` call and nothing moves.
-- The window growing (`queue_header`, § above) is a separate case and keeps its message.
+- At `report`, these MCP writes and `queue_header` run `refill: pick` for a linked dispatcher when a pick can admit work. Its usual `dispatch` wake follows admission.
+  - For a main-driven session, the reply names the session and its `refill` transition. With no admissible work, the session stays at `report`.
+  - The refill rechecks admission and claims the move under the dispatcher session's file lock, so only one server picks.
+  - If the picker reaches `pick_failed`, the reply names the session and state. When `retry` is available, the owning conversation gets the call and other writers are told who must take it.
+  - A project override of `report` must add `refill: pick` under `transitions` to opt in.
 
 - Archive (no MCP tool): keeps the queue file small.
   - The header key `archive_after_days: N` (set with `queue_header` / `wf-queue --header-set`; absent = no archiving) makes every pick (`queue_next`, `wf-queue`), under its lock and before admitting, move the `done`, `failed` and `dropped` lines whose `ended:` is more than N days ago to `<queue>.archive.yaml` beside the queue (`queue.yaml` → `queue.archive.yaml`), appending, under the queue's lock. The line is moved whole, its text and notes unchanged.

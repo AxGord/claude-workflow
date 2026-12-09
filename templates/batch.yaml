@@ -418,8 +418,10 @@ states:
          - Review verdict (findings and how they were resolved, seams
            between tasks, or "clean").
          - Anything left unverified or needing a human decision.
-      → `done`.
+      If the queue reopens and a pick can admit work, `refill` returns to the pick.
+      Otherwise → `done`.
     transitions:
+      refill: pick
       done: finish
 
   finish:

@@ -768,7 +768,8 @@ describe("per-session serialization queue", () => {
     try {
       let calls = 0;
       // A rejection with no Error makes the handler's own catch throw, so the queued task rejects.
-      const engine = {
+      const storage = new InMemoryStorage();
+      const engine = Object.assign(new Engine(storage, {} as never, new Executor()), {
         resolveSessionId: (sid: string) => sid,
         assertNotSuspended: () => {},
         assertOwnership: () => undefined,
@@ -779,7 +780,7 @@ describe("per-session serialization queue", () => {
             ? // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- a non-Error reason is the point
               Promise.reject(undefined)
             : Promise.resolve(makeStatus()),
-      };
+      });
       const handlers = new Map<
         string,
         (args: object) => Promise<{ content: Array<{ text: string }> }>
@@ -787,7 +788,7 @@ describe("per-session serialization queue", () => {
       const server = {
         registerTool: (name: string, _cfg: unknown, h: never) => handlers.set(name, h),
       };
-      registerTools(server as never, engine as never, {} as never, {} as never, {} as never);
+      registerTools(server as never, engine, {} as never, {} as never, storage);
       const transition = handlers.get("transition")!;
       const first = transition({ session_id: "s1", transition: "go" });
       const second = transition({ session_id: "s1", transition: "go" });
