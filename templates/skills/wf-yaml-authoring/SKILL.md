@@ -361,9 +361,14 @@ Next shows the wait tail or nests the task under its Next blocker. Remaining unp
 
   Pass the JSON from `codex_account_chain_<stage>` (execute also has `codex_account_chain`) to `wf-codex --chain "$CHAIN"` when present. Otherwise use the name list with `--account`, `--model` and `--effort`. On `engine-task`, fix rounds and rebase conflicts use the `fix` row for both routing and launch. After each launch, the workflow sets `codex_ran_stage`, `codex_ran_account` and `codex_ran_model` and writes the actual pair to `codex-runs-<session>.txt`.
 
-  **Parent-directed gates.** After `engine-task` `parent_edited` or `regate`, landing requires an unambiguous MERGE
-  for the exact tip in `reviewed_sha`. Otherwise a separate budget permits two parent-directed reviews; exhaustion
-  returns a reason to the driver.
+  **Parent-directed Codex fixes.** From `engine-task` `blocked`, take `parent_fix` with a nonempty
+  `set.parent_fix_brief` in the same transition for review FIXES or a red gate the parent wants fixed. It uses the Codex fix chain
+  and its limit waits, retries and recovery, then checks and gates the worktree. Two fix visits are available.
+  An exhausted request returns to `blocked` with the reason.
+
+  **Parent-directed gates.** After `engine-task` `parent_fix`, `parent_edited` or `regate`, landing requires an unambiguous MERGE
+  for the exact tip in `reviewed_sha`. Each accepted `parent_fix` opens a fresh two-visit parent review budget.
+  Exhaustion returns a reason to the driver.
 
   **Host checks.** `engine-task` Codex workers run static checks and focused tests, then commit. A staged README also gets `node scripts/check-docs-width.mjs --staged README.md` before commit; it checks prose at 120 characters without a lease and skips a deleted README. The hook width tests use an isolated linked worktree, so CI and local checkouts exercise the same hook path. The same checks apply when resolving rebase conflicts. A host exec runs the full leased check, including `check:ci`, and passes red output to the fix round; width diagnostics are preserved and quoted in a blocked note. The Node supervisor escalates interrupts against Codex and preserves its exit status while cleaning up detached children, including children started with a clean environment. On macOS it confirms cleanup with a fresh process scan. The account lease records the attempt, pending native cleanup and the kernel boot UUID before spawning Codex when available (`kern.bootsessionuuid` on macOS, `/proc/sys/kernel/random/boot_id` on Linux). After launcher death the pool reaps marked processes in other groups before regranting the account. Unconfirmed cleanup keeps the account locked across clock changes and when either boot UUID is unavailable. Two different boot UUIDs confirm a reboot and free the pending lease even without a recorded process group.
 

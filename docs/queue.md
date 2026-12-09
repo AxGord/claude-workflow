@@ -556,6 +556,17 @@ A Codex row's `account`, and `codex.default_account`, may be an ordered list: `[
 - Account leases serialize launches. The supervisor publishes the actual account, model and effort in the result file so the workflow can recover the pair if the launcher dies. A lease timeout preserves the last launched pair. With no launch, those fields are null.
 - Limits apply only to the current stage attempt. Queue admission and later stages use their ordinary rules. In `claude` mode, when all compatible entries answer with limits, the affected stage uses its `claude_fallback: true` state. The next stage starts its Codex chain from the beginning.
 
+#### Parent-directed Codex fixes
+
+When `engine-task` is blocked after review FIXES or a red gate, the parent can send the driver
+`parent_fix` followed by the fix brief. The driver takes `parent_fix` with the brief verbatim in
+`set.parent_fix_brief` in the same call. Empty or whitespace-only briefs are refused.
+
+The route uses the configured Codex fix chain, including its limit waits, retries and restart recovery.
+After the worktree check and a green gate, the exact tip goes through the parent-directed review path.
+Each accepted fix starts a fresh two-visit parent review budget.
+Each task gets two parent fix rounds. Further requests return to `blocked` with the reason.
+
 #### When every account is limited
 
 Set `codex.on_failure` to `claude` (default) or `wait` in the project settings. `codex.when_all_limited` is an alias for the same policy. If a file sets both, `on_failure` wins. A setting in the local file overrides either spelling in the shared file.

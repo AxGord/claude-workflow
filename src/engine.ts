@@ -938,6 +938,19 @@ export class Engine {
       );
     }
 
+    if (
+      frame.workflow === "engine-task" &&
+      frame.current_state === "blocked" &&
+      transitionName === "parent_fix"
+    ) {
+      const brief = keys.find(([key]) => key === "parent_fix_brief")?.[1];
+      if (typeof brief !== "string" || brief.trim() === "") {
+        throw new Error(
+          'Transition "parent_fix" refused: supply a nonempty parent_fix_brief in set',
+        );
+      }
+    }
+
     for (const [key, value] of keys) session = this._withKey(session, key, value, actor);
 
     const now = new Date().toISOString();
@@ -3052,7 +3065,12 @@ export class Engine {
 
     const vars = this._buildTemplateVars(session);
     const frameIndex = session.active_frame;
-    const stateName = session.stack[frameIndex].current_state;
+    const frame = session.stack[frameIndex];
+    const stateName = frame.current_state;
+    const retryAt = session.context.codex_retry_at;
+    const codexWait = frame.workflow === "engine-task" && stateName === "codex_wait";
+    const scheduledCodexWait =
+      codexWait && typeof retryAt === "string" && Date.parse(retryAt) > Date.now();
     // Recorded in the session while it runs, so a server that exits mid-exec
     // leaves a resume what it needs to take the run over.
     let run: DetachedRun | undefined;
@@ -3186,12 +3204,7 @@ export class Engine {
     try {
       // A pre-upgrade engine-task sleeper used the old account limit files.
       // Reap it immediately and let the current wait state retry the chain.
-      const legacyWait =
-        own &&
-        session.stack[frameIndex].workflow === "engine-task" &&
-        stateName === "codex_wait" &&
-        !session.context.codex_retry_at &&
-        !session.context.codex_limit_wait;
+      const legacyWait = own && codexWait && !retryAt && !session.context.codex_limit_wait;
       result = own
         ? await this._executor.adopt(own, legacyWait ? { ...state, timeout: 0 } : state, execCtx)
         : null;
@@ -3309,7 +3322,6 @@ export class Engine {
       );
     }
 
-    const frame = session.stack[session.active_frame];
     const now = new Date().toISOString();
 
     // Check max_transitions
@@ -3440,7 +3452,10 @@ export class Engine {
 
     // Chain: if target is also an action state, recurse
     if (this._isActionState(targetState)) {
-      return this._executeActionState(updated, targetState!, taskOps, depth + 1);
+      // A scheduled Codex reset wait separates attempts. The workflow's
+      // transition cap still bounds retries, and immediate retries count toward chain depth.
+      const nextDepth = scheduledCodexWait && result.success ? 0 : depth + 1;
+      return this._executeActionState(updated, targetState!, taskOps, nextDepth);
     }
 
     if (targetState?.human) return this._enterHuman(updated, targetState, taskOps, actionPrompt);

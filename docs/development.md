@@ -97,11 +97,22 @@ The engine's own slice workflow is a tracked file: `.claude/workflows/engine-tas
 - A `rebase_fix` after MERGE whose resolution changed code (HEAD's parent is no longer the reviewed commit's) goes to `review_verify` too, naming the range-diff of the two patches; any other code change enters `review` as before.
 - `src/review-visits-verify-only-fix.test.ts` pins it.
 
+**A blocked task that needs a Codex fix**
+
+- Take `parent_fix` with a nonempty `set.parent_fix_brief` in the same call. Use the parent's FIXES list or gate instructions.
+- The route has two visits and uses `fix_codex`, then the standard worktree check and gate. Each accepted fix
+  resets the two-visit budget for `parent_review`, which reviews the exact tip after a green gate.
+- Completing a scheduled Codex reset wait starts the next attempt at a fresh action-chain depth. The workflow's
+  transition cap still bounds retries.
+- `src/blocked-routes-back-to-codex-fix.test.ts` pins the route, two limit waits followed by a gate retry,
+  brief refusal, fix visit limit and review after both earlier parent review visits were spent.
+
 **A blocked task whose gate went red outside its diff**
 
-- `blocked` of `engine-task` offers `regate` besides `close`, `stop` and `parent_edited`: the parent names a red test outside the task's diff, and the gate runs again on the unchanged branch (`regate_gate`, the command of `project_gate`).
+- For a red test outside the task's diff, the parent names the test and requests `regate` from `blocked`.
+  The gate runs again on the unchanged branch (`regate_gate`, the command of `project_gate`).
 - Green goes where any green gate goes (`review_route`: a review visit or the land). Red goes through `regate_red`, which shows the output, back to `blocked`.
-- `regate_gate` has `max_visits: 2` with `on_exhausted: blocked`: a third `regate` runs nothing, and `parent_edited`, `close` or `stop` is the way on.
+- `regate_gate` has `max_visits: 2` with `on_exhausted: blocked`. A third `regate` returns to `blocked`.
 - `src/task-blocked-regate-route.test.ts` pins it, with the relay form of the dispatcher (`dispatch-driver.md`, `task-driver.md`, `agents/driver.md`).
 
 **`parent_edited` checks the branch first**

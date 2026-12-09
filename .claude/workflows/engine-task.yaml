@@ -580,7 +580,8 @@ states:
       - 137 (the check was killed by SIGKILL, and the gate already re-ran once on its own) → not a red test, so never `fix`:
         `close` with `reason=gate killed 137`.
       - the failure is outside the slice (master itself red, the environment) → `close` with the reason.
-      - when the parent's answer to a `close` here asks the worker for work, SendMessage the worker, wait for its DONE, and only then take
+      - when the parent wants Codex to fix a red gate, take `parent_fix` from `blocked` with the parent's brief.
+      - when the parent's answer to a `close` here asks a Claude worker for work, SendMessage the worker, wait for its DONE, and only then take
         `parent_edited` from `blocked` (its precheck refuses a branch that is dirty, not one commit, or not on master).
     transitions:
       fix: work
@@ -1553,27 +1554,58 @@ states:
     on_success: done
     on_error: cleanup_failed
 
+  parent_fix:
+    station: false
+    type: exec
+    max_visits: 2
+    on_exhausted: parent_fix_exhausted
+    resets_visits: [parent_review]
+    command: "true"
+    context_set:
+      fix_cause: "{{context.parent_fix_brief}}"
+      parent_fix_brief: ""
+      parent_exact_review: "yes"
+      approved_review: ""
+    on_success: fix_codex
+    on_error: blocked
+
+  parent_fix_exhausted:
+    station: false
+    type: exec
+    command: |-
+      echo "parent_fix refused: its two fix visits are exhausted; parent action is required"
+    context_set:
+      parent_fix_brief: ""
+    on_success: blocked
+    on_error: blocked
+
   blocked:
     prompt: |-
       {{context.task}} will not land as it stands. A driver hands back NEEDS-PARENT with the error below and does the rest on the
       parent's answer.
       {{stdout}}
       {{stderr}}
+      For review FIXES or a red gate the parent wants Codex to fix, take `parent_fix` with
+      `set: {parent_fix_brief: "<the parent's FIXES list or gate instructions verbatim>"}`. The brief is required.
+      The engine runs the configured Codex fix chain, then checks and gates the branch before reviewing its exact tip.
+      Each accepted fix opens a fresh two-visit parent review budget.
+      Two parent fix rounds are available. An exhausted request returns here with the reason.
       On `close` or `stop`: `queue_mark({file: "{{context.queue_file}}", id: "{{context.task}}", to:
       "failed", note: "<the reason, one line>"})`; include any width diagnostics from the gate output verbatim:
       quote each `<file>:<line> is <N> chars (max <M>)` in that one-line note. Keep the worktree {{context.wt}} and the branch for the
       user; then transition it (`stop` when the next lines depend on it).
       On the parent's message that the work is committed and green and it has amended the branch itself (the one
       missing edit, e.g. a CLAUDE.md row): no queue_mark, transition `parent_edited` (a precheck of the branch, then the gate; review unless the exact tip has an approved verdict, then the land).
-      When the parent's answer asks the WORKER for work (rebase onto master, amend, stage a file): SendMessage the worker, wait for its
+      When the parent's answer asks a Claude worker for work (rebase onto master, amend, stage a file): SendMessage the worker, wait for its
       DONE, and only then take `parent_edited`; the parent's description of what the worker will do is not the work done. The precheck
       refuses back to this state, with no gate run and no red mark, unless the worktree is clean, the branch is exactly one commit over
       master and master is an ancestor of it; what it found is here: {{context.precheck_out}}
       On the parent's message `regate` (the gate went red on a test OUTSIDE the task's diff, the parent names that test,
       and the branch is unchanged and committed): no queue_mark, transition `regate`. The gate runs again on the branch as
       it stands: green goes on as after any green gate (a review visit, then the land), red returns here with its output.
-      `regate` is taken at most twice; a third only returns here, and then `parent_edited`, `close` or `stop` is the way on.
+      `regate` is taken at most twice; a third returns here.
     transitions:
+      parent_fix: parent_fix
       close: closed
       stop: stopped
       parent_edited: parent_edited_check

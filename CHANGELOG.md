@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Blocked engine tasks accept `parent_fix` with a nonempty `set.parent_fix_brief` in the same transition.
+  Two parent-directed rounds use the configured Codex fix chain, then run the checks, gate and exact-tip
+  review. Each accepted fix opens a fresh two-visit parent review budget. Completing a scheduled Codex
+  limit wait starts a new action chain for the next attempt. `src/blocked-routes-back-to-codex-fix.test.ts`
+  pins the brief and chain, invalid and stored brief refusal, fix budget exhaustion, review after both
+  earlier review visits were spent, and review after two limit waits and gate exits 137 then 0. Restart the server.
+
 - MCP queue writes reopen a dispatcher at `report` when work is admissible. A linked dispatcher runs its
   pick and is owed a wake. The reply gives a main-driven dispatcher its `refill` call. Projects that
   override `report` must add `refill: pick` under that state's `transitions`. Restart the server.
