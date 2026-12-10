@@ -66,7 +66,7 @@ mkdir -p "$STATE_DIR" && echo "$(date +%s).$$" > "$STATE_DIR/context-epoch-$PPID
 
 # A crashed Claude Code never runs SessionEnd, so its markers stay behind:
 # drop every marker whose pid is no longer alive (never this instance's own).
-for marker in "$STATE_DIR"/context-epoch-* "$STATE_DIR"/claude-session-*; do
+for marker in "$STATE_DIR"/context-epoch-* "$STATE_DIR"/claude-session-* "$STATE_DIR"/pickup-wake-*; do
   [ -f "$marker" ] || continue
   marker_pid=${marker##*-}
   [ "$marker_pid" = "$PPID" ] && continue
@@ -192,7 +192,8 @@ fi
 # process's SessionEnd (hooks/workflow-cleanup.sh) or left by a crash — with
 # their sub-trees. A resumed transcript can still carry the original UUID in
 # its filename. The CLI follows handovers used or written within 30 days and stamps
-# the current marker ID alongside the new PID.
+# the current marker ID alongside the new PID. It also records the picked-up
+# roots for the plan pane to start one continuation turn for this process.
 # Without the CLI: list the suspended roots for an explicit resume().
 if [ "$SOURCE" = "resume" ] && [ -n "$CONVERSATION" ]; then
   RESUMED_CONVERSATION="$CONVERSATION"

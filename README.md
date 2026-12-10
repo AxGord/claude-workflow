@@ -38,7 +38,7 @@ before Claude Code's built-in Workflow tool became available (v2.1.146, 20 May 2
 - **Task queue** — worktrees, drivers, Codex chains and stalled picks recovered on queue writes ([Queue][queue])
 - **Subagents** — driver, experimental dispatcher (off unless `WF_DISPATCHER`), recon, reviewer ([Agent types][agents])
 - **22 bundled workflows**, **31 bundled skills** (15 by default, 16 on request) ([Concepts][concepts])
-- **Survives a restart** — recovers sessions and execs with 30-day conversation handovers ([Restart][restart])
+- **Survives a restart** — picks up live sessions and starts a continuation turn automatically ([Restart][restart])
 - **Live dashboard** — map and plan pane with up to five Next picks, including unblocked tasks ([Dashboard][dashboard])
 
 ## Install
@@ -126,6 +126,10 @@ The full documentation is the site **https://axgord.github.io/claude-workflow/**
 | [How this differs from Claude Code's built-in Workflow](https://axgord.github.io/claude-workflow/vs-claude-code-workflow) | A side-by-side of the built-in Workflow tool and this plugin, and how their files coexist |
 | [FAQ](https://axgord.github.io/claude-workflow/faq) | Troubleshooting |
 | [Development](https://axgord.github.io/claude-workflow/development) | Commands, source layout, the site, the replay, the banner |
+
+On resume, the plan pane submits one turn with instructions to wake the picked-up sessions’ drivers
+and check their workflow status. The conversation can continue before the owner types a message.
+Conversation handovers are retained for 30 days after they were last written or followed.
 
 The queue documentation covers `queue_next`, `queue_add_batch`, `wf-queue`, and the refusal of hand edits.
 With `WF_DISPATCHER` on, an unlinked campaign at `report`, `collect`, or `dispatch` returns the DRIVER

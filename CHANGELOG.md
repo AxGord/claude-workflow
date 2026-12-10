@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Restart pickup starts one continuation turn in the owning Claude Code conversation. The plan
+  pane submits the named driver wakes and workflow status instructions without waiting for the
+  owner to type. It claims each pickup before submission and retries a refused prompt on refresh.
+  `hooks/plan-pane.test.tsx` pins submission, retry, deduplication and owner filtering.
+  `src/pickup-new-conversation.test.ts` pins delivery after SessionStart changes the conversation
+  ID, plus suppression when pickup finds nothing or its sessions are suspended before delivery.
+
 - Restart pickup keeps each conversation handover for 30 days after it was written or followed,
   including idle gaps with no active workflows. Resuming the original transcript follows and
   refreshes every unexpired hop. `src/pickup-handover-retention.test.ts` pins pickup after an

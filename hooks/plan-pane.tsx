@@ -844,6 +844,9 @@ async function build($: any): Promise<Snapshot> {
   const dir = await paneStateDir($)
   await loadGraph($, now)
   const entries = await $.fs.list(dir).catch(() => [])
+  const pickupPrefix = `pickup-wake-${sid}-`
+  const pickupWake = entries.some((f: { kind: string; name: string }) =>
+    f.kind === 'file' && f.name.startsWith(pickupPrefix) && /^\d+$/.test(f.name.slice(pickupPrefix.length)))
   const sessions: SessionRow[] = []
   let queueFile = ''
   for (const f of entries) {
@@ -905,6 +908,7 @@ async function build($: any): Promise<Snapshot> {
     at: now,
     sessions,
     queue,
+    ...(pickupWake ? { pickupWake: true as const } : {}),
     lands: landed,
     landBranch: read.branch,
     recent,
@@ -918,6 +922,7 @@ async function build($: any): Promise<Snapshot> {
 async function refresh($: any, recoverWindow = true): Promise<Snapshot> {
   let s = await build($)
   for (const pending of [...wakeFinalizations]) await finalizeWake($, pending)
+  if (s.pickupWake) await sendPickupWake($)
   const q = s.queue
   if (recoverWindow && q?.windowWakePending) {
     const cli = await queueCli($)
@@ -1149,6 +1154,21 @@ async function sendMainWakes($: any, rows: readonly SessionRow[]): Promise<void>
     const command = await ownerWakeCommand($, row.id, `main:${wake.id}`)
     if (command) await sendMainWake($, command, wake.message, wake.id)
   }
+}
+
+async function sendPickupWake($: any): Promise<void> {
+  const root = (await $.process.hookEnv())?.CLAUDE_PLUGIN_ROOT
+  if (!root) return
+  const [dir, owner] = await Promise.all([paneStateDir($), $.session.id()])
+  const command: WakeCommand = (action, token) =>
+    ['node', `${root}/build/session-cli.js`, `${action}-pickup-wake`, dir, owner, ...(token ? [token] : [])]
+  await scheduleWake($, async () => {
+    const token = await runWakeCommand($, command('claim'))
+    if (!token) return
+    // Prepare builds the instructions from the live sessions still owned by this host.
+    const text = await runWakeCommand($, command('prepare', token))
+    await finishWake($, command, token, !!text && await submitWake($, text, 'restart pickup'))
+  })
 }
 
 /** Sends an existing agent its wake, or asks main to replace an agent the host says is gone. */

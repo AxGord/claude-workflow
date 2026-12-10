@@ -160,6 +160,8 @@ export type Snapshot = {
   at: number
   sessions: SessionRow[]
   queue: QueueView | null
+  /** A SessionStart pickup left a continuation turn for this conversation. */
+  pickupWake?: true
   /** The queue has an unowned dispatcher-start wake that the user can recover. */
   windowWakeRecovery?: true
   lands: Land[]

@@ -23,6 +23,9 @@ When Claude Code exits (SessionEnd), its active sessions and their active descen
   - If a tree fails to transfer, SessionStart reports the failure and still gives the wake instructions for
     each tree already picked up. Resuming the conversation again can finish the interrupted pickup.
   - Its output names each picked-up session (`picked up: <session> @ <workflow @ state>`) and, below it, the sub-agent sessions with the `SendMessage` that wakes each agent. Only the main agent can send it; the agent continues its session with `status`, no `resume`.
+  - The plan pane submits those instructions as one continuation turn in the resumed conversation, even with
+    the pane closed. It claims the pickup before submitting and retries a refused prompt on refresh.
+    A pickup whose sessions have all ended, suspended or changed owners starts no turn.
   - A session below it with no `agent_id` on itself or on any session up to the root (e.g. a pipeline the main agent runs itself) is taken for the main agent's: one line `<session> → <state> — no agent linked — yours, unless a sub-agent you spawned runs it (then link_agent + SendMessage) → status({ session_id })`.
   - The action step a session stopped in is named apart: `exec in flight`, `exec finished while no server ran`, `exec killed by the restart` (no process, no exit code), `step interrupted before its exec started`.
   - That step is finished by the first `status` / `transition` of the session (a `transition` then is not taken — it answers as an error with the state the session moved on to):

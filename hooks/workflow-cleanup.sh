@@ -15,6 +15,7 @@ KEEP_TERMINAL=3
 
 # This instance's markers (hooks/workflow-start.sh) die with it.
 rm -f "$STATE_DIR/context-epoch-$PPID" "$STATE_DIR/claude-session-$PPID"
+rm -f "$STATE_DIR"/pickup-wake-*-"$PPID"
 CONVERSATION=$(printf '%s' "$INPUT" | jq -r '.session_id // empty' 2>/dev/null)
 
 suspend() {

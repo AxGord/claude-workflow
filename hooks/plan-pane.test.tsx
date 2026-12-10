@@ -74,6 +74,7 @@ let wfQueueGate: Promise<void> | undefined
 /** Agent messages and prompts delivered to the main conversation, and every toast and log line. */
 const sent: unknown[] = []
 let missingRecipient: string | undefined
+let pickupMarker: string | undefined
 let appendWakePrompt: ((door: 'queue' | 'prompt', text: string) => Promise<unknown>) | undefined
 let submitWake: ((text: string) => Promise<{ drop?: string }>) | undefined
 const toasts: string[] = []
@@ -100,6 +101,7 @@ function engine(on: any, withQueue: boolean, landed?: { git: string | ((req: unk
   ran.splice(0)
   sent.splice(0)
   missingRecipient = undefined
+  pickupMarker = undefined
   appendWakePrompt = undefined
   submitWake = undefined
   toasts.splice(0)
@@ -130,6 +132,7 @@ function engine(on: any, withQueue: boolean, landed?: { git: string | ((req: unk
   on('fs.list', () => ({
     value: [
       { name: 'wf-root.json', kind: 'file', size: 1, mtimeMs: Date.parse('2026-11-07T10:04:00Z') + sessionTouch },
+      ...(pickupMarker ? [{ name: pickupMarker, kind: 'file', size: 1, mtimeMs: NOW }] : []),
       ...(childText !== undefined ? [{ name: 'wf-child.json', kind: 'file', size: 1, mtimeMs: Date.parse('2026-11-07T10:04:00Z') }] : []),
       ...(landed ? [{ name: 'ledger.jsonl', kind: 'file', size: 9, mtimeMs: 1 }] : []),
     ],
@@ -2689,6 +2692,54 @@ test('a cold pane refresh honors a persisted delivered owner wake', async ($, on
   await $.command.run({ command: 'wf-plan', args: '' })
   expect(sent).toEqual([])
   expect(ran.some(request => request.includes('claim-owner-wake'))).toBe(false)
+})
+
+test('a restart pickup submits one continuation turn, including after a refused prompt and refresh', async ($, on) => {
+  const clock = engine(on, false, undefined, true)!
+  const text = 'WORKFLOW SESSIONS PICKED UP\nSendMessage({ to: "child", message: "continue" })\nCall status of wf-root.'
+  const actions: string[] = []
+  let claimed = false
+  let submissions = 0
+  submitWake = async () => ++submissions === 1 ? { drop: 'prompt refused' } : {}
+  sessionCli = argv => {
+    const action = argv[2]!
+    expect(argv.slice(3, 5)).toEqual([STATE_DIR, SID])
+    if (action === 'claim-pickup-wake' && (claimed || !pickupMarker)) return { exitCode: 0, stdout: '', stderr: '' }
+    actions.push(action)
+    if (action !== 'claim-pickup-wake') expect(argv[5]).toBe('token')
+    if (action === 'claim-pickup-wake') claimed = true
+    if (action === 'release-pickup-wake') claimed = false
+    if (action === 'confirm-pickup-wake') pickupMarker = undefined
+    return { exitCode: 0, stdout: action === 'claim-pickup-wake' ? 'token' : action === 'prepare-pickup-wake' ? text : 'ok', stderr: '' }
+  }
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  await clock.settle()
+  pickupMarker = `pickup-wake-${SID}-42`
+  await clock.advance(15_000)
+  expect(actions).toEqual(['claim-pickup-wake', 'prepare-pickup-wake', 'release-pickup-wake'])
+  expect(sent).toEqual([])
+  await clock.advance(15_000)
+  await clock.advance(15_000)
+  expect(actions.slice(3)).toEqual(['claim-pickup-wake', 'prepare-pickup-wake', 'confirm-pickup-wake'])
+  expect(sent).toEqual([{ to: SID, text }])
+})
+
+test('a pane ignores another conversation’s pickup and a claimed pickup with no live sessions', async ($, on) => {
+  const clock = engine(on, false, undefined, true)!
+  pickupMarker = 'pickup-wake-other-42'
+  const actions: string[] = []
+  sessionCli = argv => {
+    const action = argv[2]!
+    actions.push(action)
+    return { exitCode: 0, stdout: action === 'claim-pickup-wake' ? 'token' : '', stderr: '' }
+  }
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  await clock.settle()
+  expect(actions).toEqual([])
+  pickupMarker = `pickup-wake-${SID}-42`
+  await clock.advance(15_000)
+  expect(actions).toEqual(['claim-pickup-wake', 'prepare-pickup-wake', 'release-pickup-wake'])
+  expect(sent).toEqual([])
 })
 
 test('a failed release is logged and retried before the next owner send', async ($, on) => {

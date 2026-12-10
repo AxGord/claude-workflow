@@ -109,16 +109,40 @@ async function writeTree(dir: string): Promise<Storage> {
   return storage;
 }
 
-it("lists the picked-up dispatcher and task in the restarted conversation's plan pane after SessionStart", async () => {
+function pickupWakeCli(dir: string, owner: string, action: string, token?: string): string {
+  return execFileSync(
+    process.execPath,
+    [
+      path.join(pluginDir, "build", "session-cli.js"),
+      `${action}-pickup-wake`,
+      dir,
+      owner,
+      ...(token ? [token] : []),
+    ],
+    {
+      cwd: path.dirname(dir),
+      encoding: "utf8",
+      env: { ...process.env, WORKFLOW_DIR: path.dirname(dir) },
+    },
+  ).trim();
+}
+
+it("lists picked-up sessions and submits their instructions once in the new conversation", async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "wf-pickup-new-conversation-"));
   try {
     const stateDir = path.join(dir, "state");
     const storage = await writeTree(stateDir);
+    await storage.update(task, s => s && { ...s, agent_id: "named-child" });
     const report = resumeHook(dir, newConversation);
     expect(report).toContain("WORKFLOW SESSIONS PICKED UP");
+    const pending: (() => Promise<void>)[] = [];
+    const turns: string[] = [];
 
     const pane = {
-      clock: { now: () => Promise.resolve(Date.now()) },
+      clock: {
+        now: () => Promise.resolve(Date.now()),
+        after: (_delay: number, run: () => Promise<void>) => pending.push(run),
+      },
       session: { id: () => Promise.resolve(newConversation) },
       env: { get: (name: string) => Promise.resolve(name === "STATE_DIR" ? stateDir : undefined) },
       fs: {
@@ -133,6 +157,20 @@ it("lists the picked-up dispatcher and task in the restarted conversation's plan
         read: (file: string) => fs.readFile(file, "utf8"),
       },
       http: { fetch: () => Promise.resolve({ ok: false, status: 503 }) },
+      process: {
+        hookEnv: () => Promise.resolve({ CLAUDE_PLUGIN_ROOT: pluginDir }),
+        run: (argv: string[]) =>
+          Promise.resolve({
+            exitCode: 0,
+            stdout: pickupWakeCli(stateDir, argv[4], argv[2].split("-")[0], argv[5]),
+          }),
+      },
+      prompt: {
+        submit: ({ text }: { text: string }) => {
+          turns.push(text);
+          return Promise.resolve({});
+        },
+      },
       ui: { panes: () => Promise.resolve([]), open: () => Promise.resolve(), status: () => {} },
     };
     let openPane: ((host: typeof pane) => Promise<unknown>) | undefined;
@@ -149,7 +187,14 @@ it("lists the picked-up dispatcher and task in the restarted conversation's plan
     });
 
     expect(openPane).toBeDefined();
+    expect(pickupWakeCli(stateDir, oldConversation, "claim")).toBe("");
     await openPane!(pane);
+    await openPane!(pane);
+    for (const run of pending) await run();
+    expect(turns).toEqual([report.trim()]);
+    expect(turns[0]).toContain('SendMessage({ to: "named-child"');
+    expect(turns[0]).toContain("of each picked-up session");
+    expect(pickupWakeCli(stateDir, newConversation, "claim")).toBe("");
     const snapshot = atoms.get("snapshot") as Snapshot;
     const rendered = paneTree({
       snapshot,
@@ -174,6 +219,27 @@ it("lists the picked-up dispatcher and task in the restarted conversation's plan
       expect(session?.claude_session_id).toBe(newConversation);
       expect(session?.suspended_at).toBeUndefined();
     }
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+it("creates no wake for an empty pickup and drops one whose sessions are suspended before delivery", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "wf-pickup-suspended-"));
+  try {
+    const stateDir = path.join(dir, "state");
+    const storage = new Storage(stateDir, { eventLog: false });
+    expect(resumeHook(dir, newConversation)).not.toContain("WORKFLOW SESSIONS PICKED UP");
+    expect(pickupWakeCli(stateDir, newConversation, "claim")).toBe("");
+    await writeTree(stateDir);
+    expect(resumeHook(dir, newConversation)).toContain("WORKFLOW SESSIONS PICKED UP");
+    for (const id of [dispatcher, task]) {
+      await storage.update(id, s => s && { ...s, suspended_at: new Date().toISOString() });
+    }
+    const token = pickupWakeCli(stateDir, newConversation, "claim");
+    expect(token).not.toBe("");
+    expect(pickupWakeCli(stateDir, newConversation, "prepare", token)).toBe("");
+    expect(pickupWakeCli(stateDir, newConversation, "claim")).toBe("");
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }

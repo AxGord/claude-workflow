@@ -3,9 +3,12 @@
 //   node build/session-cli.js active <state-dir> <claude-pid>
 // and prints what it prints. No server is involved: the hook runs before the
 // new process's server answers, and writes go through Storage's file locks.
+import fs from "node:fs";
+import path from "node:path";
+import lockfile from "proper-lockfile";
 import { ownerConversation } from "./owner-pid.js";
 import { Storage } from "./storage.js";
-import type { SessionState } from "./types.js";
+import { LOCK_STALE_MS, type SessionState } from "./types.js";
 import type { IsRoute } from "./agent-link.js";
 import type { Loader } from "./loader.js";
 import { workflowLoader } from "./workflow-dirs.js";
@@ -70,6 +73,7 @@ export async function pickupReport(
   routeOf?: (parent: SessionState) => IsRoute,
   migrateNestedDispatcher?: MigrateNestedDispatcher,
   ownerId = resumedConversation,
+  recordWake?: (roots: readonly SessionState[]) => Promise<void>,
 ): Promise<string> {
   try {
     const roots = await pickUpConversation(
@@ -80,9 +84,11 @@ export async function pickupReport(
       ownerId,
       migrateNestedDispatcher,
     );
+    await recordWake?.(roots);
     return formatPickupReport(storage, roots, pid, ownerId, routeOf);
   } catch (error) {
     if (!(error instanceof PickupFailure)) throw error;
+    await recordWake?.(error.completed);
     throw new PickupReportFailure(
       formatPickupReport(storage, error.completed, pid, ownerId, routeOf),
       error,
@@ -113,7 +119,7 @@ function formatPickupReport(
       );
     // a descendant another live process runs was not handed over
     const subs = descendants(root.session_id, children).filter(
-      s => s.context.claude_code_pid === pid && s.claude_session_id === ownerId,
+      s => !s.suspended_at && s.context.claude_code_pid === pid && s.claude_session_id === ownerId,
     );
     // under a dispatcher agent only the task sessions of its `tasks` key (and what runs below them) are its to wake
     const { lines: dispatcher, mine } = dispatcherSplit(root, subs, byId, "    ");
@@ -202,11 +208,102 @@ async function ownerWake(
   return reply;
 }
 
+type PickupWake = { roots: string[]; claim?: unknown };
+
+function pickupWakeFile(stateDir: string, owner: string, pid: number): string {
+  if (!/^[a-zA-Z0-9_-]+$/.test(owner)) throw new Error("invalid pickup wake conversation ID");
+  return path.join(stateDir, `pickup-wake-${owner}-${pid}`);
+}
+
+function savePickupWake(file: string, wake: PickupWake): void {
+  const tmp = file + ".tmp";
+  fs.writeFileSync(tmp, JSON.stringify(wake));
+  fs.renameSync(tmp, file);
+}
+
+function lockPickupWake(file: string): Promise<() => Promise<void>> {
+  return lockfile.lock(file, {
+    realpath: false,
+    stale: LOCK_STALE_MS,
+    retries: { retries: 100, minTimeout: 5, maxTimeout: 50, randomize: true },
+  });
+}
+
+async function postPickupWake(file: string, roots: readonly SessionState[]): Promise<void> {
+  if (roots.length === 0) return;
+  const unlock = await lockPickupWake(file);
+  try {
+    const previous = fs.existsSync(file)
+      ? (JSON.parse(fs.readFileSync(file, "utf8")) as PickupWake)
+      : undefined;
+    savePickupWake(file, {
+      roots: [...new Set([...(previous?.roots ?? []), ...roots.map(s => s.session_id)])],
+    });
+  } finally {
+    await unlock();
+  }
+}
+
+/** The pane's CLI is a direct child of Claude Code, just like its owner-wake CLI. */
+async function pickupWake(
+  stateDir: string,
+  action: WakeAction,
+  owner: string,
+  token?: string,
+): Promise<string> {
+  const pid = process.ppid;
+  if (ownerConversation(stateDir, pid) !== owner) return "";
+  const file = pickupWakeFile(stateDir, owner, pid);
+  if (!fs.existsSync(file)) return "";
+  const unlock = await lockPickupWake(file);
+  try {
+    if (!fs.existsSync(file) || ownerConversation(stateDir, pid) !== owner) return "";
+    const wake = JSON.parse(fs.readFileSync(file, "utf8")) as PickupWake;
+    const change = changeWakeClaim(wake.claim, action, "pickup", token);
+    if (!change) return "";
+    if (action === "confirm") {
+      fs.unlinkSync(file);
+      return change.reply;
+    }
+    let reply = change.reply;
+    if (action === "prepare") {
+      const storage = new Storage(stateDir, { eventLog: false });
+      const roots = wake.roots
+        .map(id => storage.read(id))
+        .filter(
+          (s): s is SessionState =>
+            !!s?.stack?.length &&
+            !s.suspended_at &&
+            s.claude_session_id === owner &&
+            s.context.claude_code_pid === pid,
+        );
+      if (roots.length === 0) {
+        fs.unlinkSync(file);
+        return "";
+      }
+      const engine = new Engine(storage, cliLoader(), new Executor());
+      reply = formatPickupReport(storage, roots, pid, owner, s => engine.routeTest(s));
+    }
+    savePickupWake(file, { ...wake, claim: change.claim });
+    return reply;
+  } finally {
+    await unlock();
+  }
+}
+
 /** What the hook and pane commands print for `argv`, or "". */
 export async function cliReport(argv: readonly string[]): Promise<string> {
   const [command, stateDir, ...rest] = argv;
-  const action = /^((?:claim|prepare|release|confirm))-owner-wake$/.exec(command)?.[1];
+  const [, action, kind] =
+    /^(claim|prepare|release|confirm)-(owner|pickup)-wake$/.exec(command) ?? [];
   if (action === "claim" || action === "prepare" || action === "release" || action === "confirm") {
+    if (kind === "pickup") {
+      if (!stateDir || rest.length !== (action === "claim" ? 1 : 2) || !rest.every(Boolean))
+        throw new Error(
+          `usage: session-cli.js ${command} <state-dir> <conversation>${action === "claim" ? "" : " <token>"}`,
+        );
+      return pickupWake(stateDir, action, rest[0], rest[1]);
+    }
     if (!stateDir || rest.length !== (action === "claim" ? 3 : 4) || !rest.every(Boolean))
       throw new Error(
         `usage: session-cli.js ${command} <state-dir> <conversation> <session> <key>${action === "claim" ? "" : " <token>"}`,
@@ -228,6 +325,7 @@ export async function cliReport(argv: readonly string[]): Promise<string> {
   const storage = new Storage(stateDir, { eventLog: false });
   if (command === "pickup" && rest.length === 2) {
     const engine = new Engine(storage, cliLoader(), new Executor());
+    const owner = ownerConversation(stateDir, pid);
     return pickupReport(
       storage,
       rest[0],
@@ -235,7 +333,8 @@ export async function cliReport(argv: readonly string[]): Promise<string> {
       undefined,
       s => engine.routeTest(s),
       s => engine.migrateNestedDispatcher(s),
-      ownerConversation(stateDir, pid),
+      owner,
+      owner ? roots => postPickupWake(pickupWakeFile(stateDir, owner, pid), roots) : undefined,
     );
   }
   if (command === "active" && rest.length === 1) return activeReport(storage, pid);
