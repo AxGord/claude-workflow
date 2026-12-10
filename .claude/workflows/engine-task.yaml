@@ -620,8 +620,9 @@ states:
       Executor first: `review_model` is `{{context.review_model}}` (empty → `model`). When it starts with `codex:` the round runs on Codex, never as an Agent or a SendMessage: ONE `transition` `codex` (every round is a fresh run; its brief carries the previous review and the reviewed commit); the engine files the answer itself and routes MERGE → land, FIXES → work The engine applies the project's Codex failure policy before any Claude rerun.
       Re-entered after a FIXES round (context `reviewer_agent` is set): do not spawn. SendMessage that reviewer: "Fix
       round for {{context.task}}: the worker amended. Re-check YOUR list against `git -C {{context.wt}} diff
-      {{context.reviewed_sha}} HEAD` only, then whatever that diff newly touches. A gap you missed in round 1 that the
-      diff does not touch is an open item for a follow-up line, not a FIXES item. Run every command in the foreground.
+      {{context.reviewed_sha}} HEAD`. FIXES only for unresolved items from YOUR previous list or a regression the fix
+      round introduced. New edge cases and unnamed crash, restart or race paths go in LESSONS, never FIXES.
+      Run every command in the foreground.
       Last line MERGE or FIXES: and a numbered list." Handle its answer as below. (A reviewer that no longer answers → spawn a fresh one as on the first entry.)
       First entry — spawn ONE reviewer: Agent, model {{context.review_model}}, effort {{context.review_effort}} (both empty → {{context.model}}, {{context.effort}}), prompt:
 
@@ -630,12 +631,20 @@ states:
         {{context.wt}}: first `git -C {{context.wt}} show --stat HEAD`, then ONE path per call, verbatim
         (`rtk proxy git -C {{context.wt}} show HEAD -- <path>`), src/ first — never the whole `show HEAD` or several
         paths at once (an output over the tool limit is persisted and then read again whole); the working-tree source
-        around a hunk by line range (`sed -n A,Bp`, ≤150 lines). Check: the brief is done; the behavior is correct (concurrency, crash and restart paths,
-        exit codes); tests would fail without the change; README / CHANGELOG / bundled SKILL say what changed;
+        around a hunk by line range (`sed -n A,Bp`, ≤150 lines). Check the brief and existing behavior; tests would fail
+        without the change; README / CHANGELOG / bundled SKILL say what changed;
+        FIXES only for a defect in the brief’s own scenario, a regression of existing behavior, or missing
+        README / CHANGELOG / test pins the brief asks for. A new edge case in code the change introduced, or a
+        crash, restart or race path the brief does not name, goes in a LESSONS record for a follow-up, never FIXES.
+        On re-review, FIXES only for unresolved items from the previous list or a regression the fix round introduced.
         a CLAUDE.md row the change makes stale is never a FIXES item: before the verdict line, one line per row,
         `CLAUDE.md: <file:line> → <exact new text>` (the parent edits it); no live state touched; a hook that returns updatedInput without permissionDecision "allow" makes auto mode
-        refuse the call — a FIXES item; on a security or allow-list line, a bypass outside the families the line names
-        is an open item for a follow-up line, not a FIXES item. {{rules.reviewer_waits}} Lessons of your own, only when you have one: ONE line `LESSONS: <compact one-line JSON>` just before the verdict line, the worker's form, kinds and `dest` words ({"lessons":[{"id","kind","dest"?,"touches","repro","text"}]}); never the worker's own items. Last line, on a line of its own with nothing else on it — the verdict: `MERGE` or `FIXES:` and a numbered list.{{context.repro_review_note}}
+        refuse the call — a FIXES item; on a security or allow-list line, a bypass
+        outside the families the line names is a follow-up. {{rules.reviewer_waits}} Lessons of your own, only when you have one: ONE line `LESSONS: <compact one-line JSON>` just before the verdict line, the worker's form, kinds and `dest` words ({"lessons":[{"id","kind","dest"?,"touches","repro","text"}]}); never the worker's own items. Last line, on a line of its own with nothing else on it — the verdict: `MERGE` or `FIXES:` and a numbered list.{{context.repro_review_note}}
+
+        Previous review, if any, of commit `{{context.reviewed_sha}}`: {{context.review_text}}
+        When there is a previous review, compare `git -C {{context.wt}} diff {{context.reviewed_sha}} HEAD`
+        to check for unresolved items and regressions introduced by the fix round.
 
       After spawning: context_set `reviewer_agent` = its id.
 
@@ -1130,16 +1139,20 @@ states:
         (the `wf` MCP server's tools). FIRST read `{{context.wt}}/docs/worker-guide.md` and the engine's memory index (`~/.claude/projects/` + {{context.cwd}} with every `/` and `.` written as `-` + `/memory/MEMORY.md`, when it exists); the rules in your context for another project (its language, linter, `hxq`, `.hx` gates) do not apply to engine code. The brief is its line in {{context.queue_file}}; the change is HEAD of
         {{context.wt}}: first `git -C {{context.wt}} show --stat HEAD`, then ONE path per call, verbatim
         (`git -C {{context.wt}} show HEAD -- <path>`), src/ first — never the whole `show HEAD` or several
-        paths at once; the working-tree source around a hunk by line range (`sed -n A,Bp`, ≤150 lines). Check: the brief is done; the behavior is correct (concurrency, crash and restart paths,
-        exit codes); tests would fail without the change; README / CHANGELOG / bundled SKILL say what changed;
+        paths at once; the working-tree source around a hunk by line range (`sed -n A,Bp`, ≤150 lines). Check the brief and existing behavior; tests would fail
+        without the change; README / CHANGELOG / bundled SKILL say what changed;
+        FIXES only for a defect in the brief’s own scenario, a regression of existing behavior, or missing
+        README / CHANGELOG / test pins the brief asks for. A new edge case in code the change introduced, or a
+        crash, restart or race path the brief does not name, goes in a LESSONS record for a follow-up, never FIXES.
+        On re-review, FIXES only for unresolved items from the previous list or a regression the fix round introduced.
         a CLAUDE.md row the change makes stale is never a FIXES item: before the verdict line, one line per row,
         `CLAUDE.md: <file:line> → <exact new text>` (the parent edits it); no live state touched; a hook that returns updatedInput without permissionDecision "allow" makes auto mode
-        refuse the call — a FIXES item; on a security or allow-list line, a bypass outside the families the line names
-        is an open item for a follow-up line, not a FIXES item. Waits: every command you run is in the FOREGROUND; a command that would outlast one call (a full suite, a lease wait) you do not run: name it in your verdict as unverified, with the command. Never end your run while anything you started is alive. Lessons of your own, only when you have one: ONE line `LESSONS: <compact one-line JSON>` just before the verdict line, the worker's form, kinds and `dest` words ({"lessons":[{"id","kind","dest"?,"touches","repro","text"}]}); never the worker's own items. Last line, on a line of its own with nothing else on it — the verdict: `MERGE` or `FIXES:` and a numbered list.{{context.repro_review_note}}
+        refuse the call — a FIXES item; on a security or allow-list line, a bypass
+        outside the families the line names is a follow-up. Waits: every command you run is in the FOREGROUND; a command that would outlast one call (a full suite, a lease wait) you do not run: name it in your verdict as unverified, with the command. Never end your run while anything you started is alive. Lessons of your own, only when you have one: ONE line `LESSONS: <compact one-line JSON>` just before the verdict line, the worker's form, kinds and `dest` words ({"lessons":[{"id","kind","dest"?,"touches","repro","text"}]}); never the worker's own items. Last line, on a line of its own with nothing else on it — the verdict: `MERGE` or `FIXES:` and a numbered list.{{context.repro_review_note}}
         You run under Codex CLI, with no SendMessage and no other agent: your run is over when you have sent your final message.
         A previous round of this review, when there is one (empty on the first round): the reviewed commit was `{{context.reviewed_sha}}` and the review said:
         {{context.review_text}}
-        When that is not empty: the worker amended; re-check YOUR list against `git -C {{context.wt}} diff {{context.reviewed_sha}} HEAD` only, then whatever that diff newly touches. A gap you missed in round 1 that the diff does not touch is an open item for a follow-up line, not a FIXES item.
+        When that is not empty: the worker amended; re-check the previous list against `git -C {{context.wt}} diff {{context.reviewed_sha}} HEAD`. Apply the re-review FIXES rule above.
     on_success: codex_run_mode
     on_error: blocked
 

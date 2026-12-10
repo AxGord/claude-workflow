@@ -170,6 +170,9 @@ It runs the configured Codex fix chain with the usual limit waits and retries, t
 Each task has two parent-directed fix rounds. Each accepted fix opens a fresh two-visit parent review budget.
 After `parent_fix`, `parent_edited` or `regate`, landing requires a MERGE review of the exact branch tip.
 When the review budget is exhausted, the task returns to `blocked` with the reason.
+Review FIXES cover the brief’s scenario, existing behavior regressions and requested documentation or test pins.
+New edge cases and unnamed crash, restart or race paths go to LESSONS.
+Re-reviews check unresolved items and fix regressions.
 The first Codex round uses the `execute` row.
 Codex fix rounds, including rebase conflicts, use the `fix` row and its `codex.stage_bands.fix` chain when configured.
 The host runs the full leased check after each commit, including a rebase conflict resolution.

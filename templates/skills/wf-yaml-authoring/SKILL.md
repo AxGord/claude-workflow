@@ -383,6 +383,10 @@ Next shows the wait tail or nests the task under its Next blocker. Remaining unp
   and its limit waits, retries and recovery, then checks and gates the worktree. Two fix visits are available.
   An exhausted request returns to `blocked` with the reason.
 
+  **Engine review scope.** FIXES cover defects in the brief’s scenario, regressions of existing behavior and missing
+  README, CHANGELOG or test pins requested by the brief. New edge cases in introduced code and unnamed crash, restart
+  or race paths go to LESSONS for follow-up. On re-review, FIXES cover unresolved prior items or fix-round regressions.
+
   **Parent-directed gates.** After `engine-task` `parent_fix`, `parent_edited` or `regate`, landing requires an unambiguous MERGE
   for the exact tip in `reviewed_sha`. Each accepted `parent_fix` opens a fresh two-visit parent review budget.
   Exhaustion returns a reason to the driver.

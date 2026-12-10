@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Engine-task review limits FIXES to the brief’s scenario, existing regressions and requested pins;
+  new edge cases become LESSONS. Re-reviews cover unresolved items and fix-round regressions.
+  Hook rewrites without permissionDecision allow remain FIXES; replacement Claude reviewers get the reviewed commit
+  for comparison. `src/engine-task-review-scope.test.ts` pins both prompts and the replacement baseline.
+
 - Red engine-task checks retain numbered gate logs, capped at 12,000 bytes with failures first,
   and pass the retained path and failing tests to the fix worker. Each failure line starts a
   section with up to 40 continuation lines. Sections get equal shares before leftover space extends
