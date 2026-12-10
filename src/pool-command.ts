@@ -68,7 +68,7 @@ interface RunResult {
 export function runCommand(
   cmd: string,
   args: readonly string[],
-  opts: { priority: number; level?: PriorityLevel; runTimeoutSec?: number },
+  opts: { priority: number; level?: PriorityLevel; runTimeoutSec?: number; leaseId?: string },
   threads?: number,
   onSpawn?: (pgid: number) => Promise<void>,
   measure = false,
@@ -76,6 +76,8 @@ export function runCommand(
 ): Promise<RunResult> {
   const env = { ...(io?.env ?? process.env) };
   delete env.WF_THREADS;
+  delete env.WF_LEASE_ID;
+  if (opts.leaseId !== undefined) env.WF_LEASE_ID = opts.leaseId;
   delete env.WF_PRIORITY_LEVEL;
   if (threads !== undefined && threads > 0) env.WF_THREADS = String(threads);
   env.WF_PRIORITY = String(opts.priority);

@@ -37,15 +37,15 @@ const work = { [KEY]: Array.from({ length: 5 }, () => 200 * MIN) };
 describe("leaseEta: the time left of a running lease, from the thread-time of earlier runs", () => {
   it("(typical thread-time - used thread-time) / threads held", () => {
     const e = lease(2, 55 * MIN);
-    const eta = leaseEta({ work }, e, 6, NOW);
+    const eta = leaseEta({ work }, e, NOW);
     expect(eta).toMatchObject({ typicalMs: 100 * MIN, runs: 5, leftMs: 45 * MIN });
     expect(eta?.overMs).toBeUndefined();
     expect(eta?.text).toBe("~45m left (typ. 1h40m, 5 runs)");
   });
 
   it("a lease granted fewer threads has proportionally more left", () => {
-    const two = leaseEta({ work }, lease(2, 10 * MIN), 6, NOW);
-    const one = leaseEta({ work }, lease(1, 10 * MIN), 6, NOW);
+    const two = leaseEta({ work }, lease(2, 10 * MIN), NOW);
+    const one = leaseEta({ work }, lease(1, 10 * MIN), NOW);
     expect(two?.typicalMs).toBe(100 * MIN);
     expect(one?.typicalMs).toBe(200 * MIN);
     // equal thread-time used by the same age would be half as far along on one thread
@@ -54,26 +54,21 @@ describe("leaseEta: the time left of a running lease, from the thread-time of ea
   });
 
   it("past its typical time the lease is over it, never a negative time left", () => {
-    const eta = leaseEta({ work }, lease(2, 112 * MIN), 6, NOW);
+    const eta = leaseEta({ work }, lease(2, 112 * MIN), NOW);
     expect(eta?.leftMs).toBeUndefined();
     expect(eta?.overMs).toBe(12 * MIN);
     expect(eta?.text).toBe("over typical by 12m (typ. 1h40m, 5 runs)");
-    expect(leaseEta({ work }, lease(2, 100 * MIN), 6, NOW)?.leftMs).toBeUndefined();
+    expect(leaseEta({ work }, lease(2, 100 * MIN), NOW)?.leftMs).toBeUndefined();
   });
 
   it("no ETA below MIN_SAMPLES runs, for a waiter, a lock-only lease or an empty label", () => {
     const few = { [KEY]: [200 * MIN, 200 * MIN] };
-    expect(leaseEta({ work: few }, lease(2, MIN), 6, NOW)).toBeUndefined();
-    expect(leaseEta({}, lease(2, MIN), 6, NOW)).toBeUndefined();
-    expect(leaseEta({ work }, lease(2, MIN, { started: undefined }), 6, NOW)).toBeUndefined();
-    expect(leaseEta({ work }, lease(0, MIN, { locks: ["db"] }), 6, NOW)).toBeUndefined();
-    expect(leaseEta({ work }, lease(2, MIN, { label: "" }), 6, NOW)).toBeUndefined();
-    expect(leaseEta({ work }, lease(2, MIN, { label: "other job" }), 6, NOW)).toBeUndefined();
-  });
-
-  it("a request above the budget counts as the whole budget", () => {
-    const eta = leaseEta({ work }, lease(12, MIN), 4, NOW);
-    expect(eta?.typicalMs).toBe(50 * MIN);
+    expect(leaseEta({ work: few }, lease(2, MIN), NOW)).toBeUndefined();
+    expect(leaseEta({}, lease(2, MIN), NOW)).toBeUndefined();
+    expect(leaseEta({ work }, lease(2, MIN, { started: undefined }), NOW)).toBeUndefined();
+    expect(leaseEta({ work }, lease(0, MIN, { locks: ["db"] }), NOW)).toBeUndefined();
+    expect(leaseEta({ work }, lease(2, MIN, { label: "" }), NOW)).toBeUndefined();
+    expect(leaseEta({ work }, lease(2, MIN, { label: "other job" }), NOW)).toBeUndefined();
   });
 
   it("recordWork keeps thread-ms under the label key and skips what is no run", () => {

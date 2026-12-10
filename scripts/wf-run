@@ -1,6 +1,7 @@
 #!/bin/sh
 # wf-run through the plugin: "$WF_PLUGIN_ROOT/scripts/wf-run" … from an exec,
 # or a symlink to this file on PATH (the link is resolved to find build/).
+# Use --shrink N inside a threaded wf-run command to return spare threads.
 self=$0
 while [ -L "$self" ]; do
   link=$(readlink "$self")

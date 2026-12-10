@@ -34,6 +34,8 @@ export interface UsageRecord {
   readonly at: number;
   readonly label: string;
   readonly threads: number;
+  /** Sampled thread-ms across size changes. Older records used one size throughout. */
+  readonly sampled_held?: number;
   readonly ms: number;
   readonly measured_ms: number;
   readonly used: number;
@@ -73,10 +75,11 @@ export function advanceMeter(
   threads: number,
   runs: number | undefined,
   now: number,
+  flush = false,
 ): LeaseMeter | undefined {
   const at = meter?.at ?? started;
   const dt = now - at;
-  if (threads <= 0 || dt < METER_STEP_MS) return undefined;
+  if (threads <= 0 || dt <= 0 || (!flush && dt < METER_STEP_MS)) return undefined;
   const credit = runs !== undefined && dt <= METER_MAX_GAP_MS ? dt : 0;
   runs ??= 0;
   return {
@@ -92,6 +95,7 @@ export function advanceMeter(
 export interface UsageExtras {
   readonly waitedMs?: number;
   readonly cpuMs?: number;
+  readonly sampledHeld?: number;
 }
 
 /** The record of a lease that ended; a lease nobody sampled still records its wait. */
@@ -109,6 +113,7 @@ export function usageRecord(
     label,
     threads,
     ms: Math.max(0, now - started),
+    ...(extras.sampledHeld !== undefined ? { sampled_held: Math.round(extras.sampledHeld) } : {}),
     measured_ms: meter?.ms ?? 0,
     used: Math.round(meter?.used ?? 0),
     idle: Math.round(meter?.idle ?? 0),
@@ -164,7 +169,7 @@ function isRecord(v: unknown): v is UsageRecord {
     ["at", "threads", "ms", "measured_ms", "used", "idle", "over"].every(
       k => typeof r[k] === "number" && Number.isFinite(r[k]),
     ) &&
-    ["waited_ms", "cpu_ms"].every(
+    ["waited_ms", "cpu_ms", "sampled_held"].every(
       k => r[k] === undefined || (typeof r[k] === "number" && Number.isFinite(r[k])),
     )
   );
@@ -243,7 +248,7 @@ export function summarizeUsage(
       return {
         label,
         n: rs.length,
-        held: sampled > 0 ? sum(rs, r => r.threads * r.measured_ms) / sampled : 0,
+        held: sampled > 0 ? sum(rs, r => r.sampled_held ?? r.threads * r.measured_ms) / sampled : 0,
         used: sampled > 0 ? sum(rs, r => r.used) / sampled : 0,
         idleThreadMin: sum(rs, r => r.idle) / MS_PER_MIN,
         overThreadMin: sum(rs, r => r.over) / MS_PER_MIN,

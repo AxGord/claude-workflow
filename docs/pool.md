@@ -86,7 +86,9 @@ The 30 seconds are real time: a lease nobody sampled for longer than a meter cre
 - A lease whose label key has run `MIN_SAMPLES` times before shows `~45m left (typ. 3h35m, 5 runs)` in `wf-run --status`, `pool_status`, the dashboard's Pool tab and the plan pane. A key with too few runs shows nothing.
 - Each finished run records its thread-time (threads held x time held, from the grant, whatever the exit status) under its label key.
 - Left is (typical thread-time, the p90, minus the thread-time used) over the threads held now, so a lease granted fewer threads shows more left. Past the typical time the row reads `over typical by 12m`.
-- The pool only reports it: the size of a lease is its caller's declaration, and the caller fixes it.
+- Once a threaded `wf-run` job has reduced its parallelism, it can call `wf-run --shrink N` to keep N threads and return the rest. The pool uses the job's `WF_LEASE_ID`, keeps its named locks, and admits eligible waiters in the same pass. N must be positive and no greater than the current size. Repeating the current size succeeds. `WF_THREADS` still holds the original grant.
+- ETA, work history and sampled usage account for the time spent at each recorded lease size. Lowering the pool budget leaves the lease size in these calculations unchanged until the job shrinks. The admission history keeps observed wall time.
+- The pool never reclaims threads based on the process table's %cpu. Under `time(1)`, the process meter can show about one busy cpu for a fork-heavy suite and reclaim threads it still uses. Size the job using end-of-run cpu and wall time by size. To measure a shrink, compare the label's idle thread-minutes in `wf-run --usage`.
 - `wf-run --usage` adds up the leases that ended, per label, so a project can right-size its own callers: besides held and used it shows `cpu-min` (the cpu the runs consumed, from the run's own rusage) and `wait p90` (how long the label's leases queued).
 - `runs` is the process table's recent %cpu average: a tree of many short processes (a test suite) reads about one cpu below its time(1) total, so UNDERUSE overstates idle for such labels; `wf-run --usage` shows the sampled figure.
 
@@ -96,6 +98,7 @@ A workflow's `exec` state asks with `resource: { threads: 6, priority: 0, wait_t
 
 ```bash
 wf-run --threads 2-8 --wait-full 60 --lock land --label "build" -- make -j"$WF_THREADS"
+wf-run --shrink 2 # inside a threaded wf-run job after reducing parallelism
 wf-run --status    # the pool: budget, load, every lease and waiter, in admission order
 wf-run --usage --since 24h    # per label: leases, threads held and used, idle and overrun thread-minutes, cpu minutes, p90 queue wait
 wf-run --budget-by -1    # one thread less for the whole machine; --budget-by 2 raises it by two

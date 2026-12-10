@@ -150,7 +150,9 @@ It is env only, not a template variable: write `$WF_THREADS` in the command.
 
 A step that empties its environment (`env -i`) drops `WF_THREADS` too: carry it over by name.
 
-A serial pipeline with a narrow half and a wide half cannot match held to used with one lease: take a lease per half, one after the other from the command (two `wf-run`, never nested: a lease around a second `wf-run` waits on itself).
+For a wide phase followed by a narrow tail, run the pipeline under a threaded `wf-run` lease. After the wide phase finishes, call `wf-run --shrink N` from the leased command, then run the tail with N workers. `WF_THREADS` still holds the original grant.
+
+If a later phase needs more threads, take a separate lease for each phase. Run the two `wf-run` commands sequentially so the first releases its lease before the second queues.
 
 Size a range's `max` from a measurement of held against used (`LC_ALL=C ps`), not `budget`: a run that is not wide enough to use the grant holds threads it does not use.
 
@@ -177,9 +179,9 @@ Size a range's `max` from a measurement of held against used (`LC_ALL=C ps`), no
 - **Underuse**: the reverse of OVERRUN, reported and never acted on.
   - A measured lease whose tree runs at least `max(1, threads/2)` cpus BELOW its threads for `UNDERUSE_GRACE_MS` (30 s) is logged once as `underuse: pid … holds 4 threads, runs ~0 — <label>` and shown as `holds 4 threads, runs ~0 (UNDERUSE)` by `--status` / `pool_status` / the dashboard's Pool tab (`PoolRow.underuse`).
   - A lease that runs its threads again starts the grace over (`underuse_since` in `pool.json`).
-  - The size of a lease is its caller's declaration — a command that holds one parallel lease across a serial phase is the caller's defect; the pool makes it visible. Admission, priority and order are unchanged.
+  - A threaded `wf-run` job can return threads after reducing its parallelism. `wf-run --shrink N` uses the job's `WF_LEASE_ID` and lowers the lease to N under the pool lock. Eligible waiters can start in that pass. The job keeps its named locks and `WF_THREADS` remains the original grant.
 - **Usage**: each lease carries a meter in `pool.json` (what it held and what its tree ran, as thread-ms over the time it was sampled).
-  - The meter is advanced at most every 10 s by any pass, and every 5 s by the lease's holder while its command runs, so a lease nobody polls is still sampled; a gap over 30 s is credited to nobody.
+  - The meter is advanced at most every 10 s by any pass, and every 5 s by the lease's holder while its command runs, so a lease nobody polls is still sampled. A shrink closes the sample at the old size. A gap over 30 s is credited to nobody.
   - A lease that ends through `release` appends one line to `<pool dir>/usage.jsonl` (rotated to `.1` past 1 MiB): its label key, threads, wall ms, the meter, `waited_ms` (arrival to grant) and, for a `wf-run` lease, `cpu_ms` (user + system cpu of the command and everything it waited for, the `time(1)` total, from `sh`'s `times`; absent for an exec state's lease or a run whose shell died before it).
   - `wf-run --usage [--since 90m|24h|2d]` (default 24h) prints, per label key (slice ids and hashes as `*`), over the leases that ended in the window, most idle first:
     - `n`,
@@ -283,6 +285,7 @@ Size a range's `max` from a measurement of held against used (`LC_ALL=C ps`), no
   - `wait_ms` is recorded beside `duration_ms` in the history and the ledger, together with `threads_granted` and `step_key` (below).
   - `abort` withdraws a waiting exec. `resource:` is for foreground execs only (a load error on `background: true` or a fetch).
 - **`wf-run`**: the child runs in its own process group with inherited stdio; `--status` measures over a 0.6 s tick window; SIGINT/SIGTERM/SIGHUP are forwarded to the group; the exit code is the child's; the lease is released on exit.
+  - `--shrink N` (no command) keeps N threads on the live lease named by `WF_LEASE_ID`. N must be positive and at most the current size.
   - `--budget-by N` (no command) writes `budget` of `<pool dir>/config.yaml` ± N under the pool lock, keeping its other keys, and prints `budget 11 → 12`. The file is the machine's, shared by every session and project. A raise admits the waiters it now fits in the same pass and wakes them at once; a lowered budget revokes no lease and only holds new grants. The plan pane's Pool tab `−` / `+` run it.
   - `--efficiency` (macOS) runs the command under `taskpolicy -b` (efficiency cores, low priority) outside the budget — its `--lock`s still hold; elsewhere it warns and goes through the pool.
   - `--express` (with `--threads` 1 or 2 and no `--lock`) asks for the express lane, below. `--express` with more threads, `budget` or a lock is a usage error (exit 64).

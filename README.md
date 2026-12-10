@@ -34,7 +34,7 @@ before Claude Code's built-in Workflow tool became available (v2.1.146, 20 May 2
 
 - **State machines in YAML** — raise `max_transitions` to resume capped sessions ([Workflow YAML][yaml])
 - **Action states** — `exec` runs a command, `fetch` an HTTP request, routed by exit code ([Action states][action])
-- **Thread pool** — heavy builds and tests, agents' own included, share one machine-wide budget ([Thread pool][pool])
+- **Thread pool** — jobs share a machine-wide budget and return threads with `wf-run --shrink N` ([Pool][pool])
 - **Task queue** — worktrees, drivers, Codex chains and stalled picks recovered on queue writes ([Queue][queue])
 - **Subagents** — driver, experimental dispatcher (off unless `WF_DISPATCHER`), recon, reviewer ([Agent types][agents])
 - **22 bundled workflows**, **31 bundled skills** (15 by default, 16 on request) ([Concepts][concepts])

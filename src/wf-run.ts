@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // wf-run: run a heavy command under a lease from the machine-wide thread pool.
 //   wf-run [--threads N|budget|MIN-MAX [--wait-full SEC]] [--lock NAME]… [--priority P] [--wait-timeout SEC] [--run-timeout SEC] [--est SEC] [--est-by-threads K:SEC,…] [--label TEXT] [--efficiency] [--express] [--fail-open] -- <cmd> [args…]
+//   wf-run --shrink N      lowers the calling command's lease (WF_LEASE_ID) to N threads
 //   wf-run --status
 //   wf-run --budget-by N    moves the pool budget of config.yaml by N (negative: lowers; at least 1), machine-wide, and admits what it now fits
 //   wf-run --usage [--since 90m|24h|2d]    per label over the leases that ended in the window: n, mean held, mean used, idle and overrun thread-minutes, cpu minutes, p90 queue wait
@@ -38,6 +39,7 @@ import { LOCK_NAME_PATTERN, RESOURCE_THREADS_BUDGET, type PriorityLevel } from "
 
 const USAGE =
   "usage: wf-run [--threads N|budget|MIN-MAX [--wait-full SEC]] [--lock NAME]… [--priority P] [--wait-timeout SEC] [--run-timeout SEC] [--est SEC] [--est-by-threads K:SEC,…] [--label TEXT] [--efficiency] [--express] [--fail-open] -- <cmd> [args…]\n" +
+  "       wf-run --shrink N\n" +
   "       wf-run --status\n" +
   "       wf-run --budget-by N\n" +
   "       wf-run --usage [--since 90m|24h|2d]";
@@ -48,6 +50,7 @@ type ThreadCount = number | typeof RESOURCE_THREADS_BUDGET;
 
 interface Options {
   readonly status: boolean;
+  readonly shrink?: number;
   /** `--budget-by N`: move the pool's `budget` by N and exit. */
   readonly budgetBy?: number;
   /** `--usage`: print the per-label usage table over the last `sinceMs` and exit. */
@@ -77,6 +80,7 @@ interface Options {
 
 function parseArgs(argv: readonly string[]): Options {
   let status = false;
+  let shrink: number | undefined;
   let budgetBy: number | undefined;
   let usage = false;
   let sinceMs = DEFAULT_USAGE_WINDOW_MS;
@@ -126,6 +130,11 @@ function parseArgs(argv: readonly string[]): Options {
     const flag = eq < 0 ? arg : arg.slice(0, eq);
     const inline = eq < 0 ? undefined : arg.slice(eq + 1);
     switch (flag) {
+      case "--shrink":
+        shrink = integer(flag, value(flag, inline), 1);
+        if (argv.length !== (inline === undefined ? 2 : 1))
+          throw new Error("--shrink is a standalone command");
+        break;
       case "--status":
         status = true;
         break;
@@ -212,7 +221,7 @@ function parseArgs(argv: readonly string[]): Options {
   }
   const command = argv.slice(i);
   if (sinceGiven && !usage) throw new Error("--since needs --usage");
-  if (!status && !usage && budgetBy === undefined && command.length === 0)
+  if (!status && !usage && budgetBy === undefined && shrink === undefined && command.length === 0)
     throw new Error("no command given");
   if (waitFullSec !== undefined && minThreads === undefined)
     throw new Error("--wait-full needs --threads MIN-MAX");
@@ -222,12 +231,13 @@ function parseArgs(argv: readonly string[]): Options {
   if (express && (locks.length > 0 || typeof asked !== "number" || asked > EXPRESS_MAX_THREADS))
     throw new Error(`--express needs --threads of at most ${EXPRESS_MAX_THREADS} and no --lock`);
   // A session exec's own priority (its level's plus its task offset plus its step's) is the default; outside a session
-  // the project's settings level is. --status and --usage queue nothing, so they read neither.
-  const queues = !status && !usage && budgetBy === undefined;
+  // the project's settings level is. Standalone commands queue nothing, so they read neither.
+  const queues = !status && !usage && budgetBy === undefined && shrink === undefined;
   const inherited =
     priority === undefined && queues ? commandPriority(process.cwd(), failOpen) : undefined;
   return {
     status,
+    shrink,
     ...(budgetBy !== undefined ? { budgetBy } : {}),
     usage,
     sinceMs,
@@ -258,6 +268,15 @@ async function main(argv: readonly string[]): Promise<number> {
     return EX_USAGE;
   }
   const pool = new Pool(resolvePoolDir());
+  if (opts.shrink !== undefined) {
+    const id = process.env.WF_LEASE_ID;
+    if (!id) {
+      process.stderr.write("wf-run: --shrink requires WF_LEASE_ID from a threaded wf-run lease\n");
+      return EX_USAGE;
+    }
+    await pool.shrink(id, opts.shrink);
+    return 0;
+  }
   if (opts.status) {
     process.stdout.write(formatStatus(await pool.measuredStatus(), pool.dir) + "\n");
     return 0;
@@ -378,7 +397,14 @@ async function main(argv: readonly string[]): Promise<number> {
   let code = 1;
   let cpuMs: number | undefined;
   try {
-    ({ code, cpuMs } = await run(cmd, args, opts, lease.threads, pgid => lease.attach(pgid), true));
+    ({ code, cpuMs } = await run(
+      cmd,
+      args,
+      { ...opts, ...(lease.threads > 0 ? { leaseId: lease.entry.id } : {}) },
+      lease.threads,
+      pgid => lease.attach(pgid),
+      true,
+    ));
     return code;
   } finally {
     await lease

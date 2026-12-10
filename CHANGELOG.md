@@ -53,6 +53,11 @@
   failure after an early error and excess indented output, and clipping before the next failure.
   It also pins room for a later failure after 30 long continuations, the omission count for 50
   oversized sections, and UTF-8 clipping of a 20,000-byte header.
+- A threaded `wf-run` job can call `wf-run --shrink N` after reducing parallelism.
+  Eligible waiters can use the returned threads immediately. ETA, work history and
+  usage account for the time at each recorded lease size even when the pool budget drops.
+  `src/pool-shrink.test.ts` pins same-pass admission with named locks preserved, accounting
+  across repeated shrinks and budget drops, and the child CLI's use of its own lease id.
 
 - An opted-in dispatcher at `report`, `collect`, or `dispatch` returns its DRIVER handoff until
   main links the agent. Task starts under the campaign require the linked dispatcher's agent id

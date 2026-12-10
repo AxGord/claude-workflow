@@ -210,6 +210,8 @@ export interface PoolEntry {
   readonly pid: number;
   /** A waiter: the threads it asks for (a flexible one: its max). A lease: the threads granted. */
   readonly threads: number;
+  /** Thread-time accumulated before the latest shrink, and the time the current size began. */
+  readonly shrink?: { readonly threadMs: number; readonly at: number };
   /** A flexible request: the fewest threads it accepts (`threads` is its max). */
   readonly min_threads?: number;
   /** A flexible waiter takes fewer than its max only from this time on (ms since epoch). */
@@ -386,6 +388,13 @@ function etaSpan(ms: number): string {
   return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h${String(m % 60).padStart(2, "0")}m`;
 }
 
+/** Held thread-time up to now, including every completed size interval. */
+function heldThreadMs(e: Pick<PoolEntry, "threads" | "started" | "shrink">, now: number): number {
+  return (
+    (e.shrink?.threadMs ?? 0) + e.threads * Math.max(0, now - (e.shrink?.at ?? e.started ?? now))
+  );
+}
+
 /**
  * The time left of the running lease `e` at `now`: (typical thread-time of its label key - the
  * thread-time it has used) / the threads it holds, so a lease granted fewer threads has more left.
@@ -394,8 +403,7 @@ function etaSpan(ms: number): string {
  */
 export function leaseEta(
   state: Pick<PoolState, "work">,
-  e: Pick<PoolEntry, "label" | "threads" | "started">,
-  budget: number,
+  e: Pick<PoolEntry, "label" | "threads" | "started" | "shrink">,
   now: number,
 ): LeaseEta | undefined {
   if (e.started === undefined || e.threads <= 0) return undefined;
@@ -403,10 +411,9 @@ export function leaseEta(
   const samples = key === "" ? [] : (state.work?.[key] ?? []);
   const typical = p90(samples);
   if (typical === undefined) return undefined;
-  const threads = effectiveThreads(e, budget);
-  const typicalMs = typical / threads;
+  const typicalMs = typical / e.threads;
   const detail = `typ. ${etaSpan(typicalMs)}, ${samples.length} runs`;
-  const age = now - e.started;
+  const age = heldThreadMs(e, now) / e.threads;
   return age < typicalMs
     ? {
         typicalMs,
@@ -1193,6 +1200,31 @@ export class Pool {
     return this._pass();
   }
 
+  /** Lower a live lease's thread count and admit waiters in the same locked pass. */
+  async shrink(id: string, threads: number): Promise<void> {
+    if (!Number.isSafeInteger(threads) || threads < 1)
+      throw new Error("shrink needs a positive integer thread count");
+    await this._update((state, now) => {
+      const lease = state.leases.find(e => e.id === id);
+      if (lease?.started === undefined || !this._probes.isAlive(lease.pid))
+        throw new Error("no live lease to shrink");
+      const held = lease.threads;
+      if (threads > held)
+        throw new Error(`cannot shrink a lease holding ${held} threads to ${threads}`);
+      if (threads === lease.threads) return state;
+      const runs = this._runs(state.leases, now)[id];
+      const meter = advanceMeter(lease.meter, lease.started, held, runs, now, true);
+      const shrunk = {
+        ...lease,
+        threads,
+        shrink: { threadMs: heldThreadMs(lease, now), at: now },
+        underuse_since: undefined,
+        ...(meter ? { meter } : {}),
+      };
+      return { ...state, leases: state.leases.map(e => (e.id === id ? shrunk : e)) };
+    });
+  }
+
   async acquire(req: LeaseRequest, opts: AcquireOptions = {}): Promise<AcquireResult> {
     const locks = [...new Set(req.locks ?? [])];
     for (const l of locks)
@@ -1432,40 +1464,39 @@ export class Pool {
   }
 
   private _remove(id: string, failed: boolean, cpuMs?: number): Promise<PoolView> {
-    return this._update(state => {
+    return this._update((state, now) => {
       const lease = state.leases.find(e => e.id === id);
       const ran = lease?.started !== undefined && lease.threads > 0;
       if (lease?.started !== undefined) {
+        const meter = lease.meter;
         const used = usageRecord(
           labelKey(lease.label) || lease.label,
-          effectiveThreads(lease, this.config().budget),
+          lease.threads,
           lease.started,
-          Date.now(),
-          lease.meter,
-          { waitedMs: lease.started - lease.arrived, ...(cpuMs !== undefined ? { cpuMs } : {}) },
+          now,
+          meter,
+          {
+            waitedMs: lease.started - lease.arrived,
+            cpuMs,
+            ...(lease.shrink && meter ? { sampledHeld: meter.used + meter.idle - meter.over } : {}),
+          },
         );
         if (used) appendUsage(this.dir, used);
         // a failed run stays out of `history`: the log says why a label has none
         if (failed && ran)
           this._log(
-            Date.now(),
-            `released failed: pid ${lease.pid} held ${lease.threads} threads for ${Math.round((Date.now() - lease.started) / 1000)}s, not in history — ${lease.label || "-"}`,
+            now,
+            `released failed: pid ${lease.pid} held ${lease.threads} threads for ${Math.round((now - lease.started) / 1000)}s, not in history — ${lease.label || "-"}`,
           );
       }
       return {
         ...state,
         leases: state.leases.filter(e => e.id !== id),
         waiting: state.waiting.filter(e => e.id !== id),
-        ...(ran && !failed
-          ? { history: recordRun(state, lease.label, Date.now() - lease.started) }
-          : {}),
+        ...(ran && !failed ? { history: recordRun(state, lease.label, now - lease.started) } : {}),
         ...(ran
           ? {
-              work: recordWork(
-                state,
-                lease.label,
-                effectiveThreads(lease, this.config().budget) * (Date.now() - lease.started),
-              ),
+              work: recordWork(state, lease.label, heldThreadMs(lease, now)),
             }
           : {}),
       };
@@ -1612,7 +1643,7 @@ export class Pool {
       next = { ...next, overrun: now };
     }
     if (underuses(e, view)) {
-      const since = e.underuse_since ?? underuseStart(e, now);
+      const since = e.underuse_since ?? Math.max(e.shrink?.at ?? 0, underuseStart(e, now));
       next = { ...next, underuse_since: since };
       if (e.underuse === undefined && now - since >= UNDERUSE_GRACE_MS) {
         this._log(now, `underuse: ${where}`);
@@ -1622,7 +1653,7 @@ export class Pool {
       next = { ...next, underuse_since: undefined };
     }
     const meter =
-      e.started === undefined ? undefined : advanceMeter(e.meter, e.started, n, runs, now);
+      e.started === undefined ? undefined : advanceMeter(e.meter, e.started, e.threads, runs, now);
     return meter ? { ...next, meter } : next;
   }
 
@@ -1674,7 +1705,7 @@ export class Pool {
 
   /** Under the pool lock: apply `change`, run an admission pass, write the result. */
   private async _update(
-    change: (state: PoolState) => PoolState,
+    change: (state: PoolState, now: number) => PoolState,
     supervisingAttempt?: string,
   ): Promise<PoolView> {
     fs.mkdirSync(this.dir, { recursive: true });
@@ -1719,7 +1750,7 @@ export class Pool {
           (e.boot_ms === undefined || sameBoot(e.boot_ms)) &&
           this._probes.isGroupAlive(e.pgid));
       const now = Date.now();
-      const state = this._reapOrphans(change(readState(raw, fp)), now, currentBootId);
+      const state = this._reapOrphans(change(readState(raw, fp), now), now, currentBootId);
       const heldAttempts = new Set(
         state.leases
           .filter(
@@ -1902,7 +1933,7 @@ export function poolSnapshot(view: PoolView, now: number = Date.now()): PoolSnap
   const starvedNote = poolStarvation(view, now);
   const row = (e: PoolEntry): PoolRow => {
     const runs = view.runs[e.id];
-    const eta = leaseEta(view, e, view.budget, now);
+    const eta = leaseEta(view, e, now);
     return {
       entry: e,
       request: e.started !== undefined ? describeHeld(e) : describeRequest(e, view.budget),
@@ -1931,7 +1962,7 @@ export function poolSnapshot(view: PoolView, now: number = Date.now()): PoolSnap
 
 /** What `--status` shows of a lease's use: the busy cpus of its tree against its threads, flagged when far off. */
 function leaseMarks(e: PoolEntry, view: PoolView, now: number): EntryMarks {
-  const eta = leaseEta(view, e, view.budget, now)?.text;
+  const eta = leaseEta(view, e, now)?.text;
   const runs = view.runs[e.id];
   if (runs === undefined || e.threads <= 0) return eta ? { eta } : {};
   const use = overruns(e, view) ? "OVERRUN" : underusing(e, view, now) ? "UNDERUSE" : undefined;
