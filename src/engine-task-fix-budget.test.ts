@@ -123,6 +123,7 @@ exit 76
           ...env,
           PATH: [bin, process.env.PATH].join(delimiter),
           CHECK: check,
+          KEEP: join(root, "scripts/keep-gate-output.mjs"),
           WF_PLUGIN_ROOT: scratch,
           LAND_FAILURE: options.landFailure ?? "",
           CHECK_EXIT: step === "project_gate" ? String(gateExits.shift()) : "",

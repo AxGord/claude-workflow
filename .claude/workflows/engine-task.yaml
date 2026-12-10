@@ -275,11 +275,11 @@ states:
       [ -z "$dirty" ] || { echo "refused: the worktree is not clean"; echo "$dirty" | head -10; exit 3; }
       log=$(mktemp); "$CHECK" >"$log" 2>&1; rc=$?
       if [ "$rc" -eq 137 ]; then tail -20 "$log"; rm -f "$log"; echo "npm run check killed (exit 137, SIGKILL): not a red test"; exit 137; fi
-      if [ "$rc" -ne 0 ]; then tail -60 "$log"; grep -aEo '[^[:space:]]+:[0-9]+ is [0-9]+ chars \(max [0-9]+\)' "$log" || true; rm -f "$log"; echo "npm run check failed (exit $rc)"; exit 1; fi
+      if [ "$rc" -ne 0 ]; then node "$KEEP" "$QUEUE" "$TASK" "$log" || { echo "gate output retention failed"; tail -60 "$log"; }; rm -f "$log"; echo "npm run check failed (exit $rc)"; exit 1; fi
       grep -a ' Tests ' "$log" | tail -2; rm -f "$log"
       echo "gate green: $(git log --oneline -1)"
     timeout: 1800000
-    env: { CHECK: "{{context.cwd}}/scripts/check-leased.sh" }
+    env: { CHECK: "{{context.cwd}}/scripts/check-leased.sh", KEEP: "{{context.wt}}/scripts/keep-gate-output.mjs", QUEUE: "{{context.queue_file}}", TASK: "{{context.task}}" }
     max_output: 16384
     on_timeout: gate_failed
     cases:
@@ -433,11 +433,11 @@ states:
       [ -z "$dirty" ] || { echo "refused: the worktree is not clean"; echo "$dirty" | head -10; exit 3; }
       log=$(mktemp); "$CHECK" >"$log" 2>&1; rc=$?
       if [ "$rc" -eq 137 ]; then tail -20 "$log"; rm -f "$log"; echo "npm run check killed (exit 137, SIGKILL): not a red test"; exit 137; fi
-      if [ "$rc" -ne 0 ]; then tail -60 "$log"; grep -aEo '[^[:space:]]+:[0-9]+ is [0-9]+ chars \(max [0-9]+\)' "$log" || true; rm -f "$log"; echo "npm run check failed (exit $rc)"; exit 1; fi
+      if [ "$rc" -ne 0 ]; then node "$KEEP" "$QUEUE" "$TASK" "$log" || { echo "gate output retention failed"; tail -60 "$log"; }; rm -f "$log"; echo "npm run check failed (exit $rc)"; exit 1; fi
       grep -a ' Tests ' "$log" | tail -2; rm -f "$log"
       echo "gate green: $(git log --oneline -1)"
     timeout: 1800000
-    env: { CHECK: "{{context.cwd}}/scripts/check-leased.sh" }
+    env: { CHECK: "{{context.cwd}}/scripts/check-leased.sh", KEEP: "{{context.wt}}/scripts/keep-gate-output.mjs", QUEUE: "{{context.queue_file}}", TASK: "{{context.task}}" }
     max_output: 16384
     on_timeout: gate_failed
     context_set:
@@ -501,12 +501,12 @@ states:
       [ -z "$dirty" ] || { echo "refused: the worktree is not clean"; echo "$dirty" | head -10; exit 3; }
       log=$(mktemp); "$CHECK" >"$log" 2>&1; rc=$?
       if [ "$rc" -eq 137 ]; then tail -20 "$log"; rm -f "$log"; echo "npm run check killed (exit 137, SIGKILL): not a red test"; exit 137; fi
-      if [ "$rc" -ne 0 ]; then tail -60 "$log"; rm -f "$log"; echo "npm run check failed (exit $rc)"; exit 1; fi
+      if [ "$rc" -ne 0 ]; then node "$KEEP" "$QUEUE" "$TASK" "$log" || { echo "gate output retention failed"; tail -60 "$log"; }; rm -f "$log"; echo "npm run check failed (exit $rc)"; exit 1; fi
       grep -a ' Tests ' "$log" | tail -2; rm -f "$log"
       echo "gate green: $(git log --oneline -1)"
       [ -z "$EXACT" ] || exit 10
     timeout: 1800000
-    env: { EXACT: "{{context.parent_exact_review}}", CHECK: "{{context.cwd}}/scripts/check-leased.sh" }
+    env: { EXACT: "{{context.parent_exact_review}}", CHECK: "{{context.cwd}}/scripts/check-leased.sh", KEEP: "{{context.wt}}/scripts/keep-gate-output.mjs", QUEUE: "{{context.queue_file}}", TASK: "{{context.task}}" }
     max_output: 16384
     on_timeout: gate_failed
     cases:
@@ -544,11 +544,11 @@ states:
       [ -z "$dirty" ] || { echo "refused: the worktree is not clean"; echo "$dirty" | head -10; exit 3; }
       log=$(mktemp); "$CHECK" >"$log" 2>&1; rc=$?
       if [ "$rc" -eq 137 ]; then tail -20 "$log"; rm -f "$log"; echo "npm run check killed (exit 137, SIGKILL): not a red test"; exit 137; fi
-      if [ "$rc" -ne 0 ]; then tail -60 "$log"; rm -f "$log"; echo "npm run check failed (exit $rc)"; exit 1; fi
+      if [ "$rc" -ne 0 ]; then node "$KEEP" "$QUEUE" "$TASK" "$log" || { echo "gate output retention failed"; tail -60 "$log"; }; rm -f "$log"; echo "npm run check failed (exit $rc)"; exit 1; fi
       grep -a ' Tests ' "$log" | tail -2; rm -f "$log"
       echo "gate green: $(git log --oneline -1)"
     timeout: 1800000
-    env: { CHECK: "{{context.cwd}}/scripts/check-leased.sh" }
+    env: { CHECK: "{{context.cwd}}/scripts/check-leased.sh", KEEP: "{{context.wt}}/scripts/keep-gate-output.mjs", QUEUE: "{{context.queue_file}}", TASK: "{{context.task}}" }
     max_output: 16384
     on_timeout: regate_red
     context_set:
@@ -576,7 +576,7 @@ states:
       {{stdout}}
       {{stderr}}
       - 1 (`npm run check` red) or 3 (not one commit / a dirty worktree) that the slice can fix → take `fix` now
-        with `set: {fix_cause: "<the output above verbatim>"}`. This opens a gate fix round without asking the parent.
+        with `set: {fix_cause: "<the output above verbatim, including the retained file path and failing tests>"}`. This opens a gate fix round without asking the parent.
         The gate has three fix visits of its own, each eligible for a Claude rerun under the fallback policy.
         A fourth request goes to `blocked`.
       - 124 (timeout) → `retry` once; again → `close`.

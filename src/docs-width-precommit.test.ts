@@ -98,7 +98,14 @@ describe("engine-task gate diagnostics", () => {
     );
     const result = spawnSync("sh", ["-c", workflow.states.project_gate.command], {
       cwd: dir,
-      env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, CHECK: check },
+      env: {
+        ...process.env,
+        PATH: `${dir}:${process.env.PATH}`,
+        CHECK: check,
+        KEEP: path.join(ROOT, "scripts/keep-gate-output.mjs"),
+        QUEUE: path.join(dir, "batch/queue.yaml"),
+        TASK: "WIDTH",
+      },
       encoding: "utf8",
     });
     expect(result.status).toBe(1);

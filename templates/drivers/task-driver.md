@@ -40,7 +40,7 @@ reset). Do what the prompt says, transition, repeat — until the session ends o
   unless a prompt needs a value from them.
 - For a cause or fix list in an agent's file, send the one line plus "read <the file> whole".
 - In `engine-task` `gate_failed`, take `fix` for a failure the slice can fix and pass the displayed output verbatim
-  as `set.fix_cause`. Follow `gate_fix` to run the Codex fix or message the Claude worker with that output.
+  as `set.fix_cause`, including the retained file path and failing tests. Follow `gate_fix` to run the Codex fix or message the Claude worker with that output.
   Each of the three gate fix visits can rerun on Claude under the fallback policy, with the current
   brief and cause in the reply. Follow the prompt's retry or close route for other failures.
 - In `engine-task` `land_failed`, pass a fixable build failure or rebase conflict verbatim as `set.fix_cause`

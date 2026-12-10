@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Red engine-task checks retain numbered gate logs, capped at 12,000 bytes with failures first,
+  and pass the retained path and failing tests to the fix worker. Each failure line starts a
+  section with up to 40 continuation lines. Sections get equal shares before leftover space extends
+  them in order. Cut sections carry `[section truncated]`, and the log counts omitted sections.
+  `src/gate-output-kept.test.ts` pins retention,
+  failure-first ordering, both fix briefs, retry before atomic publication, a later multiline
+  failure after an early error and excess indented output, and clipping before the next failure.
+  It also pins room for a later failure after 30 long continuations, the omission count for 50
+  oversized sections, and UTF-8 clipping of a 20,000-byte header.
+
 - An opted-in dispatcher at `report`, `collect`, or `dispatch` returns its DRIVER handoff until
   main links the agent. Task starts under the campaign require the linked dispatcher's agent id
   as `actor`. `src/main-cannot-drive-dispatcher.test.ts` pins the nested master auto-chain to

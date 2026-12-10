@@ -365,8 +365,15 @@ Next shows the wait tail or nests the task under its Next blocker. Remaining unp
   Pass the JSON from `codex_account_chain_<stage>` (execute also has `codex_account_chain`) to `wf-codex --chain "$CHAIN"` when present. Otherwise use the name list with `--account`, `--model` and `--effort`. On `engine-task`, fix rounds and rebase conflicts use the `fix` row for both routing and launch. After each launch, the workflow sets `codex_ran_stage`, `codex_ran_account` and `codex_ran_model` and writes the actual pair to `codex-runs-<session>.txt`.
 
   **Gate fixes.** In `engine-task`, take `fix` from `gate_failed` for a failure the slice can fix, passing
-  the gate output as `set.fix_cause`. `gate_fix` sends the cause to the Codex or Claude worker without a
-  parent decision. Its three visits are independent of review fixes. Each can rerun on Claude under the
+  the gate output, including the retained file path and failing tests, as `set.fix_cause`. Red checks save
+  `backups/slice-logs/<task>/gate-N.txt` beside the queue’s batch directory, capped at 12,000 bytes with
+  failing-test sections and error lines ahead of ordinary output. Each failure line starts a section
+  with up to 40 continuation lines. Sections get equal shares of the available space before leftover
+  bytes extend them in order. The minimum share is 600 bytes, and the log counts omitted sections.
+  A cut section ends with `[section truncated]`; oversized headers are clipped at a UTF-8 character
+  boundary. Completed logs are published atomically. `gate_fix` sends the
+  cause to the Codex or Claude worker without a parent decision. Its three visits are independent of
+  review fixes. Each can rerun on Claude under the
   configured fallback policy. A fourth request goes to `blocked`. From `land_failed`, pass fixable failures
   as `set.fix_cause` to `fix`. The two `land_fix` visits have their own budget and Claude fallback
   allowance. Both fallback states use `full_on_revisit: true` to deliver the current brief and cause.
