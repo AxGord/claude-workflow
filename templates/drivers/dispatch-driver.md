@@ -17,7 +17,7 @@ it needs to bring the session to `dispatch`.
    While waiting, end your turn with `WAITING FOR LINK session=<D>`. The session may still show the previous
    dispatcher's id. Only after the wake, read your linked id with `status({session_id: D, key: "dispatcher_agent"})`.
    Then read `status({session_id: D})` once. After that every `transition` reply is the next prompt. Read
-   `status` on D again only after a context reset or a message from main.
+    `status` on D again after a context reset, a workflow wake or a message from main that calls for it.
 2. Read the first 30 lines of the queue file (the path in the prompt; context key `queue_file`) ONCE: a header
    key `lessons_every: <N>`. Absent, unreadable or not a number → N = 5.
 3. D already past its first dispatch (it stands at `collect`, or `status({session_id: D, key: "tasks"})` is
@@ -89,7 +89,7 @@ then needs nothing.
 - **`AWAITING task=<ID> session=<P> question=…`** (a driver's last line at a human wait): the task waits for its owner and its
   queue line no longer holds a window slot. Hand the line to main verbatim (§ Hand-backs), then ONE call
   `transition({session_id: D, transition: "slot_free", set: {tasks: "<without that task>"}})`: the pick fills the slot. Main
-  records the owner's answer with `answer` and messages you `answered`; the next pick resumes the line first (a `resume=` row).
+  records the owner's answer with `answer`. The engine runs or queues a pick that resumes the line first (a `resume=` row) and the workflow module sends the wake.
 - **`NEEDS-PARENT task=<ID> session=<P> …`**: hand it to main alone (§ Hand-backs), with two fields appended
   that main needs to answer it: ` driver=<the agent id of that task in `tasks`>` and ` routes=<a|b|c>`, the answer
   of `status({session_id: <P>, key: "routes"})` (the transitions of P's state, read now, never from memory).
@@ -103,7 +103,7 @@ then needs nothing.
   `reason=hold <age>, condition not met: …; still hold?` (each visit): both are NEEDS-PARENT lines like any other (hand back with `driver=` and `routes=`).
   While a hold is unmet and inside its deadline the engine lists no stale or unanswered line for that task: do not ask its agent where it stands.
 - **Parent answers held by the engine** (`PARENT-ANSWER: task=<ID> session=<P> driver=<id>: <text>` lines under "Parent answers
-  the engine holds" in the prompt, also main's message `answer`, on which you read `status({session_id: D})`): main answers a
+  the engine holds" in the prompt): main answers a
   NEEDS-PARENT by recording the answer on the task session (`parent_answer`), never by SendMessage to the driver. For EACH line,
   once, before any other move: SendMessage that task's driver (the line's `driver=`) EXACTLY
   `MAIN DECISION (quoted, the main conversation's own word): task=<ID>: <text>`, the text verbatim; then
@@ -129,19 +129,17 @@ then needs nothing.
     main's message. The marker says whose word it is: the driver takes the decision as the parent's answer, not as
     your own request. Never relay it bare, reworded or as a question.
   - a worker's, reviewer's or driver's line it relays → as the next bullet.
-  - `dispatch` (the engine's own wake, sent by the plan pane after a queue write, or by main when the pane is absent): the engine took the pick of a queue write itself
-    (`queue_add`, `queue_edit` …) while you idled at `collect` or `report`, or a wider window found D already at `dispatch`.
-    `status({session_id: D})`
-    and start them first, § `dispatch`; no `refill`, no transition before that. D at `collect` instead: `status({session_id: D})` once and
-    handle the `NEEDS-PARENT … reason=stale` lines it lists as `collect` says (the engine's watchdog sends this wake when a task session has
-    stood stale past `stale_task_after` with nobody calling the engine); no such line: nothing to do. A wake that finds D
-    already past `dispatch` (you acted on it before) is nothing to do either.
-  - `answered` (or `refill`, or an old `lines added`) → ONE call: `transition({session_id: D, transition: "refill"})`, no `set`: no task
-    ended, so `tasks` and `lessons_pending` stay as they are. The reply is the next `dispatch` (new lines
-    admitted: start them first) or `collect` again (nothing admitted: nothing to do). Main sends it only for an owner's answer or a
-    window raise (`queue_header`), never for a queue write: the engine takes the pick of a queue write itself. Never take it on your own
-    (no polling of the queue), only on main's message. If `transition` refuses it (an heir's own `collect` has no `refill`), hand back
-    `NEEDS-PARENT task=? session=<D> reason=refill refused (heir collect has no refill) see=state collect`; no retry.
+  - `dispatch` (the owning conversation's workflow module sends this after an automatic pick, a held parent answer,
+    or a stale watchdog wake) → read `status({session_id: D})`. At `dispatch`, start the admitted lines first as in
+    § `dispatch`, then handle held parent answers at `collect`. At `collect`, relay any `PARENT-ANSWER:` lines and
+    handle any `NEEDS-PARENT … reason=stale` lines. If neither appears or D is in another state, end the turn.
+    A legacy `answer` message also means to read status and relay held parent answers.
+  - `refill` (or `lines added`, or an `answered` wake) → read `status({session_id: D})`. If it shows
+    `dispatch`, start the admitted lines. At `collect`, relay any held parent answers and check the state again if
+    clearing the last answer ran an owed pick. If still at `collect`, take `refill` once with no `set`: no task
+    ended, so `tasks` and `lessons_pending` stay as they are. At any other state, end the turn.
+    If the heir's `collect` has no `refill`, hand back
+    `NEEDS-PARENT task=? session=<D> reason=refill refused (heir collect has no refill) see=state collect`.
   - `retry` (at `paused` only: main raised the window; `queue_header` answers with this call) → ONE call:
     `transition({session_id: D, transition: "retry"})`, no `set`. The reply is the next `dispatch` (new lines
     admitted: start them first), `collect` or `paused` again (nothing to admit: hand back no second HANDOVER).
@@ -236,7 +234,7 @@ anywhere in this file means this `SendMessage`.
    Main does the step; nothing to answer. A `DEAD-AFTER-DUE:` line (§ `collect`) goes the same way as
    `DEAD-AFTER task=<ID> after=<dead ids>: <instruction>`, `-DUE` dropped, the rest verbatim.
 5. An `AWAITING task=<ID> session=<P> question=…` line, a driver's, verbatim. Main asks the user and records the answer with
-   `answer({session_id: P, route, text})`; it then messages you `answered`.
+   `answer({session_id: P, route, text})`. The engine runs or queues the pick. The reply names a manual wake if delivery is unavailable or unconfirmed.
 6. A `REPORT task=<ID> session=<P> see=<file>` line, a driver's, verbatim. Main reads the file; nothing to answer.
 Before a LESSONS or HANDOVER message, these calls, in this order:
 `context_set({session_id: D, key: "lessons_handed", value: "<the whole message>"})`, then

@@ -258,21 +258,17 @@ Each admitted task is set `running` under the queue's lock (`<file>.lock`, an at
 
 **Queue write picks**
 
-A queue write that makes a line admissible fills the free slot of a dispatcher agent's session itself, so the parent sends no `lines added`; only a conversation without the plan pane sends the `dispatch` wake the answer names.
+An MCP queue write or human-wait answer that opens admission runs or queues a pick for the linked dispatcher. The owning Claude Code conversation's workflow module sends the wake even with the plan pane closed.
 
-- The writes are `queue_add`, `queue_add_batch`, `queue_edit` and `queue_mark` to `promoted`. After the write the engine plans a pick; with no admissible line (a full window, a parked or blocked line) nothing happens and the next `slot_free` picks.
-- A dispatcher agent's session (a root, not suspended, naming this `queue_file` and a `task_workflow`, with the agent linked) at `collect` takes `slot_free` at once, as a land would: the picker admits the lines under the queue's lock, the session stands at `dispatch`, and its context key `wake_owed` records the time.
-  - At `dispatch` or `pick` the pick is owed (`slot_owed`) and runs when the session next stands at `collect` with no parent answer held. A second write finds the session past `collect`, and the picker finds the line already `running`: nothing is admitted twice.
-- The engine cannot message an agent, so it does not wake it. The plan pane (a mod, `$.session.send`) does.
-  - At its next refresh the pane sees `wake_owed` on a session of its own conversation and sends the dispatcher agent `dispatch`, or `lines added` for a window raise at `collect`. It retries an unacknowledged wake if the sending pane exits.
-  - The dispatcher's next transition clears the key.
-  - A stale watchdog sets the same key with no queue write: each minute the engine looks at the dispatcher agents idle at `collect`.
-    - One with a task session stale past `stale_task_after` is owed a wake once per stale episode of that session (its last write).
-    - The woken dispatcher reads `status` and hands the `NEEDS-PARENT … reason=stale` line up. That answer is no transition, so the key stands; a later stale episode at `collect` writes a new value, which the pane sends again.
-    - Without it, staleness showed only on an engine call, and a silent dispatcher with silent drivers made none.
-- Without the pane (the plugin's modules not loaded, or a send that is not delivered) nothing wakes the agent.
-  - The lines are `running` and hold window slots with no task session until main sends `SendMessage({ to: "<agent id>", message: "dispatch" })`, which the answer of the write names.
-  - An extra `dispatch` is harmless: the dispatcher reads `status` and finds nothing to do.
+- The writes are `queue_add`, `queue_add_batch`, `queue_edit`, and `queue_mark` to a status other than `running`. Full windows and blocked lines wait for an eligible pick.
+- At `collect`, the engine takes the dispatcher's `slot_free`. The picker admits lines under the queue lock and records `wake_owed` when it reaches `dispatch`.
+  - A linked dispatcher at `collect` uses `refill: pick` if it has no `slot_free`.
+  - At `dispatch` or `pick`, the engine records `slot_owed`. The next pick runs when the dispatcher returns to `collect` with no parent answer held.
+- The module scans for wakes on sessions with its conversation ID before reading the pane's dashboard and queue data. It claims the record and uses `$.session.send` to deliver `dispatch`. A CLI window raise may use `lines added` at `collect`.
+  - A refused send remains owed. If the host reports that the linked agent is gone, the module asks main to spawn and link a replacement. A successful send is acknowledged, and the dispatcher's next transition normally clears the wake.
+  - Automatic delivery requires a conversation ID and a workflow module that supports dispatcher wakes. If delivery is unavailable or unconfirmed, use the manual wake named in the reply from the conversation that spawned the dispatcher.
+  - The watchdog uses the same wake for each new stale episode at `collect`, even without queue writes. The dispatcher reads `status` and hands up the `NEEDS-PARENT … reason=stale` lines.
+
 - For a dispatcher at `report`, `collect` or `dispatch` without a linked agent, the engine records `main_wake_owed` with the action for the main conversation that owns the session.
   - The pane claims the wake ID under the session lock and records the sender’s PID and process start time. It holds the claim until the prompt starts a turn. A refused or dropped prompt releases the claim. The pane logs and retries a failed release or confirmation on refresh.
   - Delivery to main is at least once. If the sender exits before acknowledgment, the next pane can reclaim the wake and submit the prompt with the same ID. Main reads the dispatcher’s current state before acting. The write’s reply also gives the next transition or status call.
@@ -280,7 +276,7 @@ A queue write that makes a line admissible fills the free slot of a dispatcher a
   - A pane window raise also records a wake for a linked agent at `collect` or `dispatch`. If the host says that agent is gone, the pane uses the same claim to ask main to replace it using `dispatcher_call`.
   - Without admissible work, the engine records no main wake.
 - At `report`, these MCP writes, `queue_header` and a grown `wf-queue --batch-size` run `refill: pick` for a linked dispatcher when a pick can admit work. Its usual `dispatch` wake follows admission.
-  - The refill rechecks admission and claims the move under the dispatcher session's file lock, so only one server picks.
+  - The report refill rechecks admission under the session lock. Both `report` and `collect` publish the pick's action claim with the move, so two automatic writes cannot claim the same pick.
   - If the picker reaches `pick_failed`, the reply names the session and state. When `retry` is available, the owning conversation gets the call and other writers are told who must take it.
   - A project override of `report` must add `refill: pick` under `transitions` to opt in.
 
@@ -337,7 +333,7 @@ A task that needs its owner's look (a preview to compare, a decision only the us
 
 **The answer and the resume**
 
-- `answer({session_id, route, text?})` (or the dashboard's form) records the owner's answer on the session and `answered:` / `route:` on the line's `human_wait:`. Its reply names the call that wakes the dispatcher (`answered` to its agent, else `refill`).
+- `answer({session_id, route, text?})` (or the dashboard's form) records the owner's answer on the session and `answered:` / `route:` on the line's `human_wait:`. The engine runs or queues a pick for a linked dispatcher and the owning conversation's workflow module sends the wake. A main-driven session receives its `refill` instruction in the reply.
 - The next pick admits answered lines first, before any pending line, by priority, then the longest wait. Each is a row with an eighth column `resume=<session>` (`queue_next`: `resume: <session>`): the line goes `running` and its `human_wait:` goes.
 - With the window full the answer waits for a free slot, unless the header sets `reserve_slots` (§ Reserve slots below).
 - A driver that takes the route before any pick is held to the same rule: while the window and the reserve are full the move is refused, nothing is written and the line stays `awaiting`. It succeeds once a slot frees.
@@ -982,7 +978,7 @@ dispatcher:
   - a window change as `queue_header` with `until`, and what a repeated `reason=unanswered` question is.
 - `status({ session_id, key: "routes" })` answers the session's transitions at its current state, `a|b|c` (`(none)` at a state with none; a context key named `routes` wins). The dispatcher reads it to put `routes=` on a `NEEDS-PARENT` line.
 - A `transition` or `status` reply carries `UNANSWERED: task=<ID> session=<P> driver=<id> asked=<time> (<n> ago): <question>` for each driver question (`ask_parent`) in the session's sub-tree that no move has answered for over 10 minutes: the dispatcher's next pass shows an answer that never reached its driver, with no polling.
-- A parent's answer to a `NEEDS-PARENT` is `context_set({session_id: <session=>, key: "parent_answer", value: "<route or decision>"})` on the task session; the reply names the dispatcher to wake (`SendMessage`, `answer`).
+- A parent's answer to a `NEEDS-PARENT` is `context_set({session_id: <session=>, key: "parent_answer", value: "<route or decision>"})` on the task session; the owning conversation's workflow module wakes the linked dispatcher at `collect` or `dispatch`.
   - `collect` renders each held answer as `PARENT-ANSWER: task=<ID> session=<P> driver=<id>: <text>` (`{{parent_answers}}`) and refuses `slot_free` and `stalled` (`unrelayed`) while one stands.
   - The question is no longer repeated as `UNANSWERED`.
 - A driver that got the answer writes `context_set({session_id: <P>, key: "parent_answer_ack", value: "<first words of the answer>"})` first, before it relays the answer to the worker and before it clears `ask_parent`.
@@ -1013,7 +1009,7 @@ dispatcher:
 - The agent so reads `tasks` first and calls its own `slot_free` only for a task still listed.
 - `collect`: on a driver's `LANDED` or `CLOSED` line it first reads `tasks`: a task still listed gets `slot_free` with `tasks` and `lessons_pending` in the `set`, a task the engine already freed (it ended completed) gets `context_set` of `lessons_pending` and no `slot_free`; a `CLOSED` line for a `stopped` task also sends `LESSONS` at once.
 - `paused`, on main's message `retry` (`queue_header` names it when it raises the window) it takes `retry` with no `set`; every other message at a state it does not drive stays main's `continue`.
-- `collect`, on main's message `answered` or `lines added` (sent when `queue_header` raises the window or an owner's answer was recorded) it takes `refill` with no `set`: the pick runs again without a land.
+- At `collect`, `lines added` from a window raise requests `refill` with no `set`. Recording a human-wait answer runs or queues a pick in the engine.
 - `collect` or `dispatch`, on the message `dispatch` (the plan pane sends it after the engine picked a queue write, § Queue write picks) it reads `status` of D and starts the admitted lines first.
   - A project heir with its own `collect` must add `refill: pick` to its transitions (the state is replaced whole); without it the transition is refused and the dispatcher hands back `NEEDS-PARENT`.
   - `collect` absorbs `WAITING` lines and notifications, and relays a stray worker or reviewer line to that task's driver.
@@ -1021,7 +1017,7 @@ dispatcher:
   - The dispatcher waits while `status` shows a STALE line or a linked worker, wakes only the driver, and spawns a fresh one from `driver_call` only after a `SendMessage` to the driver fails with an error.
   - A STALE line that says `SendMessage the driver: wake your agent` (the worker was linked before the stale window, as after an API usage limit killed it) is the exception: the dispatcher tells the driver to `SendMessage` its worker "Continue from your transcript and files".
 - A task session that ended `stopped` or `closed` has failed its own queue line (a terminal state's `queue_mark:`), so nothing stays `running` with no pipeline: its driver's last line is `CLOSED … reason=stopped: … see=state stopped`, the dispatcher frees the slot like any `CLOSED` line and sends `LESSONS` at once so the main conversation sees the stop. `stop` (which ends the whole batch session) is taken only on the main conversation's word.
-- A `NEEDS-PARENT` is handed to the main conversation with ` driver=<agent id> routes=<a|b|c>` appended (the task's driver from `tasks`, the routes from `status` key `routes`). The main conversation answers THAT driver by `SendMessage`, `task=<ID>: <route or decision>`; the old form to the dispatcher is still relayed.
+- A `NEEDS-PARENT` is handed to the main conversation with ` driver=<agent id> routes=<a|b|c>` appended (the task's driver from `tasks`, the routes from `status` key `routes`). Main records `parent_answer` on the task session. The linked dispatcher wakes and relays the decision to the driver.
 - Its only calls on a task session are `start`, `link_agent` and `status` with `driver_call` or `routes`.
 - It decides nothing and has no `abort`, `delete`, `queue_mark`, `queue_edit` or `queue_add`.
 
@@ -1029,7 +1025,7 @@ dispatcher:
 
 | Message | When | The main conversation's answer |
 |---|---|---|
-| a driver's `NEEDS-PARENT … driver=<id> routes=<a\|b\|c>` line | a task needs a decision (the dispatcher repeats it once, with `reason=unanswered <n>`, when no answer moved the task and no driver acked one for over 10 minutes) | `context_set` of `parent_answer` on the task session (a route only from `routes=`); the reply names the dispatcher to wake. The engine holds it until relayed (see above) |
+| a driver's `NEEDS-PARENT … driver=<id> routes=<a\|b\|c>` line | a task needs a decision (the dispatcher repeats it once, with `reason=unanswered <n>`, when no answer moved the task and no driver acked one for over 10 minutes) | `context_set` of `parent_answer` on the task session (a route only from `routes=`); the workflow module wakes the dispatcher. The engine holds the answer until relayed |
 | `NEEDS-PARENT task=<ID> session=<P> reason=hold condition met: …` (or `reason=hold <age>, condition not met: …; still hold?` past the deadline) | the condition of the parent's hold on a blocked task is met, or its deadline passed unmet | a route as for any `NEEDS-PARENT`; or `hold` again |
 | `NEEDS-PARENT task=<ID> session=<P> reason=stale …` | a task session stale for `stale_task_after` minutes (queue header, whole number of 1 or more, default 60); `collect` lists it after the `STALE:` line, handed back once per session | `status` of P, answer its driver, or tell the user |
 | `REPORT task=<ID> session=<P> see=<file>` | a curator or research task ended with nothing to route; the dispatcher already freed its slot | read the file and tell the user; nothing to answer |

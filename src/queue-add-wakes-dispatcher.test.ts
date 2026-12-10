@@ -101,7 +101,7 @@ describe("a queue write wakes the dispatcher that holds the queue", () => {
     expect(r.isError).toBeUndefined();
     expect(r.text).toContain(`the engine ran the pick for dispatcher session ${id}`);
     expect(r.text).not.toContain("tell its dispatcher");
-    // no pane, no wake: the answer names the message that does it
+    expect(r.text).toContain("no owning Claude Code conversation ID");
     expect(r.text).toContain(`SendMessage({ to: "${AGENT}", message: "dispatch" })`);
     expect(r.text).not.toContain("send it nothing");
     expect(stateOf(id)).toBe("dispatch");
@@ -176,10 +176,9 @@ describe("a queue write wakes the dispatcher that holds the queue", () => {
     await startRunning(id);
 
     const second = await call("queue_add", { file: queue, task: line("B", dir) });
-    expect(second.text).toContain(
-      `dispatcher session ${id} is at dispatch: the pick is owed; if this session cannot move, call ` +
-        `status({ session_id: "${id}" }) or resume({ session_id: "${id}" }).`,
-    );
+    expect(second.text).toContain(`dispatcher session ${id} is at dispatch; the next pick is owed`);
+    expect(second.text).toContain("no owning Claude Code conversation ID");
+    expect(second.text).toContain(`SendMessage({ to: "${AGENT}", message: "dispatch" })`);
     expect(stateOf(id)).toBe("dispatch");
     expect(running()).toEqual(["RUN", "A"]);
 
@@ -207,10 +206,12 @@ describe("a queue write wakes the dispatcher that holds the queue", () => {
     const batch = read("templates", "batch.yaml");
     const tools = read("src", "tools.ts");
     for (const text of [driver, batch, tools]) expect(text).not.toContain("tell its dispatcher");
-    expect(driver).toContain("the engine takes the pick of a queue write itself");
+    expect(driver).toContain(
+      "the owning conversation's workflow module sends this after an automatic pick",
+    );
     expect(driver).toContain("`slot_free` refused and D stands at `dispatch`");
     expect(driver).toContain("in the `set` of the `dispatched` call");
-    expect(read("docs", "queue.md")).toContain("nothing wakes the agent");
+    expect(read("docs", "queue.md")).toContain("even with the plan pane closed");
     expect(batch).toContain("the engine takes the pick of a queue write itself");
     expect(read("src", "driver.ts")).not.toContain(
       "`lines added` to the dispatcher after a `queue_add`",

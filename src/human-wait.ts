@@ -95,6 +95,7 @@ export const answerKeyOf = (spec: { readonly answer_key?: string } | undefined):
 export interface RecordedAnswer {
   readonly session: SessionState;
   readonly note: string;
+  readonly queueFile?: string;
 }
 
 /**
@@ -161,6 +162,7 @@ export async function recordHumanAnswer(
   const wake = answerNudge(storage.readAll(), file);
   return {
     session: stored,
+    queueFile: file,
     note:
       `Answer ${route} recorded on ${sessionId} (task ${task}): the line resumes on the next free slot, before any pending line.` +
       (wake.length > 0 ? `\n${wake.join("\n")}` : ""),
@@ -169,16 +171,14 @@ export async function recordHumanAnswer(
 
 /** For each live dispatcher of the queue: the one call that makes it pick now, so a free slot takes the answered line. */
 export function answerNudge(sessions: readonly SessionState[], file: string): string[] {
-  return dispatcherSessionsOf(sessions, file).map(s => {
-    const at = s.stack[s.active_frame].current_state;
-    const agent = dispatcherHandoffOf(s)?.agent_id;
-    const call =
-      agent !== undefined
-        ? `SendMessage({ to: "${agent}", message: "answered" })`
-        : `transition({ session_id: "${s.session_id}", transition: "refill" })`;
-    const when = at === "collect" ? "" : ` once it stands at collect (it is at ${at} now)`;
-    return `note: dispatcher session ${s.session_id} holds this queue and picks only on a land or a refill: ${call}${when}.`;
-  });
+  return dispatcherSessionsOf(sessions, file)
+    .filter(s => !dispatcherHandoffOf(s)?.agent_id)
+    .map(s => {
+      const at = s.stack[s.active_frame].current_state;
+      const call = `transition({ session_id: "${s.session_id}", transition: "refill" })`;
+      const when = at === "collect" ? "" : ` once it stands at collect (it is at ${at} now)`;
+      return `note: dispatcher session ${s.session_id} holds this queue and picks only on a land or a refill: ${call}${when}.`;
+    });
 }
 
 /** Runs each hold's `stop` command once, in its cwd; never throws (a session ends whatever its holds do). */

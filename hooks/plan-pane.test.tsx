@@ -2682,6 +2682,27 @@ test('a refresh sends `dispatch` to the dispatcher agent whose session carries w
   expect(sent).toMatchObject([{ to: 'agent-owed', text: 'dispatch' }])
 })
 
+test('the owning conversation delivers dispatcher wakes with the pane closed and its toggle unavailable', async ($, on) => {
+  const clock = engine(on, true, undefined, true)!
+  takenNames.add('wf-plan')
+  const session = JSON.parse(SESSION)
+  session.agent_id = 'agent-owed'
+  session.claude_session_id = 'another-conversation'
+  session.context.wake_owed = '2026-11-07T10:04:30Z'
+  sessionText = JSON.stringify(session)
+
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  await clock.settle()
+  expect(sent).toEqual([])
+
+  session.claude_session_id = SID
+  sessionText = JSON.stringify(session)
+  sessionTouch++
+  await clock.advance(15_000)
+  await clock.advance(15_000)
+  expect(sent).toMatchObject([{ to: 'agent-owed', text: 'dispatch' }])
+})
+
 test('a cold pane refresh honors a persisted delivered owner wake', async ($, on) => {
   engine(on, true)
   const session = JSON.parse(SESSION)

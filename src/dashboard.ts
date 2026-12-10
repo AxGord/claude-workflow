@@ -15,7 +15,7 @@ import { measureSpend, subtreeOf } from "./spend.js";
 import { buildCost } from "./calibration.js";
 import { buildTimeline, localDay } from "./timeline.js";
 import { describeQueue, readQueue, QueueError } from "./queue.js";
-import { recordHumanAnswer } from "./human-wait.js";
+import { recordHumanAnswer, type RecordedAnswer } from "./human-wait.js";
 
 /** An operator file in the state directory: state name -> stage group, over the timeline's defaults. */
 const TIMELINE_GROUPS_FILE = "timeline-groups.conf";
@@ -46,6 +46,11 @@ export function buildApp(
   loader: Loader,
   routesModule: string = ROUTES_MODULE,
   pool: Pool = new Pool(resolvePoolDir()),
+  answer: (id: string, route: string, text: string) => Promise<RecordedAnswer> = (
+    id,
+    route,
+    text,
+  ) => recordHumanAnswer(storage, id, route, text, "dashboard"),
 ): express.Express {
   const app = express();
   app.use(express.json());
@@ -219,7 +224,7 @@ export function buildApp(
     }
     try {
       const text = typeof body.text === "string" ? body.text : "";
-      const r = await recordHumanAnswer(storage, req.params.id, body.route, text, "dashboard");
+      const r = await answer(req.params.id, body.route, text);
       res.json({ session_id: r.session.session_id, route: body.route, note: r.note });
     } catch (err) {
       res.status(409).json({ error: (err as Error).message });
@@ -334,7 +339,12 @@ function tryListen(app: express.Express, port: number): void {
   });
 }
 
-export function createDashboard(storage: Storage, loader: Loader, port: number): void {
-  const app = buildApp(storage, loader);
+export function createDashboard(
+  storage: Storage,
+  loader: Loader,
+  port: number,
+  answer: NonNullable<Parameters<typeof buildApp>[4]>,
+): void {
+  const app = buildApp(storage, loader, undefined, undefined, answer);
   tryListen(app, port);
 }

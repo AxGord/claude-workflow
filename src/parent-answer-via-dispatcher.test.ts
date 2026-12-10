@@ -100,7 +100,7 @@ describe("the engine holds the answer until the dispatcher clears it", () => {
     expect(engine.parentAnswerNote(task)).toContain("held by the engine");
   });
 
-  it("with a dispatcher agent holding the root, the note names its id, the `answer` wake and no SendMessage to the driver", async () => {
+  it("with a dispatcher agent holding the root, the note explains why delivery waits outside collect", async () => {
     const d = fs.mkdtempSync(path.join(os.tmpdir(), "wf-parent-answer-agent-"));
     dirs.push(d);
     const storage = new InMemoryStorage();
@@ -111,8 +111,8 @@ describe("the engine holds the answer until the dispatcher clears it", () => {
       task: "T1",
     });
     const note = engine.parentAnswerNote(task.sessionId)!;
-    expect(note).toContain(`SendMessage({ to: "${DISPATCHER}", message: "answer" })`);
-    expect(note).toContain("no SendMessage to the driver");
+    expect(note).toContain("automatic delivery waits");
+    expect(note).not.toContain("SendMessage");
   });
 
   it("the dispatcher's instructions tell it to relay, then clear the key, and the driver's to take it", () => {

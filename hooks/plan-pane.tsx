@@ -838,17 +838,16 @@ async function paneStateDir($: any): Promise<string> {
   return `${home}/.claude/workflow-state`
 }
 
-async function build($: any): Promise<Snapshot> {
+/** Read the owning conversation's sessions independently of the pane's dashboard and queue data. */
+async function ownedSessions($: any) {
   const now = await $.clock.now()
   const sid = await $.session.id()
   const dir = await paneStateDir($)
-  await loadGraph($, now)
   const entries = await $.fs.list(dir).catch(() => [])
   const pickupPrefix = `pickup-wake-${sid}-`
   const pickupWake = entries.some((f: { kind: string; name: string }) =>
     f.kind === 'file' && f.name.startsWith(pickupPrefix) && /^\d+$/.test(f.name.slice(pickupPrefix.length)))
-  const sessions: SessionRow[] = []
-  let queueFile = ''
+  const owned: (Parsed & { row: SessionRow })[] = []
   for (const f of entries) {
     if (f.kind !== 'file' || !f.name.endsWith('.json') || now - f.mtimeMs > STALE_MS) continue
     let p = cache.get(f.name)
@@ -865,6 +864,17 @@ async function build($: any): Promise<Snapshot> {
       cache.set(f.name, p)
     }
     if (p.claude !== sid || !p.row) continue
+    owned.push({ ...p, row: p.row })
+  }
+  return { now, dir, pickupWake, owned }
+}
+
+async function build($: any, source?: Awaited<ReturnType<typeof ownedSessions>>): Promise<Snapshot> {
+  const { now, dir, pickupWake, owned } = source ?? await ownedSessions($)
+  await loadGraph($, now)
+  const sessions: SessionRow[] = []
+  let queueFile = ''
+  for (const p of owned) {
     const wf = graph.get(p.row.workflow)
     const exec = p.row.exec
     const info = exec ? wf?.states.get(exec.state) : undefined
@@ -920,15 +930,20 @@ async function build($: any): Promise<Snapshot> {
 }
 
 async function refresh($: any, recoverWindow = true): Promise<Snapshot> {
-  let s = await build($)
+  const owned = await ownedSessions($)
   for (const pending of [...wakeFinalizations]) await finalizeWake($, pending)
+  await sendOwedWakes($, owned.owned.map(p => p.row))
+  let s = await build($, owned)
   if (s.pickupWake) await sendPickupWake($)
   const q = s.queue
   if (recoverWindow && q?.windowWakePending) {
     const cli = await queueCli($)
     if (cli) {
       const wake = await windowChange(() => processWindowWake($, cli, q.file))
-      if (wake?.stdout) s = await build($)
+      if (wake?.stdout) {
+        s = await build($)
+        await sendOwedWakes($, s.sessions)
+      }
       if (wake?.recoveryNeeded && s.queue?.windowWakePending) s = { ...s, windowWakeRecovery: true }
     }
   }
@@ -954,7 +969,6 @@ async function refresh($: any, recoverWindow = true): Promise<Snapshot> {
       return Object.fromEntries(keys.map(k => [k, merged[k]!]))
     })
   }
-  await sendOwedWakes($, s)
   await sendMainWakes($, s.sessions)
   // clear Claude Code's own status line text; the pane holds the detail
   $.ui.status(undefined)
@@ -1060,12 +1074,16 @@ export function wakesOf(stdout: string): { agent: string; message: string }[] {
     })
 }
 
-/** The wake message of a dispatcher agent the engine owes one: a queue write was picked while it idled at `collect`, so its session stands at `dispatch` with the admitted lines. */
+/** The agent reads its current state, admitted lines and any held parent answers. */
 export const DISPATCH_WAKE = 'dispatch'
 
-/** The dispatcher agents owed a `dispatch` wake (the engine's `wake_owed` on their session), minus those already sent for the same value; `key` identifies one owed wake. */
+/** An answer wake waits for the dispatcher to be back at collect or dispatch. */
 export function wakesOwed(rows: readonly SessionRow[], sentKeys: ReadonlySet<string>): { key: string; agent: string }[] {
-  return rows.flatMap(r => (r.wake !== undefined && r.agent !== '' && !sentKeys.has(`${r.id}:${r.wake}`) ? [{ key: `${r.id}:${r.wake}`, agent: r.agent }] : []))
+  return rows.flatMap(r => {
+    if (r.wake === undefined || r.agent === '' || sentKeys.has(`${r.id}:${r.wake}`)) return []
+    if (r.wake.startsWith('answer:') && r.state !== 'collect' && r.state !== 'dispatch') return []
+    return [{ key: `${r.id}:${r.wake}`, agent: r.agent }]
+  })
 }
 
 /** The owed wakes already sent, so a refresh that still reads the same `wake_owed` sends nothing twice; it keeps only keys a session still carries. */
@@ -1141,9 +1159,14 @@ async function submitWake($: any, text: string, wakeId: string): Promise<boolean
   }
 }
 
-function sendMainWake($: any, command: WakeCommand, text: string, wakeId: string, onDelivered?: () => void): Promise<boolean> {
+function sendMainWake($: any, command: WakeCommand, text: string, wakeId: string, onSettled?: (delivered: boolean) => void): Promise<boolean> {
   return scheduleWake($, async () => {
-    if (await sendClaimedWake($, command, () => submitWake($, `${text}\n\nWake ID: ${wakeId}`, wakeId))) onDelivered?.()
+    let delivered = false
+    try {
+      delivered = await sendClaimedWake($, command, () => submitWake($, `${text}\n\nWake ID: ${wakeId}`, wakeId))
+    } finally {
+      onSettled?.(delivered)
+    }
   })
 }
 
@@ -1185,16 +1208,17 @@ async function sendDispatcherWake($: any, agent: string, text: string, row?: Ses
 const wakesSending = new Set<string>()
 
 /** Sends each owed dispatcher wake. An undelivered wake stays owed for the next refresh. */
-async function sendOwedWakes($: any, s: Snapshot): Promise<{ delivered: number; pending: boolean }> {
-  const live = new Set(s.sessions.flatMap(r => (r.wake !== undefined ? [`${r.id}:${r.wake}`] : [])))
+async function sendOwedWakes($: any, sessions: readonly SessionRow[]): Promise<{ delivered: number; pending: boolean }> {
+  const live = new Set(sessions.flatMap(r => (r.wake !== undefined ? [`${r.id}:${r.wake}`] : [])))
   for (const k of wakesSent) if (!live.has(k)) wakesSent.delete(k)
   let delivered = 0
   let pending = false
-  for (const w of wakesOwed(s.sessions, wakesSent)) {
+  for (const w of wakesOwed(sessions, wakesSent)) {
     if (wakesSending.has(w.key)) continue
     wakesSending.add(w.key)
+    let replacementScheduled = false
     try {
-      const row = s.sessions.find(r => `${r.id}:${r.wake}` === w.key)
+      const row = sessions.find(r => `${r.id}:${r.wake}` === w.key)
       const command = row && await ownerWakeCommand($, row.id, `agent:${row.wake}`)
       const message = row?.wake?.startsWith('window-refill:') ? 'lines added' : DISPATCH_WAKE
       if (!command) continue
@@ -1207,9 +1231,15 @@ async function sendOwedWakes($: any, s: Snapshot): Promise<{ delivered: number; 
         wakesSent.add(w.key)
         delivered++
       }
-      if (replacement && await sendMainWake($, command, replacement, w.key, () => wakesSent.add(w.key))) pending = true
+      if (replacement) {
+        replacementScheduled = await sendMainWake($, command, replacement, w.key, delivered => {
+          if (delivered) wakesSent.add(w.key)
+          wakesSending.delete(w.key)
+        })
+        pending ||= replacementScheduled
+      }
     } finally {
-      wakesSending.delete(w.key)
+      if (!replacementScheduled) wakesSending.delete(w.key)
     }
   }
   return { delivered, pending }
@@ -1321,7 +1351,7 @@ async function setKnob($: any, knob: 'window' | 'reserve', n: number, why: strin
         stdout.includes('the plan pane sends its owed wake.')) {
       const snapshot = await build($)
       await sendMainWakes($, snapshot.sessions)
-      const owed = await sendOwedWakes($, snapshot)
+      const owed = await sendOwedWakes($, snapshot.sessions)
       woken += owed.delivered
       if (owed.pending || snapshot.sessions.some(row => row.mainWake) ||
           (mainWakeSession && !snapshot.sessions.some(row => row.id === mainWakeSession))) return wakePending()
@@ -1459,13 +1489,12 @@ export const register: Register = on => {
   }).catch(($, e, next) => (next.called ? undefined : next(e)))
 
   on('session.start', async ($, e, next) => {
-    await $.command.register({ name: 'wf-plan', description: 'Toggle the workflow plan pane (running pipelines, next lines, lands)' })
-    await $.command.register({ name: 'wf-map', description: "Print the live workflow map's URL (the engine's dashboard)" })
-    // after the two above: a built-in that holds either name must not keep them off
-    await registerCommand($, 'wf-window', "Set or print the plan queue's window, or recover an unowned dispatcher start", '[N|recover]')
-    await registerCommand($, 'wf-reserve', "Set the plan queue's reserve slots (reserve_slots), or print them with no N", '[N]')
     void refresh($)
     $.clock.every(PERIOD_MS, () => void refresh($))
+    await registerCommand($, 'wf-plan', 'Toggle the workflow plan pane (running pipelines, next lines, lands)')
+    await registerCommand($, 'wf-map', "Print the live workflow map's URL (the engine's dashboard)")
+    await registerCommand($, 'wf-window', "Set or print the plan queue's window, or recover an unowned dispatcher start", '[N|recover]')
+    await registerCommand($, 'wf-reserve', "Set the plan queue's reserve slots (reserve_slots), or print them with no N", '[N]')
     // a reload keeps an open pane: the band follows the engine's record, not the module's memory
     const isUp = (await $.ui.panes()).some((p: { id: string }) => p.id === PANE)
     await update($, paneOpen, () => isUp)

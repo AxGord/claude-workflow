@@ -138,10 +138,18 @@ handoff on start, status, or transition. Spawn the dispatcher, link it, then wak
 `actor` on task starts. Concurrent starts of the same line under the campaign create one
 live task session. After an upgrade, restart pickup restores a saved nested campaign's dispatcher link.
 The link ends when the campaign returns to its parent workflow.
-An MCP queue write that opens a slot at a dispatcher's `report` runs its `refill: pick` route for a linked
-agent. For an unlinked session, the reply names the session and next action for main.
-Only one server claims the refill. If the pick fails, the reply names the session, its new state
-and any retry the owning conversation can take.
+An MCP queue add, batch add, edit, or mark that opens admission runs or queues a pick
+for a linked dispatcher. A recorded human-wait answer uses the same pick, and a
+`parent_answer` queues a wake so the dispatcher can relay the decision.
+The owning Claude Code workflow module delivers the wake even with the plan pane closed.
+Automatic delivery needs a recorded conversation ID and a workflow module that supports
+dispatcher wakes. The reply gives a manual wake to use if delivery is unavailable or
+unconfirmed. At `collect`, a dispatcher with only `refill: pick` uses that route.
+
+At `report`, a linked dispatcher uses its `refill: pick` route. One server claims that
+refill. If the pick fails, the reply names the session, its new state and any retry.
+For an unlinked session, the reply names the session and next action for main.
+
 The plan pane commits a wider queue window before it runs a refill. Refresh recovers
 pending wakes. If the window opens a slot, the pane wakes the dispatcher agent or asks
 main to replace a dead link. For an agentless session it gives main the refill or spawn
@@ -153,7 +161,8 @@ its timer before delivery begins. Delivery to main is at least once. After a sen
 a pane in the same conversation can resend an unacknowledged wake with the same ID.
 If an older pane left a start request without a conversation ID, run
 `/wf-window recover` in the conversation that should start the dispatcher.
-Without the pane, the CLI prints the `SendMessage` call for a linked dispatcher at `dispatch`.
+After a window raise, the CLI also prints the `SendMessage` call for a linked
+dispatcher at `dispatch`.
 
 Set `lessons_every` through `queue_header` or `wf-queue`. It also covers task sync and linear landing,
 the model table, drivers, agent types, the curator (`wf-curator`; hygiene at `queue_add`), and the routing census

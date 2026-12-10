@@ -12,6 +12,22 @@ export function startDispatcherMessage(file: string): string {
   return `The queue ${JSON.stringify(file)} can admit work. Start a dispatcher session for this queue with the \`start\` tool, using the project's dispatch workflow or the bundled \`batch\`. Follow its queue setup and spawn, link and wake the dispatcher if \`start\` returns a DRIVER block. Otherwise drive the session through pick and dispatch.`;
 }
 
+/** A durable wake is delivered by the workflow module in the session's owning conversation. */
+export function dispatcherWakeNote(
+  session: SessionState | null,
+  message: "dispatch" | "answer" = "dispatch",
+): string {
+  const agent = session && dispatcherHandoffOf(session)?.agent_id;
+  if (!session || !agent) return "inspect its status for the current dispatcher handoff.";
+  const manual = `SendMessage({ to: "${agent}", message: "${message}" })`;
+  if (!session.claude_session_id)
+    return `automatic delivery is unavailable because the dispatcher session has no owning Claude Code conversation ID. Run ${manual} from the conversation that spawned the dispatcher.`;
+  const wake = session.context.wake_owed;
+  if (typeof wake === "string" && wake && session.context.owner_wake_claimed === `agent:${wake}`)
+    return "the owning Claude Code conversation confirmed delivery of the dispatcher wake.";
+  return `the dispatcher wake is queued. Automatic delivery requires a workflow module that supports dispatcher wakes in the owning Claude Code conversation. If the module is unavailable or the dispatcher stays idle, run ${manual} in that conversation.`;
+}
+
 /**
  * The active dispatcher sessions of the queue `file`: a root session (no parent, not suspended) whose
  * context names that queue and a `task_workflow` (what the bundled `plan_queue` and a project heir's

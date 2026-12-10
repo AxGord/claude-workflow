@@ -74,7 +74,9 @@ if (delegatedOwnerPid() === undefined) {
   engine.armWatchdog();
 
   // Start dashboard
-  createDashboard(storage, loader, DASHBOARD_PORT);
+  createDashboard(storage, loader, DASHBOARD_PORT, (id, route, text) =>
+    engine.answer(id, route, text, "dashboard"),
+  );
 
   // On startup: suspend sessions of dead processes, abandon long-suspended ones
   engine

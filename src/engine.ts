@@ -137,7 +137,7 @@ import { currentStep, linkedAgentLines, type IsRoute } from "./agent-link.js";
 import { deliveryLine, liveDelivery, waiterWarning, withDelivery } from "./delivery.js";
 import { currentProgress, startHeartbeat } from "./progress.js";
 import { activeSubtree, dispatcherHandoffOf, takeOver, taskEntries, where } from "./takeover.js";
-import { dispatcherSessionsOf } from "./window-nudge.js";
+import { dispatcherSessionsOf, dispatcherWakeNote } from "./window-nudge.js";
 import { secondRootRefusal } from "./session-scope.js";
 import { actionStateRefusal, runsCommand } from "./trust.js";
 import {
@@ -165,7 +165,7 @@ const SLOT_OWED_KEY = "slot_owed";
  * The dispatcher's context key set when the engine ran a pick for a queue write while the dispatcher agent was idle at
  * `collect` or `report`: its value is the time of the pick, the session now stands at `dispatch` and its agent has to be woken to
  * start the admitted lines. A CLI window raise can also wake a dispatcher at `collect` or `dispatch`.
- * The plan pane sends that wake; the dispatcher's next transition clears the key.
+ * The owning conversation's workflow module sends that wake, including wakes for held parent answers.
  */
 export const WAKE_OWED_KEY = "wake_owed";
 export const MAIN_WAKE_OWED_KEY = "main_wake_owed";
@@ -178,8 +178,8 @@ const WATCHDOG_PASS_MS = 60_000;
 export interface QueueWriteOutcome {
   readonly session: string;
   readonly agent: string | undefined;
-  /** `picked`: the engine ran the pick; `owed`: it runs at `collect` with no answer held; `main`: the owner must act; `failed`: the automatic refill ended at `pick_failed`. */
-  readonly kind: "picked" | "owed" | "main" | "failed";
+  /** `owed` runs at collect after held answers are relayed. `unavailable` explains why no automatic pick can run. */
+  readonly kind: "picked" | "owed" | "main" | "failed" | "unavailable";
   readonly message?: string;
   /** Whether the failed pick declares a retry route. */
   readonly retry?: boolean;
@@ -880,9 +880,10 @@ export class Engine {
     actor?: string,
     set?: Readonly<Record<string, unknown>>,
   ): Promise<StatusResult> {
-    const movesBefore = this._storage.read(sessionId)?.history.length ?? 0;
+    const before = this._storage.read(sessionId);
+    const movesBefore = before?.history.length ?? 0;
     const moved = await this._transition(sessionId, transitionName, actor, set);
-    await this._clearWakeOwed(sessionId, actor);
+    await this._clearWakeOwed(sessionId, actor, before?.context[WAKE_OWED_KEY]);
     const status = (await this.settleOwedSlot(sessionId)) ?? moved;
     if (status.dispatcherHandoff) return status;
     const call = this._dispatcherCallLeaving(sessionId, movesBefore);
@@ -1282,7 +1283,30 @@ export class Engine {
     text: string,
     by = "main",
   ): Promise<RecordedAnswer> {
-    return recordHumanAnswer(this._storage, sessionId, route, text, by);
+    const answer = await recordHumanAnswer(this._storage, sessionId, route, text, by);
+    if (!answer.queueFile) return answer;
+    let notes: string[];
+    try {
+      const outcomes = await this.pickOnQueueWrite(answer.queueFile, false, false);
+      notes = outcomes.map(outcome => {
+        const head = `Dispatcher session ${outcome.session} is at ${outcome.state}; `;
+        if (outcome.kind === "picked" || (outcome.kind === "owed" && outcome.state === "dispatch"))
+          return head + dispatcherWakeNote(this._storage.read(outcome.session));
+        if (outcome.kind === "owed") return head + "the pick is owed.";
+        return head + (outcome.message ?? "inspect its status for recovery.");
+      });
+      for (const dispatcher of dispatcherSessionsOf(this._storage.readAll(), answer.queueFile)) {
+        if (outcomes.some(outcome => outcome.session === dispatcher.session_id)) continue;
+        const marked = await this._oweAnswerWake(dispatcher.session_id);
+        if (marked)
+          notes.push(
+            `Dispatcher session ${marked.session_id}: ${this._answerWakeNote(marked, "dispatch")}`,
+          );
+      }
+    } catch (error) {
+      notes = [`Automatic dispatcher pick could not run: ${(error as Error).message}.`];
+    }
+    return { ...answer, note: answer.note + notes.map(note => `\nnote: ${note}`).join("") };
   }
 
   /**
@@ -1669,8 +1693,8 @@ export class Engine {
 
   /**
    * A queue write that makes a line admissible fills the free slot by itself: for each dispatcher agent's session that
-   * holds the queue, one standing at `collect` with a free slot takes the pick now (the same `slot_free` of a land, so
-   * the pick, its lock and its admission are the picker's own); one at `dispatch` or a running `pick` owes it until it next stands
+   * holds the queue, one standing at `collect` with a free slot takes the pick now (`slot_free` or `refill: pick`);
+   * one at `dispatch` or a running `pick` owes it until it next stands
    * at `collect`; an unrouted `pick` is recovered even when no line is admissible. New picks still require admission.
    * At `report`, take the workflow's `refill: pick` for a linked dispatcher when work is admissible.
    * For an agentless session at `report`, `collect` or `dispatch`, record the owner's wake instead.
@@ -1691,12 +1715,23 @@ export class Engine {
       return [];
     }
     const out: QueueWriteOutcome[] = [];
-    for (const d of dispatcherSessionsOf(this._storage.readAll(), file)) {
+    for (const d of dispatcherSessionsOf(this._storage.readAll(), file, true)) {
       if (d.pending_pop) continue;
       const id = d.session_id;
       const frame = d.stack[d.active_frame];
       const at = frame.current_state;
       const agent = dispatcherHandoffOf(d)?.agent_id;
+      if (d.suspended_at) {
+        if (!reportOnly && agent && admitNow > 0)
+          out.push({
+            session: id,
+            agent,
+            kind: "unavailable",
+            state: at,
+            message: "automatic refill cannot run while the dispatcher is suspended.",
+          });
+        continue;
+      }
       if (notifyMain && !agent && admitNow > 0 && ["report", "collect", "dispatch"].includes(at)) {
         const outcome = await this.serializeSession(id, () => this._oweMainWake(id, file));
         if (outcome) out.push(outcome);
@@ -1707,6 +1742,17 @@ export class Engine {
           this._refillReportedDispatcher(id, file),
         );
         if (outcome) out.push(outcome);
+        else if (!reportOnly && admitNow > 0) {
+          const current = this._storage.read(id);
+          if (current?.stack[current.active_frame]?.current_state === "report")
+            out.push({
+              session: id,
+              agent,
+              kind: "unavailable",
+              state: at,
+              message: "automatic refill requires a `refill: pick` route at report.",
+            });
+        }
         continue;
       }
       if (
@@ -1738,14 +1784,45 @@ export class Engine {
         continue;
       }
       if (!agent) continue;
-      if (at !== "collect" && at !== "dispatch" && at !== "pick") continue;
+      if (at !== "collect" && at !== "dispatch" && at !== "pick") {
+        if (!reportOnly && admitNow > 0)
+          out.push({
+            session: id,
+            agent,
+            kind: "unavailable",
+            state: at,
+            message: `automatic refill cannot run at ${at}.`,
+          });
+        continue;
+      }
       const recover = at === "pick" && this.hasOrphanedExec(id);
       if (reportOnly && !(windowWakeId && recover && d.wake_on_dispatch)) continue;
       if (admitNow === 0 && !recover) continue;
+      if (at === "collect" && !this._collectPickRoute(d)) {
+        out.push({
+          session: id,
+          agent,
+          kind: "unavailable",
+          state: at,
+          message: "automatic refill requires a `slot_free` or `refill: pick` route at collect.",
+        });
+        continue;
+      }
       if (admitNow > 0)
-        await this._storage.update(id, cur =>
-          cur && cur.stack.length > 0 ? this._withKey(cur, SLOT_OWED_KEY, "1", "engine") : null,
-        );
+        await this._storage.update(id, cur => {
+          if (
+            !cur?.stack.length ||
+            cur.suspended_at ||
+            cur.pending_pop ||
+            !dispatcherHandoffOf(cur)?.agent_id
+          )
+            return null;
+          const owed = this._withKey(cur, SLOT_OWED_KEY, "1", "engine");
+          return cur.stack[cur.active_frame].current_state === "dispatch" &&
+            !cur.context[WAKE_OWED_KEY]
+            ? this._withKey(owed, WAKE_OWED_KEY, randomBytes(12).toString("hex"), "engine")
+            : owed;
+        });
       let moved: StatusResult | null | undefined;
       if (at === "collect") moved = await this.settleOwedSlot(id);
       else if (recover) {
@@ -1753,14 +1830,19 @@ export class Engine {
         if (moved) moved = (await this.settleOwedSlot(id)) ?? moved;
       }
       const now = this._storage.read(id);
-      const state = now ? now.stack[now.active_frame].current_state : at;
+      const state = now?.stack[now.active_frame]?.current_state ?? at;
       if (admitNow === 0 && (!moved || state !== "dispatch")) continue;
-      out.push({
-        session: id,
-        agent,
-        kind: moved && state === "dispatch" ? "picked" : "owed",
-        state,
-      });
+      out.push(
+        moved && state === "pick_failed"
+          ? {
+              session: id,
+              agent,
+              kind: "failed",
+              state,
+              retry: Boolean(moved.availableTransitions.retry),
+            }
+          : { session: id, agent, kind: moved && state === "dispatch" ? "picked" : "owed", state },
+      );
     }
     return out;
   }
@@ -1845,18 +1927,7 @@ export class Engine {
       if (!agent) return null;
       if (report.human) return null;
       move = this._prepareTransition(dispatcher, "refill", "engine", [], true);
-      const { updated, targetState } = move;
-      if (!this._isActionState(targetState) || targetState?.terminal) return updated;
-      const frame = updated.active_frame;
-      return {
-        ...updated,
-        pending_action: {
-          frame,
-          state: updated.stack[frame].current_state,
-          at: updated.updated_at,
-          server: thisServer(),
-        },
-      };
+      return this._claimAutomaticPick(move);
     });
     if (!claimed || !move) return;
     const result = await this._finishTransition({ ...move, updated: claimed });
@@ -1872,14 +1943,28 @@ export class Engine {
       };
   }
 
+  /** Publish the action claim with the move, before another server can recover the pick. */
+  private _claimAutomaticPick(move: ReturnType<Engine["_prepareTransition"]>): SessionState {
+    const { updated, targetState } = move;
+    if (!this._isActionState(targetState) || targetState?.terminal) return updated;
+    const frame = updated.active_frame;
+    return {
+      ...updated,
+      pending_action: {
+        frame,
+        state: updated.stack[frame].current_state,
+        at: updated.updated_at,
+        server: thisServer(),
+      },
+    };
+  }
+
   /**
    * The stale watchdog: a dispatcher agent idle at `collect` learns of a task session that went stale only when
    * something calls the engine, and with silent drivers nothing does. Each pass finds the dispatcher sessions that
    * hold an agent, stand at `collect` and have a task session past the queue's `stale_task_after`, and owes each one
-   * a wake (`wake_owed`, the key the plan pane sends as `dispatch`; its next transition clears it). A key standing at
-   * `collect` can only be an earlier watchdog wake (a queue write's wake stands at `dispatch`, and leaving it is a
-   * transition that clears it), and the dispatcher's answer to a wake is no transition, so a fresh episode overwrites
-   * it with a new value, which the pane sends again. One wake per
+   * a wake (`wake_owed`, which the owning workflow module sends as `dispatch`). Each fresh episode records
+   * a new wake. One wake per
    * stale episode of a session (`since` is the time of its last write), kept in memory, so a dispatcher that already
    * handed the line up is not woken again for it. Returns the dispatcher sessions woken.
    */
@@ -1926,11 +2011,15 @@ export class Engine {
   }
 
   /** The dispatcher's own move answers a wake the engine owed it: the agent is awake, so the pane has nothing to send. */
-  private async _clearWakeOwed(sessionId: string, actor: string | undefined): Promise<void> {
-    if (actor === "engine" || this._storage.read(sessionId)?.context[WAKE_OWED_KEY] === undefined)
-      return;
+  private async _clearWakeOwed(
+    sessionId: string,
+    actor: string | undefined,
+    wake: unknown,
+  ): Promise<void> {
+    if (actor === "engine" || typeof wake !== "string" || wake === "") return;
+    if (wake.startsWith("answer:") && this.parentAnswerLines(sessionId).length) return;
     await this._storage.update(sessionId, cur =>
-      cur && cur.stack.length > 0 && cur.context[WAKE_OWED_KEY] !== ""
+      cur && cur.stack.length > 0 && cur.context[WAKE_OWED_KEY] === wake
         ? this._withKey(cur, WAKE_OWED_KEY, "", "engine")
         : null,
     );
@@ -1942,30 +2031,43 @@ export class Engine {
     return parent ? this.settleOwedSlot(parent) : undefined;
   }
 
+  private _collectPickRoute(session: SessionState): "slot_free" | "refill" | undefined {
+    const frame = session.stack[session.active_frame];
+    const collect = this._resolveState(session, frame.workflow, "collect");
+    if (collect?.human) return undefined;
+    if (collect?.transitions?.slot_free) return "slot_free";
+    if (collect?.transitions?.refill === "pick") return "refill";
+  }
+
   /**
-   * Takes the owed `slot_free` of a dispatcher (a freed slot not yet picked) once it stands at `collect` with no parent
+   * Takes the owed pick of a dispatcher once it stands at `collect` with no parent
    * answer held; the flag is cleared before the pick, so a pick that admits a line leaves nothing owed. Returns the
    * status of the move, or undefined when nothing was owed or the move is not possible yet.
    */
   public async settleOwedSlot(dispatcherId: string): Promise<StatusResult | undefined> {
-    const d = this._storage.read(dispatcherId);
-    if (!d || d.stack.length === 0 || d.pending_pop || d.context[SLOT_OWED_KEY] !== "1")
-      return undefined;
-    const frame = d.stack[d.active_frame];
-    if (frame.current_state !== "collect") return undefined;
-    if (!this._resolveState(d, frame.workflow, "collect")?.transitions?.slot_free) return undefined;
-    if (this.parentAnswerLines(dispatcherId).length > 0) return undefined;
-    await this._storage.update(dispatcherId, cur =>
-      cur && cur.stack.length > 0 ? this._withKey(cur, SLOT_OWED_KEY, "", "engine") : null,
-    );
+    if (this._storage.read(dispatcherId)?.context[SLOT_OWED_KEY] !== "1") return;
+    let move: ReturnType<Engine["_prepareTransition"]> | undefined;
     try {
-      return await this._transition(dispatcherId, "slot_free", "engine", undefined, true);
+      const claimed = await this._storage.update(dispatcherId, current => {
+        if (
+          !current?.stack.length ||
+          current.pending_pop ||
+          current.suspended_at ||
+          current.context[SLOT_OWED_KEY] !== "1"
+        )
+          return null;
+        const frame = current.stack[current.active_frame];
+        if (frame.current_state !== "collect") return null;
+        const route = this._collectPickRoute(current);
+        if (!route || (route === "refill" && this.parentAnswerLines(dispatcherId).length))
+          return null;
+        const cleared = this._withKey(current, SLOT_OWED_KEY, "", "engine");
+        move = this._prepareTransition(cleared, route, "engine", [], true);
+        return this._claimAutomaticPick(move);
+      });
+      if (claimed && move) return await this._finishTransition({ ...move, updated: claimed });
     } catch {
-      // max transitions or a refused move: the dispatcher agent's own slot_free decides
-      await this._storage.update(dispatcherId, cur =>
-        cur && cur.stack.length > 0 ? this._withKey(cur, SLOT_OWED_KEY, "1", "engine") : null,
-      );
-      return undefined;
+      // A refused move leaves the flag as it was. An interrupted action can be recovered in place.
     }
   }
 
@@ -2080,10 +2182,33 @@ export class Engine {
     if (!task || !dispatcher || dispatcher.stack.length === 0) return undefined;
     const held =
       "held by the engine until the dispatcher relays it to the task's driver and clears the key";
-    const agent = dispatcherHandoffOf(dispatcher)?.agent_id;
-    if (agent)
-      return `note: parent_answer ${held}; wake the dispatcher: SendMessage({ to: "${agent}", message: "answer" }) — no SendMessage to the driver.`;
+    if (dispatcherHandoffOf(dispatcher)?.agent_id) {
+      return `note: parent_answer ${held}; ${this._answerWakeNote(dispatcher, "answer")}`;
+    }
     return `note: parent_answer ${held}; the dispatching session ${dispatcher.session_id} shows it in its \`collect\` prompt and cannot leave \`collect\` while it stands.`;
+  }
+
+  private _answerWakeNote(dispatcher: SessionState, message: "dispatch" | "answer"): string {
+    if (dispatcher.suspended_at)
+      return "automatic delivery is unavailable while the dispatcher is suspended.";
+    const state = dispatcher.stack[dispatcher.active_frame].current_state;
+    return ["collect", "dispatch", "pick"].includes(state)
+      ? dispatcherWakeNote(dispatcher, message)
+      : `automatic delivery waits for the dispatcher to return from ${state} to collect or dispatch.`;
+  }
+
+  private _oweAnswerWake(dispatcherId: string): Promise<SessionState | null> {
+    const id = randomBytes(12).toString("hex");
+    return this._storage.update(dispatcherId, current => {
+      if (!current?.stack.length || current.pending_pop || !dispatcherHandoffOf(current)?.agent_id)
+        return null;
+      const previous = current.context[WAKE_OWED_KEY];
+      const kind =
+        typeof previous === "string" && previous.startsWith("window-refill:")
+          ? "window-refill"
+          : "answer";
+      return this._withKey(current, WAKE_OWED_KEY, `${kind}:${id}`, "engine");
+    });
   }
 
   /**
@@ -2582,6 +2707,13 @@ export class Engine {
     const delivery = updated.delivery !== keyed.delivery ? updated.delivery : undefined;
 
     await this._storage.write(sessionId, updated);
+    if (
+      key === "parent_answer" &&
+      typeof value === "string" &&
+      value.trim() &&
+      updated.parent_session_id
+    )
+      await this._oweAnswerWake(updated.parent_session_id);
     // the dispatcher's `owed_handed` (the ids it handed to the parent) is recorded on the queue lines themselves
     const queueFile = session.context.queue_file;
     if (key === "owed_handed" && typeof value === "string" && typeof queueFile === "string")

@@ -322,10 +322,12 @@ states:
         dropped the task from `tasks` and ran the pick, or owes it until `dispatched` / the last parent answer is cleared): a `slot_free` is then needed only for a task still in `tasks`.
       - a task session ended `stopped` (under `batch-task` and its heirs the engine marked its queue line failed) → `stop`. Under a dispatcher agent (`dispatcher:`) the
         agent frees that slot as a CLOSED line instead and tells the parent: this bullet is for a dispatching session driven by hand.
-      - an owner's answer was recorded (`answer`; its reply names this session) → `refill`: the answered line resumes first.
+      - an owner's answer was recorded (`answer`): the answered line resumes first. For a linked dispatcher, the engine
+        runs or queues the pick and the workflow module delivers the wake. Use the reply's manual wake if delivery is unavailable
+        or unconfirmed. When you drive this session yourself, take `refill`.
       - lines were added, unparked, re-prioritised or freed of their `after:` while a slot is free (`queue_add` / `queue_add_batch` /
         `queue_edit` / `queue_mark`): the engine takes the pick of a queue write itself for a dispatcher agent's session (it admits nothing when no
-        slot is free or no line is admissible) and the pane wakes the agent at `dispatch`. For an agentless session, the write
+        slot is free or no line is admissible) and the workflow module wakes the agent at `dispatch` with the pane open or closed. For an agentless session, the write
         names the refill and the pane wakes its main conversation. Take `refill`, then follow the dispatch prompt or spawn and
         follow the DRIVER block to spawn, link and wake the dispatcher when the opt-in is on. Never poll for work.
       - task sessions still running, none ended → END your turn here, no transition.

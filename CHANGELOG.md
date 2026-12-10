@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- A queue write or human-wait answer that opens admission runs or queues a pick for a linked
+  dispatcher. A held parent answer also queues a wake. The owning Claude Code workflow module
+  delivers wakes with the plan pane closed and before fetching pane data. Replies give the
+  manual wake when delivery is unavailable or unconfirmed. A dispatcher at `collect` can
+  use `refill: pick` when it lacks `slot_free`.
+  `src/engine-wakes-dispatcher-agent.test.ts` pins queued and confirmed delivery after `queue_add`,
+  the manual wake without a conversation ID, the wake after `queue_mark` unblocks a dependency,
+  `answer` via either collect route, and the wake for `context_set` of `parent_answer`.
+  `src/queue-add-wakes-dispatcher.test.ts` also checks the manual wake during dispatch.
+  `hooks/plan-pane.test.tsx` pins delivery to the owning
+  conversation with the pane closed and its toggle unavailable.
+
 - Restart pickup starts one continuation turn in the owning Claude Code conversation. The plan
   pane submits the named driver wakes and workflow status instructions without waiting for the
   owner to type. It claims each pickup before submission and retries a refused prompt on refresh.

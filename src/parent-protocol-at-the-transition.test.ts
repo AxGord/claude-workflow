@@ -148,7 +148,8 @@ describe("(1) a NEEDS-PARENT carries what main needs to answer: the driver and t
     expect(block).toContain(
       'record the answer in the engine: `context_set({session_id: <its session=>, key: "parent_answer"',
     );
-    expect(block).toContain("no SendMessage to the driver");
+    expect(block).toContain("workflow module wakes the dispatcher");
+    expect(block).toContain("until the dispatcher has relayed it to the driver");
     expect(block).not.toContain("SendMessage your decision to the DISPATCHER");
   });
 });
@@ -160,7 +161,8 @@ describe("(2) the DRIVER block lists main's duties in dispatcher mode, once", ()
     const block = (await m.call("start", { workflow: "batch" })).text;
     expect(block).toContain("Your duties in this mode");
     expect(block).toContain("one of the line's `routes=`");
-    expect(block).toContain("the engine takes the pick of the dispatcher agent's session itself");
+    expect(block).toContain("the engine runs or queues the pick");
+    expect(block).toContain("wakes the linked dispatcher with the pane closed or open");
     expect(block).not.toContain("`lines added` to the dispatcher after");
     expect(block).toContain("a `CLOSED` line = the task session ended without landing");
     expect(block).toContain('`queue_header` with `until: "<TASK-ID> done"`');

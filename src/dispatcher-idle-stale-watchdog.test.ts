@@ -148,7 +148,7 @@ describe("the texts that carry the two halves of the fix", () => {
   });
   it("the dispatcher answers the watchdog's wake at collect by reading status", () => {
     const md = read("templates/drivers/dispatch-driver.md");
-    expect(md).toContain("the engine's watchdog sends this wake");
+    expect(md).toContain("or a stale watchdog wake) → read `status({session_id: D})`");
     expect(md).toContain("`NEEDS-PARENT … reason=stale` lines");
   });
 });
