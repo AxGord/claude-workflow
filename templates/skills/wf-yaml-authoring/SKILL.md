@@ -364,6 +364,13 @@ Next shows the wait tail or nests the task under its Next blocker. Remaining unp
 
   Pass the JSON from `codex_account_chain_<stage>` (execute also has `codex_account_chain`) to `wf-codex --chain "$CHAIN"` when present. Otherwise use the name list with `--account`, `--model` and `--effort`. On `engine-task`, fix rounds and rebase conflicts use the `fix` row for both routing and launch. After each launch, the workflow sets `codex_ran_stage`, `codex_ran_account` and `codex_ran_model` and writes the actual pair to `codex-runs-<session>.txt`.
 
+  **Gate fixes.** In `engine-task`, take `fix` from `gate_failed` for a failure the slice can fix, passing
+  the gate output as `set.fix_cause`. `gate_fix` sends the cause to the Codex or Claude worker without a
+  parent decision. Its three visits are independent of review fixes. Each can rerun on Claude under the
+  configured fallback policy. A fourth request goes to `blocked`. From `land_failed`, pass fixable failures
+  as `set.fix_cause` to `fix`. The two `land_fix` visits have their own budget and Claude fallback
+  allowance. Both fallback states use `full_on_revisit: true` to deliver the current brief and cause.
+
   **Parent-directed Codex fixes.** From `engine-task` `blocked`, take `parent_fix` with a nonempty
   `set.parent_fix_brief` in the same transition for review FIXES or a red gate the parent wants fixed. It uses the Codex fix chain
   and its limit waits, retries and recovery, then checks and gates the worktree. Two fix visits are available.

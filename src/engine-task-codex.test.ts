@@ -60,6 +60,8 @@ const CODEX_STATES = [
   "repro_codex",
   "work_codex",
   "fix_codex",
+  "gate_fix_codex",
+  "land_fix_codex",
   "rebase_codex",
   "review_codex",
   "codex_run_mode",
@@ -73,6 +75,8 @@ const CODEX_STATES = [
   "repro_claude",
   "work_claude",
   "fix_claude",
+  "gate_fix_claude",
+  "land_fix_claude",
   "review_claude",
   "repro_codex_end",
   "work_codex_end",
@@ -356,12 +360,16 @@ describe("engine-task's Codex path: codex_run", () => {
       "12": "review_claude",
       "13": "review_verify_claude",
       "14": "fix_claude",
+      "15": "gate_fix_claude",
+      "16": "land_fix_claude",
     });
     // each Claude rerun hands the Codex brief to a fresh agent and leaves by the route its stage's own state takes
     for (const name of [
       "repro_claude",
       "work_claude",
       "fix_claude",
+      "gate_fix_claude",
+      "land_fix_claude",
       "review_claude",
       "review_verify_claude",
     ])

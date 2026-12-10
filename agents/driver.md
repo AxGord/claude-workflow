@@ -45,8 +45,14 @@ reset). Do what the prompt says, transition, repeat — until the session ends o
 - Workers and reviewers answer with ONE line (`DONE … report=<file>`, `BLOCKED …`, `VERDICT X …
   review=<file> design=yes|no`); their full text is in the files they name. Do not open those files
   unless a prompt needs a value from them.
-- Where a prompt says "the cause verbatim" or "the fix list": send the one line plus "read <the file>
-  whole" — never paste the file's text.
+- For a cause or fix list in an agent's file, send the one line plus "read <the file> whole".
+- In `engine-task` `gate_failed`, take `fix` for a failure the slice can fix and pass the displayed output verbatim
+  as `set.fix_cause`. Follow `gate_fix` to run the Codex fix or message the Claude worker with that output.
+  Each of the three gate fix visits can rerun on Claude under the fallback policy, with the current
+  brief and cause in the reply. Follow the prompt's retry or close route for other failures.
+- In `engine-task` `land_failed`, pass a fixable build failure or rebase conflict verbatim as `set.fix_cause`
+  with `fix`. Follow `land_fix` to deliver the cause to the worker. Both landing visits can rerun on
+  Claude even after the ordinary fix fallback budget is exhausted.
 - Tokens: the agent's task-notification usage line is its context size at stop, not its spend: report
   the last value you saw for that role, never a sum over rounds.
 - A worker that stops on a usage limit ("You've hit your limit", a reset time): do not hand back and do not spawn a
@@ -145,7 +151,7 @@ returned>})`: its spend joins the task's ledger row. Then route or hand back.
 - the review verdict is REJECT; the decider answered ESCALATE; the round cap is reached (a third FIXES, or the
   Nth by context `max_fixes`);
 - the worker ended BLOCKED;
-- the land failed (the session is in `land_failed`, `prepare_failed` or `cleanup_failed`);
+- the land failure requires parent action, or the session is in `prepare_failed` or `cleanup_failed`;
 - a prompt mentions asking the user, or leaves a choice open;
 - the same tool call failed twice, or you are unsure what the prompt wants.
 The dispatcher answers by SendMessage; continue from the prompt you stopped at.

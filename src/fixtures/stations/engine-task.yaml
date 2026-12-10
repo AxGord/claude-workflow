@@ -39,10 +39,16 @@ states:
   land_failed:
     transitions:
       retry: project_land
-      fix: work
+      fix: land_fix
       rebase_fix: rebase_fix
       close: blocked
       stop: stopped
+  land_fix:
+    max_visits: 2
+    on_exhausted: blocked
+    transitions:
+      check: project_gate
+      blocked: blocked
   mark_done:
     type: exec
     on_success: cleanup
@@ -124,9 +130,15 @@ states:
     station: false
   gate_failed:
     transitions:
-      fix: work
+      fix: gate_fix
       retry: project_gate
       close: blocked
+  gate_fix:
+    max_visits: 3
+    on_exhausted: blocked
+    transitions:
+      check: project_gate
+      blocked: blocked
   project_rebase:
     type: exec
     on_success: project_gate_rebased

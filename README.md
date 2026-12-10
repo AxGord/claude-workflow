@@ -167,6 +167,10 @@ When the review budget is exhausted, the task returns to `blocked` with the reas
 The first Codex round uses the `execute` row.
 Codex fix rounds, including rebase conflicts, use the `fix` row and its `codex.stage_bands.fix` chain when configured.
 The host runs the full leased check after each commit, including a rebase conflict resolution.
+A red gate the slice can fix starts a worker fix with the gate output and no parent intervention.
+The workflow allows three `gate_fix` visits in addition to the review fix rounds. A fourth request blocks.
+Fixable landing failures have two separate `land_fix` visits. Under the Claude fallback policy, each gate or landing
+fix can rerun on Claude even when the ordinary fix fallback budget is exhausted. Each reply includes the current brief.
 On macOS and Linux, `wf-codex` uses a Node supervisor for detached children, including children
 with a clean environment whose parent has exited. It escalates interrupts against Codex and preserves its
 exit status while cleanup finishes. On macOS, a fresh process scan confirms cleanup.

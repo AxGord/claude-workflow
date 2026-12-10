@@ -142,10 +142,11 @@ it("a Codex round reaches the full gate when its sandbox denies the leased test 
     });
     expect(failed.prompt).toContain("fixture: a red host test");
     const beforeFix = git("rev-parse", "HEAD");
-    await engine.transition(start.sessionId, "fix");
-    const fixed = await engine.transition(start.sessionId, "codex_fix", undefined, {
+    const round = await engine.transition(start.sessionId, "fix", undefined, {
       fix_cause: "fixture: a red host test",
     });
+    expect(round.currentStateName).toBe("gate_fix");
+    const fixed = await engine.transition(start.sessionId, "codex_fix");
     expect({ state: fixed.currentStateName, trace: trace() }).toEqual({
       state: "review",
       trace: [...checks, ...checks],

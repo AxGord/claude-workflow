@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- A red engine-task gate sends its output to the fix worker and uses its own three-visit budget.
+  `src/engine-task-fix-budget.test.ts` pins landing after two reds and one review FIXES, blocking
+  on a fourth red or third review FIXES, retaining two worktree readiness retries after a gate
+  fix, and showing the failure on revisits. `src/codex-worker-check-outside-sandbox.test.ts` checks
+  that the saved cause reaches Codex. The budget tests pin both Claude reruns after a landing build
+  failure or third rebase conflict, even with review work and ordinary fallback visits exhausted.
+  They also pin the current brief and cause in all three formatted gate fallback replies.
+  The land syncs the updated bundled skill.
+
 - The plan pane submits dispatcher wakes to the owning Claude Code conversation as a prompt. It
   keeps the claim until the turn starts, shows `wake pending` for an outstanding owner wake and
   retries a refused submission on refresh. `src/pane-main-wake-not-delivered.test.ts` checks that

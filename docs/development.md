@@ -123,6 +123,17 @@ The engine's own slice workflow is a tracked file: `.claude/workflows/engine-tas
 - A driver whose parent's answer asks the worker for work messages the worker, waits for its DONE, and only then takes `parent_edited`.
 - `src/parent-edited-precheck.test.ts` and `src/parent-edited-review.test.ts` pin it.
 
+**A red engine-task gate**
+
+- For a failure the slice can fix, the driver takes `fix` from `gate_failed` with the output in `set.fix_cause`.
+  The `gate_fix` prompt routes to the configured fix worker and then back through `work_check`.
+- `gate_fix` allows three visits, independent of review fixes. A fourth request goes to `blocked`.
+  Under the Claude fallback policy, `gate_fix_claude` can rerun each accepted Codex gate fix and
+  shows the current worker brief and cause on every transition reply.
+- From `land_failed`, pass fixable build failures or conflicts as `set.fix_cause` to `fix`.
+  The `land_fix` state has two visits and sends the worker's result through `work_check`.
+  `land_fix_claude` has its own two visits and shows the current brief and cause on both.
+
 **A gate killed by SIGKILL**
 
 - `project_gate`, `project_gate_rebased` and `regate_gate` exit 137 when `npm run check` was killed (SIGKILL), not 1: a kill is no red test.

@@ -1,7 +1,7 @@
 name: engine-task
 extends: batch-task
 max_transitions: 160
-description: "One slice of the workflow engine itself (a line of this repo's .claude/batch/queue.md, or a line with `workflow: engine-task` in another project's queue): claim → project_prepare [exec: worktree <repo>/../.wt/<repo-name>/<ID> (outside /tmp: a reboot keeps it; a surviving branch whose directory is gone is re-attached), branch eng/<id>, node_modules linked] → work (one worker agent, no workflow tools) → project_gate [exec: npm run check under the pool] → review_route [exec: a round with no code change since the reviewed commit skips `review`: MERGE → land, FIXES or a code-changing rebase_fix → review_verify] → review (one read-only reviewer: MERGE / FIXES) → project_land [exec: ff-merge into master + npm run build; master moved → rebase + gate again] → mark_done → lessons_file (the agents' lesson records → queue lines / triage rows, never fails the land) → cleanup → done (says whether Claude needs a restart). A line with `executor: codex` (or a queue header's) runs every stage of its model_table on Codex by the engine's default Codex table (docs/queue.md § The engine's default Codex rows); A failed Codex run uses the Claude fallback by default. With `codex.on_failure: wait`, the stage stays on Codex or blocks with the reason."
+description: "One slice of the workflow engine itself (a line of this repo's .claude/batch/queue.md, or a line with `workflow: engine-task` in another project's queue): claim → project_prepare [exec: worktree <repo>/../.wt/<repo-name>/<ID> (outside /tmp: a reboot keeps it; a surviving branch whose directory is gone is re-attached), branch eng/<id>, node_modules linked] → work (one worker agent, no workflow tools) → project_gate [exec: npm run check under the pool; failures the slice can fix loop through gate_fix up to three times] → review_route [exec: a round with no code change since the reviewed commit skips `review`: MERGE → land, FIXES or a code-changing rebase_fix → review_verify] → review (one read-only reviewer: MERGE / FIXES) → project_land [exec: ff-merge into master + npm run build; master moved → rebase + gate again] → mark_done → lessons_file (the agents' lesson records → queue lines / triage rows, never fails the land) → cleanup → done (says whether Claude needs a restart). A line with `executor: codex` (or a queue header's) runs every stage of its model_table on Codex by the engine's default Codex table (docs/queue.md § The engine's default Codex rows); A failed Codex run uses the Claude fallback by default. With `codex.on_failure: wait`, the stage stays on Codex or blocks with the reason."
 
 # The model table is batch-task's (Claude rows by difficulty); an `executor: codex` line gets the engine's default Codex rows over
 # it, on the account the project's settings.local.json names (never written here). A user's own rows for this workflow go to
@@ -170,7 +170,7 @@ states:
       {{stderr}}
       Worktree {{context.wt}}, branch `{{context.branch}}` from master; its `node_modules` is a symlink to the main
       checkout's (ignored, never committed). Visit {{visits.work}} of 3.
-      Executor first: the first round uses `model` (`{{context.model}}`). When it starts with `codex:`, take ONE `transition` `codex`. On a fix round read the current `model_fix` and `effort_fix` with `status`. When `model_fix` starts with `codex:`, take ONE `transition` `codex_fix` with `set: {fix_cause: "<the cause verbatim: the gate's output, the review's FIXES list or the land's failure>"}`. The engine runs the Codex round, routes it to `check`, and applies the project's failure policy before a Claude rerun.
+      Executor first: the first round uses `model` (`{{context.model}}`). When it starts with `codex:`, take ONE `transition` `codex`. On a fix round read the current `model_fix` and `effort_fix` with `status`. When `model_fix` starts with `codex:`, take ONE `transition` `codex_fix` with `set: {fix_cause: "<the cause verbatim: the review's FIXES list>"}`. The engine runs the Codex round, routes it to `check`, and applies the project's failure policy before a Claude rerun.
       First visit — spawn ONE worker: Agent, model {{context.model}}, effort {{context.effort}} (`-` → high),
       prompt:
 
@@ -197,7 +197,7 @@ states:
 
       context_set `worker_agent` = its id.
       A later visit on Claude — the worker has NOT seen the cause yet: SendMessage `{{context.worker_agent}}` with it
-      verbatim (the gate's output, the review's FIXES list, or the land's failure) BEFORE anything else; it amends its
+      verbatim (the review's FIXES list) BEFORE anything else; it amends its
       ONE commit. If `worker_agent` is empty, the Claude fix round uses a fresh
       worker, Agent, using `model_fix` / `effort_fix` (if empty, use `model` / `effort`), the prompt above plus the cause verbatim and
       "the branch already holds the previous round's ONE commit: amend it". Never `check` on entering this state: the tree is still the one that was reviewed or failed.
@@ -570,12 +570,15 @@ states:
       blocked: blocked
 
   gate_failed:
+    full_on_revisit: true
     prompt: |-
       The gate of {{context.task}} failed (exit {{exit_code}}):
       {{stdout}}
       {{stderr}}
-      - 1 (`npm run check` red) or 3 (not one commit / a dirty worktree) → `fix`: the output above is the
-        worker's fix round.
+      - 1 (`npm run check` red) or 3 (not one commit / a dirty worktree) that the slice can fix → take `fix` now
+        with `set: {fix_cause: "<the output above verbatim>"}`. This opens a gate fix round without asking the parent.
+        The gate has three fix visits of its own, each eligible for a Claude rerun under the fallback policy.
+        A fourth request goes to `blocked`.
       - 124 (timeout) → `retry` once; again → `close`.
       - 137 (the check was killed by SIGKILL, and the gate already re-ran once on its own) → not a red test, so never `fix`:
         `close` with `reason=gate killed 137`.
@@ -584,9 +587,29 @@ states:
       - when the parent's answer to a `close` here asks a Claude worker for work, SendMessage the worker, wait for its DONE, and only then take
         `parent_edited` from `blocked` (its precheck refuses a branch that is dirty, not one commit, or not on master).
     transitions:
-      fix: work
+      fix: gate_fix
       retry: project_gate
       close: blocked
+
+  gate_fix:
+    max_visits: 3
+    on_exhausted: blocked
+    full_on_revisit: true
+    prompt: |-
+      Gate fix visit {{visits.gate_fix}} of 3 for {{context.task}}. The worker has not seen this cause yet:
+
+      {{context.fix_cause}}
+
+      Executor first: `model_fix` is `{{context.model_fix}}`, effort `{{context.effort_fix}}`. If it starts with `codex:`,
+      take ONE `transition` `codex_fix`. The engine includes the saved cause in the brief, runs the fix and checks the tree.
+      The project's Codex failure policy applies before a Claude rerun.
+      Otherwise SendMessage `{{context.worker_agent}}` with the cause verbatim and tell the worker to finish with one
+      commit over master, amending the existing commit if present, and a clean worktree. If no worker is available, spawn
+      a fresh Claude worker with `model_fix` / `effort_fix` (if empty, use `model` / `effort`), the worker brief from
+      `work` and the cause verbatim. Record its id as `worker_agent`.
+      END your turn. On DONE for this round, take `check` with `set: {lessons: <the JSON of the worker's LESSONS line verbatim, if present>}`.
+      If the worker is stuck, take `blocked`.
+    transitions: { check: work_check, codex_fix: gate_fix_codex, blocked: blocked }
 
   review:
     max_visits: 3
@@ -880,6 +903,7 @@ states:
     on_error: land_failed
 
   land_failed:
+    full_on_revisit: true
     prompt: |-
       The land of {{context.task}} failed (exit {{exit_code}}):
       {{stdout}}
@@ -899,11 +923,33 @@ states:
       - 4 (the merge could not be taken back safely) → `stop` and report the main checkout's state printed above.
       - 124 (timeout) → read the main checkout's state printed above: master's head is not this task's merge and
         status is empty → `retry`; otherwise `stop` and report that state.
+      For either fixable failure, take `fix` with `set: {fix_cause: "<the output above verbatim>"}`.
+      Landing recovery has two visits of its own, each eligible for a Claude rerun under the Codex failure policy.
     transitions:
       retry: project_land
-      fix: work
+      fix: land_fix
       close: blocked
       stop: stopped
+
+  land_fix:
+    max_visits: 2
+    on_exhausted: blocked
+    full_on_revisit: true
+    prompt: |-
+      Landing fix visit {{visits.land_fix}} of 2 for {{context.task}}. The worker has not seen this cause yet:
+
+      {{context.fix_cause}}
+
+      Executor first: `model_fix` is `{{context.model_fix}}`, effort `{{context.effort_fix}}`. If it starts with `codex:`,
+      take ONE `transition` `codex_fix`. The engine includes the saved cause in the brief, runs the fix and checks the tree.
+      The project's Codex failure policy applies before a Claude rerun.
+      Otherwise SendMessage `{{context.worker_agent}}` with the cause verbatim and tell the worker to finish with one
+      commit over master, amending the existing commit if present, and a clean worktree. If no worker is available, spawn
+      a fresh Claude worker with `model_fix` / `effort_fix` (if empty, use `model` / `effort`), the worker brief from
+      `work` and the cause verbatim. Record its id as `worker_agent`.
+      END your turn. On DONE for this round, take `check` with `set: {lessons: <the JSON of the worker's LESSONS line verbatim, if present>}`.
+      If the worker is stuck, take `blocked`.
+    transitions: { check: work_check, codex_fix: land_fix_codex, blocked: blocked }
 
   rebase_fix:
     max_visits: 2
@@ -1007,6 +1053,40 @@ states:
     command: "true"
     timeout: 10000
     context_set:
+      codex_fix_origin: ""
+      codex_stage: fix
+      codex_model: "{{context.model_fix}}"
+      codex_effort: "{{context.effort_fix}}"
+      codex_account: "{{context.accounts_fix}}"
+      codex_chain: "{{context.codex_account_chain_fix}}"
+      codex_brief: *worker_codex_brief
+    on_success: codex_run_mode
+    on_error: blocked
+
+  # Gate and landing recovery use the fix model row and accounting stage with separate Claude fallback budgets.
+  gate_fix_codex:
+    station: false
+    type: exec
+    command: "true"
+    timeout: 10000
+    context_set:
+      codex_fix_origin: gate
+      codex_stage: fix
+      codex_model: "{{context.model_fix}}"
+      codex_effort: "{{context.effort_fix}}"
+      codex_account: "{{context.accounts_fix}}"
+      codex_chain: "{{context.codex_account_chain_fix}}"
+      codex_brief: *worker_codex_brief
+    on_success: codex_run_mode
+    on_error: blocked
+
+  land_fix_codex:
+    station: false
+    type: exec
+    command: "true"
+    timeout: 10000
+    context_set:
+      codex_fix_origin: land
       codex_stage: fix
       codex_model: "{{context.model_fix}}"
       codex_effort: "{{context.effort_fix}}"
@@ -1351,7 +1431,7 @@ states:
     station: false
     type: exec
     # The stage reruns on its Claude row in a state of its own: a fallback is no visit of
-    # `work` / `review` / `repro`, which count rounds, escalate and bound the task. The brief is the Codex run's own.
+    # `work` / `gate_fix` / `land_fix` / `review` / `repro`, which count rounds and bound the task. The brief is the Codex run's own.
     command: |-
       mode=$("$WF_PLUGIN_ROOT/scripts/wf-codex" --limit-mode --cwd "$PROJECT") || exit 1
       [ "$mode" = claude ] || { echo "Codex $S stage blocked: $WHY"; exit 1; }
@@ -1360,13 +1440,17 @@ states:
         execute) exit 11;;
         review) exit 12;;
         review_verify) exit 13;;
-        fix) exit 14;;
+        fix)
+          [ "$FIX_ORIGIN" = gate ] && exit 15
+          [ "$FIX_ORIGIN" = land ] && exit 16
+          exit 14;;
       esac
       echo "unknown codex_stage: $S"; exit 2
     env:
       S: "{{context.codex_stage}}"
       PROJECT: "{{project_root}}"
       WHY: "{{context.codex_fell_back}}"
+      FIX_ORIGIN: "{{context.codex_fix_origin}}"
     timeout: 60000
     cases:
       "10": repro_claude
@@ -1374,6 +1458,8 @@ states:
       "12": review_claude
       "13": review_verify_claude
       "14": fix_claude
+      "15": gate_fix_claude
+      "16": land_fix_claude
     default: blocked
 
   # The Claude rerun of a stage whose Codex run failed: the Codex brief (a first round has an empty cause, a fix or rebase round
@@ -1412,13 +1498,29 @@ states:
     claude_fallback: true
     max_visits: 2
     on_exhausted: blocked
-    prompt: |-
+    prompt: &fix_claude_prompt |-
       The Codex fix round of {{context.task}} fell back to Claude ({{context.codex_fell_back}}). Worktree {{context.wt}}, branch `{{context.branch}}`.
       Spawn ONE worker: Agent, model {{context.model_fix}}, effort {{context.effort_fix}} (`-` → high). Tell the worker it runs as a Claude Code agent and that the previous round's work is on the branch. Then pass this brief with its fix cause verbatim:
 
       {{context.codex_brief}}
 
       context_set `worker_agent` = its id. END your turn. Only the worker's DONE → `check`, with `set: {lessons: <the JSON of the `LESSONS:` line of its final message, verbatim; leave the key out when it has none>}`; stuck → `blocked`.
+    transitions: *worker_fallback_transitions
+
+  gate_fix_claude:
+    claude_fallback: true
+    max_visits: 3
+    on_exhausted: blocked
+    full_on_revisit: true
+    prompt: *fix_claude_prompt
+    transitions: *worker_fallback_transitions
+
+  land_fix_claude:
+    claude_fallback: true
+    max_visits: 2
+    on_exhausted: blocked
+    full_on_revisit: true
+    prompt: *fix_claude_prompt
     transitions: *worker_fallback_transitions
 
   review_claude:
