@@ -792,7 +792,10 @@ export function registerTools(
       try {
         const sid = engine.resolveSessionId(args.session_id);
         // checked outside the queue first: status must not wait behind this server's own exec
-        const how = args.key === undefined ? engine.orphanedStep(sid) : undefined;
+        const how =
+          args.key === undefined && !engine.atTransitionCap(sid)
+            ? engine.orphanedStep(sid)
+            : undefined;
         let status = engine.getStatus(sid);
         if (how && codexWaitLine(status.currentStateName, status.context)) {
           // A recovered wait can outlast the status call. Keep routing serialized
@@ -1415,8 +1418,8 @@ export function registerTools(
     {
       description:
         "Continue a SUSPENDED session (its Claude Code process exited; `claude --resume` or another account picks it up): " +
-        "the session and its sub-tree become owned by this process, and the session's status is returned. A session stopped inside " +
-        "an exec state finishes it first (waits for the exec still running, takes the result it left, or runs it again). " +
+        "the session and its sub-tree become owned by this process, and the session's status is returned. For a capped session, a raised workflow max_transitions is applied without changing its other snapshot definitions. A session stopped inside " +
+        "an action state finishes it first; a completed result blocked by the cap is retained and routed without rerunning. An exec still running is waited for; one that left no result runs again. " +
         "Lists its suspended sub-agent sessions with the message that wakes each agent. A sub-agent continues ITS OWN session with resume, not start. " +
         "A session whose recorded owner process looks alive is refused; `force: true` takes it (and its active sub-tree) over anyway and records the forced takeover in its history.",
       annotations: ENGINE_STATE_ONLY,

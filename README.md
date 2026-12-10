@@ -32,7 +32,7 @@ before Claude Code's built-in Workflow tool became available (v2.1.146, 20 May 2
 
 ## Features
 
-- **State machines in YAML** — transitions, sub-workflows and resettable visit budgets ([Workflow YAML][yaml])
+- **State machines in YAML** — raise `max_transitions` to resume capped sessions ([Workflow YAML][yaml])
 - **Action states** — `exec` runs a command, `fetch` an HTTP request, routed by exit code ([Action states][action])
 - **Thread pool** — heavy builds and tests, agents' own included, share one machine-wide budget ([Thread pool][pool])
 - **Task queue** — worktrees, drivers, Codex chains and stalled picks recovered on queue writes ([Queue][queue])

@@ -35,6 +35,7 @@ states:
     outcome: complete            # or "fail"
 ```
 
+- A capped session still answers status. Raise `max_transitions` in its workflow file and call `resume` to apply the higher cap without a server restart. Other workflow definitions remain snapshotted. A completed action blocked by the cap keeps its result, even across a restart, and routes it on resume without running again.
 - `resets_visits: [state, ...]` starts a new `max_visits` budget for the named other states on entry.
   `{{cycle_visits.state}}` counts entries since the last explicit reset in this frame.
   `{{visits.state}}` and agent visit identities count all entries in the frame.

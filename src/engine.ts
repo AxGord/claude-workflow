@@ -1363,6 +1363,15 @@ export class Engine {
     return { sessions: ids, moved };
   }
 
+  /** A capped frame remains inspectable without attempting automatic action recovery. */
+  public atTransitionCap(sessionId: string): boolean {
+    const session = this._storage.read(sessionId);
+    if (!session || session.stack.length === 0) return false;
+    const frame = session.stack[session.active_frame];
+    const wf = this._getWorkflow(sessionId, frame.workflow);
+    return frame.total_transitions >= (wf.max_transitions ?? DEFAULT_MAX_TRANSITIONS);
+  }
+
   public getStatus(sessionId: string): StatusResult {
     const session = this._storage.read(sessionId);
     if (!session) throw new Error(`Session "${sessionId}" not found`);
@@ -2177,6 +2186,21 @@ export class Engine {
     // the old server's snapshot died with it: the session continues on the workflows loaded now
     if (!this._snapshots.has(sessionId))
       this._snapshots.set(sessionId, this._workflowsAt(Engine._cwdOf(resumed)));
+    else {
+      const frame = resumed.stack[resumed.active_frame];
+      const snapshot = this._snapshots.get(sessionId)!;
+      const old = snapshot.get(frame.workflow);
+      if (old && frame.total_transitions >= (old.max_transitions ?? DEFAULT_MAX_TRANSITIONS)) {
+        this._loader.reload();
+        const latest = this._workflowsAt(Engine._cwdOf(resumed)).get(frame.workflow);
+        if (
+          latest &&
+          (latest.max_transitions ?? DEFAULT_MAX_TRANSITIONS) >
+            (old.max_transitions ?? DEFAULT_MAX_TRANSITIONS)
+        )
+          snapshot.set(frame.workflow, { ...old, max_transitions: latest.max_transitions });
+      }
+    }
     const suspendedChildren = activeSubtree(this._storage, sessionId)
       .slice(1)
       .map(id => this._storage.read(id))
@@ -3178,6 +3202,9 @@ export class Engine {
     const frameIndex = session.active_frame;
     const frame = session.stack[frameIndex];
     const stateName = frame.current_state;
+    const saved = session.capped_action_result;
+    const savedResult =
+      saved?.frame === frameIndex && saved.state === stateName ? saved.result : undefined;
     const retryAt = session.context.codex_retry_at;
     const codexWait = frame.workflow === "engine-task" && stateName === "codex_wait";
     const scheduledCodexWait =
@@ -3316,10 +3343,12 @@ export class Engine {
       // A pre-upgrade engine-task sleeper used the old account limit files.
       // Reap it immediately and let the current wait state retry the chain.
       const legacyWait = own && codexWait && !retryAt && !session.context.codex_limit_wait;
-      result = own
-        ? await this._executor.adopt(own, legacyWait ? { ...state, timeout: 0 } : state, execCtx)
-        : null;
-      if (!result || state.recheck_on_resume || legacyWait) {
+      result =
+        savedResult ??
+        (own
+          ? await this._executor.adopt(own, legacyWait ? { ...state, timeout: 0 } : state, execCtx)
+          : null);
+      if (!result || (!savedResult && (state.recheck_on_resume || legacyWait))) {
         if (own) {
           // Keep the action pending, but clear the old group before deleting its
           // exit code. Recovery and abort use that file to recognize a finished run.
@@ -3413,12 +3442,17 @@ export class Engine {
             : (result.error ?? "error");
     }
 
-    // A result that cannot be routed is reported, not kept for a resume to retake.
+    // Apart from the transition cap, an unroutable result is not kept for resume.
     const unroutable = async (err: Error): Promise<never> => {
       if (run) Executor.discardRun(run);
       await this._storage.update(session.session_id, cur =>
-        cur?.running_exec || cur?.pending_action
-          ? { ...cur, running_exec: undefined, pending_action: undefined }
+        cur?.running_exec || cur?.pending_action || cur?.capped_action_result
+          ? {
+              ...cur,
+              running_exec: undefined,
+              pending_action: undefined,
+              capped_action_result: undefined,
+            }
           : null,
       );
       throw err;
@@ -3439,8 +3473,19 @@ export class Engine {
     const wf = this._getWorkflow(session.session_id, frame.workflow);
     const maxTransitions = wf.max_transitions ?? DEFAULT_MAX_TRANSITIONS;
     if (frame.total_transitions >= maxTransitions && !isClosingMove(wf, routedName)) {
-      return unroutable(
-        new Error(`Max transitions (${maxTransitions}) reached for workflow "${frame.workflow}"`),
+      await this._storage.update(session.session_id, cur =>
+        cur
+          ? {
+              ...cur,
+              capped_action_result: { frame: frameIndex, state: stateName, result },
+              running_exec: undefined,
+              pending_action: undefined,
+            }
+          : null,
+      );
+      if (run) Executor.discardRun(run);
+      throw new Error(
+        `Max transitions (${maxTransitions}) reached for workflow "${frame.workflow}"`,
       );
     }
 
@@ -3531,6 +3576,7 @@ export class Engine {
         background_pids: bgPids,
         running_exec: undefined,
         pending_action: undefined,
+        capped_action_result: undefined,
       },
       setKeys,
     );
@@ -4174,7 +4220,7 @@ export class Engine {
       `${frame.total_transitions} of ${max} transitions used in "${frame.workflow}"` +
       (left > 0 ? `, ${left} left` : `, none left`) +
       `. At the cap only a move that closes the run (into a terminal, or a state that leads on to one without a way back) is accepted: ` +
-      `end the run cleanly now (a stop / report route), or raise max_transitions in the workflow file and start a new session.`
+      `end the run cleanly now (a stop / report route), or raise max_transitions in the workflow file and call resume() on this session.`
     );
   }
 

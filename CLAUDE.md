@@ -132,7 +132,7 @@ Project-local workflows load from `./.claude/workflows/` (relative to server CWD
 
 **Stack-based sub-workflows**: States with `sub_workflow` property push a new `StackFrame`. Terminal states auto-pop back to parent via `on_complete`/`on_fail`. Max depth: 10.
 
-**Snapshot isolation**: Workflow definitions are snapshotted into an in-memory `Map` at session start. Hot-reloads of YAML files don't affect already-running sessions.
+**Snapshot isolation**: Workflow definitions are snapshotted into an in-memory `Map` at session start. Hot-reloads of YAML files don't affect already-running sessions, except that `resume()` applies a raised `max_transitions` to a capped session.
 
 **Overlay modifications**: `modify` stores changes in `session.overrides` (persisted JSON), never modifies source YAML. Overlays are applied at state resolution time in `_resolveState()`.
 

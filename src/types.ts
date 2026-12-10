@@ -685,6 +685,12 @@ export interface SessionState {
    * that is gone, the step never started, and its new owner runs it again.
    */
   readonly pending_action?: PendingAction;
+  /** Completed action awaiting a route after the transition cap is raised. */
+  readonly capped_action_result?: {
+    readonly frame: number;
+    readonly state: string;
+    readonly result: ActionResult;
+  };
   /** An automatic slot pick must record a wake in the same write that enters dispatch. */
   readonly wake_on_dispatch?: true;
   /** Set while the step's exec waits for a pool lease past the pool's `starve_after`: since when, and why. */

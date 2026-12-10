@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Raise engine-task’s transition cap to 160. Capped sessions remain inspectable and can apply a higher workflow cap with `resume` without a server restart; other snapshot definitions stay unchanged. Completed action results blocked by the cap survive restart and route without repeating side effects. `src/max-transitions-repro.test.ts` pins recovery and saved-result routing. Restart the server.
+
 - Blocked engine tasks accept `parent_fix` with a nonempty `set.parent_fix_brief` in the same transition.
   Two parent-directed rounds use the configured Codex fix chain, then run the checks, gate and exact-tip
   review. Each accepted fix opens a fresh two-visit parent review budget. Completing a scheduled Codex
