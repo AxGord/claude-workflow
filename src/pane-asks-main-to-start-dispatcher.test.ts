@@ -325,7 +325,8 @@ lockfile.lock = (file, options) => {
             `
 test('pane window write delivers the routed wake once', async ($, on) => {
   let paneConversation = SID
-  engine(on, true, undefined, false, () => paneConversation)
+  const clock = engine(on, true, undefined, true, () => paneConversation)
+  mockWakeTurns($, on, () => paneConversation)
   missingRecipient = ${dead ? "'agent-9'" : "undefined"}
   const paneSession = session => JSON.stringify({
     ...session, claude_session_id: paneConversation, context: { ...session.context, queue_file: QUEUE },
@@ -347,9 +348,10 @@ test('pane window write delivers the routed wake once', async ($, on) => {
     if (argv[3]) {
       const action = argv[3]
       startActions.push([paneConversation, action])
-      expect(argv.slice(1)).toEqual([QUEUE, '--window-wake', action, ${JSON.stringify(startId)}, action === 'claim' ? paneConversation : ${JSON.stringify(startToken)}])
+      expect(argv.slice(1)).toEqual([QUEUE, '--window-wake', action, ${JSON.stringify(startId)}, action === 'claim' ? paneConversation : ${JSON.stringify(startToken)}, ...(action === 'authorize' ? [SID] : [])])
       if (paneConversation !== SID) return { exitCode: 0, stdout: ${JSON.stringify(foreignClaim)}, stderr: '' }
       if (action === 'prepare') expect(sent).toHaveLength(0)
+      if (action === 'authorize') return { exitCode: 0, stdout: 'The queue can admit work. Start a dispatcher session', stderr: '' }
       if (action === 'confirm') {
         API_QUEUE.windowWakePending = false
         expect(sent).toHaveLength(1)
@@ -366,6 +368,11 @@ test('pane window write delivers the routed wake once', async ($, on) => {
   }
   const claims = []
   sessionCli = argv => {
+    if (argv[2] === 'release-owner-wake') {
+      expect(argv.slice(-2)).toEqual([${JSON.stringify(claimKey)}, ${JSON.stringify(token)}])
+      claims.push('release')
+      return { exitCode: 0, stdout: 'ok', stderr: '' }
+    }
     if (argv[2] === 'prepare-owner-wake' || argv[2] === 'confirm-owner-wake') {
       const action = argv[2].split('-')[0]
       if (action === 'confirm') expect(sent.at(-1).to).toBe(${JSON.stringify(linked && !dead)} ? 'agent-9' : SID)
@@ -377,7 +384,7 @@ test('pane window write delivers the routed wake once', async ($, on) => {
     expect(argv[2]).toBe('claim-owner-wake')
     const key = argv.at(-1)
     expect(key).toBe(${JSON.stringify(claimKey)})
-    if (claims.includes(key)) return { exitCode: 0, stdout: '', stderr: '' }
+    if (claims.includes(key) && claims.at(-1) !== 'release') return { exitCode: 0, stdout: '', stderr: '' }
     claims.push(key)
     return { exitCode: 0, stdout: ${JSON.stringify(token)}, stderr: '' }
   }
@@ -392,6 +399,7 @@ test('pane window write delivers the routed wake once', async ($, on) => {
     if (${JSON.stringify(!dispatcher)}) {
       foreignUi = await $.ui.mount({ ...PANE, requestId: 'foreign-plan', surface: 'terminal' })
       await $.command.run({ command: 'wf-plan', args: '' })
+      await clock.settle()
       expect(startActions).toContainEqual(['claude-2', 'claim'])
       expect(startActions.every(([, action]) => action === 'claim')).toBe(true)
       expect(sent).toEqual([])
@@ -406,14 +414,20 @@ test('pane window write delivers the routed wake once', async ($, on) => {
         ? "await ui.press({ key: 'window-inc' })"
         : "await $.command.run({ command: 'wf-plan', args: '' })"
     }
+    await clock.settle()
     await $.command.run({ command: 'wf-plan', args: '' })
+    await clock.settle()
     await $.command.run({ command: 'wf-plan', args: '' })
     await ui.unmount()
     await foreignUi?.unmount()
     expect(writes).toBe(${dispatcher ? 1 : 0})
-    if (${JSON.stringify(!dispatcher)}) expect(startActions.filter(([id]) => id === SID)).toEqual([[SID, 'claim'], [SID, 'prepare'], [SID, 'confirm']])
+    if (${JSON.stringify(!dispatcher)}) expect(startActions.filter(([id]) => id === SID)).toEqual([[SID, 'claim'], [SID, 'prepare'], [SID, 'authorize'], [SID, 'confirm']])
     if (${JSON.stringify(Boolean(claimKey))}) {
-      expect(claims.slice(0, 3)).toEqual([${JSON.stringify(claimKey)}, 'prepare', 'confirm'])
+      expect(claims.slice(0, ${dead ? 6 : 3})).toEqual(${
+        dead
+          ? `[${JSON.stringify(claimKey)}, 'prepare', 'release', ${JSON.stringify(claimKey)}, 'prepare', 'confirm']`
+          : `[${JSON.stringify(claimKey)}, 'prepare', 'confirm']`
+      })
       expect(logs.join('\\n')).toContain('confirm-owner-wake: Error: session lock unavailable')
     }
     console.log('PANE-MAIN-WAKES ' + JSON.stringify(sent))
@@ -468,6 +482,14 @@ test('pane window write delivers the routed wake once', async ($, on) => {
           expect(wakes[0].text).toContain("Start a dispatcher session");
           expect(wakes[0].text).toContain(`Wake ID: ${startId}`);
           expect(queueWake("prepare", startToken)).toBe("ok\n");
+          const authorize = (conversation = "claude-1") =>
+            cli("--window-wake", "authorize", startId!, startToken, conversation);
+          expect(authorize("claude-2")).toBe("");
+          expect(authorize()).toContain("Start a dispatcher session");
+          const raised = fs.readFileSync(queue, "utf8");
+          cli("--batch-size", "0", "--reason", "closed while prompt waits");
+          expect(authorize()).toBe("");
+          fs.writeFileSync(queue, raised);
           expect(queueWake("confirm", startToken)).toBe("ok\n");
           expect(queueWake("claim")).toBe("");
           expect(cli("--batch-size", "1", "--reason", "owner, /wf-window")).toBe(
@@ -498,7 +520,7 @@ test('pane window write delivers the routed wake once', async ($, on) => {
             setup +
               `
 test('a fresh pane resends an unacknowledged owner wake', async ($, on) => {
-  engine(on, true)
+  const clock = engine(on, true, undefined, true)
   missingRecipient = ${dead ? "'agent-9'" : "undefined"}
   const session = JSON.parse(${JSON.stringify(restarted)})
   session.context.queue_file = QUEUE
@@ -517,7 +539,8 @@ test('a fresh pane resends an unacknowledged owner wake', async ($, on) => {
     }
     actions.push(action)
     expect(argv.at(-1)).toBe(${JSON.stringify(recovery)})
-    if (action === 'prepare-owner-wake') expect(sent).toEqual([])
+    if (action === 'release-owner-wake') claimed = false
+    if (action === 'prepare-owner-wake') expect(sent.filter(wake => wake.to === SID)).toEqual([])
     if (action === 'confirm-owner-wake') {
       sentAtConfirm = [...sent]
       confirmed.resolve()
@@ -525,10 +548,17 @@ test('a fresh pane resends an unacknowledged owner wake', async ($, on) => {
     return { exitCode: 0, stdout: 'ok', stderr: '' }
   }
   await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  await $.command.run({ command: 'wf-plan', args: '' })
+  await clock.settle()
   await confirmed.promise
   await $.command.run({ command: 'wf-plan', args: '' })
   await $.command.run({ command: 'wf-plan', args: '' })
-  expect(actions).toEqual(['claim-owner-wake', 'prepare-owner-wake', 'confirm-owner-wake'])
+  expect(actions).toEqual(${JSON.stringify([
+    ...(dead ? ["claim-owner-wake", "prepare-owner-wake", "release-owner-wake"] : []),
+    "claim-owner-wake",
+    "prepare-owner-wake",
+    "confirm-owner-wake",
+  ])})
   expect(sentAtConfirm).toEqual(${JSON.stringify(wakes)})
   expect(sent).toEqual(${JSON.stringify(wakes)})
 })

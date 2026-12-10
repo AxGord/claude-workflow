@@ -71,23 +71,37 @@ let wfRun: ((argv: string[]) => { exitCode: number; stdout: string; stderr: stri
 /** While set, a `wf-queue` run waits for it: a slow script, so a second press comes in before the first one is done. */
 let wfQueueGate: Promise<void> | undefined
 
-/** Every `$.session.send` of a test (a dispatcher woken), and every toast and log line. */
+/** Agent messages and prompts delivered to the main conversation, and every toast and log line. */
 const sent: unknown[] = []
 let missingRecipient: string | undefined
-let rejectNextSend = false
+let appendWakePrompt: ((door: 'queue' | 'prompt', text: string) => Promise<unknown>) | undefined
+let submitWake: ((text: string) => Promise<{ drop?: string }>) | undefined
 const toasts: string[] = []
 const logs: string[] = []
 /** Command names `command.register` refuses (a built-in holds them). */
 const takenNames = new Set<string>()
 
+function mockWakeTurns($: any, on: any, conversation = () => SID): void {
+  appendWakePrompt = (door, text) => $.session.append({
+    door, origin: { kind: 'plugin', name: 'workflow' }, uuid: 'wake-turn',
+    message: { type: 'user', role: 'user', content: [{ type: 'text', text }] },
+  })
+  on('session.append', (_: unknown, e: { message: { content: { text: string }[] } }, next: any) => {
+    const text = e.message.content[0]?.text
+    if (text?.includes('Wake ID: ')) sent.push({ to: conversation(), text })
+    return next(e)
+  })
+}
+
 /** `ticking`: the clock moves only when the test advances it, and the 15 s refresh fires on that (returned). */
-function engine(on: any, withQueue: boolean, landed?: { git: string | ((req: unknown) => string); ledger: string }, ticking = false, conversation = () => SID) {
+function engine(on: any, withQueue: boolean, landed?: { git: string | ((req: unknown) => string); ledger: string }, ticking = false, conversation = () => SID, cancelTimer?: () => boolean) {
   panes.splice(0)
   fetched.splice(0)
   ran.splice(0)
   sent.splice(0)
   missingRecipient = undefined
-  rejectNextSend = false
+  appendWakePrompt = undefined
+  submitWake = undefined
   toasts.splice(0)
   logs.splice(0)
   takenNames.clear()
@@ -105,7 +119,11 @@ function engine(on: any, withQueue: boolean, landed?: { git: string | ((req: unk
   countsReply = { status: 200, text: JSON.stringify({ budget: 12, held: 6 }) }
   workflowsReply = undefined
   waitFileText = undefined
-  const clock = ticking ? mock.clock(on, { now: NOW }) : undefined
+  const clockHooks = (name: string, hook: (...args: any[]) => unknown) => on(name,
+    name === 'clock.after' && cancelTimer
+      ? (...args: any[]) => cancelTimer() ? { deny: 'module reloaded' } : hook(...args)
+      : hook)
+  const clock = ticking ? mock.clock(clockHooks, { now: NOW }) : undefined
   on('session.id', () => ({ value: conversation() }))
   if (!ticking) on('clock.now', () => ({ value: NOW + clockShift }))
   on('env.get', (_: unknown, e: { name: string }) => ({ value: e.name === 'WF_STATE_DIR' ? STATE_DIR : undefined }))
@@ -126,14 +144,22 @@ function engine(on: any, withQueue: boolean, landed?: { git: string | ((req: unk
   })
   on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_ROOT: '/engine' } }))
   on('session.send', (_: unknown, e: { to: string }) => {
-    if (rejectNextSend) {
-      rejectNextSend = false
-      throw new Error('send interrupted')
-    }
     sent.push(e)
     return missingRecipient === e.to
       ? { isDelivered: false, reason: 'no live teammate of this session has the address' }
       : { isDelivered: true }
+  })
+  on('prompt.submit', async (_: unknown, e: { text: string }) => {
+    const start = e.text.startsWith('Plan pane dispatcher-start wake: ')
+    if (start) await appendWakePrompt?.('queue', e.text)
+    const result = await submitWake?.(e.text) ?? {}
+    if (result.drop) return result
+    if (start) {
+      await appendWakePrompt?.('prompt', e.text)
+    } else {
+      sent.push({ to: conversation(), text: e.text })
+    }
+    return { text: e.text }
   })
   on('ui.toast', (_: unknown, e: { text: string }) => {
     toasts.push(e.text)
@@ -2500,7 +2526,7 @@ test('a failed refill still displays the committed window and retrying the same 
   }
   await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
   const first = await $.command.run({ command: 'wf-window', args: '3' })
-  expect(first.text).toContain('batch_size committed\nDispatcher wake did not finish')
+  expect(first.text).toContain('batch_size committed\nDispatcher wake pending')
   expect((await $.command.run({ command: 'wf-window', args: '' })).text).toContain('batch_size 3')
   await $.command.run({ command: 'wf-window', args: '3' })
   expect(wakeCalls).toBe(2)
@@ -2666,15 +2692,15 @@ test('a cold pane refresh honors a persisted delivered owner wake', async ($, on
 })
 
 test('a failed release is logged and retried before the next owner send', async ($, on) => {
-  engine(on, true)
+  const clock = engine(on, true, undefined, true)!
   const session = JSON.parse(SESSION)
   session.context.main_wake_owed = { id: 'retry', message: 'spawn the dispatcher' }
   sessionText = JSON.stringify(session)
-  rejectNextSend = true
+  let submissions = 0
+  submitWake = async () => ++submissions === 1 ? { drop: 'prompt removed before it ran' } : {}
   const actions: string[] = []
   let claimed = false
   let releases = 0
-  const releaseFailed = Promise.withResolvers<void>()
   sessionCli = argv => {
     const action = argv[2]!
     if (action === 'claim-owner-wake') {
@@ -2686,7 +2712,6 @@ test('a failed release is logged and retried before the next owner send', async 
     actions.push(action)
     if (action === 'release-owner-wake') {
       if (++releases === 1) {
-        releaseFailed.resolve()
         return { exitCode: 1, stdout: '', stderr: 'session lock unavailable' }
       }
       claimed = false
@@ -2699,17 +2724,22 @@ test('a failed release is logged and retried before the next owner send', async 
     return { exitCode: 0, stdout: action === 'claim-owner-wake' ? 'token' : 'ok', stderr: '' }
   }
   await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
-  await releaseFailed.promise
+  await $.command.run({ command: 'wf-plan', args: '' })
+  await clock.settle()
+  expect(actions).toEqual(['claim-owner-wake', 'prepare-owner-wake', 'release-owner-wake'])
   expect(sent).toEqual([])
-  for (let i = 0; i < 3; i++) await $.command.run({ command: 'wf-plan', args: '' })
+  await $.command.run({ command: 'wf-plan', args: '' })
+  await $.command.run({ command: 'wf-plan', args: '' })
+  await clock.settle()
   expect(logs.join('\n')).toContain('release-owner-wake: Error: session lock unavailable')
-  expect(actions).toEqual(['claim-owner-wake', 'prepare-owner-wake', 'release-owner-wake',
+  expect(actions, logs.join('\n')).toEqual(['claim-owner-wake', 'prepare-owner-wake', 'release-owner-wake',
     'release-owner-wake', 'claim-owner-wake', 'prepare-owner-wake', 'confirm-owner-wake'])
   expect(sent).toMatchObject([{ to: SID, text: 'spawn the dispatcher\n\nWake ID: retry' }])
 })
 
 test('refresh shows an unowned start wake and /wf-window recover sends it once', async ($, on) => {
-  engine(on, true)
+  const clock = engine(on, true, undefined, true)!
+  mockWakeTurns($, on)
   const originalQueue = { ...API_QUEUE }
   API_QUEUE.windowWakePending = true
   const actions: string[] = []
@@ -2718,10 +2748,10 @@ test('refresh shows an unowned start wake and /wf-window recover sends it once',
     const action = argv[3]
     if (!action) return { exitCode: 0, stdout: API_QUEUE.windowWakePending
       ? 'note: The queue can admit work. Start a dispatcher session\nwindow_wake_start_unowned legacy-start\n' : '', stderr: '' }
-    expect(argv.slice(4)).toEqual(['legacy-start', action === 'recover' ? SID : 'token'])
+    expect(argv.slice(4)).toEqual(['legacy-start', action === 'recover' ? SID : 'token', ...(action === 'authorize' ? [SID] : [])])
     actions.push(action)
     if (action === 'confirm') API_QUEUE.windowWakePending = false
-    return { exitCode: 0, stdout: action === 'recover' ? 'token' : 'ok', stderr: '' }
+    return { exitCode: 0, stdout: action === 'recover' ? 'token' : action === 'authorize' ? 'The queue can admit work. Start a dispatcher session' : 'ok', stderr: '' }
   }
   try {
     await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
@@ -2733,10 +2763,11 @@ test('refresh shows an unowned start wake and /wf-window recover sends it once',
     expect(sent).toEqual([])
 
     const reply = await $.command.run({ command: 'wf-window', args: 'recover' })
-    expect(reply.text).toBe('Dispatcher start request sent to this conversation.')
+    expect(reply.text).toBe('Dispatcher start request pending for this conversation.')
+    await clock.settle()
     await $.command.run({ command: 'wf-plan', args: '' })
     await $.command.run({ command: 'wf-plan', args: '' })
-    expect(actions).toEqual(['recover', 'prepare', 'confirm'])
+    expect(actions, logs.join('\n')).toEqual(['recover', 'prepare', 'authorize', 'confirm'])
     expect(sent).toMatchObject([{ to: SID, text: 'The queue can admit work. Start a dispatcher session\n\nWake ID: legacy-start' }])
     await ui.unmount()
   } finally {
@@ -2746,7 +2777,8 @@ test('refresh shows an unowned start wake and /wf-window recover sends it once',
 })
 
 test('the sending pane retries a failed start acknowledgment on refresh', async ($, on) => {
-  engine(on, true)
+  const clock = engine(on, true, undefined, true)!
+  mockWakeTurns($, on)
   const actions: string[] = []
   let confirmations = 0
   wfQueue = argv => {
@@ -2754,31 +2786,128 @@ test('the sending pane retries a failed start acknowledgment on refresh', async 
     expect(argv.slice(1, 3)).toEqual([QUEUE_FILE, '--window-wake'])
     const action = argv[3]
     if (!action) return { exitCode: 0, stdout: 'note: The queue can admit work. Start a dispatcher session\nwindow_wake_start start-id\n', stderr: '' }
-    expect(argv.slice(4)).toEqual(['start-id', action === 'claim' ? SID : 'token'])
+    expect(argv.slice(4)).toEqual(['start-id', action === 'claim' ? SID : 'token', ...(action === 'authorize' ? [SID] : [])])
     actions.push(action)
     if (action === 'confirm' && ++confirmations === 1)
       return { exitCode: 1, stdout: '', stderr: 'queue lock unavailable' }
-    return { exitCode: 0, stdout: action === 'claim' ? 'token' : 'ok', stderr: '' }
+    return { exitCode: 0, stdout: action === 'claim' ? 'token' : action === 'authorize' ? 'The queue can admit work. Start a dispatcher session' : 'ok', stderr: '' }
   }
   await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
   const window = await $.command.run({ command: 'wf-window', args: '3' })
-  expect(window.text).toContain('Dispatcher wake did not finish')
-  expect(logs.join('\n')).toContain('confirm: Error: queue lock unavailable')
+  expect(window.text).toContain('Dispatcher wake pending')
+  await clock.settle()
   await $.command.run({ command: 'wf-plan', args: '' })
-  expect(actions).toEqual(['claim', 'prepare', 'confirm', 'confirm'])
+  expect(logs.join('\n')).toContain('confirm: Error: queue lock unavailable')
+  expect(actions).toEqual(['claim', 'prepare', 'authorize', 'confirm', 'confirm'])
   expect(sent).toMatchObject([{ to: SID, text: 'The queue can admit work. Start a dispatcher session\n\nWake ID: start-id' }])
 })
 
 test('a gone dispatcher’s owed wake asks main to spawn its replacement once', async ($, on) => {
-  engine(on, true)
+  const clock = engine(on, true, undefined, true)!
   missingRecipient = 'agent-gone'
   sessionText = JSON.stringify({ ...(JSON.parse(SESSION) as Record<string, unknown>), agent_id: missingRecipient, context: { queue_file: QUEUE, wake_owed: '2026-11-07T10:04:31Z' } })
   await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
   await $.command.run({ command: 'wf-plan', args: '' })
+  await clock.settle()
   await $.command.run({ command: 'wf-plan', args: '' })
   expect(sent).toHaveLength(2)
   expect(sent[0]).toMatchObject({ to: 'agent-gone', text: 'dispatch' })
   expect(sent[1]).toMatchObject({ to: SID })
   expect((sent[1] as { text: string }).text).toContain('status({ session_id: "wf-root", key: "dispatcher_call" })')
   expect((sent[1] as { text: string }).text).toContain('Wake ID: wf-root:2026-11-07T10:04:31Z')
+})
+
+
+test('refresh recovers an owner wake after reload cancels its scheduled delivery', async ($, on) => {
+  let cancelTimer = true
+  const clock = engine(on, true, undefined, true, undefined, () => cancelTimer)!
+  const session = JSON.parse(SESSION)
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  await clock.settle()
+
+  session.context.main_wake_owed = { id: 'reloaded-owner', message: 'refill the dispatcher' }
+  sessionText = JSON.stringify(session)
+  sessionTouch++
+  let claimed = false
+  const actions: string[] = []
+  sessionCli = argv => {
+    const action = argv[2]!
+    if (action === 'claim-owner-wake' && claimed) return { exitCode: 0, stdout: '', stderr: '' }
+    actions.push(action)
+    claimed = true
+    return { exitCode: 0, stdout: action === 'claim-owner-wake' ? 'token' : 'ok', stderr: '' }
+  }
+
+  await clock.advance(15_000)
+  expect(actions).toEqual([])
+  expect(sent).toEqual([])
+  cancelTimer = false
+
+  const active = Promise.withResolvers<void>()
+  const started = Promise.withResolvers<void>()
+  let submissions = 0
+  submitWake = async () => {
+    submissions++
+    started.resolve()
+    await active.promise
+    return {}
+  }
+  await clock.advance(15_000)
+  await started.promise
+  await clock.advance(15_000)
+  expect(submissions).toBe(1)
+  expect(actions).toEqual(['claim-owner-wake', 'prepare-owner-wake'])
+  active.resolve()
+  await clock.settle()
+  expect(actions).toEqual(['claim-owner-wake', 'prepare-owner-wake', 'confirm-owner-wake'])
+  expect(sent).toMatchObject([{ to: SID, text: 'refill the dispatcher\n\nWake ID: reloaded-owner' }])
+})
+
+test('lowering the window to zero while a start prompt waits prevents dispatcher-start instructions', async ($, on) => {
+  const clock = engine(on, true, undefined, true)!
+  mockWakeTurns($, on)
+  const originalQueue = { ...API_QUEUE }
+  API_QUEUE.batchSize = 0
+  const actions: string[] = []
+  const idle = Promise.withResolvers<void>()
+  const queued = Promise.withResolvers<string>()
+  submitWake = async text => {
+    queued.resolve(text)
+    await idle.promise
+    return {}
+  }
+  wfQueue = argv => {
+    if (argv[2] === '--batch-size') {
+      API_QUEUE.batchSize = Number(argv[3])
+      return { exitCode: 0, stderr: '', stdout: API_QUEUE.batchSize
+        ? 'batch_size 0 → 1\nnote: dispatcher wake pending.\n' : 'batch_size 1 → 0\n' }
+    }
+    const action = argv[3]
+    if (action) actions.push(action)
+    const stdout = {
+      claim: 'token',
+      prepare: 'ok',
+      authorize: API_QUEUE.batchSize ? 'The queue can admit work. Start a dispatcher session' : '',
+      release: '',
+    }[action as string] ?? 'note: The queue can admit work. Start a dispatcher session\nwindow_wake_start busy-start\n'
+    return { exitCode: 0, stderr: '', stdout }
+  }
+
+  try {
+    await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+    await $.command.run({ command: 'wf-window', args: '1' })
+    await clock.settle()
+    const prompt = await queued.promise
+    expect(actions).toEqual(['claim', 'prepare'])
+    await $.command.run({ command: 'wf-window', args: '0' })
+    expect(API_QUEUE.batchSize).toBe(0)
+    idle.resolve()
+    await clock.settle()
+    expect(prompt).not.toContain('Start a dispatcher session')
+    expect(actions).toEqual(['claim', 'prepare', 'authorize', 'release'])
+    expect(sent).toEqual([])
+  } finally {
+    idle.resolve()
+    Object.assign(API_QUEUE, originalQueue)
+  }
 })

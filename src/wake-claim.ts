@@ -35,6 +35,7 @@ export function changeWakeClaim(
   if (action === "release") return { claim: undefined, reply: "ok" };
   if (action === "confirm")
     return claim.state === "sent-unconfirmed" ? { claim: key, reply: "ok" } : undefined;
-  // Persist preparation before sending. If the sender dies before acknowledgment, the next pane retries the same wake.
+  // The pane prepares from the running delivery callback, before submitting.
+  // If the sender dies before acknowledgment, the next pane retries the same wake.
   return { claim: { ...claim, state: "sent-unconfirmed" }, reply: "ok" };
 }

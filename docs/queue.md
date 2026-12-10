@@ -126,12 +126,12 @@ The plan pane (`/wf-plan`) sets the two header numbers of the queue it shows.
 - The `▶ Running 3 / 2+1` row of the Plan tab carries `−` and `+` after its count: a press steps the window by one, and a `−` at 0 does nothing. The answer is a one-line toast of at most 32 characters, like `window 3 → 4 · woken`: the toast showed about 35 columns. The reason, `owner, plan pane`, stays in the queue header. The reserve has no button: set it with `/wf-reserve`.
 - Both run the engine's own `scripts/wf-queue` of the plugin the pane belongs to, as the user, with no shell. The pane and CLI use `STATE_DIR`, falling back to `WF_STATE_DIR`. The answer is display-only: the main conversation never reads it.
 - A window that grew wakes the dispatcher. The `wf-queue` answer may name a `SendMessage({ to: "<agent id>", ... })`; the pane then sends that message to the agent with `$.session.send`.
-  - If work is admissible and the dispatcher at `report`, `collect` or `dispatch` has no agent, the owner’s conversation gets a wake with the session ID and its next action.
-  - If there is no dispatcher session for the queue, the pane asks its main conversation to start one. Refresh retries an unacknowledged request with the same wake ID while work is admissible and the queue still has no dispatcher.
+  - If work is admissible and the dispatcher at `report`, `collect` or `dispatch` has no agent, the pane submits a prompt with the session ID and next action. Claude Code starts the turn when the owner’s conversation is idle. The pane reports `wake pending` and retries a refused submission or a timer canceled by reload with the same wake ID. It claims the wake when the timer fires.
+  - If there is no dispatcher session for the queue, the pane asks its main conversation to start one. The queued prompt carries the wake ID. At turn entry the pane rechecks the wake, admission and dispatcher presence before adding any start instructions. Refresh retries an unacknowledged request with the same ID while it remains current.
   - If an older pane left a start request without a conversation ID, the pane shows `/wf-window recover`. Run it in the conversation that should start the dispatcher. It takes ownership of that request without changing the window or any scheduled revert.
   - A smaller window sends nothing. If the note defers an agent nudge until `collect`, the next land triggers a pick.
   - The reserve never wakes: a larger reserve admits an answered or `urgent` line at the next pick.
-- Where nothing was sent, the answer says `takes effect at the next land`: that is a land's `slot_free` or main's `refill`.
+- When no wake is due, the answer says `takes effect at the next land`, when a land's `slot_free` or main's `refill` can pick.
 - A command name a built-in holds is refused by the host; that command alone stays off.
 - Needs a Claude Code restart.
 
@@ -252,7 +252,7 @@ Each admitted task is set `running` under the queue's lock (`<file>.lock`, an at
     - The main conversation driving the session itself: `transition` `refill` / `retry`.
     - At `dispatch` or `pick` the line says to send it once the session stands at `collect`; at another state, or for a shrunk window, nothing is added.
     - No hook does it: a PostToolUse hook cannot `SendMessage` an agent, and a `transition` it made would hand the next prompt to the hook instead of the agent that drives the session. The caller of `queue_header` sends.
-    - The plan pane's own commands and buttons (above, § The window and the reserve by hand) are the exception: the pane is a mod, and a mod's `$.session.send` messages an agent with no model turn of the main conversation. It sends the agent nudge or delivers the wake owed to main.
+    - The plan pane uses `$.session.send` for agent nudges and `$.prompt.submit` for a wake owed to its own conversation.
     - A hand edit of the queue file is noticed by nothing (and an agent's is refused, § Hand edits are refused): send the dispatcher the same message yourself.
   - One call sets the window, a key or several; a set of one leaves the other keys as they are. The window and the keys listed above are all that is settable here; any other header key is set by the user in a terminal.
 
@@ -274,8 +274,8 @@ A queue write that makes a line admissible fills the free slot of a dispatcher a
   - The lines are `running` and hold window slots with no task session until main sends `SendMessage({ to: "<agent id>", message: "dispatch" })`, which the answer of the write names.
   - An extra `dispatch` is harmless: the dispatcher reads `status` and finds nothing to do.
 - For a dispatcher at `report`, `collect` or `dispatch` without a linked agent, the engine records `main_wake_owed` with the action for the main conversation that owns the session.
-  - The pane claims the wake ID under the session lock and records the sender’s PID and process start time. A dead sender’s claim can be reclaimed, and a rejected or refused send releases the claim for another attempt. The pane logs a failed release or confirmation and retries it on refresh. The write’s reply gives the next transition or status call.
-  - Delivery to main is at least once. If the sending pane exits before acknowledgment, the next pane reclaims the wake, sends the message with the same wake ID, and acknowledges after delivery. Main reads the dispatcher's current state before acting on the message.
+  - The pane claims the wake ID under the session lock and records the sender’s PID and process start time. It holds the claim until the prompt starts a turn. A refused or dropped prompt releases the claim. The pane logs and retries a failed release or confirmation on refresh.
+  - Delivery to main is at least once. If the sender exits before acknowledgment, the next pane can reclaim the wake and submit the prompt with the same ID. Main reads the dispatcher’s current state before acting. The write’s reply also gives the next transition or status call.
   - With the dispatcher opt-in on, the message includes the DRIVER block and any refill needed before spawning. With the opt-in off, main takes the available refill and follows the dispatch prompt.
   - A pane window raise also records a wake for a linked agent at `collect` or `dispatch`. If the host says that agent is gone, the pane uses the same claim to ask main to replace it using `dispatcher_call`.
   - Without admissible work, the engine records no main wake.
@@ -312,7 +312,7 @@ A queue write that makes a line admissible fills the free slot of a dispatcher a
   - `--add-batch <FILE|-> [--after ID|--before ID] [--split ID]` (`queue_add_batch`: a YAML list of tasks, or a mapping with `tasks:`; `-` reads stdin; exit 2 and the file untouched when any line fails);
   - `--edit <ID> [--set key=value]… [--append-note T] [--from W]` (`key=` removes);
   - `--batch-size <N> --reason T [--until "<ID> done"] [--defer-wake [--conversation ID]]` commits the window and records a grow's pending `window_wake` in the same write. The pane supplies its conversation ID. Repeating the target size retries the pending wake with its original conversation ID.
-  - `--window-wake` processes a deferred wake. To deliver a dispatcher-start request, the pane uses `--window-wake claim WAKE_ID CONVERSATION`, then `prepare WAKE_ID TOKEN` and `confirm WAKE_ID TOKEN` or `release WAKE_ID TOKEN`. The claim must match the initiating conversation. Refresh rechecks admission and dispatcher presence under the queue lock before discarding a stale request. The pane logs acknowledgment failures and retries on refresh.
+  - `--window-wake` processes a deferred wake. To deliver a dispatcher-start request, the pane uses `--window-wake claim WAKE_ID CONVERSATION`, then `prepare WAKE_ID TOKEN`. At turn entry `authorize WAKE_ID TOKEN CONVERSATION` returns the start instructions only if the owned request still matches, the queue can admit work and no dispatcher exists. It checks under the queue lock. The pane uses `confirm WAKE_ID TOKEN` after attaching instructions or `release WAKE_ID TOKEN` on failure, and retries failed acknowledgments on refresh.
   - `--window-wake` identifies an unowned start request with `window_wake_start_unowned WAKE_ID`. The pane's explicit recovery uses `--window-wake recover WAKE_ID CONVERSATION` to assign and claim it under the queue lock while it is still needed. It returns a claim token. Future claims require that conversation, even after a release.
     A wake recorded without a conversation ID still prints a start instruction for the CLI caller when applicable.
   - `--header-set KEY=VALUE [--reason T]` sets `archive_after_days`, `lessons_every`, `reserve_slots`,

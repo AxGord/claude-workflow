@@ -135,11 +135,14 @@ and any retry the owning conversation can take.
 The plan pane commits a wider queue window before it runs a refill. Refresh recovers
 pending wakes. If the window opens a slot, the pane wakes the dispatcher agent or asks
 main to replace a dead link. For an agentless session it gives main the refill or spawn
-instructions. With no dispatcher session, the pane asks the conversation that raised
-the window to start one while work is still admissible. Delivery to main is at least once.
-After a sender exits, a pane in the same conversation can resend an unacknowledged wake
-with the same ID. If an older pane left a start request without a conversation ID,
-run `/wf-window recover` in the conversation that should start the dispatcher.
+instructions in a new turn when the owning conversation becomes idle. With no dispatcher
+session, the pane rechecks the wake, admission and dispatcher presence when the owner’s
+turn starts. Only a current wake supplies start instructions. The window change reports
+`wake pending` while delivery is outstanding. Refresh retries a wake if reload cancels
+its timer before delivery begins. Delivery to main is at least once. After a sender exits,
+a pane in the same conversation can resend an unacknowledged wake with the same ID.
+If an older pane left a start request without a conversation ID, run
+`/wf-window recover` in the conversation that should start the dispatcher.
 Without the pane, the CLI prints the `SendMessage` call for a linked dispatcher at `dispatch`.
 
 Set `lessons_every` through `queue_header` or `wf-queue`. It also covers task sync and linear landing,

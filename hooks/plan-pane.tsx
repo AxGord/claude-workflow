@@ -1091,14 +1091,30 @@ async function finalizeWake($: any, pending: WakeFinalization): Promise<boolean>
   }
 }
 
-async function sendClaimedWake($: any, command: WakeCommand, send: () => Promise<boolean>): Promise<boolean> {
-  const token = await runWakeCommand($, command('claim'))
-  if (!token) return false
-  const delivered = (await runWakeCommand($, command('prepare', token))) === 'ok' && await send().catch(() => false)
+async function finishWake($: any, command: WakeCommand, token: string, delivered: boolean): Promise<boolean> {
   const pending = { argv: command(delivered ? 'confirm' : 'release', token), running: false }
   wakeFinalizations.add(pending)
-  const finalized = await finalizeWake($, pending)
-  return finalized && delivered
+  return await finalizeWake($, pending) && delivered
+}
+
+async function sendClaimedWake($: any, command: WakeCommand, send: (token: string) => Promise<boolean | undefined>): Promise<boolean> {
+  const token = await runWakeCommand($, command('claim'))
+  if (!token) return false
+  const prepared = (await runWakeCommand($, command('prepare', token))) === 'ok'
+  const delivered = prepared && await send(token).catch(() => false)
+  // A dispatcher-start turn validates and finishes its own wake after reaching idle.
+  return delivered === undefined ? false : finishWake($, command, token, delivered)
+}
+
+async function scheduleWake($: any, send: () => Promise<unknown>): Promise<boolean> {
+  // A reload cancels timers that have not fired. Take the durable claim only
+  // inside the callback, where prompt.submit also has background context.
+  try {
+    await $.clock.after(0, async () => { await send() })
+    return true
+  } catch {
+    return false
+  }
 }
 
 async function ownerWakeCommand($: any, session: string, key: string): Promise<WakeCommand | undefined> {
@@ -1108,41 +1124,51 @@ async function ownerWakeCommand($: any, session: string, key: string): Promise<W
   return (action, token) => ['node', `${root}/build/session-cli.js`, `${action}-owner-wake`, dir, owner, session, key, ...(token ? [token] : [])]
 }
 
-async function sendMainWake($: any, text: string, wakeId: string): Promise<boolean> {
-  const sessionId = await $.session.id()
-  const result = await $.session.send({ to: { sessionId }, text: `${text}\n\nWake ID: ${wakeId}` }).catch(() => undefined)
-  return result?.isDelivered === true
+async function submitWake($: any, text: string, wakeId: string): Promise<boolean> {
+  try {
+    const result = await $.prompt.submit({ text })
+    if (result?.drop) throw new Error(result.drop)
+    return true
+  } catch (err) {
+    $.ui.log(`plan pane wake ${wakeId}: ${String(err).split('\n')[0]}`)
+    return false
+  }
 }
 
-async function sendMainWakes($: any, rows: readonly SessionRow[]): Promise<number> {
-  let delivered = 0
+function sendMainWake($: any, command: WakeCommand, text: string, wakeId: string, onDelivered?: () => void): Promise<boolean> {
+  return scheduleWake($, async () => {
+    if (await sendClaimedWake($, command, () => submitWake($, `${text}\n\nWake ID: ${wakeId}`, wakeId))) onDelivered?.()
+  })
+}
+
+async function sendMainWakes($: any, rows: readonly SessionRow[]): Promise<void> {
   for (const row of rows) {
     const wake = row.mainWake
     if (!wake) continue
     const command = await ownerWakeCommand($, row.id, `main:${wake.id}`)
-    if (command && await sendClaimedWake($, command, () => sendMainWake($, wake.message, wake.id))) delivered++
+    if (command) await sendMainWake($, command, wake.message, wake.id)
   }
-  return delivered
 }
 
 /** Sends an existing agent its wake, or asks main to replace an agent the host says is gone. */
-async function sendDispatcherWake($: any, agent: string, text: string, row?: SessionRow): Promise<boolean> {
+async function sendDispatcherWake($: any, agent: string, text: string, row?: SessionRow): Promise<boolean | string> {
   const result = await $.session.send({ to: { agentId: agent }, text }).catch(() => undefined)
   if (result?.isDelivered === true) return true
   if (!row?.wake || (row.state !== 'dispatch' && row.state !== 'collect') ||
       !String(result?.reason ?? '').includes('no live teammate of this session has the address')) return false
   const id = JSON.stringify(row.id)
   const refill = row.state === 'collect' && text === 'lines added' ? ' Then send the new dispatcher `refill`.' : ''
-  return sendMainWake($, `Dispatcher session ${row.id} is at ${row.state} and its linked agent is gone. Read status({ session_id: ${id}, key: "dispatcher_call" }), then spawn and link the replacement using that DRIVER block.${refill}`, `${row.id}:${row.wake}`)
+  return `Dispatcher session ${row.id} is at ${row.state} and its linked agent is gone. Read status({ session_id: ${id}, key: "dispatcher_call" }), then spawn and link the replacement using that DRIVER block.${refill}`
 }
 
 const wakesSending = new Set<string>()
 
 /** Sends each owed dispatcher wake. An undelivered wake stays owed for the next refresh. */
-async function sendOwedWakes($: any, s: Snapshot): Promise<number> {
+async function sendOwedWakes($: any, s: Snapshot): Promise<{ delivered: number; pending: boolean }> {
   const live = new Set(s.sessions.flatMap(r => (r.wake !== undefined ? [`${r.id}:${r.wake}`] : [])))
   for (const k of wakesSent) if (!live.has(k)) wakesSent.delete(k)
   let delivered = 0
+  let pending = false
   for (const w of wakesOwed(s.sessions, wakesSent)) {
     if (wakesSending.has(w.key)) continue
     wakesSending.add(w.key)
@@ -1150,15 +1176,22 @@ async function sendOwedWakes($: any, s: Snapshot): Promise<number> {
       const row = s.sessions.find(r => `${r.id}:${r.wake}` === w.key)
       const command = row && await ownerWakeCommand($, row.id, `agent:${row.wake}`)
       const message = row?.wake?.startsWith('window-refill:') ? 'lines added' : DISPATCH_WAKE
-      if (command && await sendClaimedWake($, command, () => sendDispatcherWake($, w.agent, message, row))) {
+      if (!command) continue
+      let replacement: string | undefined
+      if (await sendClaimedWake($, command, async () => {
+        const result = await sendDispatcherWake($, w.agent, message, row)
+        if (typeof result === 'string') replacement = result
+        return result === true
+      })) {
         wakesSent.add(w.key)
         delivered++
       }
+      if (replacement && await sendMainWake($, command, replacement, w.key, () => wakesSent.add(w.key))) pending = true
     } finally {
       wakesSending.delete(w.key)
     }
   }
-  return delivered
+  return { delivered, pending }
 }
 
 async function queueCli($: any): Promise<string | undefined> {
@@ -1166,9 +1199,21 @@ async function queueCli($: any): Promise<string | undefined> {
   if (typeof root === 'string' && root !== '') return `${root}/scripts/wf-queue`
 }
 
+// The host can queue this prompt behind a running turn. Carry only the request
+// coordinates so the turn can check admission before it receives any instructions.
+const WINDOW_WAKE_TURN = 'Plan pane dispatcher-start wake: '
+
+function windowWakeRequest(text: string): [string, string, string] | undefined {
+  const marker = text.indexOf(WINDOW_WAKE_TURN)
+  if (marker === -1) return
+  const request: unknown = JSON.parse(text.slice(marker + WINDOW_WAKE_TURN.length).split('\n', 1)[0]!)
+  if (Array.isArray(request) && request.length === 3 && request.every(value => typeof value === 'string' && value !== ''))
+    return [request[0], request[1], request[2]]
+}
+
 const WINDOW_WAKE_RECOVERY = 'Run /wf-window recover in the conversation that should start the dispatcher.'
 
-type WindowWakeResult = { stdout: string; woken: number; startPending: boolean; recoveryNeeded?: true }
+type WindowWakeResult = { stdout: string; woken: number; startPending: boolean; recoveryNeeded?: true; submitting?: true }
 async function processWindowWake($: any, cli: string, file: string, recover = false): Promise<WindowWakeResult | undefined> {
   const argv = [cli, file, '--window-wake']
   const wake = await $.process.run(argv, { timeoutMs: 120000 }).catch(() => undefined)
@@ -1187,12 +1232,12 @@ async function processWindowWake($: any, cli: string, file: string, recover = fa
     const command: WakeCommand = (action, token) => [
       ...argv, unowned && action === 'claim' ? 'recover' : action, id, token ?? conversation,
     ]
-    if (!await sendClaimedWake($, command, () => sendMainWake($, start.slice('note: '.length), id)))
-      return { stdout, woken, startPending: true }
-    woken++
+    const scheduled = await scheduleWake($, () => sendClaimedWake($, command, async token =>
+      await submitWake($, `${WINDOW_WAKE_TURN}${JSON.stringify([file, id, token])}\nAct only on dispatcher-start instructions attached to this turn.`, id) ? undefined : false))
+    return { stdout, woken, startPending: true, ...(scheduled ? { submitting: true } : {}) }
   }
   for (const w of wakesOf(stdout)) {
-    if (await sendDispatcherWake($, w.agent, w.message)) woken++
+    if (await sendDispatcherWake($, w.agent, w.message) === true) woken++
   }
   return { stdout, woken, startPending: false }
 }
@@ -1244,21 +1289,25 @@ async function setKnob($: any, knob: 'window' | 'reserve', n: number, why: strin
   if (!grew && !pending) return { text: head, toast: moved }
   let woken = 0
   if (knob === 'window') {
-    const wakePending = () => ({ text: `${head}\nDispatcher wake did not finish. The pane retries on refresh.`, toast: toastLine(`${moved} · wake pending`) })
+    const wakePending = () => ({ text: `${head}\nDispatcher wake pending. The owning pane retries on refresh.`, toast: toastLine(`${moved} · wake pending`) })
     const wake = pending ? await processWindowWake($, cli, q.file) : undefined
     if (wake?.recoveryNeeded) return { text: `${head}\n${WINDOW_WAKE_RECOVERY}`, toast: 'Run /wf-window recover' }
     if (pending && (!wake || wake.startPending)) return wakePending()
     const stdout = wake?.stdout ?? String(res.stdout)
     woken += wake?.woken ?? 0
-    if (pending || stdout.includes('note: The queue can admit work. Dispatcher session') ||
+    const mainWakeSession = /^note: The queue can admit work\. Dispatcher session (\S+) is at /m.exec(stdout)?.[1]
+    if (pending || mainWakeSession ||
         stdout.includes('the plan pane sends its owed wake.')) {
       const snapshot = await build($)
-      woken += await sendMainWakes($, snapshot.sessions)
-      woken += await sendOwedWakes($, snapshot)
+      await sendMainWakes($, snapshot.sessions)
+      const owed = await sendOwedWakes($, snapshot)
+      woken += owed.delivered
+      if (owed.pending || snapshot.sessions.some(row => row.mainWake) ||
+          (mainWakeSession && !snapshot.sessions.some(row => row.id === mainWakeSession))) return wakePending()
     }
     if (!pending) {
       for (const w of wakesOf(stdout)) {
-        if (await sendDispatcherWake($, w.agent, w.message)) woken++
+        if (await sendDispatcherWake($, w.agent, w.message) === true) woken++
       }
     }
     const failed = stdout.split('\n').find(line => line.startsWith('note: the automatic pick failed'))
@@ -1286,7 +1335,7 @@ async function recoverWindowWake($: any): Promise<string> {
   if (!cli) return "This engine's wf-queue is not found (no plugin root)."
   const wake = await processWindowWake($, cli, q.file, true)
   if (!wake) return 'Could not check the pending dispatcher wake.'
-  if (wake.woken) return 'Dispatcher start request sent to this conversation.'
+  if (wake.submitting) return 'Dispatcher start request pending for this conversation.'
   if (wake.startPending) return 'Dispatcher wake recovery did not finish. If assigned here, the pane retries it on refresh.'
   return 'No unowned dispatcher-start request is pending.'
 }
@@ -1363,6 +1412,31 @@ async function registerCommand($: any, name: string, description: string, argume
 }
 
 export const register: Register = on => {
+  on('session.append', async ($, e, next) => {
+    // The host also raises session.append for the queue record. Only check the
+    // request when the owner prompt actually enters the conversation.
+    if (e.door === 'queue' || e.agentId !== undefined || e.message.type !== 'user' ||
+        e.origin.kind !== 'plugin' || e.origin.name !== 'workflow') return next(e)
+    const block = e.message.content[0]
+    const request = block?.type === 'text' ? windowWakeRequest(block.text) : undefined
+    if (!request) return next(e)
+    const [file, id, token] = request
+    const cli = await queueCli($)
+    if (!cli) return next(e)
+    const argv = [cli, file, '--window-wake']
+    const command: WakeCommand = (action, credential) => [...argv, action, id, credential ?? '']
+    const instruction = await runWakeCommand($, [...argv, 'authorize', id, token, await $.session.id()])
+    const text = instruction ? `${instruction}\n\nWake ID: ${id}` : 'The plan pane’s dispatcher-start request is no longer authorized.'
+    let delivered = false
+    try {
+      const result = await next({ ...e, message: { ...e.message, content: [{ type: 'text', text }, ...e.message.content.slice(1)] } })
+      delivered = !!instruction && !result.deny
+      return result
+    } finally {
+      await finishWake($, command, token, delivered)
+    }
+  }).catch(($, e, next) => (next.called ? undefined : next(e)))
+
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'wf-plan', description: 'Toggle the workflow plan pane (running pipelines, next lines, lands)' })
     await $.command.register({ name: 'wf-map', description: "Print the live workflow map's URL (the engine's dashboard)" })

@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- The plan pane submits dispatcher wakes to the owning Claude Code conversation as a prompt. It
+  keeps the claim until the turn starts, shows `wake pending` for an outstanding owner wake and
+  retries a refused submission on refresh. `src/pane-main-wake-not-delivered.test.ts` checks that
+  raising the window from zero delivers the refill prompt for an agentless nested report and
+  confirms the wake. The pane harness covers release and retry after a dropped prompt.
+  The delivery callback claims the wake after the timer fires. Dispatcher-start instructions
+  are attached only after admission is checked again at turn entry. The pane harness pins
+  “refresh recovers an owner wake after reload cancels its scheduled delivery” and “lowering
+  the window to zero while a start prompt waits prevents dispatcher-start instructions”.
+  The terminal test also checks that an idle owner receives the authorized instructions.
+  Rebuild and restart Claude Code.
+
 - Raise engine-task’s transition cap to 160. Capped sessions remain inspectable and can apply a higher workflow cap with `resume` without a server restart; other snapshot definitions stay unchanged. Completed action results blocked by the cap survive restart and route without repeating side effects. `src/max-transitions-repro.test.ts` pins recovery and saved-result routing. Restart the server.
 
 - Blocked engine tasks accept `parent_fix` with a nonempty `set.parent_fix_brief` in the same transition.

@@ -3233,16 +3233,29 @@ export async function finishWindowWake(
 
 export function updateWindowWakeClaim(
   file: string,
-  action: WakeAction | "recover",
+  action: WakeAction | "recover" | "authorize",
   id: string,
   credential: string,
   canStart: (queue: Queue) => boolean,
+  conversation?: string,
 ): Promise<string> {
   return withQueueLock(file, () =>
     replanning(file, () => {
       const e = editable(file);
       const wake = pendingWindowWake(e.queue);
       if (wake?.id !== id) return "";
+      if (action === "authorize") {
+        if (
+          !conversation ||
+          wake.conversation !== conversation ||
+          wake.claim?.token !== credential ||
+          wake.claim.state !== "sent-unconfirmed"
+        )
+          return "";
+        if (canStart(e.queue)) return "ok";
+        e.doc.delete(WINDOW_WAKE);
+        return writeText(e.queue, e.doc.toString(YAML_OUT)) ? "" : false;
+      }
       // Recovery assigns an unowned wake under the same lock as its first claim.
       if (action === "recover") {
         if (wake.conversation !== undefined || !credential.trim() || !canStart(e.queue)) return "";
