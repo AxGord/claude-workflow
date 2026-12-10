@@ -1,8 +1,9 @@
 // The SessionStart hook's access to the sessions — hooks/workflow-start.sh runs:
-//   node build/session-cli.js pickup <state-dir> <conversation-id> <claude-pid>
+//   node build/session-cli.js pickup <state-dir> <resumed-conversation-id> <claude-pid>
 //   node build/session-cli.js active <state-dir> <claude-pid>
 // and prints what it prints. No server is involved: the hook runs before the
 // new process's server answers, and writes go through Storage's file locks.
+import { ownerConversation } from "./owner-pid.js";
 import { Storage } from "./storage.js";
 import type { SessionState } from "./types.js";
 import type { IsRoute } from "./agent-link.js";
@@ -12,6 +13,7 @@ import { Engine, MAIN_WAKE_OWED_KEY, OWNER_WAKE_CLAIM_KEY, WAKE_OWED_KEY } from 
 import { Executor } from "./executor.js";
 import { changeWakeClaim, type WakeAction } from "./wake-claim.js";
 import {
+  PickupFailure,
   STATUS_TOOL,
   dispatcherSplit,
   drivenByRootAgent,
@@ -21,6 +23,15 @@ import {
   where,
   type MigrateNestedDispatcher,
 } from "./takeover.js";
+
+class PickupReportFailure extends Error {
+  constructor(
+    readonly report: string,
+    failure: PickupFailure,
+  ) {
+    super(failure.message, { cause: failure.cause });
+  }
+}
 
 function stackOf(s: SessionState): string {
   return s.stack.length > 1
@@ -53,19 +64,39 @@ function descendants(id: string, children: Map<string, SessionState[]>): Session
  */
 export async function pickupReport(
   storage: Storage,
-  claudeSessionId: string,
+  resumedConversation: string,
   pid: number,
   at: string = new Date().toISOString(),
   routeOf?: (parent: SessionState) => IsRoute,
   migrateNestedDispatcher?: MigrateNestedDispatcher,
+  ownerId = resumedConversation,
 ): Promise<string> {
-  const roots = await pickUpConversation(
-    storage,
-    claudeSessionId,
-    pid,
-    at,
-    migrateNestedDispatcher,
-  );
+  try {
+    const roots = await pickUpConversation(
+      storage,
+      resumedConversation,
+      pid,
+      at,
+      ownerId,
+      migrateNestedDispatcher,
+    );
+    return formatPickupReport(storage, roots, pid, ownerId, routeOf);
+  } catch (error) {
+    if (!(error instanceof PickupFailure)) throw error;
+    throw new PickupReportFailure(
+      formatPickupReport(storage, error.completed, pid, ownerId, routeOf),
+      error,
+    );
+  }
+}
+
+function formatPickupReport(
+  storage: Storage,
+  roots: readonly SessionState[],
+  pid: number,
+  ownerId: string,
+  routeOf?: (parent: SessionState) => IsRoute,
+): string {
   if (roots.length === 0) return "";
   const active = storage.readAll().filter(s => s.stack?.length > 0);
   const children = childrenOf(active);
@@ -82,7 +113,7 @@ export async function pickupReport(
       );
     // a descendant another live process runs was not handed over
     const subs = descendants(root.session_id, children).filter(
-      s => s.context.claude_code_pid === pid,
+      s => s.context.claude_code_pid === pid && s.claude_session_id === ownerId,
     );
     // under a dispatcher agent only the task sessions of its `tasks` key (and what runs below them) are its to wake
     const { lines: dispatcher, mine } = dispatcherSplit(root, subs, byId, "    ");
@@ -204,6 +235,7 @@ export async function cliReport(argv: readonly string[]): Promise<string> {
       undefined,
       s => engine.routeTest(s),
       s => engine.migrateNestedDispatcher(s),
+      ownerConversation(stateDir, pid),
     );
   }
   if (command === "active" && rest.length === 1) return activeReport(storage, pid);
@@ -218,7 +250,8 @@ async function main(argv: readonly string[]): Promise<void> {
 const [, script, ...args] = process.argv;
 if (script?.endsWith("session-cli.js")) {
   main(args).catch(err => {
+    if (err instanceof PickupReportFailure && err.report) process.stdout.write(err.report + "\n");
     console.error("session-cli:", err);
-    process.exit(1);
+    process.exitCode = 1;
   });
 }

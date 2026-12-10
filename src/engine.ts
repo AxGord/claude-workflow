@@ -62,7 +62,7 @@ import type { ExecContext } from "./executor.js";
 import type { ExecPhase } from "./progress.js";
 import { EXIT_CODE_TIMEOUT, Executor } from "./executor.js";
 import { OWNER_START_KEY, killProcessGroup, ownerAlive, processStart } from "./process.js";
-import { otherServerAlive, ownerPid, thisServer } from "./owner-pid.js";
+import { otherServerAlive, ownerConversation, ownerPid, thisServer } from "./owner-pid.js";
 import { ledgerEntry, rootSessionIdOf, type LedgerEntry, type LedgerSpend } from "./ledger.js";
 import {
   agentContextOf,
@@ -463,15 +463,8 @@ export class Engine {
 
   /** The id of the Claude Code conversation this server's process runs, as the SessionStart hook recorded it. */
   private _claudeSessionId(): string | undefined {
-    if (!this._options.stateDir) return undefined;
-    try {
-      const id = fs
-        .readFileSync(path.join(this._options.stateDir, `claude-session-${ownerPid()}`), "utf8")
-        .trim();
-      return id || undefined;
-    } catch {
-      return undefined;
-    }
+    const dir = this._options.stateDir;
+    return dir ? ownerConversation(dir, ownerPid()) : undefined;
   }
 
   /**
@@ -3670,6 +3663,7 @@ export class Engine {
         linked_agents: current.linked_agents,
         agent_links: current.agent_links,
         claude_session_id: current.claude_session_id,
+        pending_pickup_from: current.pending_pickup_from,
         stack: current.stack.map((f, i) =>
           i === session.active_frame ? { ...updatedFrame, dispatcher: f.dispatcher } : f,
         ),

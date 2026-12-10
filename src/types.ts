@@ -671,8 +671,10 @@ export interface SessionState {
   readonly loaded_skills?: Record<string, number>;
   /** Set while the Claude Code process that owned the session is gone; `resume` clears it. */
   readonly suspended_at?: string;
-  /** The Claude Code conversation the session belongs to (`claude --resume` keeps it). */
+  /** The Claude Code conversation that owns the session (pickup updates it with the owner PID). */
   readonly claude_session_id?: string;
+  /** Source conversation of a restart pickup whose descendant writes are still pending. */
+  readonly pending_pickup_from?: string;
   /** The Agent-tool id of the sub-agent driving this session (`link_agent`, role `driver`): a later link of another role never replaces it. */
   readonly agent_id?: string;
   /** Every agent `link_agent` ever linked to this session, in order (`agent_id` is only the latest driver: a respawned driver replaces it): what the ledger's spend sums. */

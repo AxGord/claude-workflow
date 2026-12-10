@@ -11,9 +11,17 @@ description: exec, fetch, the thread pool, fan-out and template variables
 
 When Claude Code exits (SessionEnd), its active sessions and their active descendants are **suspended**: stack, context and children stay, no ledger line is written. The SessionStart hook records which conversation each process runs (`$STATE_DIR/claude-session-<pid>`); the server stamps it on every session it starts, and SessionEnd stamps the ending one.
 
-- **`claude --resume` / `--continue`** keep the conversation id, so the SessionStart hook (`source: "resume"`) PICKS UP that conversation's sessions by itself.
+- **`claude --resume` / `--continue`** find workflow sessions through the SessionStart hook (`source: "resume"`).
+  The hook uses the UUID in the resumed transcript filename when available and otherwise uses the hook’s session ID.
+  For a transcript that keeps its original filename, pickup follows the full chain of unexpired handovers.
+  Each handover stays in the state directory for 30 days after it was last written or followed, even if
+  all workflow sessions have finished.
   - It takes the suspended ones and those a crash left to a dead process, with their sub-trees. A descendant another live process runs, or a session whose parent is active elsewhere, stays where it is.
-  - Through `build/session-cli.js` it hands each to the new process under the session files' locks (`Storage.update`) and clears every suspension.
+  - Through `build/session-cli.js` it hands each to the new process under its session file lock (`Storage.update`), clears its suspension and records the
+    current conversation from the new process's marker alongside its PID. The plan pane and owner wakes
+    use that conversation. The root keeps a retry marker until its descendant writes finish.
+  - If a tree fails to transfer, SessionStart reports the failure and still gives the wake instructions for
+    each tree already picked up. Resuming the conversation again can finish the interrupted pickup.
   - Its output names each picked-up session (`picked up: <session> @ <workflow @ state>`) and, below it, the sub-agent sessions with the `SendMessage` that wakes each agent. Only the main agent can send it; the agent continues its session with `status`, no `resume`.
   - A session below it with no `agent_id` on itself or on any session up to the root (e.g. a pipeline the main agent runs itself) is taken for the main agent's: one line `<session> → <state> — no agent linked — yours, unless a sub-agent you spawned runs it (then link_agent + SendMessage) → status({ session_id })`.
   - The action step a session stopped in is named apart: `exec in flight`, `exec finished while no server ran`, `exec killed by the restart` (no process, no exit code), `step interrupted before its exec started`.

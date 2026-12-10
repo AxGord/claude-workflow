@@ -99,10 +99,13 @@ PLANS_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plans"
 SID_RE='[a-f0-9]{7,}'
 
 # --- Helper: the engine's session CLI (src/session-cli.ts) — writes under the
-# engine's own file locks; fails (and the caller falls back) without a build or node.
+# engine's own file locks.
 SESSION_CLI="${CLAUDE_PLUGIN_ROOT}/build/session-cli.js"
+session_cli_available() {
+  [ -f "$SESSION_CLI" ] && command -v node >/dev/null 2>&1
+}
 session_cli() {
-  [ -f "$SESSION_CLI" ] && command -v node >/dev/null 2>&1 && node "$SESSION_CLI" "$@" 2>/dev/null
+  session_cli_available && node "$SESSION_CLI" "$@" 2>/dev/null
 }
 
 # --- Helper: apply a jq filter to a file in place (atomic tmp+rename) ---
@@ -187,14 +190,28 @@ fi
 # --- 2. startup/resume → new process ---
 # A resumed conversation picks up its own sessions — suspended by the previous
 # process's SessionEnd (hooks/workflow-cleanup.sh) or left by a crash — with
-# their sub-trees: the same conversation id makes them this process's by right.
+# their sub-trees. A resumed transcript can still carry the original UUID in
+# its filename. The CLI follows handovers used or written within 30 days and stamps
+# the current marker ID alongside the new PID.
 # Without the CLI: list the suspended roots for an explicit resume().
 if [ "$SOURCE" = "resume" ] && [ -n "$CONVERSATION" ]; then
-  if PICKED=$(session_cli pickup "$STATE_DIR" "$CONVERSATION" "$PPID") && [ -n "$PICKED" ]; then
-    echo "$PICKED$ZED_SUFFIX"
-    exit 0
+  RESUMED_CONVERSATION="$CONVERSATION"
+  TRANSCRIPT_NAME=${TRANSCRIPT##*/}
+  if [[ "$TRANSCRIPT_NAME" =~ ^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}\.jsonl$ ]]; then
+    RESUMED_CONVERSATION="${TRANSCRIPT_NAME%.jsonl}"
   fi
-  SUSPENDED=$(jq -r --arg conv "$CONVERSATION" '
+  if session_cli_available; then
+    if ! PICKED=$(session_cli pickup "$STATE_DIR" "$RESUMED_CONVERSATION" "$PPID"); then
+      [ -n "$PICKED" ] && printf '%s\n' "$PICKED"
+      echo "WORKFLOW PICKUP FAILED — some sessions could not be handed over. Resume this conversation again to retry.$ZED_SUFFIX"
+      exit 0
+    fi
+    if [ -n "$PICKED" ]; then
+      echo "$PICKED$ZED_SUFFIX"
+      exit 0
+    fi
+  fi
+  SUSPENDED=$(jq -r --arg conv "$RESUMED_CONVERSATION" '
     select(.claude_session_id == $conv and (.stack | length > 0) and .suspended_at != null)
     | [.session_id, (.parent_session_id // ""), (.stack[.active_frame] | "\(.workflow) @ \(.current_state)")] | join("|")
   ' "$STATE_DIR"/*.json 2>/dev/null)

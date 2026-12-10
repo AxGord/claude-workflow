@@ -4,6 +4,8 @@
 // owns, and it runs none of the process-wide duties (dashboard, watchdog, startup reaper) that process's own
 // server already runs.
 
+import fs from "node:fs";
+import path from "node:path";
 import { isPidAlive, processStart } from "./process.js";
 import type { ServerRef } from "./types.js";
 
@@ -21,6 +23,17 @@ export function delegatedOwnerPid(env: NodeJS.ProcessEnv = process.env): number 
 /** The pid that owns the sessions this server starts and may step: the delegated owner, else the parent. */
 export function ownerPid(env: NodeJS.ProcessEnv = process.env): number {
   return delegatedOwnerPid(env) ?? process.ppid;
+}
+
+/** The current conversation recorded by SessionStart for this Claude Code process. */
+export function ownerConversation(stateDir: string, pid: number): string | undefined {
+  try {
+    return (
+      fs.readFileSync(path.join(stateDir, `claude-session-${pid}`), "utf8").trim() || undefined
+    );
+  } catch {
+    return undefined;
+  }
 }
 
 let self: ServerRef | undefined;

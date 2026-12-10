@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Restart pickup keeps each conversation handover for 30 days after it was written or followed,
+  including idle gaps with no active workflows. Resuming the original transcript follows and
+  refreshes every unexpired hop. `src/pickup-handover-retention.test.ts` pins pickup after an
+  unrelated resume in the idle gap. `src/pickup-new-conversation.test.ts` pins expiry with an
+  active destination and refresh across an idle chain, including legacy records.
+
 - Engine-task review limits FIXES to the brief’s scenario, existing regressions and requested pins;
   new edge cases become LESSONS. Re-reviews cover unresolved items and fix-round regressions.
   Hook rewrites without permissionDecision allow remain FIXES; replacement Claude reviewers get the reviewed commit
@@ -43,6 +49,17 @@
   failure or third rebase conflict, even with review work and ordinary fallback visits exhausted.
   They also pin the current brief and cause in all three formatted gate fallback replies.
   The land syncs the updated bundled skill.
+- Restart pickup records the current Claude Code conversation with the new process ID on each
+  handed-over session. The plan pane and owner wakes follow the new conversation.
+  SessionStart follows durable handovers when a transcript keeps its original UUID, even after
+  terminal cleanup prunes the workflow session that moved.
+  A partial failure still reports completed roots and their driver wakes, and a retry finishes the
+  interrupted handover.
+  `src/pickup-new-conversation.test.ts` checks the restarted pane, a second SessionStart with the
+  original transcript filename, and a two-root SessionStart whose later descendant write fails.
+  Its test "picks up a newer root from the original transcript after the handover root is pruned"
+  covers a workflow started after the first handover.
+  Rebuild and restart Claude Code.
 
 - The plan pane submits dispatcher wakes to the owning Claude Code conversation as a prompt. It
   keeps the claim until the turn starts, shows `wake pending` for an outstanding owner wake and

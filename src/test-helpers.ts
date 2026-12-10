@@ -65,6 +65,13 @@ export class InMemoryStorage implements Storage {
     return Array.from(this._data.values());
   }
 
+  pickupSnapshot(resumedConversation: string) {
+    return Promise.resolve({
+      sessions: this.readAll(),
+      conversations: new Set([resumedConversation]),
+    });
+  }
+
   pruneTerminal(keep: number): void {
     prunePolicy(this.readAll(), keep, id => this.delete(id));
   }

@@ -58,6 +58,8 @@ export type MigrateNestedDispatcher = (session: SessionState) => SessionState;
  * runs unsuspended (`owner.force` takes that one too). `root`: only the root's suspension is cleared —
  * each descendant waits for its agent's `resume`. `tree`: every suspension in
  * the sub-tree is cleared, so the agents continue their sessions as they are.
+ * A restart pickup saves the conversation handover in the state directory and
+ * keeps a retry marker on the root until all descendant writes finish.
  * Returns the ids written.
  */
 export async function takeOver(
@@ -67,12 +69,15 @@ export async function takeOver(
   at: string,
   scope: "root" | "tree",
   migrateNestedDispatcher?: MigrateNestedDispatcher,
+  canTakeRoot?: (current: SessionState) => boolean,
+  pickupFrom?: string,
 ): Promise<string[]> {
   const written: string[] = [];
   const ownerStart = processStart(owner.pid);
   for (const id of activeSubtree(storage, rootId)) {
-    const set = await storage.update(id, cur => {
+    const change = (cur: SessionState | null): SessionState | null => {
       if (!cur || cur.stack.length === 0) return null;
+      if (id === rootId && canTakeRoot && !canTakeRoot(cur)) return null;
       // a descendant another live process runs is that process's, not part of the handover
       const held = cur.context.claude_code_pid;
       const heldLive = typeof held === "number" && held !== owner.pid && ownerAlive(cur.context);
@@ -82,6 +87,8 @@ export async function takeOver(
       const wake = scope === "tree" || id === rootId;
       const restamp =
         wake && !!owner.claudeSessionId && cur.claude_session_id !== owner.claudeSessionId;
+      const pendingFrom =
+        pickupFrom === undefined ? undefined : (cur.pending_pickup_from ?? pickupFrom);
       // the same PID recorded under another start time is a recycled number: the new owner re-stamps it
       const recycled =
         ownerStart !== undefined &&
@@ -93,9 +100,10 @@ export async function takeOver(
         !(wake && cur.suspended_at) &&
         !restamp &&
         !recycled &&
+        (id !== rootId || cur.pending_pickup_from === pendingFrom) &&
         forcedFrom === undefined
       )
-        return null;
+        return id === rootId && pickupFrom !== undefined ? cur : null;
       const kept = { ...session.context };
       delete kept[OWNER_START_KEY];
       return {
@@ -106,6 +114,7 @@ export async function takeOver(
           ...(ownerStart === undefined ? {} : { [OWNER_START_KEY]: ownerStart }),
         },
         ...(wake && owner.claudeSessionId ? { claude_session_id: owner.claudeSessionId } : {}),
+        ...(id === rootId ? { pending_pickup_from: pendingFrom } : {}),
         ...(wake ? { suspended_at: undefined } : {}),
         updated_at: at,
         history: [
@@ -123,48 +132,84 @@ export async function takeOver(
               ]),
         ],
       };
-    });
+    };
+    const set = await storage.update(id, change, id === rootId && pickupFrom !== undefined);
     if (set) written.push(id);
+    else if (id === rootId && canTakeRoot) break;
   }
   return written;
+}
+
+export class PickupFailure extends Error {
+  constructor(
+    readonly completed: readonly SessionState[],
+    cause: unknown,
+  ) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+  }
 }
 
 /**
  * A resumed conversation picks up its own sessions: those stamped with its id
  * and left suspended (SessionEnd) or owned by a dead process (a crash), with
- * their whole sub-trees. A session another live process runs is left alone.
+ * their whole sub-trees. Each pickup writes the new conversation and process
+ * together. A session another live process runs is left alone.
  * Returns the picked-up roots as stored afterwards.
  */
 export async function pickUpConversation(
   storage: Storage,
-  claudeSessionId: string,
+  resumedConversation: string,
   pid: number,
   at: string,
+  ownerId = resumedConversation,
   migrateNestedDispatcher?: MigrateNestedDispatcher,
 ): Promise<SessionState[]> {
-  const all = storage.readAll();
-  const left = all.filter(s => {
-    if (!(s.stack?.length > 0) || s.claude_session_id !== claudeSessionId) return false;
+  const { sessions: all, conversations } = await storage.pickupSnapshot(resumedConversation);
+  const canPickUp = (s: SessionState): boolean => {
+    if (!(s.stack?.length > 0)) return false;
+    const currentMatches = !!s.claude_session_id && conversations.has(s.claude_session_id);
+    const from = s.pending_pickup_from;
+    if (!currentMatches && !(from !== undefined && conversations.has(from))) return false;
     if (s.suspended_at) return true;
     const owner = s.context.claude_code_pid;
-    return typeof owner === "number" && owner !== pid && !ownerAlive(s.context);
-  });
+    if (from !== undefined && owner === pid && s.claude_session_id === ownerId) return true;
+    return typeof owner === "number" && !ownerAlive(s.context);
+  };
   // a session with an active parent is that parent's to hand over — e.g. the
   // child an explicit resume() left suspended under a parent another process runs
   const activeIds = new Set(all.filter(s => s.stack?.length > 0).map(s => s.session_id));
-  const roots = left.filter(s => !s.parent_session_id || !activeIds.has(s.parent_session_id));
-  for (const root of roots)
-    await takeOver(
-      storage,
-      root.session_id,
-      { pid, claudeSessionId },
-      at,
-      "tree",
-      migrateNestedDispatcher,
-    );
-  return roots
-    .map(r => storage.read(r.session_id))
-    .filter((s): s is SessionState => !!s && s.stack.length > 0);
+  const roots: SessionState[] = [];
+  for (const root of all) {
+    if (root.parent_session_id && activeIds.has(root.parent_session_id)) continue;
+    if (!canPickUp(root)) continue;
+    try {
+      const written = await takeOver(
+        storage,
+        root.session_id,
+        { pid, claudeSessionId: ownerId },
+        at,
+        "tree",
+        migrateNestedDispatcher,
+        canPickUp,
+        resumedConversation,
+      );
+      if (written.length === 0) continue;
+      const picked = await storage.update(root.session_id, cur => {
+        if (
+          !cur?.stack.length ||
+          cur.suspended_at ||
+          cur.claude_session_id !== ownerId ||
+          cur.context.claude_code_pid !== pid
+        )
+          return null;
+        return { ...cur, pending_pickup_from: undefined };
+      });
+      if (picked?.stack.length) roots.push(picked);
+    } catch (error) {
+      throw new PickupFailure(roots, error);
+    }
+  }
+  return roots;
 }
 
 /**

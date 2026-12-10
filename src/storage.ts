@@ -22,6 +22,11 @@ export const LEDGER_RECENT_MAX_BYTES = 3 * 1024 * 1024;
 // written by its own transitions and, outside their queue, by set_priority;
 // the ledger is shared by every session and process.
 const LOCK_RETRIES = { retries: 100, minTimeout: 5, maxTimeout: 50, randomize: true };
+// Outside the session-file glob used by both the server and the hooks.
+const CONVERSATION_HANDOVERS_FILE = "conversation-handovers";
+const HANDOVER_RETENTION_MS = 30 * 86_400_000;
+type ConversationHandover = readonly [from: string, to: string, lastUsed: number];
+type StoredHandover = readonly [from: string, to: string, lastUsed?: number];
 
 export class Storage {
   private readonly _stateDir: string;
@@ -71,17 +76,23 @@ export class Storage {
    * write, or null to leave it as it is; it must be pure (an absent session
    * may see it called twice). For a writer outside the session's transition
    * queue, whose earlier snapshot may be stale by the time it writes.
+   * `recordPickup` persists a restart pickup root's conversation change.
    */
   public async update(
     sessionId: string,
     change: (current: SessionState | null) => SessionState | null,
+    recordPickup = false,
   ): Promise<SessionState | null> {
     if (!fs.existsSync(this._filePath(sessionId)) && change(null) === null) return null;
-    return this._locked(sessionId, () => {
-      const current = this.read(sessionId);
-      // write()'s `{}` placeholder of a session being created is no session yet
-      return change(current?.session_id ? current : null);
-    });
+    return this._locked(
+      sessionId,
+      () => {
+        const current = this.read(sessionId);
+        // write()'s `{}` placeholder of a session being created is no session yet
+        return change(current?.session_id ? current : null);
+      },
+      recordPickup,
+    );
   }
 
   /** The stored session; null when absent, unreadable or the `{}` placeholder of one being created. */
@@ -97,19 +108,33 @@ export class Storage {
   private async _locked(
     sessionId: string,
     next: () => SessionState | null,
+    recordPickup = false,
   ): Promise<SessionState | null> {
     const fp = this._filePath(sessionId);
     fs.mkdirSync(path.dirname(fp), { recursive: true });
     // proper-lockfile locks an existing file; update() reads this placeholder as no session.
     if (!fs.existsSync(fp)) fs.writeFileSync(fp, "{}");
 
-    return this._withFileLock(fp, () => {
+    return this._withFileLock(fp, async () => {
       const prev = this._current(sessionId);
       const state = next();
       if (state) {
-        const tmp = fp + ".tmp";
-        fs.writeFileSync(tmp, JSON.stringify(state, null, 2));
-        fs.renameSync(tmp, fp);
+        const write = () => {
+          const tmp = fp + ".tmp";
+          fs.writeFileSync(tmp, JSON.stringify(state, null, 2));
+          fs.renameSync(tmp, fp);
+        };
+        const from = prev?.claude_session_id;
+        const to = state.claude_session_id;
+        if (recordPickup && from && to && from !== to) {
+          await this._withConversationHandovers((handovers, save) => {
+            save([...handovers.filter(([a, b]) => a !== from || b !== to), [from, to, Date.now()]]);
+            // Write the handover first so a root can never move without its durable link.
+            write();
+          });
+        } else {
+          write();
+        }
         if (state.session_id)
           this.events.observe(
             prev,
@@ -128,6 +153,70 @@ export class Storage {
     } finally {
       await release();
     }
+  }
+
+  private async _withConversationHandovers<T>(
+    use: (handovers: ConversationHandover[], save: (next: ConversationHandover[]) => void) => T,
+  ): Promise<T> {
+    const fp = path.join(this._stateDir, CONVERSATION_HANDOVERS_FILE);
+    if (!fs.existsSync(fp)) fs.writeFileSync(fp, "", { flag: "a" });
+    const release = await lockfile.lock(fp, { stale: LOCK_STALE_MS, retries: LOCK_RETRIES });
+    try {
+      const stored = JSON.parse(fs.readFileSync(fp, "utf8") || "[]") as StoredHandover[];
+      // Older records shared a file timestamp. Preserve that age when upgrading them.
+      const modifiedAt = fs.statSync(fp).mtimeMs;
+      const handovers = stored.map(
+        ([from, to, lastUsed]): ConversationHandover => [from, to, lastUsed ?? modifiedAt],
+      );
+      return use(handovers, next => {
+        const tmp = fp + ".tmp";
+        fs.writeFileSync(tmp, JSON.stringify(next));
+        fs.renameSync(tmp, fp);
+      });
+    } finally {
+      await release();
+    }
+  }
+
+  /** Follow and refresh unexpired handovers under the lock used to move pickup roots. */
+  public async pickupSnapshot(resumedConversation: string): Promise<{
+    sessions: SessionState[];
+    conversations: Set<string>;
+  }> {
+    return this._withConversationHandovers((handovers, save) => {
+      const now = Date.now();
+      const retained = handovers.filter(
+        ([, , lastUsed]) => now - lastUsed <= HANDOVER_RETENTION_MS,
+      );
+      const sessions = this.readAll();
+      const next = new Map<string, Set<string>>();
+      const add = (from: string, to: string) => {
+        const owners = next.get(from) ?? new Set<string>();
+        owners.add(to);
+        next.set(from, owners);
+      };
+      for (const [from, to] of retained) add(from, to);
+      for (const s of sessions) {
+        if (s.stack?.length && s.pending_pickup_from && s.claude_session_id)
+          add(s.pending_pickup_from, s.claude_session_id);
+      }
+
+      const conversations = new Set([resumedConversation]);
+      for (const from of conversations) {
+        for (const to of next.get(from) ?? []) conversations.add(to);
+      }
+
+      const refreshed = retained.map(
+        (record): ConversationHandover =>
+          conversations.has(record[0]) ? [record[0], record[1], now] : record,
+      );
+      if (
+        refreshed.length !== handovers.length ||
+        refreshed.some((record, i) => record !== retained[i])
+      )
+        save(refreshed);
+      return { sessions, conversations };
+    });
   }
 
   /**
