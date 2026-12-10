@@ -12,6 +12,7 @@ import { agentContextOf } from "./spend.js";
 // ENG-LINK-AGENT-ROLE: task-driver.md has the driver link_agent its worker onto the task session
 // too; the later link overwrites agent_id, so every line that names the session's driver names the worker.
 const TEMPLATES = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "templates");
+const DISPATCHER = "ad111111111111111";
 const DRIVER = "a1111111111111111";
 const WORKER = "a2222222222222222";
 const dirs: string[] = [];
@@ -32,7 +33,8 @@ describe("link_agent: a worker linked after the driver", () => {
     fs.writeFileSync(queue, "batch_size: 2\ntasks:\n  - id: T1\n    status: running\n");
     dcur.context.queue_file = queue;
     await storage.write(disp.sessionId, dcur);
-    const task = await engine.start("batch-task", undefined, disp.sessionId, d, undefined, {
+    await engine.linkAgent(disp.sessionId, DISPATCHER, "driver");
+    const task = await engine.start("batch-task", DISPATCHER, disp.sessionId, d, undefined, {
       task: "T1",
     });
     await engine.linkAgent(task.sessionId, DRIVER); // the dispatcher's link: the driver
@@ -75,7 +77,8 @@ describe("link_agent role", () => {
     fs.writeFileSync(queue, "batch_size: 2\ntasks:\n  - id: T1\n    status: running\n");
     dcur.context.queue_file = queue;
     await storage.write(disp.sessionId, dcur);
-    const task = await engine.start("batch-task", undefined, disp.sessionId, d, undefined, {
+    await engine.linkAgent(disp.sessionId, DISPATCHER, "driver");
+    const task = await engine.start("batch-task", DISPATCHER, disp.sessionId, d, undefined, {
       task: "T1",
     });
     return { d, storage, engine, disp: disp.sessionId, sid: task.sessionId };

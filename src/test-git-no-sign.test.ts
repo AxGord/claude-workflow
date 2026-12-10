@@ -35,6 +35,8 @@ describe("a test that runs git commit or git tag does not sign", () => {
         [
           "vitest",
           "run",
+          "--configLoader=runner",
+          "--no-cache",
           "--maxWorkers=1",
           "--reporter=json",
           `--outputFile=${out}`,

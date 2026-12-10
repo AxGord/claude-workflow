@@ -19,6 +19,7 @@ import {
   stepNote,
   subAgentLines,
   where,
+  type MigrateNestedDispatcher,
 } from "./takeover.js";
 
 function stackOf(s: SessionState): string {
@@ -56,8 +57,15 @@ export async function pickupReport(
   pid: number,
   at: string = new Date().toISOString(),
   routeOf?: (parent: SessionState) => IsRoute,
+  migrateNestedDispatcher?: MigrateNestedDispatcher,
 ): Promise<string> {
-  const roots = await pickUpConversation(storage, claudeSessionId, pid, at);
+  const roots = await pickUpConversation(
+    storage,
+    claudeSessionId,
+    pid,
+    at,
+    migrateNestedDispatcher,
+  );
   if (roots.length === 0) return "";
   const active = storage.readAll().filter(s => s.stack?.length > 0);
   const children = childrenOf(active);
@@ -146,14 +154,11 @@ async function ownerWake(
     const context = { ...current.context };
     const main = context[MAIN_WAKE_OWED_KEY] as { id?: string } | undefined;
     const agentWake = context[WAKE_OWED_KEY];
+    const campaign = current.stack[current.active_frame]?.dispatcher;
+    const agent = campaign ? campaign.agent_id : current.agent_id;
     if (
-      !(main?.id && !current.agent_id && key === `main:${main.id}`) &&
-      !(
-        typeof agentWake === "string" &&
-        agentWake &&
-        current.agent_id &&
-        key === `agent:${agentWake}`
-      )
+      !(main?.id && !agent && key === `main:${main.id}`) &&
+      !(typeof agentWake === "string" && agentWake && agent && key === `agent:${agentWake}`)
     )
       return null;
     const change = changeWakeClaim(context[OWNER_WAKE_CLAIM_KEY], action, key, token);
@@ -192,7 +197,14 @@ export async function cliReport(argv: readonly string[]): Promise<string> {
   const storage = new Storage(stateDir, { eventLog: false });
   if (command === "pickup" && rest.length === 2) {
     const engine = new Engine(storage, cliLoader(), new Executor());
-    return pickupReport(storage, rest[0], pid, undefined, s => engine.routeTest(s));
+    return pickupReport(
+      storage,
+      rest[0],
+      pid,
+      undefined,
+      s => engine.routeTest(s),
+      s => engine.migrateNestedDispatcher(s),
+    );
   }
   if (command === "active" && rest.length === 1) return activeReport(storage, pid);
   throw new Error(`usage: session-cli.js pickup|active <state-dir> …, got: ${argv.join(" ")}`);

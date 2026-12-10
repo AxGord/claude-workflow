@@ -136,7 +136,7 @@ import {
 import { currentStep, linkedAgentLines, type IsRoute } from "./agent-link.js";
 import { deliveryLine, liveDelivery, waiterWarning, withDelivery } from "./delivery.js";
 import { currentProgress, startHeartbeat } from "./progress.js";
-import { activeSubtree, dispatcherHolds, takeOver, taskEntries, where } from "./takeover.js";
+import { activeSubtree, dispatcherHandoffOf, takeOver, taskEntries, where } from "./takeover.js";
 import { dispatcherSessionsOf } from "./window-nudge.js";
 import { secondRootRefusal } from "./session-scope.js";
 import { actionStateRefusal, runsCommand } from "./trust.js";
@@ -260,6 +260,8 @@ export interface StatusResult {
    * `dispatcher:` in force, the dispatcher's call: at `start`, and on the reply that leaves its `after` state.
    */
   readonly driverCall?: string;
+  /** While the dispatcher is unlinked, replies show this call in place of its state prompt. */
+  readonly dispatcherHandoff?: string;
 }
 
 /** Where a move actually lands once `on_exhausted` routes are followed. */
@@ -588,16 +590,147 @@ export class Engine {
       throw new Error(`Workflow "${workflowName}" not found${note ? `. ${note}` : ""}`);
     }
 
-    // explicit > the parent's > the project's settings file > normal; read before anything is recorded
-    const parent = parentSessionId ? this._storage.read(parentSessionId) : null;
+    const reserve = async (savedParent: SessionState | null) => {
+      const parent = savedParent && this.migrateNestedDispatcher(savedParent);
+      const parentDispatcher = parent && this._activeDispatcher(parent);
+      const agent = parentDispatcher && parent ? dispatcherHandoffOf(parent)?.agent_id : undefined;
+      if (parent && parentDispatcher)
+        this._assertDispatcherChildStart(
+          parent,
+          initial.task,
+          wf.driver !== undefined,
+          actor,
+          agent,
+        );
+      const level =
+        priority ??
+        parent?.priority ??
+        projectDefaultPriority(cwd ?? process.cwd()) ??
+        DEFAULT_PRIORITY_LEVEL;
+
+      // A task session carries the offset of its queue line; a child inherits its parent's.
+      const taskOffset = this._taskOffsetOf(initial, parent);
+
+      // Snapshot all workflows for this session
+      this._snapshots.set(sessionId, workflows);
+
+      const now = new Date().toISOString();
+      const frame: StackFrame = {
+        workflow: workflowName,
+        current_state: wf.initial,
+        state_visits: { [wf.initial]: 1 },
+        total_transitions: 0,
+      };
+
+      const globalKey = `${workflowName}:${wf.initial}`;
+      const rootSessionId = parentSessionId
+        ? rootSessionIdOf(parent ?? { session_id: parentSessionId })
+        : sessionId;
+      const claudeSessionId = this._claudeSessionId();
+      const created: SessionState = {
+        session_id: sessionId,
+        ...(parentSessionId ? { parent_session_id: parentSessionId } : {}),
+        root_session_id: rootSessionId,
+        priority: level,
+        ...(taskOffset ? { task_offset: taskOffset } : {}),
+        stack: [frame],
+        active_frame: 0,
+        started_at: now,
+        updated_at: now,
+        history: [{ frame: 0, event: "start", workflow: workflowName, at: now, actor }],
+        overrides: {},
+        context: {
+          ...initial,
+          claude_code_pid: ownerPid(),
+          // told apart from a program that later gets the same PID (`ownerAlive`)
+          ...ownerStartEntry(),
+          cwd: cwd ?? process.cwd(),
+          // resolved while the worktree exists: a removed one can no longer be mapped to its checkout
+          project: projectNameOf(cwd ?? process.cwd()),
+          // `{{project_root}}` / WF_PROJECT_ROOT, fixed here for the same reason
+          project_root: projectRoot(cwd ?? process.cwd()),
+        },
+        global_state_visits: { [globalKey]: 1 },
+        ...(claudeSessionId ? { claude_session_id: claudeSessionId } : {}),
+      };
+      if (
+        MODEL_KEYS.difficulty in initial &&
+        wf.model_table &&
+        parseDifficulty(initial[MODEL_KEYS.difficulty]) === null
+      )
+        throw new Error(
+          `${difficultyError(initial[MODEL_KEYS.difficulty])} (the workflow's model_table maps it)`,
+        );
+      const modelled = this._withEntry(created, new Set(Object.keys(initial)));
+      // Kept in the context: a dispatcher after a restart or compaction re-spawns the driver from it.
+      // The opt-in is read once, here: the key's presence is what later calls go by.
+      const dispatcherCall =
+        wf.dispatcher && dispatcherOn(wf.dispatcher)
+          ? this._dispatcherCall(modelled, wf.dispatcher)
+          : undefined;
+      // The dispatcher's agent id (when it is linked and the parent is a dispatcher session): a driver that lost it
+      // to a compaction reads it here; linking a respawned dispatcher refreshes it (linkAgent).
+      const dispatcherAgent = agent ? { [DISPATCHER_AGENT_KEY]: agent } : {};
+      const withCalls = wf.driver
+        ? {
+            ...modelled,
+            context: {
+              ...modelled.context,
+              [DRIVER_CALL_KEY]: this._driverCall(modelled, wf.driver, parent),
+            },
+          }
+        : dispatcherCall !== undefined
+          ? {
+              ...modelled,
+              context: {
+                ...modelled.context,
+                [DISPATCHER_CALL_KEY]: dispatcherCall,
+                ...(wf.dispatcher?.after ? { [DISPATCHER_AFTER_KEY]: wf.dispatcher.after } : {}),
+              },
+            }
+          : modelled;
+      const session: SessionState = {
+        ...withCalls,
+        context: { ...withCalls.context, ...dispatcherAgent },
+      };
+
+      await this._storage.write(sessionId, session);
+
+      return { session, dispatcherCall };
+    };
+    const { session, dispatcherCall } = parentSessionId
+      ? await this._storage.withParentLock(parentSessionId, reserve)
+      : await reserve(null);
+
+    const status = await this._enterInitial(session, workflowName, wf.initial);
+    if (status.dispatcherHandoff) return status;
+    if (dispatcherCall !== undefined) return { ...status, driverCall: dispatcherCall };
+    return wf.driver ? { ...status, driverCall: String(session.context[DRIVER_CALL_KEY]) } : status;
+  }
+
+  /** Check ownership and duplicates while the parent lock is held, before the child is visible. */
+  private _assertDispatcherChildStart(
+    parent: SessionState,
+    task: string | undefined,
+    hasDriver: boolean,
+    actor: string | undefined,
+    agent: string | undefined,
+  ): void {
+    if ((task || hasDriver) && (!agent || actor !== agent || !isAgentId(actor))) {
+      const next = agent
+        ? `Ask the linked dispatcher (${agent}) to call start with its agent id as actor.`
+        : `Spawn and link the dispatcher using the DRIVER block in status({ session_id: "${parent.session_id}", key: "${DISPATCHER_CALL_KEY}" }).`;
+      throw new Error(
+        `Only the linked dispatcher may start tasks under ${parent.session_id}. ${next}`,
+      );
+    }
     // Under a dispatcher agent a task is never started twice: its memory of a dispatch is not the truth.
-    const task = initial.task;
-    if (parent && task && typeof parent.context[DISPATCHER_CALL_KEY] === "string") {
+    if (task) {
       const twin = this._storage
         .readAll()
         .find(
           s =>
-            s.parent_session_id === parentSessionId &&
+            s.parent_session_id === parent.session_id &&
             s.stack.length > 0 &&
             s.context.task === task,
         );
@@ -607,110 +740,10 @@ export class Engine {
             ? `its driver's call is status({ session_id: "${twin.session_id}", key: "${DRIVER_CALL_KEY}" })`
             : "its workflow declares no `driver:`, so it has no driver call: the main conversation drives it";
         throw new Error(
-          `task "${task}" already runs under ${parentSessionId} as session ${twin.session_id} (${twin.agent_id ? `agent ${twin.agent_id}` : "no agent linked"}): start no second one — ${call}`,
+          `task "${task}" already runs under ${parent.session_id} as session ${twin.session_id} (${twin.agent_id ? `agent ${twin.agent_id}` : "no agent linked"}): start no second one — ${call}`,
         );
       }
     }
-    const level =
-      priority ??
-      parent?.priority ??
-      projectDefaultPriority(cwd ?? process.cwd()) ??
-      DEFAULT_PRIORITY_LEVEL;
-
-    // A task session carries the offset of its queue line; a child inherits its parent's.
-    const taskOffset = this._taskOffsetOf(initial, parent);
-
-    // Snapshot all workflows for this session
-    this._snapshots.set(sessionId, workflows);
-
-    const now = new Date().toISOString();
-    const frame: StackFrame = {
-      workflow: workflowName,
-      current_state: wf.initial,
-      state_visits: { [wf.initial]: 1 },
-      total_transitions: 0,
-    };
-
-    const globalKey = `${workflowName}:${wf.initial}`;
-    const rootSessionId = parentSessionId
-      ? rootSessionIdOf(parent ?? { session_id: parentSessionId })
-      : sessionId;
-    const claudeSessionId = this._claudeSessionId();
-    const created: SessionState = {
-      session_id: sessionId,
-      ...(parentSessionId ? { parent_session_id: parentSessionId } : {}),
-      root_session_id: rootSessionId,
-      priority: level,
-      ...(taskOffset ? { task_offset: taskOffset } : {}),
-      stack: [frame],
-      active_frame: 0,
-      started_at: now,
-      updated_at: now,
-      history: [{ frame: 0, event: "start", workflow: workflowName, at: now, actor }],
-      overrides: {},
-      context: {
-        ...initial,
-        claude_code_pid: ownerPid(),
-        // told apart from a program that later gets the same PID (`ownerAlive`)
-        ...ownerStartEntry(),
-        cwd: cwd ?? process.cwd(),
-        // resolved while the worktree exists: a removed one can no longer be mapped to its checkout
-        project: projectNameOf(cwd ?? process.cwd()),
-        // `{{project_root}}` / WF_PROJECT_ROOT, fixed here for the same reason
-        project_root: projectRoot(cwd ?? process.cwd()),
-      },
-      global_state_visits: { [globalKey]: 1 },
-      ...(claudeSessionId ? { claude_session_id: claudeSessionId } : {}),
-    };
-    if (
-      MODEL_KEYS.difficulty in initial &&
-      wf.model_table &&
-      parseDifficulty(initial[MODEL_KEYS.difficulty]) === null
-    )
-      throw new Error(
-        `${difficultyError(initial[MODEL_KEYS.difficulty])} (the workflow's model_table maps it)`,
-      );
-    const modelled = this._withEntry(created, new Set(Object.keys(initial)));
-    // Kept in the context: a dispatcher after a restart or compaction re-spawns the driver from it.
-    // The opt-in is read once, here: the key's presence is what later calls go by.
-    const dispatcherCall =
-      wf.dispatcher && dispatcherOn(wf.dispatcher)
-        ? this._dispatcherCall(modelled, wf.dispatcher)
-        : undefined;
-    // The dispatcher's agent id (when it is linked and the parent is a dispatcher session): a driver that lost it
-    // to a compaction reads it here; linking a respawned dispatcher refreshes it (linkAgent).
-    const dispatcherAgent =
-      parent && typeof parent.context[DISPATCHER_CALL_KEY] === "string" && parent.agent_id
-        ? { [DISPATCHER_AGENT_KEY]: parent.agent_id }
-        : {};
-    const withCalls = wf.driver
-      ? {
-          ...modelled,
-          context: {
-            ...modelled.context,
-            [DRIVER_CALL_KEY]: this._driverCall(modelled, wf.driver, parent),
-          },
-        }
-      : dispatcherCall !== undefined
-        ? {
-            ...modelled,
-            context: {
-              ...modelled.context,
-              [DISPATCHER_CALL_KEY]: dispatcherCall,
-              ...(wf.dispatcher?.after ? { [DISPATCHER_AFTER_KEY]: wf.dispatcher.after } : {}),
-            },
-          }
-        : modelled;
-    const session: SessionState = {
-      ...withCalls,
-      context: { ...withCalls.context, ...dispatcherAgent },
-    };
-
-    await this._storage.write(sessionId, session);
-
-    const status = await this._enterInitial(session, workflowName, wf.initial);
-    if (dispatcherCall !== undefined) return { ...status, driverCall: dispatcherCall };
-    return wf.driver ? { ...status, driverCall: String(session.context[DRIVER_CALL_KEY]) } : status;
   }
 
   /** The first status of a new session: its initial state may be a skill gate, a sub-workflow or an action. */
@@ -744,23 +777,70 @@ export class Engine {
     });
   }
 
+  /** Move a legacy session-level link to its nested campaign's frame. */
+  public migrateNestedDispatcher(session: SessionState): SessionState {
+    const call = session.context[DISPATCHER_CALL_KEY];
+    if (session.active_frame < 1 || typeof call !== "string" || call === "") return session;
+
+    let owner: number;
+    try {
+      // A dispatcher declared at the root owns the original session-level keys.
+      owner = session.stack.findIndex(
+        frame => this._getWorkflow(session.session_id, frame.workflow).dispatcher !== undefined,
+      );
+    } catch {
+      return session;
+    }
+    if (owner < 1) return session;
+
+    const context = { ...session.context };
+    const after = context[DISPATCHER_AFTER_KEY];
+    delete context[DISPATCHER_CALL_KEY];
+    delete context[DISPATCHER_AFTER_KEY];
+    const stack = [...session.stack];
+    const frame = stack[owner];
+    stack[owner] = {
+      ...frame,
+      dispatcher: frame.dispatcher ?? {
+        call,
+        after: typeof after === "string" ? after : undefined,
+        agent_id: session.agent_id,
+      },
+    };
+    return { ...session, context, stack, agent_id: undefined, agent_step: undefined };
+  }
+
+  /** A dispatcher can be the root workflow or an in-stack workflow under master. */
+  private _activeDispatcher(
+    session: SessionState,
+  ): { definition: Dispatcher; call: string } | undefined {
+    const frame = session.stack[session.active_frame];
+    if (!frame) return undefined;
+    let definition: Dispatcher | undefined;
+    try {
+      definition = this._getWorkflow(session.session_id, frame.workflow).dispatcher;
+    } catch {
+      return undefined;
+    }
+    if (!definition) return undefined;
+    if (!dispatcherHandoffOf(session) && !dispatcherOn(definition)) return undefined;
+    return { definition, call: this._dispatcherCall(session, definition) };
+  }
+
   /**
    * The dispatcher's call when this call's moves left the `after` state of the session's
    * `dispatcher:` (the main conversation's last own state): the reply repeats the block there.
    */
   private _dispatcherCallLeaving(sessionId: string, movesBefore: number): string | undefined {
     const s = this._storage.read(sessionId);
-    const call = s?.context[DISPATCHER_CALL_KEY];
-    if (!s || typeof call !== "string" || call === "" || s.stack.length === 0) return undefined;
-    let after: string | undefined;
-    try {
-      after = this._getWorkflow(s.session_id, s.stack[0].workflow).dispatcher?.after;
-    } catch {
-      return undefined;
-    }
-    if (after === undefined) return undefined;
-    const left = s.history.slice(movesBefore).some(h => h.frame === 0 && h.from === after);
-    return left ? call : undefined;
+    if (!s || dispatcherHandoffOf(s)?.agent_id) return undefined;
+    const dispatcher = this._activeDispatcher(s);
+    if (!dispatcher?.definition.after) return undefined;
+    const { after } = dispatcher.definition;
+    const left = s.history
+      .slice(movesBefore)
+      .some(h => h.frame === s.active_frame && h.from === after);
+    return left ? dispatcher.call : undefined;
   }
 
   /** The Agent call that spawns a `driver:` workflow's driver on this new session. */
@@ -811,6 +891,7 @@ export class Engine {
     const moved = await this._transition(sessionId, transitionName, actor, set);
     await this._clearWakeOwed(sessionId, actor);
     const status = (await this.settleOwedSlot(sessionId)) ?? moved;
+    if (status.dispatcherHandoff) return status;
     const call = this._dispatcherCallLeaving(sessionId, movesBefore);
     return call === undefined ? status : { ...status, driverCall: call };
   }
@@ -853,6 +934,7 @@ export class Engine {
     keys: ReadonlyArray<readonly [string, unknown]>,
     wakeOnDispatch: boolean,
   ) {
+    session = this.migrateNestedDispatcher(session);
     const sessionId = session.session_id;
     const frame = session.stack[session.active_frame];
     const wf = this._getWorkflow(sessionId, frame.workflow);
@@ -1621,7 +1703,7 @@ export class Engine {
       const id = d.session_id;
       const frame = d.stack[d.active_frame];
       const at = frame.current_state;
-      const agent = dispatcherHolds(d) ? d.agent_id : undefined;
+      const agent = dispatcherHandoffOf(d)?.agent_id;
       if (notifyMain && !agent && admitNow > 0 && ["report", "collect", "dispatch"].includes(at)) {
         const outcome = await this.serializeSession(id, () => this._oweMainWake(id, file));
         if (outcome) out.push(outcome);
@@ -1645,7 +1727,7 @@ export class Engine {
             !current ||
             !dispatcherSessionsOf([current], file).length ||
             current.pending_pop ||
-            current.agent_id !== agent ||
+            dispatcherHandoffOf(current)?.agent_id !== agent ||
             current.stack[current.active_frame].current_state !== at
           )
             return null;
@@ -1682,7 +1764,7 @@ export class Engine {
       if (admitNow === 0 && (!moved || state !== "dispatch")) continue;
       out.push({
         session: id,
-        agent: d.agent_id,
+        agent,
         kind: moved && state === "dispatch" ? "picked" : "owed",
         state,
       });
@@ -1698,21 +1780,14 @@ export class Engine {
       const frame = current.stack[current.active_frame];
       const at = frame.current_state;
       if (!["report", "collect", "dispatch"].includes(at)) return null;
-      if (dispatcherHolds(current) && current.agent_id) return null;
+      if (dispatcherHandoffOf(current)?.agent_id) return null;
       if (planPick(readQueue(file)).admitted.length === 0) return null;
 
       const definition = this._workflowsAt(Engine._cwdOf(current)).get(frame.workflow);
       const routes = definition && this._resolveState(current, frame.workflow, at)?.transitions;
       const route =
         routes?.refill || !definition ? "refill" : routes?.slot_free ? "slot_free" : undefined;
-      const dispatcher = definition?.dispatcher;
-      const saved = current.context[DISPATCHER_CALL_KEY];
-      const call =
-        typeof saved === "string" && saved !== ""
-          ? saved
-          : dispatcher && dispatcherOn(dispatcher)
-            ? this._dispatcherCall(current, dispatcher)
-            : undefined;
+      const call = this._activeDispatcher(current)?.call;
       const transition = route && `transition({ session_id: "${id}", transition: "${route}" })`;
       const drive =
         at === "dispatch"
@@ -1723,10 +1798,14 @@ export class Engine {
       const spawn = `spawn and link the dispatcher using this DRIVER block:\n${call}`;
       const action = !call
         ? drive
-        : at === "dispatch"
-          ? `Now ${spawn}`
-          : `${transition ? `Run ${transition}.` : drive} Once at dispatch, ${spawn}`;
+        : at !== "dispatch" && transition
+          ? `Run ${transition}, then ${spawn}`
+          : `Now ${spawn}`;
       const notice = `The queue can admit work. Dispatcher session ${id} is at ${at}.`;
+      const handoff =
+        at !== "dispatch" && transition
+          ? `Run ${transition}, then use the dispatcher DRIVER handoff.`
+          : `Run status({ session_id: "${id}" }) for the dispatcher DRIVER handoff.`;
       // The pane reads the full prompt from the session. The write reply also feeds the
       // pane's agent-nudge parser, so keep the DRIVER block out of that reply.
       outcome = {
@@ -1734,14 +1813,13 @@ export class Engine {
         agent: undefined,
         kind: "main",
         state: at,
-        message: `${notice} ${drive}`,
+        message: `${notice} ${call ? handoff : drive}`,
       };
       if (current.context[MAIN_WAKE_OWED_KEY]) return null;
       return {
         ...current,
         context: {
           ...current.context,
-          ...(call && !saved ? { [DISPATCHER_CALL_KEY]: call } : {}),
           [MAIN_WAKE_OWED_KEY]: {
             id: randomBytes(12).toString("hex"),
             message: `${notice} ${action}`,
@@ -1770,7 +1848,7 @@ export class Engine {
       if (report?.transitions?.refill !== "pick") return null;
       if (planPick(readQueue(file)).admitted.length === 0) return null;
 
-      agent = dispatcherHolds(dispatcher) ? dispatcher.agent_id : undefined;
+      agent = dispatcherHandoffOf(dispatcher)?.agent_id;
       if (!agent) return null;
       if (report.human) return null;
       move = this._prepareTransition(dispatcher, "refill", "engine", [], true);
@@ -1820,8 +1898,7 @@ export class Engine {
         d.suspended_at !== undefined ||
         d.parent_session_id !== undefined ||
         d.pending_pop ||
-        !d.agent_id ||
-        !dispatcherHolds(d) ||
+        !dispatcherHandoffOf(d)?.agent_id ||
         d.stack[d.active_frame].current_state !== "collect"
       )
         continue;
@@ -2010,8 +2087,9 @@ export class Engine {
     if (!task || !dispatcher || dispatcher.stack.length === 0) return undefined;
     const held =
       "held by the engine until the dispatcher relays it to the task's driver and clears the key";
-    if (dispatcherHolds(dispatcher) && dispatcher.agent_id)
-      return `note: parent_answer ${held}; wake the dispatcher: SendMessage({ to: "${dispatcher.agent_id}", message: "answer" }) — no SendMessage to the driver.`;
+    const agent = dispatcherHandoffOf(dispatcher)?.agent_id;
+    if (agent)
+      return `note: parent_answer ${held}; wake the dispatcher: SendMessage({ to: "${agent}", message: "answer" }) — no SendMessage to the driver.`;
     return `note: parent_answer ${held}; the dispatching session ${dispatcher.session_id} shows it in its \`collect\` prompt and cannot leave \`collect\` while it stands.`;
   }
 
@@ -2181,6 +2259,7 @@ export class Engine {
       { pid, claudeSessionId: this._claudeSessionId(), ...(options?.force ? { force: true } : {}) },
       now,
       "root",
+      s => this.migrateNestedDispatcher(s),
     );
     const resumed = this._storage.read(sessionId)!;
     // the old server's snapshot died with it: the session continues on the workflows loaded now
@@ -2310,7 +2389,7 @@ export class Engine {
 
   /**
    * Record the Agent-tool id of a sub-agent of a session, for a parent's resume. `role` says what it
-   * is to the session: `driver` — the agent that drives it, the one `agent_id` names — or another
+   * is to the session: `driver` — the agent that drives it (a nested dispatcher is linked to its frame) — or another
    * (`worker`, `decider`, ...), kept in `linked_agents` and `agent_links` (the per-agent spend) and
    * never in `agent_id`. A link without a role is the driver when none is linked yet, or when it is
    * the same agent, or when the session's workflow declares no `driver:` (a respawned agent replaces
@@ -2342,29 +2421,52 @@ export class Engine {
         : undefined;
     let step: AgentStep | undefined;
     let drives = false;
-    const set = await this._storage.update(sessionId, cur => {
-      if (!cur) return null;
+    let linkedDispatcher = false;
+    const set = await this._storage.update(sessionId, saved => {
+      if (!saved) return null;
+      const cur = this.migrateNestedDispatcher(saved);
       drives =
         role === undefined
           ? !cur.agent_id || cur.agent_id === agentId || !ownDeclares
           : role === DRIVER_ROLE;
-      step = drives ? parentStep : undefined;
+      const dispatcher = drives ? this._activeDispatcher(cur) : undefined;
+      const nested = dispatcher && cur.active_frame > 0;
+      step = drives && !nested ? parentStep : undefined;
       const link: AgentLink = {
         ...this._agentLink(parent, agentId),
         role: role ?? (drives ? DRIVER_ROLE : "worker"),
         ...(!drives && cur.stack.length > 0 ? { step: currentStep(cur) } : {}),
       };
-      // a different dispatcher linked over a live one: its drivers are told (REBIND), the old one is not asked
-      const replaced =
-        drives && typeof cur.context[DISPATCHER_CALL_KEY] === "string" && cur.agent_id
-          ? cur.agent_id !== agentId
-            ? { context: { ...cur.context, [REPLACED_KEY]: cur.agent_id } }
-            : {}
-          : {};
+      linkedDispatcher = dispatcher !== undefined;
+      const old = dispatcher ? dispatcherHandoffOf(cur)?.agent_id : undefined;
+      const context = dispatcher
+        ? {
+            ...cur.context,
+            ...(!nested ? { [DISPATCHER_CALL_KEY]: dispatcher.call } : {}),
+            ...(old && old !== agentId ? { [REPLACED_KEY]: old } : {}),
+          }
+        : cur.context;
       return {
         ...cur,
-        ...replaced,
-        ...(drives ? { agent_id: agentId, agent_step: step } : {}),
+        context,
+        ...(nested
+          ? {
+              stack: cur.stack.map((frame, i) =>
+                i === cur.active_frame
+                  ? {
+                      ...frame,
+                      dispatcher: {
+                        call: dispatcher.call,
+                        after: dispatcher.definition.after,
+                        agent_id: agentId,
+                      },
+                    }
+                  : frame,
+              ),
+            }
+          : drives
+            ? { agent_id: agentId, agent_step: step }
+            : {}),
         linked_agents: cur.linked_agents?.includes(agentId)
           ? cur.linked_agents
           : [...(cur.linked_agents ?? []), agentId],
@@ -2372,9 +2474,9 @@ export class Engine {
       };
     });
     if (!set) throw new Error(`Session "${sessionId}" not found`);
-    if (drives && typeof set.context[DISPATCHER_CALL_KEY] === "string") this.armWatchdog();
     // A dispatcher (re)linked: its live task sessions carry the new id.
-    if (drives && typeof set.context[DISPATCHER_CALL_KEY] === "string") {
+    if (linkedDispatcher) {
+      this.armWatchdog();
       for (const c of this._storage.readAll())
         if (c.parent_session_id === sessionId && c.stack.length > 0)
           await this._storage.update(c.session_id, cur =>
@@ -2795,7 +2897,7 @@ export class Engine {
    */
   private static _rebinding(session: SessionState): string | undefined {
     const old = session.context[REPLACED_KEY];
-    const agent = session.agent_id;
+    const agent = dispatcherHandoffOf(session)?.agent_id;
     return typeof old === "string" &&
       old !== "" &&
       agent &&
@@ -2808,13 +2910,13 @@ export class Engine {
   /** The lines `{{rebind}}` renders and a reply appends: the fresh dispatcher's REBIND list until it records the rebind. */
   public rebindingLines(sessionId: string): string[] {
     const s = this._storage.read(sessionId);
-    if (!s || s.stack.length === 0 || typeof s.context[DISPATCHER_CALL_KEY] !== "string") return [];
+    if (!s) return [];
     const old = Engine._rebinding(s);
     if (!old) return [];
     return rebindLines({
       session: sessionId,
       old,
-      fresh: s.agent_id ?? "",
+      fresh: dispatcherHandoffOf(s)?.agent_id ?? "",
       drivers: taskEntries(s.context.tasks)
         .filter(e => isAgentId(e.driver))
         .map(e => ({ task: e.label, session: e.session, driver: e.driver })),
@@ -3568,7 +3670,9 @@ export class Engine {
         linked_agents: current.linked_agents,
         agent_links: current.agent_links,
         claude_session_id: current.claude_session_id,
-        stack: session.stack.map((f, i) => (i === session.active_frame ? updatedFrame : f)),
+        stack: current.stack.map((f, i) =>
+          i === session.active_frame ? { ...updatedFrame, dispatcher: f.dispatcher } : f,
+        ),
         updated_at: now,
         history: [...session.history, historyEntry],
         global_state_visits: { ...prevGlobal, [globalKey]: (prevGlobal[globalKey] ?? 0) + 1 },
@@ -3633,11 +3737,20 @@ export class Engine {
     }
 
     const now = new Date().toISOString();
+    const dispatcher = wf.dispatcher && dispatcherOn(wf.dispatcher) ? wf.dispatcher : undefined;
     const newFrame: StackFrame = {
       workflow: subName,
       current_state: wf.initial,
       state_visits: { [wf.initial]: 1 },
       total_transitions: 0,
+      ...(dispatcher
+        ? {
+            dispatcher: {
+              call: this._dispatcherCall(session, dispatcher),
+              after: dispatcher.after,
+            },
+          }
+        : {}),
     };
 
     const newStack = [...session.stack, newFrame];
@@ -3690,6 +3803,7 @@ export class Engine {
     outcome: "complete" | "fail",
     taskOps?: TaskOp[],
   ): Promise<StatusResult> {
+    session = this.migrateNestedDispatcher(session);
     const frame = session.stack[session.active_frame];
     const terminalState = this._resolveState(session, frame.workflow, frame.current_state);
     const terminalPrompt = terminalState?.prompt
@@ -3816,8 +3930,16 @@ export class Engine {
 
     const globalKey = `${parentFrame.workflow}:${nextStateName}`;
     const prevGlobal = session.global_state_visits ?? {};
+    const context = { ...session.context };
+    if (session.stack[session.active_frame].dispatcher) {
+      delete context[REPLACED_KEY];
+      delete context[REBOUND_KEY];
+      delete context[WAKE_OWED_KEY];
+      delete context[SLOT_OWED_KEY];
+    }
     const updated: SessionState = this._withEntry({
       ...session,
+      context,
       stack: newStack,
       active_frame: parentIdx,
       updated_at: now,
@@ -4229,6 +4351,7 @@ export class Engine {
     taskOps?: TaskOp[],
     actionPrompt?: string,
   ): StatusResult {
+    session = this.migrateNestedDispatcher(session);
     if (session.stack.length === 0) {
       const outcome: SessionOutcome = session.outcome ?? "completed";
       const msg = `Workflow ${outcome}.`;
@@ -4283,6 +4406,12 @@ export class Engine {
       currentTaskOps.push({ action: "create", subject: state.task });
     }
 
+    const dispatcher = this._activeDispatcher(session);
+    const agent = dispatcher && dispatcherHandoffOf(session)?.agent_id;
+    const dispatcherHandoff =
+      dispatcher && !agent && ["report", "collect", "dispatch"].includes(frame.current_state)
+        ? dispatcher.call
+        : undefined;
     return {
       sessionId: session.session_id,
       stack: session.stack,
@@ -4293,7 +4422,13 @@ export class Engine {
       availableTransitions: state?.transitions ?? {},
       prompt,
       history: session.history,
-      context: session.context,
+      context: dispatcher
+        ? {
+            ...session.context,
+            [DISPATCHER_CALL_KEY]: dispatcher.call,
+            ...(agent ? { [DISPATCHER_AGENT_KEY]: agent } : {}),
+          }
+        : session.context,
       taskOps: currentTaskOps,
       visitCount:
         session.global_state_visits?.[`${frame.workflow}:${frame.current_state}`] ??
@@ -4306,6 +4441,7 @@ export class Engine {
       revisitPrompt:
         state?.revisit_prompt === undefined ? undefined : render(state.revisit_prompt, vars),
       signalNotices: signalNoticeLines(state?.signal_vars, vars),
+      dispatcherHandoff,
     };
   }
 }

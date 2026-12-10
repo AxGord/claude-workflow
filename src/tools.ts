@@ -24,6 +24,7 @@ import { activeParents, askStanding, askStandingNote, staleNote } from "./stale.
 import { scopeVerdict } from "./session-scope.js";
 import { ownerPid } from "./owner-pid.js";
 import {
+  dispatcherHandoffOf,
   RESUME_TOOL,
   activeSubtree,
   dispatcherSplit,
@@ -386,6 +387,12 @@ export function formatRoutes(available: Readonly<Record<string, unknown>>): stri
 
 export function formatStatus(status: StatusResult, opts: Partial<FormatOptions> = {}): string {
   const { showSessionId = false, forceFullPrompt = false, sameRoutesAsBefore = false } = opts;
+  if (status.dispatcherHandoff) {
+    const header = showSessionId
+      ? `SESSION: ${status.sessionId} @ ${status.currentStateName}\n\n`
+      : "";
+    return header + status.dispatcherHandoff;
+  }
   const parts: string[] = [];
   let shortForm = false;
 
@@ -700,14 +707,13 @@ export function registerTools(
   );
 
   // 2. start
-  // Only top-level starts race each other (duplicate-session check, then
-  // write); a child start creates its own session and must not wait behind
-  // a sibling's initial exec.
+  // Serialize top-level starts here. The engine reserves a child under the
+  // parent file lock and releases it before entering the child's initial state.
   server.registerTool(
     "start",
     {
       description:
-        "Start a workflow. Returns the first prompt, session ID, and available transitions (the rules block is one line after the first start in a context; `full: true` prints it whole). A start without parent_session_id while this process already has an active root session is refused (a sub-agent never gets a root: pass parent_session_id).",
+        "Start a workflow. Returns the first prompt, session ID, and available transitions (the rules block is one line after the first start in a context; `full: true` prints it whole). An opted-in dispatcher at report, collect or dispatch with no linked agent returns its DRIVER handoff. Starting a task under an opted-in dispatcher requires the linked dispatcher's agent id as `actor`. A concurrent start of the same live task is refused. A start without parent_session_id while this process already has an active root session is refused (a sub-agent never gets a root: pass parent_session_id).",
       annotations: ENGINE_STATE_ONLY,
       inputSchema: z
         .object({
@@ -715,7 +721,12 @@ export function registerTools(
             .string()
             .optional()
             .describe('Name of the workflow to start. Defaults to "master"'),
-          actor: z.string().optional().describe("Identity of the agent performing this action"),
+          actor: z
+            .string()
+            .optional()
+            .describe(
+              "Agent performing this action. For tasks under an opted-in dispatcher, pass the dispatcher linked to the active campaign.",
+            ),
           parent_session_id: z
             .string()
             .optional()
@@ -748,6 +759,10 @@ export function registerTools(
               args.force,
             ),
           );
+          if (status.dispatcherHandoff)
+            return {
+              content: [{ type: "text", text: formatStatus(status, { showSessionId: true }) }],
+            };
           // No forceFullPrompt here: a digest_on_repeat initial state (master
           // route) digests on repeat start() calls in the same process — the
           // main ceremony saving. status() still always returns the full text.
@@ -778,7 +793,7 @@ export function registerTools(
     "status",
     {
       description:
-        "Get current state, full stack, available transitions, and history for a session; an unrouted exec is taken over or run again, including any active Codex limit wait during recovery. With `key`: only that context value, in full. A repeat status of a session in the same context names the context keys that did not change and lists only the history entries since the last one; `full: true` gives everything.",
+        "Get current state, full stack, available transitions, and history for a session; an unrouted exec is taken over or run again, including any active Codex limit wait during recovery. An unlinked opted-in dispatcher at report, collect or dispatch shows its DRIVER handoff. With `key`: only that context value, in full. A repeat status of a session in the same context names the context keys that did not change and lists only the history entries since the last one; `full: true` gives everything.",
       annotations: ENGINE_STATE_ONLY,
       inputSchema: z
         .object({
@@ -821,6 +836,10 @@ export function registerTools(
         if (args.key !== undefined)
           return {
             content: [{ type: "text", text: formatContextValue(status.context, args.key) }],
+          };
+        if (status.dispatcherHandoff)
+          return {
+            content: [{ type: "text", text: formatStatus(status, { showSessionId: true }) }],
           };
         syncContextEpoch();
         const seen = args.full === true ? undefined : statusSeen.get(sid);
@@ -905,7 +924,7 @@ export function registerTools(
     "transition",
     {
       description:
-        "Transition to the next state in the active workflow. If the new state has a sub_workflow, it auto-pushes. If terminal, it auto-pops to parent. `set` = {key: value, ...} written to the context FIRST, in order, then the transition is taken, in one call (a key this transition or the state it leads to reads: pass it here, not in a context_set sent in the same parallel batch, which has no ordering guarantee). All or nothing: a refused key or a refused transition writes none of them. A context_set that is not in `set` must have RETURNED first.",
+        "Transition to the next state in the active workflow. If the new state has a sub_workflow, it auto-pushes. If terminal, it auto-pops to parent. An unlinked opted-in dispatcher reaching report, collect or dispatch shows its DRIVER handoff. `set` = {key: value, ...} written to the context FIRST, in order, then the transition is taken, in one call (a key this transition or the state it leads to reads: pass it here, not in a context_set sent in the same parallel batch, which has no ordering guarantee). All or nothing: a refused key or a refused transition writes none of them. A context_set that is not in `set` must have RETURNED first.",
       annotations: ENGINE_STATE_ONLY,
       inputSchema: z
         .object({
@@ -952,6 +971,8 @@ export function registerTools(
           const status = await withProgress(progress, () =>
             engine.transition(sid, args.transition, args.actor, args.set),
           );
+          if (status.dispatcherHandoff)
+            return { content: [{ type: "text", text: formatStatus(status) }] };
           const setLine = setKeys.length > 0 ? `Context set: ${setKeys.join(", ")}.\n\n` : "";
           const arriving = Object.keys(status.availableTransitions);
           const body =
@@ -1532,10 +1553,10 @@ export function registerTools(
         "of the parent names the agent to wake with SendMessage. Call it once the child session id is known (sessions() lists children). " +
         "It also records the parent's state and visit: status() of the parent marks the agent current at that visit, " +
         "stale at a later visit of the state; linking again re-records it. `role` says what the agent is to that session: " +
-        "`driver` (the agent that drives it: the session's agent_id, which every STALE / NEEDS-PARENT / UNANSWERED line and a restart's wake name) or another " +
+        "`driver` (the agent that drives the session or its active dispatcher campaign) or another " +
         "(`worker`, `decider`, `reviewer`, ...), which never replaces the driver. Omitted: the first agent linked to a session is its driver, " +
         "and on a session of a `driver:` workflow a different agent linked later is a worker; a spawner of a driver (the dispatcher) passes `driver`, " +
-        "a driver linking its worker onto the task session passes `worker`. Every agent linked stays on the session, so " +
+        "a driver linking its worker onto the task session passes `worker`. After linking a dispatcher, wake it with SendMessage before it starts work. Every agent linked stays in the session history, so " +
         "the ledger's spend sums a respawned worker's earlier agents too. Each call is also recorded with its time, the parent's state and the stage that state spawns on, " +
         "so the ledger splits the spend per agent and stage (a worker linked again for a fix round splits at the call).",
       annotations: ENGINE_STATE_ONLY,
@@ -1553,7 +1574,7 @@ export function registerTools(
             .regex(ROLE_NAME)
             .optional()
             .describe(
-              "What the agent is to the session: `driver` (replaces the session's agent_id) or `worker` / `decider` / `reviewer` / ... (never does). Omitted: see the tool's description",
+              "What the agent is to the session: `driver` (replaces the current driver or dispatcher) or `worker` / `decider` / `reviewer` / ... (never does). Omitted: see the tool's description",
             ),
         })
         .strict(),
@@ -1562,7 +1583,10 @@ export function registerTools(
       try {
         const step = await engine.linkAgent(args.session_id, args.agent_id, args.role);
         const at = step ? ` at its parent's ${step.state} visit ${step.visit}` : "";
-        const driver = storage.read(args.session_id)?.agent_id;
+        const linked = storage.read(args.session_id);
+        const driver = linked?.stack[linked.active_frame]?.dispatcher
+          ? dispatcherHandoffOf(linked)?.agent_id
+          : linked?.agent_id;
         const as =
           driver !== undefined && driver !== args.agent_id
             ? ` as ${args.role ?? "worker"}; the session's agent stays ${driver}`

@@ -12,6 +12,7 @@ import { registerTools } from "./tools.js";
 // ENG-TASKS-REFUSES-NON-DRIVER: a write of the dispatcher's `tasks` key naming a worker as the driver of a task
 // session must be refused, with the task session's linked driver named; the write naming the driver passes.
 const TEMPLATES = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "templates");
+const DISPATCHER = "ad111111111111111";
 const DRIVER = "a1111111111111111";
 const WORKER = "a2222222222222222";
 const dirs: string[] = [];
@@ -36,7 +37,8 @@ async function mount() {
   const dcur = storage.read(disp.sessionId)!;
   dcur.stack[dcur.active_frame].current_state = "dispatch";
   await storage.write(disp.sessionId, dcur);
-  const task = await engine.start("batch-task", undefined, disp.sessionId, d, undefined, {
+  await engine.linkAgent(disp.sessionId, DISPATCHER, "driver");
+  const task = await engine.start("batch-task", DISPATCHER, disp.sessionId, d, undefined, {
     task: "T1",
   });
   await call("link_agent", { session_id: task.sessionId, agent_id: DRIVER, role: "driver" });

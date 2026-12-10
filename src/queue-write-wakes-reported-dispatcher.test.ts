@@ -139,17 +139,20 @@ states:
 
   await move("continue");
   await move("ready");
-  if (linked) await call("link_agent", { session_id: id, agent_id: "ae7ba885586291184" });
+  const actor = "ae7ba885586291184";
+  await call("link_agent", { session_id: id, agent_id: actor });
   expect(state()).toBe("dispatch");
   expect(statusOf("URGENT")).toBe("running");
   const child = await call("start", {
     workflow: "batch-task",
     parent_session_id: id,
+    actor,
     cwd: dir,
     reply: "id",
     context: { task: "URGENT", difficulty: "3" },
   });
   const childId = /SESSION: (\w+)/.exec(child)![1];
+  if (!linked) await storage.update(id, session => session && { ...session, agent_id: undefined });
   await move("dispatched");
   await move("slot_free");
   expect(state()).toBe("collect");

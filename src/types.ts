@@ -196,8 +196,9 @@ export const DriverObjectSchema = z
  * `env` = the environment variable that turns it on (absent = always on); off, the workflow is as if
  * it declared none. `after` = the state the main conversation still drives itself (building the
  * queue); the reply that leaves it repeats the block. `prompt_ref` / `agent_type` as in `driver:`
- * (default type `workflow:dispatcher`). Unlike `driver:` it changes nothing but `start`'s answer:
- * no `agent_step`, no one-agent-per-visit reading of the session's children.
+ * (default type `workflow:dispatcher`). At `report`, `collect` and `dispatch` the reply hands off
+ * to an unlinked dispatcher. Task starts require the linked dispatcher's agent id as `actor`.
+ * No `agent_step` or one-agent-per-visit reading of the session's children.
  * `refresh` is a retired key (the engine no longer replaces a dispatcher on its own: the agent auto-compacts):
  * accepted and ignored, so a workflow written for an earlier release still loads.
  */
@@ -535,6 +536,12 @@ export interface StackFrame {
   readonly current_state: string;
   readonly state_visits: Record<string, number>;
   readonly total_transitions: number;
+  /** Dispatcher handoff for a nested campaign, discarded when this frame returns. */
+  readonly dispatcher?: {
+    readonly call: string;
+    readonly after?: string;
+    readonly agent_id?: string;
+  };
   /** The visits each state had when an answer left a human wait: `max_visits` of the other states counts from there, so an owner's round does not use up the worker's or reviewer's cap. */
   readonly round_base?: Record<string, number>;
   /** Lifetime visit count at each explicit budget reset. */

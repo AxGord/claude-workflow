@@ -18,8 +18,6 @@ import {
 // process, and reads back what the child did.
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const TARGET = "src/test-git-no-sign.test.ts";
-/** how long two workers may overlap while one replaces the other */
-const HANDOVER_MS = 2000;
 
 let outerReport: {
   testResults: {
@@ -38,9 +36,18 @@ beforeAll(() => {
   const out = path.join(dir, "out.json");
   fs.writeFileSync(probe, PROBE_SOURCE);
   // below the 600 s hook guard; the child itself runs a child vitest of up to 270 s
-  spawnChild(
+  const child = spawnChild(
     "npx",
-    ["vitest", "run", "--maxWorkers=1", "--reporter=json", `--outputFile=${out}`, TARGET],
+    [
+      "vitest",
+      "run",
+      "--configLoader=runner",
+      "--no-cache",
+      "--maxWorkers=1",
+      "--reporter=json",
+      `--outputFile=${out}`,
+      TARGET,
+    ],
     {
       cwd: ROOT,
       encoding: "utf8",
@@ -51,6 +58,9 @@ beforeAll(() => {
       },
       timeout: 540_000,
     },
+  );
+  expect(fs.existsSync(out), `child exited ${child.status}\n${child.stdout}\n${child.stderr}`).toBe(
+    true,
   );
   outerReport = JSON.parse(fs.readFileSync(out, "utf8")) as typeof outerReport;
   recs = fs
@@ -71,21 +81,10 @@ describe("a test that spawns a child vitest", () => {
   });
 
   it("runs the child on one worker at a time", () => {
-    const first = new Map<number, ProbeRec>();
-    for (const r of recs) if (!first.has(r.pid)) first.set(r.pid, r);
-    // a worker is killed without a goodbye: it lived from its first record to its last heartbeat
-    const spans = [...first.values()]
-      .filter(r => isWorker(r) && isUnderOuterWorker(r))
-      .map(r => ({
-        from: r.at,
-        to: Math.max(...recs.filter(e => e.pid === r.pid).map(e => e.at)),
-      }));
-    expect(spans.length).toBeGreaterThan(0);
-    // vitest replaces a worker per file: the old one lingers for a moment while its successor starts, longer
-    // under load. That is not a second worker running; parallelism is two workers overlapping for seconds.
-    const overlap = (a: { from: number; to: number }, b: { from: number; to: number }): number =>
-      Math.min(a.to, b.to) - Math.max(a.from, b.from);
-    const live = Math.max(...spans.map(s => spans.filter(o => overlap(s, o) > HANDOVER_MS).length));
-    expect(live).toBeLessThanOrEqual(1);
+    const workers = recs.filter(r => isWorker(r) && isUnderOuterWorker(r));
+    const slots = new Map(workers.filter(r => r.poolId !== undefined).map(r => [r.pid, r.poolId]));
+    expect(workers.length).toBeGreaterThan(0);
+    // Vitest reuses a slot as soon as its file finishes, even if the previous fork is still stopping.
+    for (const { pid } of workers) expect(slots.get(pid), `worker ${pid} pool slot`).toBe(1);
   });
 });

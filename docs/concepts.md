@@ -230,8 +230,8 @@ Notes on the tools above:
 - `start`, `reply: "id"`: answer only `SESSION: <id> @ <state>`, no prompt or rules.
 - `start`, `force: "<reason>"`: a second root. Without `parent_session_id`, a start in a process that already has an active root is refused, naming the root by workflow and state, never its id. A sub-agent never gets a root.
 - `start`: a workflow with `driver:` ends the answer with the driver's Agent call.
-- `start`: a workflow with `dispatcher:` whose opt-in variable is set (bundled `batch`: `WF_DISPATCHER`) ends the answer with the dispatcher's Agent call. The `transition` reply that leaves its `after` state repeats it. Unset, the answer is unchanged. See [the dispatcher agent](/queue#the-dispatcher-agent-dispatcher-opt-in).
-- `start` under a session a dispatcher agent drives: a second start of a `context.task` that already runs there is refused, naming the running session.
+- `dispatcher:` opts a workflow into the dispatcher agent (bundled `batch`: `WF_DISPATCHER`). Until the agent is linked, `start`, `status`, and `transition` show its DRIVER handoff at `report`, `collect`, and `dispatch`. Main spawns, links, then wakes the agent so it can read its id and pass it as `actor` on task starts. See [the dispatcher agent](/queue#the-dispatcher-agent-dispatcher-opt-in).
+- `start` under a session a dispatcher agent drives: a second start of a `context.task` that already runs there is refused, even on concurrent calls. The refusal names the running session.
 - `transition`: a call with a `caller_session_id` outside the caller's subtree is refused unless `force: true` with a `reason`. A `transition` naming no `caller_session_id` is not judged (the engine's own prompts step other sessions without one, and a step ends no one); the guard stops an agent that names itself.
 - `transition`, `set`: `{key: value, ...}` written to the context BEFORE the move, in the given order, in the same call and the same write. The entered state's exec, prompt and templates see the keys, so a `context_set` + `transition` pair is one request. A numeric-looking key sorts first, as in any JS object.
   - Each key is written as `context_set` writes it: a `difficulty` outside 1..10 under a `model_table` is refused, and the table derives its keys.
@@ -241,7 +241,7 @@ Notes on the tools above:
   - The reply starts with `Context set: <keys>.`. `context_set` has no value size limit, so `set` has none. `context_set` itself is unchanged, and a call without `set` behaves as before.
 - `abort`: its active descendants end with it; the cascade is logged to stderr with the caller and the session count. Refused for a root or a session with active descendants unless `caller_session_id` is the target or an ancestor of it, or `force: true` with a `reason`.
 - `link_agent`: every agent linked stays on the session (`linked_agents`). Every call is recorded with its time, the parent's state and that state's stage (`agent_links`) for the ledger's spend, in total and per agent and stage (`spend.by_agent`).
-- `link_agent` `role`: `driver` is the session's `agent_id`, and any other role (`worker`, `decider`, ...) never replaces it.
+- `link_agent` `role`: `driver` sets the session's `agent_id` or the nested campaign's link. Other roles (`worker`, `decider`, ...) preserve the current driver. A nested dispatcher link ends when the campaign returns to the parent workflow.
   - No role: the first agent linked is the driver; on a session of a `driver:` workflow a different agent linked later is a worker.
   - So the STALE, UNANSWERED and NEEDS-PARENT lines and a restart's wake name the driver.
   - The pool's context reading of a session is the latest `worker` link's agent, else `agent_id`.

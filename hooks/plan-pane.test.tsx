@@ -2802,10 +2802,18 @@ test('the sending pane retries a failed start acknowledgment on refresh', async 
   expect(sent).toMatchObject([{ to: SID, text: 'The queue can admit work. Start a dispatcher session\n\nWake ID: start-id' }])
 })
 
-test('a gone dispatcher’s owed wake asks main to spawn its replacement once', async ($, on) => {
+test('a gone nested dispatcher’s owed wake asks main to link and wake its replacement once', async ($, on) => {
   const clock = engine(on, true, undefined, true)!
   missingRecipient = 'agent-gone'
-  sessionText = JSON.stringify({ ...(JSON.parse(SESSION) as Record<string, unknown>), agent_id: missingRecipient, context: { queue_file: QUEUE, wake_owed: '2026-11-07T10:04:31Z' } })
+  const session = JSON.parse(SESSION)
+  session.stack = [
+    { workflow: 'master', current_state: 'run_project_sub' },
+    { ...session.stack[0], dispatcher: { call: 'DRIVER handoff', agent_id: missingRecipient } },
+  ]
+  session.active_frame = 1
+  delete session.agent_id
+  session.context = { queue_file: QUEUE, wake_owed: '2026-11-07T10:04:31Z' }
+  sessionText = JSON.stringify(session)
   await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
   await $.command.run({ command: 'wf-plan', args: '' })
   await clock.settle()
@@ -2814,6 +2822,7 @@ test('a gone dispatcher’s owed wake asks main to spawn its replacement once', 
   expect(sent[0]).toMatchObject({ to: 'agent-gone', text: 'dispatch' })
   expect(sent[1]).toMatchObject({ to: SID })
   expect((sent[1] as { text: string }).text).toContain('status({ session_id: "wf-root", key: "dispatcher_call" })')
+  expect((sent[1] as { text: string }).text).toContain('Once link_agent succeeds, send it `continue`.')
   expect((sent[1] as { text: string }).text).toContain('Wake ID: wf-root:2026-11-07T10:04:31Z')
 })
 

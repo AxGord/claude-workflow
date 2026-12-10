@@ -7,6 +7,10 @@ max_transitions: 100000
 # Opt-in: with the environment variable WF_DISPATCHER set (anything but empty / 0 / false / off / no) in the
 # Claude Code process, `start` of this workflow answers with a DRIVER block for a cheap dispatcher agent
 # (`workflow:dispatcher`) that drives `dispatch` and `collect` from the moment the session leaves `plan_queue`;
+# an unlinked session at report, collect or dispatch shows its DRIVER handoff. Main spawns, links,
+# then wakes the agent before it reads its id. Task starts in this mode
+# require the linked dispatcher's agent id as actor (the id is available through status key dispatcher_agent).
+# In this mode,
 # the main conversation then gets only the task drivers' NEEDS-PARENT lines, a LESSONS block per
 # `lessons_every` lands (a queue header key, default 5), an OWED message per ended line that carries `on_end_tell_parent:`, a DEAD-AFTER message per waiting line whose `after:` can never be met, and a HANDOVER at a state the agent does not drive.
 # The agent auto-compacts like any agent; the engine never replaces it (main replaces a dead or broken one itself, docs/queue.md).
@@ -193,7 +197,7 @@ states:
 
   dispatch:
     resets_visits: [cross_check]
-    # The reply of the transition that re-enters this state is the one-line `Revisit #N` (`status` answers in full): the recipe rides on every visit.
+    # Keep the dispatch recipe on every visit. An unlinked opted-in dispatcher shows the DRIVER handoff.
     full_on_revisit: true
     prompt: |-
       The pick admitted (and set running in {{context.queue_file}}) one line per free slot, `ID model effort repo workflow difficulty kind` (`kind` is `feature` when the line has none):
@@ -207,6 +211,7 @@ states:
          that context when it is not empty, and `executor: "<X>"` when the line ends with `executor=<X>`)` — for a line whose difficulty is `-` pass instead
          `model: "<its model column>", effort: "<its effort column>"` (a `-` column: leave that key out) → session P (the repo's own
          workflows are found from that cwd).
+         A dispatcher agent passes its linked agent id as `actor` (read `status` with key `dispatcher_agent`).
       2. A task workflow with a `driver:` (bundled `batch-task`) — `start`'s answer ends with a DRIVER block:
          spawn exactly that Agent call (copy it, change nothing), then `link_agent({session_id: P, agent_id:
          <its id>, role: "driver"})`. Do NOT drive P yourself: the driver runs its prompts and answers with one line.
@@ -322,7 +327,7 @@ states:
         `queue_edit` / `queue_mark`): the engine takes the pick of a queue write itself for a dispatcher agent's session (it admits nothing when no
         slot is free or no line is admissible) and the pane wakes the agent at `dispatch`. For an agentless session, the write
         names the refill and the pane wakes its main conversation. Take `refill`, then follow the dispatch prompt or spawn and
-        link the dispatcher from the DRIVER block when the opt-in is on. Never poll for work.
+        follow the DRIVER block to spawn, link and wake the dispatcher when the opt-in is on. Never poll for work.
       - task sessions still running, none ended → END your turn here, no transition.
       - none of YOURS runs and the last pick admitted nothing (exit 10: the running tasks left belong to
         other sessions, or block by overlap) → `stalled`.

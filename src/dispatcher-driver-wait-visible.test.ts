@@ -12,6 +12,7 @@ import { InMemoryStorage, cleanupDir } from "./test-helpers.js";
 // Claude Code never delivers to the dispatcher. The dispatcher's `collect` prompt is then all it has: it must
 // show that the quiet task session is waiting on a live worker, else it pings and re-spawns the driver.
 const TEMPLATES = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "templates");
+const DISPATCHER = "ad111111111111111";
 const dirs: string[] = [];
 afterEach(() => {
   for (const d of dirs.splice(0)) cleanupDir(d);
@@ -31,7 +32,8 @@ describe("dispatcher collect with a quiet task session whose driver waits on its
     dcur.context.queue_file = queue;
     await storage.write(disp.sessionId, dcur);
 
-    const task = await engine.start("batch-task", undefined, disp.sessionId, d, undefined, {
+    await engine.linkAgent(disp.sessionId, DISPATCHER, "driver");
+    const task = await engine.start("batch-task", DISPATCHER, disp.sessionId, d, undefined, {
       task: "T1",
     });
     const tcur = storage.read(task.sessionId)!;
@@ -64,7 +66,8 @@ describe("dispatcher collect with a quiet task session whose driver waits on its
     fs.writeFileSync(queue, "batch_size: 2\ntasks:\n  - id: T1\n    status: running\n");
     dcur.context.queue_file = queue;
     await storage.write(disp.sessionId, dcur);
-    const task = await engine.start("batch-task", undefined, disp.sessionId, d, undefined, {
+    await engine.linkAgent(disp.sessionId, DISPATCHER, "driver");
+    const task = await engine.start("batch-task", DISPATCHER, disp.sessionId, d, undefined, {
       task: "T1",
     });
     const tcur = storage.read(task.sessionId)!;

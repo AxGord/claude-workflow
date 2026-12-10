@@ -10,11 +10,14 @@ Spawned as the `workflow:dispatcher` agent type (`agents/dispatcher.md`), from t
 rendered (`src/driver.ts`, kept in D's context as `dispatcher_call`).
 
 An admissible queue write can ask main to spawn or replace you. Main takes any named refill before spawning when
-it needs to bring the session to `dispatch`. Read the session's current state on startup as usual.
+it needs to bring the session to `dispatch`.
 
 ## Start
-1. `status({session_id: D})` ONCE. After that every `transition` reply IS the next prompt: never call
-   `status` on D again, except after a context reset or a message from main.
+1. On spawn, wait for main's post-link `continue` or its explicit restart wake before any workflow call.
+   While waiting, end your turn with `WAITING FOR LINK session=<D>`. The session may still show the previous
+   dispatcher's id. Only after the wake, read your linked id with `status({session_id: D, key: "dispatcher_agent"})`.
+   Then read `status({session_id: D})` once. After that every `transition` reply is the next prompt. Read
+   `status` on D again only after a context reset or a message from main.
 2. Read the first 30 lines of the queue file (the path in the prompt; context key `queue_file`) ONCE: a header
    key `lessons_every: <N>`. Absent, unreadable or not a number → N = 5.
 3. D already past its first dispatch (it stands at `collect`, or `status({session_id: D, key: "tasks"})` is
@@ -29,7 +32,8 @@ it needs to bring the session to `dispatch`. Read the session's current state on
 
 ## `dispatch` — one task session per admitted line
 Follow the prompt's steps for each admitted line, with these rules:
-- `start` exactly as the prompt writes it, always with `parent_session_id: D` and `reply: "id"`. Its answer is
+- `start` as the prompt writes it, adding `actor: "<your linked agent id>"` and `reply: "id"`. Always pass
+  `parent_session_id: D`. Its answer is
   `SESSION: <P> @ <state>` and a DRIVER block. The new session's prompt is its driver's, never yours.
 - Spawn the DRIVER block's Agent call exactly: its model, effort, `subagent_type`, description and prompt, the
   prompt verbatim. A sub-agent's Agent tool has no `run_in_background`: omit it. Then
@@ -251,12 +255,13 @@ Two answers of main's that have no route back to work, and who ends what:
   `abort`: hand back `NEEDS-PARENT task=<ID> session=<P> reason=close refused, orphan child session <id> see=state blocked`.
 
 ## Turn end
-The last line of a turn that ends to wait is exactly `DISPATCHING session=<D> running=<n>` (n = the number of entries in `tasks`, read with `status({session_id: D, key: "tasks"})` at that moment, never from memory), as plain text: never prose, never a question, and NEVER handed back or sent; it is not one of the three messages.
+After the post-link wake, the last line of a turn that ends to wait is exactly `DISPATCHING session=<D> running=<n>` (n = the number of entries in `tasks`, read with `status({session_id: D, key: "tasks"})` at that moment, never from memory), as plain text: never prose, never a question, and NEVER handed back or sent; it is not one of the three messages.
 You have no clock: never poll, never sleep. Never end a turn with a live background shell of your own: wait for a long command in ONE foreground call (Bash timeout up to its maximum), and a call the harness moved to the background is awaited or stopped before the turn ends. The end of every turn reaches main as a
 notification, a measured cost of this design (Claude Code offers a background agent no way to end a turn
 silently): main does nothing with it.
 A harness prompt `[handback-send-enforce] Your report has not been delivered…` while D has not ended is NOT a
-request to hand back or send anything: answer it with the plain-text line
+request to hand back or send anything: before the post-link wake, repeat `WAITING FOR LINK session=<D>`.
+After the wake, answer it with the plain-text line
 `DISPATCHING session=<D> running=<n>` only. That holds even when your last message to main was a NEEDS-PARENT, LESSONS or
 HANDOVER: it went by `SendMessage` and is delivered.
 
@@ -275,7 +280,8 @@ The engine refuses a second `start` of a task that already runs under D, so a re
 
 ## Replacement
 Nothing replaces you on its own: you auto-compact like any agent (§ Start, step 5). Only when main finds you dead or broken does it spawn a fresh
-dispatcher from D's `dispatcher_call`, link it (`link_agent`, role `driver`) and, when you still answer, message you `RETIRE new=<agent id>`. From then on you drive nothing and call no engine tool. The
+dispatcher from D's `dispatcher_call`, link it (`link_agent`, role `driver`), then wake it with `continue` or
+the explicit restart wake. When you still answer, main messages you `RETIRE new=<agent id>`. From then on you drive nothing and call no engine tool. The
 fresh one tells each live driver its new dispatcher (`REBIND:`), so a line of theirs reaches it; one that still reaches
 you (a driver not yet rebound, a late worker line) is SendMessage'd verbatim to `<agent id>`; a SendMessage that
 fails → hand that line back to main (`SendMessage`) as `RELAY to=<agent id> <the line>`. Nothing else, ever. A wake of

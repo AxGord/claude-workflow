@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -15,12 +14,18 @@ describe("tests that spawn a child vitest clean up after themselves", () => {
   it("leave none of their mkdtemp directories behind", () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "wf-spawncleanup-"));
     try {
-      const r = spawnSync(
+      const r = spawnChild(
         "npx",
-        ["vitest", "run", "--maxWorkers=1", "src/test-child-vitest.test.ts"],
+        [
+          "vitest",
+          "run",
+          "--configLoader=runner",
+          "--no-cache",
+          "--maxWorkers=1",
+          "src/test-child-vitest.test.ts",
+        ],
         {
           cwd: ROOT,
-          encoding: "utf8",
           env: { ...process.env, TMPDIR: tmp },
           timeout: 240_000,
         },

@@ -24,6 +24,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const TEMPLATES = path.join(ROOT, "templates");
 const OPT_IN = "WF_DISPATCHER";
 const WF = "mcp__plugin_workflow_wf__";
+const DISPATCHER = "a81977149348587ff";
 
 const dirs: string[] = [];
 const saved: Record<string, string | undefined> = {};
@@ -196,7 +197,7 @@ describe("the opt-in is on: start answers with the dispatcher's DRIVER block", (
     expect(r.text).toContain("(this engine process sees: 4)");
   });
 
-  it("the reply that leaves the `after` state repeats the block, through an exec chain, once", async () => {
+  it("the reply that leaves the `after` state hands off through an exec chain until the dispatcher links", async () => {
     process.env.WF_T_DISP = "1";
     const m = fixture();
     const start = await m.call("start", { workflow: "disp", reply: "id" });
@@ -204,8 +205,9 @@ describe("the opt-in is on: start answers with the dispatcher's DRIVER block", (
     const block = String(m.storage.read(d)!.context[DISPATCHER_CALL_KEY]);
     expect(start.text.endsWith(block)).toBe(true);
     const left = await m.call("transition", { session_id: d, transition: "ready" });
-    expect(left.text).toContain("dispatch the lines");
-    expect(left.text.endsWith(`\n\n${block}`)).toBe(true);
+    expect(left.text).toBe(block);
+    await m.engine.linkAgent(d, DISPATCHER);
+    expect((await m.call("status", { session_id: d })).text).toContain("dispatch the lines");
     const next = await m.call("transition", { session_id: d, transition: "dispatched" });
     expect(next.text).not.toContain("DRIVER");
     const again = await m.call("transition", { session_id: d, transition: "slot_free" });
@@ -216,7 +218,14 @@ describe("the opt-in is on: start answers with the dispatcher's DRIVER block", (
     process.env.WF_T_DISP = "1";
     const m = fixture();
     const d = sid((await m.call("start", { workflow: "disp", reply: "id" })).text);
-    const start = { workflow: "task", reply: "id", parent_session_id: d, context: { task: "T1" } };
+    await m.engine.linkAgent(d, DISPATCHER);
+    const start = {
+      workflow: "task",
+      reply: "id",
+      parent_session_id: d,
+      actor: DISPATCHER,
+      context: { task: "T1" },
+    };
     const p = sid((await m.call("start", start)).text);
     const twin = await m.call("start", start);
     expect(twin.isError).toBe(true);
@@ -368,13 +377,14 @@ describe("a restart: the pickup wakes the dispatcher only", () => {
             workflow: "task",
             reply: "id",
             parent_session_id: parent,
-            ...(task ? { context: { task } } : {}),
+            ...(task ? { context: { task }, actor: DISPATCHER } : {}),
           })
         ).text,
       );
     const ids = [d];
-    if (o.left) {
-      await m.call("transition", { session_id: d, transition: "ready" });
+    if (o.left) await m.call("transition", { session_id: d, transition: "ready" });
+    if (o.link) await m.engine.linkAgent(d, DISPATCHER);
+    if (o.left && o.link) {
       const p = await child(d, "T1");
       const w = await child(p);
       const r = await child(d);
@@ -388,7 +398,6 @@ describe("a restart: the pickup wakes the dispatcher only", () => {
       });
       ids.push(p, w, r);
     }
-    if (o.link) await m.engine.linkAgent(d, "a81977149348587ff");
     for (const id of ids)
       await m.storage.update(id, s => ({
         ...s!,
@@ -449,6 +458,7 @@ describe("a restart: the pickup wakes the dispatcher only", () => {
     });
     const d = sid((await m.call("start", { workflow: "disp", reply: "id" })).text);
     await m.call("transition", { session_id: d, transition: "ready" });
+    await m.engine.linkAgent(d, DISPATCHER);
     const child = async (workflow: string, task: string) =>
       sid(
         (
@@ -456,6 +466,7 @@ describe("a restart: the pickup wakes the dispatcher only", () => {
             workflow,
             reply: "id",
             parent_session_id: d,
+            actor: DISPATCHER,
             context: { task },
           })
         ).text,
@@ -464,7 +475,6 @@ describe("a restart: the pickup wakes the dispatcher only", () => {
     const q = await child("task", "T8");
     await m.engine.linkAgent(p, "a566d9ee209f96256");
     await m.engine.linkAgent(q, "a21ba367184eb4adb");
-    await m.engine.linkAgent(d, "a81977149348587ff");
     for (const id of [d, p, q])
       await m.storage.update(id, s => ({
         ...s!,

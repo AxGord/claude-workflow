@@ -6,7 +6,7 @@
 import { spawnSync } from "node:child_process";
 import { markAnswered, QueueError } from "./queue.js";
 import type { Storage } from "./storage.js";
-import { dispatcherHolds } from "./takeover.js";
+import { dispatcherHandoffOf } from "./takeover.js";
 import type { HumanAnswer, HumanHold, HumanWait, SessionState } from "./types.js";
 import { HUMAN_ANSWER_KEY } from "./types.js";
 import { dispatcherSessionsOf } from "./window-nudge.js";
@@ -171,9 +171,10 @@ export async function recordHumanAnswer(
 export function answerNudge(sessions: readonly SessionState[], file: string): string[] {
   return dispatcherSessionsOf(sessions, file).map(s => {
     const at = s.stack[s.active_frame].current_state;
+    const agent = dispatcherHandoffOf(s)?.agent_id;
     const call =
-      dispatcherHolds(s) && s.agent_id !== undefined
-        ? `SendMessage({ to: "${s.agent_id}", message: "answered" })`
+      agent !== undefined
+        ? `SendMessage({ to: "${agent}", message: "answered" })`
         : `transition({ session_id: "${s.session_id}", transition: "refill" })`;
     const when = at === "collect" ? "" : ` once it stands at collect (it is at ${at} now)`;
     return `note: dispatcher session ${s.session_id} holds this queue and picks only on a land or a refill: ${call}${when}.`;

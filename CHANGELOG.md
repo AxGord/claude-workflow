@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- An opted-in dispatcher at `report`, `collect`, or `dispatch` returns its DRIVER handoff until
+  main links the agent. Task starts under the campaign require the linked dispatcher's agent id
+  as `actor`. `src/main-cannot-drive-dispatcher.test.ts` pins the nested master auto-chain to
+  report, start auto-chaining to report, refill, collect and status handoffs, task-start refusals,
+  and admitted lines and task starts after link. It also pins a replacement waiting for the
+  post-link wake, restart pickup returning to master after a nested campaign exits, and one live
+  child for concurrent starts from two servers sharing storage. The same test file pins upgrades
+  from saved sessions with a session-level dispatcher link. Pickup migrates the link to the nested
+  frame and the linked agent can start tasks before and after pickup. If the campaign exits before
+  pickup, returning to master clears the old link. The plan pane test pins the replacement wake
+  for a gone nested dispatcher. Restart the server and Claude Code to load the updated dispatcher
+  agent instructions.
+
+- `src/test-child-vitest.test.ts` checks which pool slots Vitest assigns to its nested workers.
+  A slow exit can overlap the next worker in the same slot. The slot check still fails when the
+  child is allowed to use more than one worker. The nested Vitest cleanup check also uses the
+  shared child launcher and can run with the worktree's shared dependencies mounted read-only.
+
 - A red engine-task gate sends its output to the fix worker and uses its own three-visit budget.
   `src/engine-task-fix-budget.test.ts` pins landing after two reds and one review FIXES, blocking
   on a fourth red or third review FIXES, retaining two worktree readiness retries after a gate

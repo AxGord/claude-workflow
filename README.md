@@ -128,8 +128,14 @@ The full documentation is the site **https://axgord.github.io/claude-workflow/**
 | [Development](https://axgord.github.io/claude-workflow/development) | Commands, source layout, the site, the replay, the banner |
 
 The queue documentation covers `queue_next`, `queue_add_batch`, `wf-queue`, and the refusal of hand edits.
+With `WF_DISPATCHER` on, an unlinked campaign at `report`, `collect`, or `dispatch` returns the DRIVER
+handoff on start, status, or transition. Spawn the dispatcher, link it, then wake it with
+`continue`. A new or replacement dispatcher reads its ID after that wake and passes it as
+`actor` on task starts. Concurrent starts of the same line under the campaign create one
+live task session. After an upgrade, restart pickup restores a saved nested campaign's dispatcher link.
+The link ends when the campaign returns to its parent workflow.
 An MCP queue write that opens a slot at a dispatcher's `report` runs its `refill: pick` route for a linked
-agent. When the main conversation drives the dispatcher, the reply names the session and transition.
+agent. For an unlinked session, the reply names the session and next action for main.
 Only one server claims the refill. If the pick fails, the reply names the session, its new state
 and any retry the owning conversation can take.
 The plan pane commits a wider queue window before it runs a refill. Refresh recovers

@@ -27,10 +27,12 @@ afterEach(() => {
   for (const d of dirs.splice(0)) cleanupDir(d);
 });
 
+const DISPATCHER = "ae7ba885586291184";
 const ANSWER = "route=work: use the second design, keep the old name";
 
 async function dispatcherWithAnsweredTask(): Promise<{
   engine: Engine;
+  storage: InMemoryStorage;
   disp: string;
   task: string;
 }> {
@@ -45,13 +47,14 @@ async function dispatcherWithAnsweredTask(): Promise<{
   fs.writeFileSync(queue, "batch_size: 2\ntasks:\n  - id: T1\n    status: running\n");
   dcur.context.queue_file = queue;
   await storage.write(disp.sessionId, dcur);
-  const task = await engine.start("batch-task", undefined, disp.sessionId, d, undefined, {
+  await engine.linkAgent(disp.sessionId, DISPATCHER, "driver");
+  const task = await engine.start("batch-task", DISPATCHER, disp.sessionId, d, undefined, {
     task: "T1",
   });
   await engine.setContext(disp.sessionId, "tasks", `T1=${task.sessionId} driver=drv1`);
   // the parent's answer, recorded in the engine on the task session (the line's own example key)
   await engine.setContext(task.sessionId, "parent_answer", ANSWER);
-  return { engine, disp: disp.sessionId, task: task.sessionId };
+  return { engine, storage, disp: disp.sessionId, task: task.sessionId };
 }
 
 describe("a parent answer recorded in the engine is relayed by the dispatcher", () => {
@@ -91,7 +94,8 @@ describe("the engine holds the answer until the dispatcher clears it", () => {
   });
 
   it("context_set of parent_answer names the dispatcher session that relays it", async () => {
-    const { engine, task, disp } = await dispatcherWithAnsweredTask();
+    const { engine, storage, task, disp } = await dispatcherWithAnsweredTask();
+    await storage.update(disp, session => session && { ...session, agent_id: undefined });
     expect(engine.parentAnswerNote(task)).toContain(disp);
     expect(engine.parentAnswerNote(task)).toContain("held by the engine");
   });
@@ -102,14 +106,12 @@ describe("the engine holds the answer until the dispatcher clears it", () => {
     const storage = new InMemoryStorage();
     const engine = new Engine(storage, new Loader(TEMPLATES, d, null), new Executor());
     const disp = await engine.start("batch");
-    const dcur = storage.read(disp.sessionId)!;
-    dcur.context.dispatcher_call = "DRIVER — the dispatcher";
-    await storage.write(disp.sessionId, { ...dcur, agent_id: "disp-agent" });
-    const task = await engine.start("batch-task", undefined, disp.sessionId, d, undefined, {
+    await engine.linkAgent(disp.sessionId, DISPATCHER, "driver");
+    const task = await engine.start("batch-task", DISPATCHER, disp.sessionId, d, undefined, {
       task: "T1",
     });
     const note = engine.parentAnswerNote(task.sessionId)!;
-    expect(note).toContain('SendMessage({ to: "disp-agent", message: "answer" })');
+    expect(note).toContain(`SendMessage({ to: "${DISPATCHER}", message: "answer" })`);
     expect(note).toContain("no SendMessage to the driver");
   });
 

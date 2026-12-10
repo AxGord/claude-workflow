@@ -33,6 +33,14 @@ export class InMemoryStorage implements Storage {
     this._data.set(sessionId, state);
   }
 
+  async withParentLock<T>(
+    sessionId: string,
+    reserve: (parent: SessionState | null) => Promise<T>,
+  ): Promise<T> {
+    // In-memory reads and writes publish synchronously, including inside reserve.
+    return reserve(this.read(sessionId));
+  }
+
   async update(
     sessionId: string,
     change: (current: SessionState | null) => SessionState | null,

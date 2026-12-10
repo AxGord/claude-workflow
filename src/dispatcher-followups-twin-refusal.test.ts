@@ -84,7 +84,15 @@ async function twinOf(task: string) {
   };
   const id = (t: string) => /SESSION: (\w+)/.exec(t)![1];
   const d = id((await call("start", { workflow: "disp", reply: "id" })).text);
-  const start = { workflow: task, reply: "id", parent_session_id: d, context: { task: "T1" } };
+  const actor = "ae7ba885586291184";
+  await engine.linkAgent(d, actor, "driver");
+  const start = {
+    workflow: task,
+    reply: "id",
+    parent_session_id: d,
+    actor,
+    context: { task: "T1" },
+  };
   const p = id((await call("start", start)).text);
   const twin = await call("start", start);
   return { loader, storage, p, twin, call };

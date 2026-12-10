@@ -111,6 +111,7 @@ export function parseSession(text: string): Parsed | null {
   const queueFile = !j.parent_session_id && typeof ctx.queue_file === 'string' ? ctx.queue_file : ''
   if (stack.length === 0) return { mtime: 0, row: null, claude, queueFile: '', execRc: '', step: null }
   const frame = stack[j.active_frame ?? 0] ?? stack[stack.length - 1]
+  const agent = frame?.dispatcher ? frame.dispatcher.agent_id : j.agent_id
   // the queue line a task session runs: slice-pipeline names it `slice`, engine-task and the generic task workflows `task`
   const tag = typeof ctx.slice === 'string' ? ctx.slice : typeof ctx.task === 'string' && /^[A-Za-z0-9][A-Za-z0-9-]*$/.test(ctx.task) ? ctx.task : ''
   const state = String(frame?.current_state ?? '?')
@@ -139,16 +140,16 @@ export function parseSession(text: string): Parsed | null {
       state,
       tag,
       since: done.at(-1)?.at || Date.parse(String(j.started_at ?? '')) || 0,
-      isWorking: Boolean(j.running_exec) || typeof j.agent_id === 'string',
-      agent: typeof j.agent_id === 'string' ? j.agent_id : '',
+      isWorking: Boolean(j.running_exec) || typeof agent === 'string',
+      agent: typeof agent === 'string' ? agent : '',
       visit: Number(frame?.state_visits?.[state] ?? 0),
       ...(codexWait ? { codexWait } : {}),
       ...(held !== '' ? { held } : {}),
-      ...(!j.suspended_at && !j.agent_id && typeof mainWake?.id === 'string' && typeof mainWake?.message === 'string' && ctx.owner_wake_claimed !== `main:${mainWake.id}` ? { mainWake: { id: mainWake.id, message: mainWake.message } } : {}),
+      ...(!j.suspended_at && !agent && typeof mainWake?.id === 'string' && typeof mainWake?.message === 'string' && ctx.owner_wake_claimed !== `main:${mainWake.id}` ? { mainWake: { id: mainWake.id, message: mainWake.message } } : {}),
       ...(!j.suspended_at && typeof ctx.wake_owed === 'string' && ctx.wake_owed !== '' && ctx.owner_wake_claimed !== `agent:${ctx.wake_owed}` ? { wake: ctx.wake_owed } : {}),
       recent: done.slice(-RECENT),
       next: [],
-      ...(typeof j.agent_id === 'string' && Number.isFinite(agentAt) ? { agentAt } : {}),
+      ...(typeof agent === 'string' && Number.isFinite(agentAt) ? { agentAt } : {}),
       ...(run && Number.isFinite(execSince) ? { exec: { state: String(run.state ?? state), since: execSince, command: '', timeoutMs: 0 } } : {}),
       ...(ended
         ? { lastExec: { state: String(ended.from ?? ended.to ?? ''), code: ended.exit_code as number, ms: Number(ended.duration_ms ?? 0), at: Date.parse(String(ended.at ?? '')) || 0 } }
@@ -1158,7 +1159,7 @@ async function sendDispatcherWake($: any, agent: string, text: string, row?: Ses
       !String(result?.reason ?? '').includes('no live teammate of this session has the address')) return false
   const id = JSON.stringify(row.id)
   const refill = row.state === 'collect' && text === 'lines added' ? ' Then send the new dispatcher `refill`.' : ''
-  return `Dispatcher session ${row.id} is at ${row.state} and its linked agent is gone. Read status({ session_id: ${id}, key: "dispatcher_call" }), then spawn and link the replacement using that DRIVER block.${refill}`
+  return `Dispatcher session ${row.id} is at ${row.state} and its linked agent is gone. Read status({ session_id: ${id}, key: "dispatcher_call" }), then spawn and link the replacement using that DRIVER block. Once link_agent succeeds, send it \`continue\`.${refill}`
 }
 
 const wakesSending = new Set<string>()

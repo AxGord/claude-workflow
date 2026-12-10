@@ -12,6 +12,7 @@ import { InMemoryStorage, cleanupDir } from "./test-helpers.js";
 // the driver woken after the reset ends WAITING without messaging it. The STALE line the parent reads must not
 // tell it to wait on such a worker ("wait, not gone"); it says to SendMessage the driver to wake its agent.
 const TEMPLATES = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "templates");
+const DISPATCHER = "ad111111111111111";
 const dirs: string[] = [];
 afterEach(() => {
   for (const d of dirs.splice(0)) cleanupDir(d);
@@ -31,7 +32,8 @@ async function staleLine(ageMs: number, linkAgeMs: number = ageMs): Promise<stri
   fs.writeFileSync(queue, "batch_size: 2\ntasks:\n  - id: T1\n    status: running\n");
   dcur.context.queue_file = queue;
   await storage.write(disp.sessionId, dcur);
-  const task = await engine.start("batch-task", undefined, disp.sessionId, d, undefined, {
+  await engine.linkAgent(disp.sessionId, DISPATCHER, "driver");
+  const task = await engine.start("batch-task", DISPATCHER, disp.sessionId, d, undefined, {
     task: "T1",
   });
   const tcur = storage.read(task.sessionId)!;

@@ -71,6 +71,7 @@ describe("a task session started by a dispatcher", () => {
         workflow: "task",
         reply: "id",
         parent_session_id: d,
+        actor: "ae7ba885586291184",
         context: { task: "T1" },
       }),
     )![1];

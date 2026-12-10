@@ -64,7 +64,7 @@ async function setup() {
     return cur;
   });
   await call("link_agent", { session_id: d, agent_id: AGENT });
-  const task = await engine.start("batch-task", undefined, d, dir, undefined, { task: "T1" });
+  const task = await engine.start("batch-task", AGENT, d, dir, undefined, { task: "T1" });
   await call("link_agent", { session_id: task.sessionId, agent_id: "worker1", role: "worker" });
   expect(storage.read(d)!.stack[0].current_state).toBe("collect");
   const owed = () => storage.read(d)!.context[WAKE_OWED_KEY];
@@ -116,7 +116,7 @@ describe("a dispatcher idle at collect with every running task session stale", (
   it("a fresh episode wakes again while the key of an earlier wake still stands", async () => {
     const { engine, call, dir, d, task, owed, wait } = await setup();
     await wait(35);
-    const second = await engine.start("batch-task", undefined, d, dir, undefined, { task: "T2" });
+    const second = await engine.start("batch-task", AGENT, d, dir, undefined, { task: "T2" });
     await call("link_agent", { session_id: second.sessionId, agent_id: "worker2", role: "worker" });
     await wait(30);
     const first = owed();

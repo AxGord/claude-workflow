@@ -4,12 +4,12 @@
 // one call that makes it pick. Both use Engine.pickOnQueueWrite for report refills and wakes owed to main.
 import path from "node:path";
 import type { HeaderResult } from "./queue.js";
-import { dispatcherHolds, where } from "./takeover.js";
+import { dispatcherHandoffOf, where } from "./takeover.js";
 import type { SessionState } from "./types.js";
 
 /** The owner of a queue with no active dispatcher must start one before it can pick. */
 export function startDispatcherMessage(file: string): string {
-  return `The queue ${JSON.stringify(file)} can admit work. Start a dispatcher session for this queue with the \`start\` tool, using the project's dispatch workflow or the bundled \`batch\`. Follow its queue setup and spawn and link the dispatcher if \`start\` returns a DRIVER block. Otherwise drive the session through pick and dispatch.`;
+  return `The queue ${JSON.stringify(file)} can admit work. Start a dispatcher session for this queue with the \`start\` tool, using the project's dispatch workflow or the bundled \`batch\`. Follow its queue setup and spawn, link and wake the dispatcher if \`start\` returns a DRIVER block. Otherwise drive the session through pick and dispatch.`;
 }
 
 /**
@@ -57,7 +57,7 @@ export function windowNudge(
   for (const s of dispatcherSessionsOf(sessions, file)) {
     const at = s.stack[s.active_frame].current_state;
     const id = s.session_id;
-    const agent = dispatcherHolds(s) ? s.agent_id : undefined;
+    const agent = dispatcherHandoffOf(s)?.agent_id;
     const send = (message: string, transition: string): string =>
       agent !== undefined
         ? `SendMessage({ to: "${agent}", message: "${message}" })`

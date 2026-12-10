@@ -83,7 +83,7 @@ function mount() {
       .map(t => t.id);
   const startRunning = async (id: string) => {
     for (const task of running())
-      await engine.start("batch-task", undefined, id, dir, undefined, { task, difficulty: 3 });
+      await engine.start("batch-task", AGENT, id, dir, undefined, { task, difficulty: 3 });
   };
   return { dir, queue, call, write, session, storage, stateOf, running, startRunning };
 }

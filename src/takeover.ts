@@ -2,7 +2,7 @@
 // shared by `Engine.resume` and the SessionStart hook's `session-cli.js`, which
 // runs without a server (Storage only).
 import type { Storage } from "./storage.js";
-import type { SessionState } from "./types.js";
+import type { SessionState, StackFrame } from "./types.js";
 import { OWNER_START_KEY, ownerAlive, processStart } from "./process.js";
 import { Executor } from "./executor.js";
 import { currentStep, listedStanding, type IsRoute } from "./agent-link.js";
@@ -49,6 +49,9 @@ export interface NewOwner {
   readonly force?: boolean;
 }
 
+/** Upgrade a saved nested campaign while its session lock is held. */
+export type MigrateNestedDispatcher = (session: SessionState) => SessionState;
+
 /**
  * Hand `rootId` and its active descendants to `owner`, each under its own
  * file lock (`Storage.update`) — except a descendant another live process
@@ -63,6 +66,7 @@ export async function takeOver(
   owner: NewOwner,
   at: string,
   scope: "root" | "tree",
+  migrateNestedDispatcher?: MigrateNestedDispatcher,
 ): Promise<string[]> {
   const written: string[] = [];
   const ownerStart = processStart(owner.pid);
@@ -73,6 +77,7 @@ export async function takeOver(
       const held = cur.context.claude_code_pid;
       const heldLive = typeof held === "number" && held !== owner.pid && ownerAlive(cur.context);
       if (id !== rootId && !cur.suspended_at && heldLive && !owner.force) return null;
+      const session = migrateNestedDispatcher?.(cur) ?? cur;
       const forcedFrom = owner.force && heldLive ? held : undefined;
       const wake = scope === "tree" || id === rootId;
       const restamp =
@@ -83,6 +88,7 @@ export async function takeOver(
         typeof cur.context[OWNER_START_KEY] === "string" &&
         cur.context[OWNER_START_KEY] !== ownerStart;
       if (
+        session === cur &&
         cur.context.claude_code_pid === owner.pid &&
         !(wake && cur.suspended_at) &&
         !restamp &&
@@ -90,10 +96,10 @@ export async function takeOver(
         forcedFrom === undefined
       )
         return null;
-      const kept = { ...cur.context };
+      const kept = { ...session.context };
       delete kept[OWNER_START_KEY];
       return {
-        ...cur,
+        ...session,
         context: {
           ...kept,
           claude_code_pid: owner.pid,
@@ -134,6 +140,7 @@ export async function pickUpConversation(
   claudeSessionId: string,
   pid: number,
   at: string,
+  migrateNestedDispatcher?: MigrateNestedDispatcher,
 ): Promise<SessionState[]> {
   const all = storage.readAll();
   const left = all.filter(s => {
@@ -147,7 +154,14 @@ export async function pickUpConversation(
   const activeIds = new Set(all.filter(s => s.stack?.length > 0).map(s => s.session_id));
   const roots = left.filter(s => !s.parent_session_id || !activeIds.has(s.parent_session_id));
   for (const root of roots)
-    await takeOver(storage, root.session_id, { pid, claudeSessionId }, at, "tree");
+    await takeOver(
+      storage,
+      root.session_id,
+      { pid, claudeSessionId },
+      at,
+      "tree",
+      migrateNestedDispatcher,
+    );
   return roots
     .map(r => storage.read(r.session_id))
     .filter((s): s is SessionState => !!s && s.stack.length > 0);
@@ -234,18 +248,28 @@ export function earlierVisitNote(
   return `linked at its parent's ${now.state} visit ${s.agent_step.visit}, the parent is now at visit ${now.visit}: an earlier visit's agent — not woken; ${abortHint(s, parent)} once it is not needed`;
 }
 
-/**
- * Whether a dispatcher agent has the root: `dispatcher_call` in its context AND an agent linked to it or
- * the root past the state the conversation drives itself (`dispatcher_after`; none = from the start).
- * Before that the conversation still drives the root, and nothing here applies.
- */
+/** The current campaign's saved handoff. Root campaigns also support the original session-level keys. */
+export function dispatcherHandoffOf(session: SessionState): StackFrame["dispatcher"] {
+  const frame = session.stack[session.active_frame];
+  if (!frame || session.active_frame > 0) return frame?.dispatcher;
+  const call = session.context[DISPATCHER_CALL_KEY];
+  if (typeof call !== "string" || call === "") return undefined;
+  const after = session.context[DISPATCHER_AFTER_KEY];
+  return { call, after: typeof after === "string" ? after : undefined, agent_id: session.agent_id };
+}
+
+/** Whether the current campaign is linked or has left the main conversation's last setup state. */
 export function dispatcherHolds(root: SessionState): boolean {
-  const block = root.context[DISPATCHER_CALL_KEY];
-  if (typeof block !== "string" || block === "") return false;
-  if (root.agent_id) return true;
-  const after = root.context[DISPATCHER_AFTER_KEY];
-  if (typeof after !== "string" || after === "") return true;
-  return root.history.some(h => h.frame === 0 && h.from === after);
+  const handoff = dispatcherHandoffOf(root);
+  if (!handoff) return false;
+  if (handoff.agent_id || !handoff.after) return true;
+  for (let i = root.history.length - 1; i >= 0; i--) {
+    const entry = root.history[i];
+    if (entry.frame !== root.active_frame) continue;
+    if (entry.event === "push") break;
+    if (entry.from === handoff.after) return true;
+  }
+  return false;
 }
 
 /** One `ID=P driver=<agent>` entry of a dispatcher's `tasks` key: its task label, session id and the driver written for it. */
@@ -282,14 +306,15 @@ export function dispatcherWakeLines(root: SessionState, indent: string, below: n
   if (!dispatcherHolds(root)) return [];
   const id = root.session_id;
   const head = `${indent}DISPATCHER — a dispatcher agent drives ${id}: wake ONLY it; the ${below} session(s) of its \`tasks\` key and below them are its to wake, never yours:`;
-  if (!root.agent_id)
+  const agent = dispatcherHandoffOf(root)?.agent_id;
+  if (!agent)
     return [
       head,
       `${indent}  no agent linked — spawn it from ${STATUS_TOOL}({ session_id: '${id}', key: '${DISPATCHER_CALL_KEY}' }), link_agent it (role "driver"), then SendMessage it "restarted: wake the task drivers"`,
     ];
   return [
     head,
-    `${indent}  SendMessage({ to: "${root.agent_id}", message: "Continue — the run was restarted: call ${STATUS_TOOL}({ session_id: '${id}' }) — NOT start(), NOT resume() — then wake each task driver of its \`tasks\` key as your instructions' § After a restart say." })`,
+    `${indent}  SendMessage({ to: "${agent}", message: "Continue — the run was restarted: call ${STATUS_TOOL}({ session_id: '${id}' }) — NOT start(), NOT resume() — then wake each task driver of its \`tasks\` key as your instructions' § After a restart say." })`,
     `${indent}  that SendMessage fails → spawn a fresh one from ${STATUS_TOOL}({ session_id: '${id}', key: '${DISPATCHER_CALL_KEY}' }), link_agent it (role "driver"), and send it the same message`,
   ];
 }

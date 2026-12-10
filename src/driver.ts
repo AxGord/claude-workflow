@@ -104,12 +104,12 @@ export function renderDriverCall(i: DriverCallInput): string {
 /** The Agent call's `subagent_type` when `dispatcher.agent_type` is not set: the plugin's agents/dispatcher.md. */
 export const DEFAULT_DISPATCHER_AGENT_TYPE = "workflow:dispatcher";
 
-/** The context key `start` keeps the dispatcher's rendered call in; its presence on a session = the opt-in was on at its start. */
+/** The dispatcher call exposed by status. Root campaigns and older saved sessions store it in context. */
 export const DISPATCHER_CALL_KEY = "dispatcher_call";
-/** A task session's context key holding its dispatcher's agent id: a driver checks a relayed decision's sender against it, never against its memory. */
+/** The linked dispatcher's id, used as the task start actor and to check relayed decisions on task sessions. */
 export const DISPATCHER_AGENT_KEY = "dispatcher_agent";
 
-/** The context key holding the workflow's `dispatcher.after` state, when it names one: the main conversation's last own state. */
+/** The saved `dispatcher.after` for root campaigns and older sessions: main's last setup state. */
 export const DISPATCHER_AFTER_KEY = "dispatcher_after";
 
 /** Claude Code's nesting limit: main → dispatcher → task driver → worker → the worker's helper needs 4. */
@@ -140,8 +140,11 @@ export function dispatcherPrompt(i: DispatcherCallInput): string {
   const d = i.sessionId;
   return [
     `You are the dispatcher of the batch session D = ${d} (it holds the step — never call start() for it;`,
-    `every start() you make carries parent_session_id: "${d}"). First read your instructions whole:`,
-    `${i.instructions} — then \`status({session_id: "${d}"})\` and drive its \`dispatch\` and \`collect\` states as`,
+    `every task start() carries parent_session_id: "${d}" and actor: your linked agent id). First read your instructions whole:`,
+    i.instructions,
+    "First wait for main's post-link wake (`continue` or the explicit restart wake).",
+    `Only after the wake, read your linked id with status({session_id: "${d}", key: "${DISPATCHER_AGENT_KEY}"}).`,
+    `Then \`status({session_id: "${d}"})\` and drive its \`dispatch\` and \`collect\` states as`,
     "the instructions say; after that every `transition` reply IS the next prompt. Spawned on a running session",
     "(D is past its first dispatch): its context keys `tasks` and `lessons_pending` are the truth, not a memory —",
     "wake or re-spawn a task driver only when the main conversation's message says the run was restarted.",
@@ -159,7 +162,7 @@ export function renderDispatcherCall(i: DispatcherCallInput): string {
     .map(l => `    ${l}`)
     .join("\n");
   const when = disp.after
-    ? `once it has left \`${disp.after}\` (the states up to it are yours; the reply that leaves it repeats this block — act on none of the prompt above it)`
+    ? `once it has left \`${disp.after}\` (the states up to it are yours; the reply that leaves it repeats this block)`
     : "from here on";
   const lines = [
     "---",
@@ -167,6 +170,7 @@ export function renderDispatcherCall(i: DispatcherCallInput): string {
     `\`link_agent({session_id: "${d}", agent_id: <its id>, role: "driver"})\` and take no transition of ${d} while it drives:`,
     `  model: ${disp.model}, effort: ${disp.effort}, run_in_background: true, subagent_type: ${JSON.stringify(disp.agent_type ?? DEFAULT_DISPATCHER_AGENT_TYPE)}, description: "dispatch ${d}", prompt:`,
     prompt,
+    "Once link_agent succeeds, send the new dispatcher `continue` (or its explicit restart wake). It waits for this message before reading its id.",
     "It messages you (SendMessage to main; Claude Code accepts one SubagentHandback per result, so it never uses it for these) ONLY with these six, and keeps running:",
     '- a task driver\'s `NEEDS-PARENT … driver=<agent id> routes=<a|b|c>` line → record the answer in the engine: `context_set({session_id: <its session=>, key: "parent_answer", value: "<route or decision>"})` (a route only from `routes=`); the reply names the dispatcher to wake (`SendMessage`, message `answer`). The engine holds the answer until the dispatcher has relayed it to the driver (`collect` cannot end meanwhile); the driver then reports to the dispatcher, which frees the slot: no SendMessage to the driver, no driver notification reaches you;',
     `- \`LESSONS lands=<n> …\` + the drivers' last lines of those lands, copied, not judged → treat each as ${d}'s \`collect\` prompt says for a landed task (\`status\` shows it);`,
@@ -179,7 +183,7 @@ export function renderDispatcherCall(i: DispatcherCallInput): string {
     "- a route you name is one of the line's `routes=` (the engine's TRANSITIONS of that state at that moment): never a route you remember, the state may lack it;",
     "- a `queue_add` / `queue_add_batch` / `queue_edit` / `queue_mark` (to `promoted`) that makes a line admissible while a slot is free: the engine takes the pick of the dispatcher agent's session itself and the plan pane wakes its agent; without the pane the answer names the `SendMessage` `dispatch` you send (an extra wake is harmless); for a session this conversation drives it names the one `refill` call;",
     "- a raised window (`queue_header` / `wf-queue --batch-size`, a lifted pause): the answer names this dispatcher session, its state and the call, `lines added` at `collect` or `retry` at `paused`; an edit of the queue file by hand is noticed by nobody;",
-    "- if the plan pane asks you to wake an agentless dispatcher, take the named refill if needed, then spawn and link this DRIVER block. If there is no dispatcher session for that queue, start one first.",
+    "- if the plan pane asks you to wake an agentless dispatcher, take the named refill if needed, then follow this DRIVER block to spawn, link and wake it. If there is no dispatcher session for that queue, start one first.",
     "- at `report`, a queue write can run `refill` automatically for this dispatcher. If the reply names a `dispatch` wake, the plan pane sends it or main sends it in a conversation without the pane.",
     "- a `CLOSED` line = the task session ended without landing (closed, released or stopped): the dispatcher freed the slot, and when the task workflow's terminal declares `queue_mark:` (bundled `batch-task` and its heirs) the engine has already failed or released its queue line; under any other task workflow the line may still be `running` and is yours to mark; a follow-up `queue_add` is yours to decide;",
     '- a window change meant to end with a task: `queue_header` with `until: "<TASK-ID> done"`, so the engine restores it at that line\'s mark; never a raised window you must remember to lower;',

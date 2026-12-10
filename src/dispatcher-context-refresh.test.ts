@@ -176,7 +176,7 @@ describe("the engine never replaces a dispatcher; a manual replacement is reboun
 
   it("linking a different dispatcher records the old one, and the REBIND list names each live driver until it records the rebind", async () => {
     const { engine, storage, d, wake } = await dispatcher({ context: 20_000 });
-    const task = await engine.start("task", undefined, d, undefined, undefined, { task: "T1" });
+    const task = await engine.start("task", OLD, d, undefined, undefined, { task: "T1" });
     await wake(1);
     await engine.setContext(
       d,
@@ -217,7 +217,7 @@ describe("the engine never replaces a dispatcher; a manual replacement is reboun
 
   it("after a replacement a task's answer still names the right driver: it rides the `tasks` key, not the agent", async () => {
     const { engine, storage, d } = await dispatcher({ context: 20_000 });
-    const task = await engine.start("task", undefined, d, undefined, undefined, { task: "T1" });
+    const task = await engine.start("task", OLD, d, undefined, undefined, { task: "T1" });
     await engine.setContext(d, "tasks", `T1=${task.sessionId} driver=${DRIVER}`);
     await engine.linkAgent(d, FRESH, "driver");
     await engine.setContext(task.sessionId, "parent_answer", "route=go");

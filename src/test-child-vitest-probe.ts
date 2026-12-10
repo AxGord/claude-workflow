@@ -9,8 +9,8 @@ export interface ProbeRec {
   argv1: string;
   /** pid of the outermost `workers/forks.js` process this one runs under or is; null outside one */
   outer: number | null;
-  ev: "start" | "beat";
-  at: number;
+  /** Vitest's assigned scheduling slot, recorded when the worker receives its start request */
+  poolId?: number;
 }
 
 /** `workers/forks.js` is vitest's forks-pool worker entry */
@@ -26,10 +26,19 @@ export const PROBE_SOURCE = [
   'const fs = require("node:fs");',
   'const wt = require("node:worker_threads");',
   "const a1 = process.argv[1] || '';",
-  "if (wt.isMainThread && a1.endsWith('workers/forks.js') && !process.env.WF_OUTER_WORKER) process.env.WF_OUTER_WORKER = String(process.pid);",
+  "const worker = wt.isMainThread && a1.endsWith('workers/forks.js');",
+  "if (worker && !process.env.WF_OUTER_WORKER) process.env.WF_OUTER_WORKER = String(process.pid);",
   "const outer = process.env.WF_OUTER_WORKER ? Number(process.env.WF_OUTER_WORKER) : null;",
-  "const write = ev => fs.appendFileSync(process.env.WF_PROBE_FILE, JSON.stringify({pid: process.pid, ppid: process.ppid, argv1: a1, outer, ev, at: Date.now()}) + '\\n');",
-  "write('start');",
-  "if (wt.isMainThread) setInterval(() => write('beat'), 25).unref();",
+  "const write = poolId => fs.appendFileSync(process.env.WF_PROBE_FILE, JSON.stringify({pid: process.pid, ppid: process.ppid, argv1: a1, outer, poolId}) + '\\n');",
+  "if (wt.isMainThread) write();",
+  // Observe the IPC message without opening the channel before Vitest installs its listener.
+  "if (worker && process.send) {",
+  "  const emit = process.emit;",
+  "  process.emit = function (event, ...args) {",
+  "    const message = args[0];",
+  "    if (event === 'message' && message?.__vitest_worker_request__ && message.type === 'start') write(message.poolId);",
+  "    return emit.call(this, event, ...args);",
+  "  };",
+  "}",
   "if (wt.isMainThread) process.stdout.write('probe {\"noise\": true}\\n');",
 ].join("\n");

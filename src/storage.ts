@@ -52,6 +52,19 @@ export class Storage {
     await this._locked(sessionId, () => state);
   }
 
+  /** Hold an existing parent's lock while validating and publishing a new child. */
+  public async withParentLock<T>(
+    sessionId: string,
+    reserve: (parent: SessionState | null) => Promise<T>,
+  ): Promise<T> {
+    const fp = this._filePath(sessionId);
+    if (!fs.existsSync(fp)) return reserve(null);
+    return this._withFileLock(fp, () => {
+      const current = this.read(sessionId);
+      return reserve(current?.session_id ? current : null);
+    });
+  }
+
   /**
    * Read-modify-write under the session file's lock: `change` gets the
    * session as stored now (null when there is none) and returns the state to
@@ -90,9 +103,7 @@ export class Storage {
     // proper-lockfile locks an existing file; update() reads this placeholder as no session.
     if (!fs.existsSync(fp)) fs.writeFileSync(fp, "{}");
 
-    let release: (() => Promise<void>) | undefined;
-    try {
-      release = await lockfile.lock(fp, { stale: LOCK_STALE_MS, retries: LOCK_RETRIES });
+    return this._withFileLock(fp, () => {
       const prev = this._current(sessionId);
       const state = next();
       if (state) {
@@ -107,8 +118,15 @@ export class Storage {
           );
       }
       return state;
+    });
+  }
+
+  private async _withFileLock<T>(fp: string, run: () => T | Promise<T>): Promise<T> {
+    const release = await lockfile.lock(fp, { stale: LOCK_STALE_MS, retries: LOCK_RETRIES });
+    try {
+      return await run();
     } finally {
-      if (release) await release();
+      await release();
     }
   }
 

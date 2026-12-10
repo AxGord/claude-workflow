@@ -11,6 +11,7 @@ import { InMemoryStorage, cleanupDir } from "./test-helpers.js";
 // ENG-DISPATCHER-SURFACES-STALE-TASKS: a stale task session at the dispatcher's `collect` is one
 // NEEDS-PARENT line (task, session, state, idle time, linked agent), not a bare STALE line.
 const TEMPLATES = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "templates");
+const DISPATCHER = "ad111111111111111";
 const dirs: string[] = [];
 afterEach(() => {
   for (const d of dirs.splice(0)) cleanupDir(d);
@@ -30,7 +31,8 @@ describe("dispatcher collect with a stale task session", () => {
     dcur.context.queue_file = queue;
     await storage.write(disp.sessionId, dcur);
 
-    const task = await engine.start("batch-task", undefined, disp.sessionId, d, undefined, {
+    await engine.linkAgent(disp.sessionId, DISPATCHER, "driver");
+    const task = await engine.start("batch-task", DISPATCHER, disp.sessionId, d, undefined, {
       task: "T1",
     });
     const tcur = storage.read(task.sessionId)!;

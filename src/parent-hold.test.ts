@@ -14,6 +14,7 @@ import { InMemoryStorage, cleanupDir } from "./test-helpers.js";
 // with none is refused; a met condition is one NEEDS-PARENT line, once; while unmet it silences the stale and
 // unanswered reminders of its task only up to its deadline.
 const TEMPLATES = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "templates");
+const DISPATCHER = "ad111111111111111";
 const dirs: string[] = [];
 afterEach(() => {
   for (const d of dirs.splice(0)) cleanupDir(d);
@@ -38,7 +39,8 @@ async function setup(state = "blocked", idleH = 17) {
   setQueue("running");
   dcur.context.queue_file = queue;
   await storage.write(disp.sessionId, dcur);
-  const task = await engine.start("batch-task", undefined, disp.sessionId, d, undefined, {
+  await engine.linkAgent(disp.sessionId, DISPATCHER, "driver");
+  const task = await engine.start("batch-task", DISPATCHER, disp.sessionId, d, undefined, {
     task: "T1",
   });
   const tcur = storage.read(task.sessionId)!;
