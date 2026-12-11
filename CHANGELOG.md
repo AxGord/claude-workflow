@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Engine tasks allow three review fix rounds and four review visits before the fourth FIXES blocks.
+  Model escalation starts on the third fix; gate and parent-fix budgets remain separate. `src/engine-task-fix-budget.test.ts` pins approval
+  after three fixes and the fourth-FIXES cap; `src/engine-task-codex.test.ts` pins the driver and fallback budgets.
+  `src/review-visits-verify-only-fix.test.ts`, `src/blocked-routes-back-to-codex-fix.test.ts`, and
+  `src/parent-edited-review.test.ts` cover the revised visit limits and parent-directed routes.
+
 - Retained gate output prioritizes diagnostic lines over passing tests whose names mention failures
   or errors. `src/gate-output-passing-repro.test.ts` pins the reported Vitest failure;
   `src/gate-output-kept.test.ts` pins diagnostic forms, generic failure priority, sentence-ending

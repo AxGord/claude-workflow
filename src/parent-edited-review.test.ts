@@ -117,13 +117,13 @@ const visited = (s: { history: { to: string }[] }) => s.history.map(h => h.to);
 describe("engine-task: parent-directed gates after a block", () => {
   it("reviews a parent-edited tip after the normal review budget is exhausted and lands on approval", async () => {
     const { to, engine, id, WT } = await sandbox();
-    for (let round = 0; round < 3; round++) {
+    for (let round = 0; round < 4; round++) {
       expect((await to("check")).currentStateName).toBe("review");
       const filed = await engine.transition(id, "filed", undefined, {
         review_text: "FIXES:\n1. correct the code",
         reviewed_sha: git(WT, "rev-parse", "HEAD"),
       });
-      if (round < 2) {
+      if (round < 3) {
         expect(filed.currentStateName).toBe("work");
         writeFileSync(join(WT, "src/y.ts"), `const l1 = ${20 + round};\n`);
         git(WT, "commit", "-qa", "--amend", "--no-edit");
@@ -206,11 +206,15 @@ describe("engine-task: parent-directed gates after a block", () => {
       approved_review: "",
     });
     expect((await to("codex")).currentStateName).toBe("blocked");
+    for (let visit = 3; visit <= 4; visit++) {
+      expect((await to("parent_edited")).currentStateName).toBe("parent_review");
+      expect((await to("codex")).currentStateName).toBe("blocked");
+    }
     const exhausted = await to("parent_edited");
     expect(exhausted.currentStateName).toBe("blocked");
     expect(visited(exhausted)).toContain("parent_review_exhausted");
     expect(storage.read(id)?.last_action_result?.stdout).toContain(
-      "parent-directed review refused",
+      "parent-directed review refused: its four review visits are exhausted",
     );
   }, 60000);
 

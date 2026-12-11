@@ -3,11 +3,37 @@ extends: batch-task
 max_transitions: 160
 description: "One slice of the workflow engine itself (a line of this repo's .claude/batch/queue.md, or a line with `workflow: engine-task` in another project's queue): claim → project_prepare [exec: worktree <repo>/../.wt/<repo-name>/<ID> (outside /tmp: a reboot keeps it; a surviving branch whose directory is gone is re-attached), branch eng/<id>, node_modules linked] → work (one worker agent, no workflow tools) → project_gate [exec: npm run check under the pool; failures the slice can fix loop through gate_fix up to three times] → review_route [exec: a round with no code change since the reviewed commit skips `review`: MERGE → land, FIXES or a code-changing rebase_fix → review_verify] → review (one read-only reviewer: MERGE / FIXES) → project_land [exec: ff-merge into master + npm run build; master moved → rebase + gate again] → mark_done → lessons_file (the agents' lesson records → queue lines / triage rows, never fails the land) → cleanup → done (says whether Claude needs a restart). A line with `executor: codex` (or a queue header's) runs every stage of its model_table on Codex by the engine's default Codex table (docs/queue.md § The engine's default Codex rows); A failed Codex run uses the Claude fallback by default. With `codex.on_failure: wait`, the stage stays on Codex or blocks with the reason."
 
-# The model table is batch-task's (Claude rows by difficulty); an `executor: codex` line gets the engine's default Codex rows over
+# The model table follows batch-task's Claude rows, escalating on the third fix; an `executor: codex` line gets the engine's default Codex rows over
 # it, on the account the project's settings.local.json names (never written here). A user's own rows for this workflow go to
-# `model_table.engine-task` there. The repro, work, fix, rebase and both review rounds have Codex paths below.
+# `model_table.engine-task` there. The repro, work, fix, rebase and all review rounds have Codex paths below.
 # The session's cwd is the engine's main checkout (the dispatcher starts it there). The live server and the
 # installed hooks run from that checkout's build/: the worker never touches it, only project_land does.
+model_table:
+  stages:
+    plan:
+      - { upto: 3, model: sonnet, effort: high }
+      - { upto: 6, model: opus, effort: high }
+      - { upto: 8, model: opus, effort: high }
+      - { upto: 10, model: opus, effort: xhigh }
+    execute:
+      - { upto: 3, model: sonnet, effort: high }
+      - { upto: 6, model: sonnet, effort: high }
+      - { upto: 8, model: opus, effort: high }
+      - { upto: 10, model: opus, effort: xhigh }
+    review:
+      - { upto: 8, model: opus, effort: high }
+      - { upto: 10, model: opus, effort: xhigh }
+    review_verify:
+      - { upto: 10, model: sonnet, effort: high }
+    fix:
+      - { upto: 6, model: sonnet, effort: high }
+      - { upto: 10, model: opus, effort: high }
+  escalate:
+    work: 4
+  review:
+    light: { model: sonnet, effort: medium }
+
+
 states:
   project_prepare:
     station: false
@@ -40,6 +66,7 @@ states:
     timeout: 120000
     context_set:
       wt: "{{stdout}}"
+      max_fixes: "4"
     on_success: project_branch
     on_error: prepare_failed
 
@@ -164,12 +191,12 @@ states:
       close: closed
 
   work:
-    max_visits: 3
+    max_visits: 4
     on_exhausted: blocked
     prompt: |-
       {{stderr}}
       Worktree {{context.wt}}, branch `{{context.branch}}` from master; its `node_modules` is a symlink to the main
-      checkout's (ignored, never committed). Visit {{visits.work}} of 3.
+      checkout's (ignored, never committed). Visit {{visits.work}} of 4.
       Executor first: the first round uses `model` (`{{context.model}}`). When it starts with `codex:`, take ONE `transition` `codex`. On a fix round read the current `model_fix` and `effort_fix` with `status`. When `model_fix` starts with `codex:`, take ONE `transition` `codex_fix` with `set: {fix_cause: "<the cause verbatim: the review's FIXES list>"}`. The engine runs the Codex round, routes it to `check`, and applies the project's failure policy before a Claude rerun.
       First visit — spawn ONE worker: Agent, model {{context.model}}, effort {{context.effort}} (`-` → high),
       prompt:
@@ -350,7 +377,7 @@ states:
     default: blocked
 
   review_verify:
-    max_visits: 2
+    max_visits: 3
     on_exhausted: blocked
     prompt: |-
       A round of {{context.task}} on top of the reviewed commit {{context.reviewed_sha}} needs no full review:
@@ -612,10 +639,11 @@ states:
     transitions: { check: work_check, codex_fix: gate_fix_codex, blocked: blocked }
 
   review:
-    max_visits: 3
+    max_visits: 4
     on_exhausted: blocked
     prompt: &review_prompt |-
-      Gate green on `{{context.branch}}`:
+      Gate green on `{{context.branch}}`. The fourth review FIXES reaches the round cap; hand the parent
+      `reason=round cap: fourth review FIXES (review visit {{visits.review}})`; earlier FIXES go to the worker.
       {{stdout}}
       Executor first: `review_model` is `{{context.review_model}}` (empty → `model`). When it starts with `codex:` the round runs on Codex, never as an Agent or a SendMessage: ONE `transition` `codex` (every round is a fresh run; its brief carries the previous review and the reviewed commit); the engine files the answer itself and routes MERGE → land, FIXES → work The engine applies the project's Codex failure policy before any Claude rerun.
       Re-entered after a FIXES round (context `reviewer_agent` is set): do not spawn. SendMessage that reviewer: "Fix
@@ -657,7 +685,7 @@ states:
       codex: review_codex
 
   parent_review:
-    max_visits: 2
+    max_visits: 4
     on_exhausted: parent_review_exhausted
     prompt: *review_prompt
     transitions: *review_transitions
@@ -666,7 +694,7 @@ states:
     station: false
     type: exec
     command: |-
-      echo "parent-directed review refused: its two review visits are exhausted; parent action is required"
+      echo "parent-directed review refused: its four review visits are exhausted; parent action is required"
     on_success: blocked
     on_error: blocked
 
@@ -696,7 +724,10 @@ states:
         MERGE) if [ -n "$PENDING" ] && [ "$PENDING" = "$REVIEWED" ] && [ "$last" = MERGE ]; then
                  printf 'MERGE %s' "$REVIEWED"
                fi;;
-        *) exit 10;;
+        *) if [ "$PARENT_EXACT" != yes ] && [ "${REVIEW_VISITS:-0}" -ge 4 ]; then
+             label=review; [ "$STAGE" != review ] || label='Codex review'
+             echo "round cap: fourth review FIXES ($label visit $REVIEW_VISITS)"; exit 13
+           fi; exit 10;;
       esac
     env:
       TEXT: "{{context.review_text}}"
@@ -704,10 +735,13 @@ states:
       TASK: "{{context.task}}"
       PENDING: "{{context.review_pending_sha}}"
       REVIEWED: "{{context.reviewed_sha}}"
+      REVIEW_VISITS: "{{visits.review}}"
+      PARENT_EXACT: "{{context.parent_exact_review}}"
+      STAGE: "{{context.codex_stage}}"
     timeout: 10000
     context_set:
       approved_review: "{{stdout}}"
-    cases: { "0": review_contradiction_merge, "10": work, "11": review_refile, "12": review_contradiction }
+    cases: { "0": review_contradiction_merge, "10": work, "11": review_refile, "12": review_contradiction, "13": blocked }
     default: work
 
   review_contradiction:
@@ -1525,7 +1559,7 @@ states:
 
   fix_claude:
     claude_fallback: true
-    max_visits: 2
+    max_visits: 3
     on_exhausted: blocked
     prompt: &fix_claude_prompt |-
       The Codex fix round of {{context.task}} fell back to Claude ({{context.codex_fell_back}}). Worktree {{context.wt}}, branch `{{context.branch}}`.
@@ -1554,7 +1588,7 @@ states:
 
   review_claude:
     claude_fallback: true
-    max_visits: 2
+    max_visits: 4
     on_exhausted: blocked
     prompt: |-
       The Codex review of {{context.task}} fell back to Claude ({{context.codex_fell_back}}). Worktree {{context.wt}}.
@@ -1568,7 +1602,7 @@ states:
 
   review_verify_claude:
     claude_fallback: true
-    max_visits: 2
+    max_visits: 3
     on_exhausted: blocked
     prompt: |-
       The Codex verify-only review of {{context.task}} fell back to Claude ({{context.codex_fell_back}}). Worktree {{context.wt}}.
@@ -1719,7 +1753,7 @@ states:
       For review FIXES or a red gate the parent wants Codex to fix, take `parent_fix` with
       `set: {parent_fix_brief: "<the parent's FIXES list or gate instructions verbatim>"}`. The brief is required.
       The engine runs the configured Codex fix chain, then checks and gates the branch before reviewing its exact tip.
-      Each accepted fix opens a fresh two-visit parent review budget.
+      Each accepted fix opens a fresh four-visit parent review budget.
       Two parent fix rounds are available. An exhausted request returns here with the reason.
       On `close` or `stop`: `queue_mark({file: "{{context.queue_file}}", id: "{{context.task}}", to:
       "failed", note: "<the reason, one line>"})`; include any width diagnostics from the gate output verbatim:

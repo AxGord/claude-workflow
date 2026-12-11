@@ -177,10 +177,11 @@ The hook checks staged content, skips a deleted README, and the host gate preser
 Vitest isolates home, Claude and checkout settings; test-created fixtures keep their settings.
 Playwright still finds its normal browser cache.
 
-On `engine-task`, Codex workers run static checks and focused tests before committing.
+On `engine-task`, three review fix rounds are available; a fourth review FIXES blocks for the parent.
+Codex workers run static checks and focused tests before committing.
 From `blocked`, the parent can request `parent_fix` with a nonempty `set.parent_fix_brief` in the same transition.
 It runs the configured Codex fix chain with the usual limit waits and retries, then checks and gates the branch.
-Each task has two parent-directed fix rounds. Each accepted fix opens a fresh two-visit parent review budget.
+Each task has two parent-directed fix rounds. Each accepted fix opens a fresh four-visit parent review budget.
 After `parent_fix`, `parent_edited` or `regate`, landing requires a MERGE review of the exact branch tip.
 When the review budget is exhausted, the task returns to `blocked` with the reason.
 Review FIXES cover the brief’s scenario, existing behavior regressions and requested documentation or test pins.

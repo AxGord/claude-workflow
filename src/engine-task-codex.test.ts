@@ -23,6 +23,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const FILE = path.join(ROOT, ".claude/workflows/engine-task.yaml");
 
 type State = {
+  max_visits?: number;
   command?: string;
   prompt?: string;
   transitions?: Record<string, string>;
@@ -35,7 +36,10 @@ type State = {
   context_set?: Record<string, string>;
   env?: Record<string, string>;
 };
-const def = parse(fs.readFileSync(FILE, "utf8")) as { states: Record<string, State> };
+const def = parse(fs.readFileSync(FILE, "utf8")) as {
+  states: Record<string, State>;
+  model_table: { escalate: { work: number } };
+};
 const states = def.states;
 
 const dirs: string[] = [];
@@ -89,6 +93,20 @@ const CODEX_STATES = [
 ];
 
 describe("engine-task's Codex path: wiring", () => {
+  it("sets the driver cap and budgets every ordinary review and fallback round", () => {
+    expect(states.project_prepare.context_set?.max_fixes).toBe("4");
+    expect(states.work.max_visits).toBe(4);
+    expect(def.model_table.escalate.work).toBe(4);
+    expect(states.review.max_visits).toBe(4);
+    expect(states.review_verify.max_visits).toBe(3);
+    expect(states.fix_claude.max_visits).toBe(3);
+    expect(states.review_claude.max_visits).toBe(4);
+    expect(states.review_verify_claude.max_visits).toBe(3);
+    expect(states.parent_review.max_visits).toBe(4);
+    expect(states.parent_review_exhausted.command).toContain("four review visits");
+    expect(states.review.prompt).toContain("fourth review FIXES");
+  });
+
   it("every route out of a Codex state names a state that exists, and the stages have an entry", () => {
     for (const name of CODEX_STATES) {
       const s = states[name];

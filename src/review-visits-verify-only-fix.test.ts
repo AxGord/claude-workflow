@@ -126,7 +126,7 @@ describe("engine-task: a fix round that changes no code, with review visits spen
     writeFileSync(join(WT, "src/x.ts"), "export const x = 3;\n");
     git(WT, "commit", "-q", "-a", "--amend", "-m", "the change (rebased)");
     s = await to("gate");
-    expect(s.currentStateName).toBe("review"); // review visit 3, the last one
+    expect(s.currentStateName).toBe("review"); // review visit 3
     // its only FIXES item is a check: the worker records it in CHANGELOG.md, no code change
     await set("reviewed_sha", sha());
     await set("review_text", FIXES);
@@ -281,13 +281,17 @@ describe("engine-task: a fix round that changes no code, with review visits spen
     writeFileSync(join(WT, "src/x.ts"), "export const x = 3;\n");
     git(WT, "commit", "-q", "-a", "--amend", "--no-edit");
     s = await to("gate");
-    expect(s.currentStateName).toBe("review"); // review visit 3, the last one
+    expect(s.currentStateName).toBe("review"); // review visit 3
     await set("reviewed_sha", sha());
     await set("review_text", FIXES);
     s = await to("filed");
     writeFileSync(join(WT, "src/x.ts"), "export const x = 4;\n");
     git(WT, "commit", "-q", "-a", "--amend", "--no-edit");
     s = await to("check");
+    expect(s.currentStateName).toBe("review"); // review visit 4
+    await set("reviewed_sha", sha());
+    await set("review_text", FIXES);
+    s = await to("filed");
     expect(s.currentStateName).toBe("blocked");
   }, 60000);
 

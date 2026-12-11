@@ -562,6 +562,9 @@ A Codex row's `account`, and `codex.default_account`, may be an ordered list: `[
 - Account leases serialize launches. The supervisor publishes the actual account, model and effort in the result file so the workflow can recover the pair if the launcher dies. A lease timeout preserves the last launched pair. With no launch, those fields are null.
 - Limits apply only to the current stage attempt. Queue admission and later stages use their ordinary rules. In `claude` mode, when all compatible entries answer with limits, the affected stage uses its `claude_fallback: true` state. The next stage starts its Codex chain from the beginning.
 
+`engine-task` allows three review fix rounds and four review visits; a fourth FIXES blocks for the parent.
+The model escalation moves to the third fix round. Gate fixes have a separate budget.
+
 #### Parent-directed Codex fixes
 
 When `engine-task` is blocked after review FIXES or a red gate, the parent can send the driver
@@ -570,7 +573,7 @@ When `engine-task` is blocked after review FIXES or a red gate, the parent can s
 
 The route uses the configured Codex fix chain, including its limit waits, retries and restart recovery.
 After the worktree check and a green gate, the exact tip goes through the parent-directed review path.
-Each accepted fix starts a fresh two-visit parent review budget.
+Each accepted fix starts a fresh four-visit parent review budget.
 Each task gets two parent fix rounds. Further requests return to `blocked` with the reason.
 
 #### When every account is limited

@@ -225,15 +225,30 @@ it("blocks after a fourth red gate", async () => {
   });
 });
 
-it("blocks on a third review FIXES after a gate fix", async () => {
-  await withTask([1, 0, 0, 0], async ({ check, fix, file, visits }) => {
+it("blocks on a fourth review FIXES after a gate fix", async () => {
+  await withTask([1, 0, 0, 0, 0], async ({ check, fix, file, visits }) => {
     expect((await check()).currentStateName).toBe("gate_failed");
     await fix();
-    for (const target of ["work", "work", "blocked"]) {
+    for (const target of ["work", "work", "work", "blocked"]) {
       expect((await check()).currentStateName).toBe("review");
-      expect((await file(fixes)).currentStateName).toBe(target);
+      const result = await file(fixes);
+      expect(result.currentStateName).toBe(target);
+      if (target === "blocked")
+        expect(result.prompt).toContain("round cap: fourth review FIXES (review visit 4)");
     }
-    expect(visits()).toMatchObject({ work: 3, gate_fix: 1, review: 3 });
+    expect(visits()).toMatchObject({ work: 4, gate_fix: 1, review: 4 });
+  });
+});
+
+it("lands after three review fixes", async () => {
+  await withTask([0, 0, 0, 0], async ({ check, file, visits }) => {
+    for (let round = 0; round < 3; round += 1) {
+      expect((await check()).currentStateName).toBe("review");
+      expect((await file(fixes)).currentStateName).toBe("work");
+    }
+    expect((await check()).currentStateName).toBe("review");
+    expect(visits()).toMatchObject({ work: 4, review: 4 });
+    expect((await file("MERGE")).currentStateName).toBe("(completed)");
   });
 });
 

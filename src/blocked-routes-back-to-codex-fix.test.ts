@@ -141,7 +141,7 @@ echo 10
     },
   );
 
-  // Restore the third review with all three ordinary work visits already used.
+  // Restore the fourth review with all four ordinary work visits already used.
   const session = storage.read(sessionId)!;
   await storage.write(sessionId, {
     ...session,
@@ -154,7 +154,7 @@ echo 10
       {
         ...session.stack[0],
         current_state: "review",
-        state_visits: { work: 3, review: 3, parent_review: parentReviewVisits },
+        state_visits: { work: 4, review: 4, parent_review: parentReviewVisits },
       },
     ],
   });
@@ -213,12 +213,12 @@ it("waits for the limited fix chain and resumes the same round", async () => {
   expect(storage.read(sessionId)?.stack[0].state_visits.parent_fix).toBe(1);
 });
 
-it("reviews the gated fix tip after both earlier parent review visits were spent", async () => {
-  const { fix, storage, sessionId } = await fixture({ parentReviewVisits: 2 });
+it("reviews the gated fix tip after all earlier parent review visits were spent", async () => {
+  const { fix, storage, sessionId } = await fixture({ parentReviewVisits: 4 });
   const reviewed = await fix();
   expect(reviewed.currentStateName).toBe("parent_review");
   expect(storage.read(sessionId)?.context.review_pending_sha).toBe("new-tip");
-  expect(storage.read(sessionId)?.stack[0].state_visits.parent_review).toBe(3);
+  expect(storage.read(sessionId)?.stack[0].state_visits.parent_review).toBe(5);
 });
 
 it("reaches review after two Codex limit waits and gate exits 137 then 0", async () => {
