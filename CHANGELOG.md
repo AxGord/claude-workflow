@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Restart pickup preserves an active delivery claim when more roots are posted, and queues roots added after preparation for a following turn. `src/pickup-marker-repost-claim.test.ts` pins confirmation and one delivery per root.
+
 - Read-only reviewers can run `git range-diff`, `cherry`, `diff-tree` and `whatchanged` with the existing Git output safeguards. Engine re-review prompts compare rebased patches against the approved commit and its parent, instead of relying on `ORIG_HEAD` or a diff that includes moved master commits. Pins: `src/read-only-gate-range-diff-repro.test.ts`, `src/read-only-gate.test.ts`, `src/read-only-review-range.test.ts`.
 
 - The plan pane's Next section previews pending tasks in picker order even when every task is

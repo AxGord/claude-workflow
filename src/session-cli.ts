@@ -208,7 +208,7 @@ async function ownerWake(
   return reply;
 }
 
-type PickupWake = { roots: string[]; claim?: unknown };
+type PickupWake = { roots: string[]; claim?: unknown; preparedRoots?: string[] };
 
 function pickupWakeFile(stateDir: string, owner: string, pid: number): string {
   if (!/^[a-zA-Z0-9_-]+$/.test(owner)) throw new Error("invalid pickup wake conversation ID");
@@ -237,6 +237,7 @@ async function postPickupWake(file: string, roots: readonly SessionState[]): Pro
       ? (JSON.parse(fs.readFileSync(file, "utf8")) as PickupWake)
       : undefined;
     savePickupWake(file, {
+      ...previous,
       roots: [...new Set([...(previous?.roots ?? []), ...roots.map(s => s.session_id)])],
     });
   } finally {
@@ -262,7 +263,10 @@ async function pickupWake(
     const change = changeWakeClaim(wake.claim, action, "pickup", token);
     if (!change) return "";
     if (action === "confirm") {
-      fs.unlinkSync(file);
+      const prepared = new Set(wake.preparedRoots ?? wake.roots);
+      const remaining = wake.roots.filter(id => !prepared.has(id));
+      if (remaining.length) savePickupWake(file, { roots: remaining });
+      else fs.unlinkSync(file);
       return change.reply;
     }
     let reply = change.reply;
@@ -283,7 +287,9 @@ async function pickupWake(
       }
       const engine = new Engine(storage, cliLoader(), new Executor());
       reply = formatPickupReport(storage, roots, pid, owner, s => engine.routeTest(s));
+      wake.preparedRoots = roots.map(s => s.session_id);
     }
+    if (action === "release" || action === "claim") delete wake.preparedRoots;
     savePickupWake(file, { ...wake, claim: change.claim });
     return reply;
   } finally {
