@@ -1,6 +1,7 @@
 // The SessionStart hook's access to the sessions — hooks/workflow-start.sh runs:
 //   node build/session-cli.js pickup <state-dir> <resumed-conversation-id> <claude-pid>
 //   node build/session-cli.js active <state-dir> <claude-pid>
+//   node build/session-cli.js restamp <state-dir> <old-id> <new-id> <claude-pid>
 // and prints what it prints. No server is involved: the hook runs before the
 // new process's server answers, and writes go through Storage's file locks.
 import fs from "node:fs";
@@ -21,6 +22,7 @@ import {
   dispatcherSplit,
   drivenByRootAgent,
   pickUpConversation,
+  restampConversation,
   stepNote,
   subAgentLines,
   where,
@@ -229,6 +231,38 @@ function lockPickupWake(file: string): Promise<() => Promise<void>> {
   });
 }
 
+async function movePickupWake(
+  stateDir: string,
+  from: string,
+  to: string,
+  pid: number,
+): Promise<void> {
+  const oldFile = pickupWakeFile(stateDir, from, pid);
+  const newFile = pickupWakeFile(stateDir, to, pid);
+  const files = [oldFile, newFile].sort();
+  const unlockFirst = await lockPickupWake(files[0]);
+  try {
+    const unlockSecond = await lockPickupWake(files[1]);
+    try {
+      if (!fs.existsSync(oldFile)) return;
+      const old = JSON.parse(fs.readFileSync(oldFile, "utf8")) as PickupWake;
+      const current = fs.existsSync(newFile)
+        ? (JSON.parse(fs.readFileSync(newFile, "utf8")) as PickupWake)
+        : undefined;
+      // An old claim refers to the previous conversation; let the pane claim again.
+      savePickupWake(newFile, {
+        roots: [...new Set([...(current?.roots ?? []), ...old.roots])],
+        ...(current?.claim ? { claim: current.claim, preparedRoots: current.preparedRoots } : {}),
+      });
+      fs.unlinkSync(oldFile);
+    } finally {
+      await unlockSecond();
+    }
+  } finally {
+    await unlockFirst();
+  }
+}
+
 async function postPickupWake(file: string, roots: readonly SessionState[]): Promise<void> {
   if (roots.length === 0) return;
   const unlock = await lockPickupWake(file);
@@ -326,9 +360,14 @@ export async function cliReport(argv: readonly string[]): Promise<string> {
   const pid = Number(rest.at(-1));
   if (!stateDir || !Number.isInteger(pid) || pid <= 1)
     throw new Error(
-      `usage: session-cli.js pickup|active <state-dir> … <claude-pid>, got: ${argv.join(" ")}`,
+      `usage: session-cli.js pickup|active|restamp <state-dir> … <claude-pid>, got: ${argv.join(" ")}`,
     );
   const storage = new Storage(stateDir, { eventLog: false });
+  if (command === "restamp" && rest.length === 3 && rest[0] && rest[1] && rest[0] !== rest[1]) {
+    await restampConversation(storage, rest[0], rest[1], pid);
+    await movePickupWake(stateDir, rest[0], rest[1], pid);
+    return "";
+  }
   if (command === "pickup" && rest.length === 2) {
     const engine = new Engine(storage, cliLoader(), new Executor());
     const owner = ownerConversation(stateDir, pid);

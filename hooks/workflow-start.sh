@@ -85,8 +85,16 @@ command -v jq >/dev/null 2>&1 || {
 read -t 1 -r INPUT
 SOURCE=$(echo "$INPUT" | jq -r '.source // empty')
 CONVERSATION=$(echo "$INPUT" | jq -r '.session_id // empty')
-# The conversation this process runs: the server stamps it on every session it
-# starts (src/engine.ts), so a later `claude --resume` finds them.
+# Keep the previous marker until a changed conversation has been handed over.
+PREVIOUS_CONVERSATION=$(cat "$STATE_DIR/claude-session-$PPID" 2>/dev/null)
+SESSION_CLI="${CLAUDE_PLUGIN_ROOT}/build/session-cli.js"
+if [ -n "$CONVERSATION" ] && [ -n "$PREVIOUS_CONVERSATION" ] && [ "$CONVERSATION" != "$PREVIOUS_CONVERSATION" ]; then
+  if [ ! -f "$SESSION_CLI" ] || ! command -v node >/dev/null 2>&1 || ! node "$SESSION_CLI" restamp "$STATE_DIR" "$PREVIOUS_CONVERSATION" "$CONVERSATION" "$PPID"; then
+    echo "WORKFLOW HANDOVER FAILED — resume this conversation again to retry."
+    exit 0
+  fi
+fi
+# The server stamps this process's current conversation on new sessions.
 [ -n "$CONVERSATION" ] && printf '%s\n' "$CONVERSATION" > "$STATE_DIR/claude-session-$PPID"
 TRANSCRIPT=$(echo "$INPUT" | jq -r '.transcript_path // empty')
 HOOK_CWD=$(echo "$INPUT" | jq -r '.cwd // empty')

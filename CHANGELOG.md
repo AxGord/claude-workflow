@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A conversation ID change after restart pickup restamps the process's active sessions and
+  moves its pending continuation, preserving the handover for later resumes.
+  `src/pickup-restamps-on-fork.test.ts` pins the fork, old transcript, other owner and missing marker.
+
 - The plan pane counts parked pending tasks separately in its header and removes the redundant
   Next/Waiting breakdown. `src/pane-drop-pending-breakdown.test.ts` pins both park forms and
   the total; `hooks/plan-pane.test.tsx` covers the header and Parked group.

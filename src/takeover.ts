@@ -149,6 +149,30 @@ export class PickupFailure extends Error {
   }
 }
 
+/** Restamp only active sessions still owned by this process and conversation. */
+export async function restampConversation(
+  storage: Storage,
+  from: string,
+  to: string,
+  pid: number,
+): Promise<void> {
+  for (const session of storage.readAll()) {
+    await storage.update(
+      session.session_id,
+      cur => {
+        if (
+          !cur?.stack.length ||
+          cur.context.claude_code_pid !== pid ||
+          cur.claude_session_id !== from
+        )
+          return null;
+        return { ...cur, claude_session_id: to };
+      },
+      true,
+    );
+  }
+}
+
 /**
  * A resumed conversation picks up its own sessions: those stamped with its id
  * and left suspended (SessionEnd) or owned by a dead process (a crash), with

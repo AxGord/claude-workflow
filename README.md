@@ -130,6 +130,8 @@ The full documentation is the site **https://axgord.github.io/claude-workflow/**
 On resume, the plan pane submits one turn with instructions to wake the picked-up sessions’ drivers
 and check their workflow status. The conversation can continue before the owner types a message.
 Conversation handovers are retained for 30 days after they were last written or followed.
+If the process changes conversation ID, including on a fork after resume, its active sessions
+and pending continuation follow the new ID; sessions owned by other processes stay with them.
 
 The queue documentation covers `queue_next`, `queue_add_batch`, `wf-queue`, and the refusal of hand edits.
 With `WF_DISPATCHER` on, an unlinked campaign at `report`, `collect`, or `dispatch` returns the DRIVER
