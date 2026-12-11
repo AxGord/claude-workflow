@@ -190,6 +190,11 @@ After a rebase, engine reviewers compare the approved patch with the rebased pat
 `git range-diff`; read-only reviewers can also run `git cherry`, `diff-tree` and `whatchanged`.
 The first Codex round uses the `execute` row.
 Codex fix rounds, including rebase conflicts, use the `fix` row and its `codex.stage_bands.fix` chain when configured.
+
+Held task conditions and deadlines are checked every minute, waking the dispatcher or main when
+attention is due. Codex wait mode retries at a reported reset; without a reset it probes the
+account chain every 30 minutes and retries the stage when a probe succeeds.
+
 The host runs the full leased check after each commit, including a rebase conflict resolution.
 A red gate saves its output under the queue’s `backups/slice-logs/<task>/gate-N.txt` and passes it to the fix worker.
 The file caps output at 12,000 bytes, keeping failing-test sections and error lines ahead of ordinary output.

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Check held task conditions and deadlines on the watchdog and wake an idle dispatcher or main. Codex rollout limit types now trigger the limit route, with periodic probes when no reset is reported. Regression coverage: `hold-met-wakes-dispatcher.test.ts`, `codex-limit-reset-parse.test.ts`, and `engine-task-codex.test.ts`.
+
 - Restart pickup preserves an active delivery claim when more roots are posted, and queues roots added after preparation for a following turn. `src/pickup-marker-repost-claim.test.ts` pins confirmation and one delivery per root.
 
 - Read-only reviewers can run `git range-diff`, `cherry`, `diff-tree` and `whatchanged` with the existing Git output safeguards. Engine re-review prompts compare rebased patches against the approved commit and its parent, instead of relying on `ORIG_HEAD` or a diff that includes moved master commits. Pins: `src/read-only-gate-range-diff-repro.test.ts`, `src/read-only-gate.test.ts`, `src/read-only-review-range.test.ts`.

@@ -171,7 +171,7 @@ export const WAKE_OWED_KEY = "wake_owed";
 export const MAIN_WAKE_OWED_KEY = "main_wake_owed";
 export const OWNER_WAKE_CLAIM_KEY = "owner_wake_claimed";
 
-/** Milliseconds between two passes of the stale watchdog (`Engine.watchdogPass`). */
+/** Milliseconds between two passes of the task watchdog (`Engine.watchdogPass`). */
 const WATCHDOG_PASS_MS = 60_000;
 
 /** What a queue write did to one dispatcher session that holds the queue (`pickOnQueueWrite`). */
@@ -444,6 +444,7 @@ export class Engine {
   private _estimates: Estimates | undefined;
   /** The stale episodes (`dispatcher|task session|since`) the watchdog already woke a dispatcher for. */
   private readonly _staleWoken = new Set<string>();
+  private readonly _holdWoken = new Set<string>();
   private _watchdog: ReturnType<typeof setInterval> | undefined;
 
   constructor(storage: Storage, loader: Loader, executor: Executor, options: EngineOptions = {}) {
@@ -1960,13 +1961,8 @@ export class Engine {
   }
 
   /**
-   * The stale watchdog: a dispatcher agent idle at `collect` learns of a task session that went stale only when
-   * something calls the engine, and with silent drivers nothing does. Each pass finds the dispatcher sessions that
-   * hold an agent, stand at `collect` and have a task session past the queue's `stale_task_after`, and owes each one
-   * a wake (`wake_owed`, which the owning workflow module sends as `dispatch`). Each fresh episode records
-   * a new wake. One wake per
-   * stale episode of a session (`since` is the time of its last write), kept in memory, so a dispatcher that already
-   * handed the line up is not woken again for it. Returns the dispatcher sessions woken.
+   * Check idle dispatchers once a minute for stale tasks and held conditions or deadlines.
+   * Owe a wake to the linked dispatcher, or to main for an agentless dispatcher, once per episode.
    */
   public async watchdogPass(now: number = Date.now()): Promise<string[]> {
     const woken: string[] = [];
@@ -1976,7 +1972,6 @@ export class Engine {
         d.suspended_at !== undefined ||
         d.parent_session_id !== undefined ||
         d.pending_pop ||
-        !dispatcherHandoffOf(d)?.agent_id ||
         d.stack[d.active_frame].current_state !== "collect"
       )
         continue;
@@ -1988,19 +1983,49 @@ export class Engine {
         return m ? [`${d.session_id}|${m[1]}|${m[2]}`] : [];
       });
       const fresh = episodes.filter(e => !this._staleWoken.has(e));
-      if (fresh.length === 0) continue;
+      const holds = activeSubtree(this._storage, d.session_id)
+        .slice(1)
+        .flatMap(id => {
+          const task = this._storage.read(id);
+          const hold = task && holdOf(task.context);
+          const verdict = task && this._holdVerdict(task, now);
+          return hold && verdict && verdict.kind !== "silent"
+            ? [`${id}|${hold.since}|${verdict.kind}`]
+            : [];
+        })
+        .filter(e => !this._holdWoken.has(e));
+      if (fresh.length === 0 && holds.length === 0) continue;
+      const agent = dispatcherHandoffOf(d)?.agent_id;
+      const marked = await this._storage.update(d.session_id, cur => {
+        if (
+          !cur?.stack.length ||
+          cur.suspended_at ||
+          cur.pending_pop ||
+          cur.stack[cur.active_frame].current_state !== "collect"
+        )
+          return null;
+        if (agent) return this._withKey(cur, WAKE_OWED_KEY, new Date(now).toISOString(), "engine");
+        if (cur.context[MAIN_WAKE_OWED_KEY]) return null;
+        return {
+          ...cur,
+          context: {
+            ...cur.context,
+            [MAIN_WAKE_OWED_KEY]: {
+              id: randomBytes(12).toString("hex"),
+              message: `A held or stale task needs attention. Run status({ session_id: "${d.session_id}" }) and follow its prompt.`,
+            },
+          },
+        };
+      });
+      if (!marked) continue;
       for (const e of fresh) this._staleWoken.add(e);
-      await this._storage.update(d.session_id, cur =>
-        cur && cur.stack.length > 0
-          ? this._withKey(cur, WAKE_OWED_KEY, new Date(now).toISOString(), "engine")
-          : null,
-      );
+      for (const e of holds) this._holdWoken.add(e);
       woken.push(d.session_id);
     }
     return woken;
   }
 
-  /** Starts the stale watchdog's timer once (an unref'd interval that never keeps the process alive). */
+  /** Starts the task watchdog's timer once (an unref'd interval that never keeps the process alive). */
   public armWatchdog(): void {
     if (this._watchdog) return;
     this._watchdog = setInterval(

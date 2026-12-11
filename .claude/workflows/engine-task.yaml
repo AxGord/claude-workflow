@@ -1346,10 +1346,28 @@ states:
     command: |-
       if [ -z "$RESET" ] && [ -z "$LIMIT_WAIT" ]; then exit 0; fi
       printf '%s\n' "$LIMIT_WAIT"
-      [ -n "$RESET" ] || exit 1
       printf '%s\n' "$LIMIT_WAIT" >> "$RUNS" || exit 1
-      "$WF_PLUGIN_ROOT/scripts/wf-codex" --wait-reset "$RESET"
+      if [ -n "$RESET" ]; then
+        "$WF_PLUGIN_ROOT/scripts/wf-codex" --wait-reset "$RESET"
+      else
+        case "$LIMIT_WAIT" in *'some entries did not report a limit') exit 1;; esac
+        set --
+        if [ -n "$CHAIN" ]; then set -- --chain "$CHAIN"; else set -- --account "$A" --model "$M" --effort "$E"; fi
+        while :; do
+          next=$(node -p 'new Date(Date.now() + 1800000).toISOString()') || exit 1
+          "$WF_PLUGIN_ROOT/scripts/wf-codex" --wait-reset "$next" || exit 1
+          "$WF_PLUGIN_ROOT/scripts/wf-codex" "$@" --cwd "$WT" --prompt 'Reply OK.' >/dev/null
+          rc=$?
+          [ "$rc" = 0 ] && exit 0
+          [ "$rc" = 76 ] || exit "$rc"
+        done
+      fi
     env:
+      A: "{{context.codex_account}}"
+      CHAIN: "{{context.codex_chain}}"
+      M: "{{context.codex_model}}"
+      E: "{{context.codex_effort}}"
+      WT: "{{context.wt}}"
       RESET: "{{context.codex_retry_at}}"
       LIMIT_WAIT: "{{context.codex_limit_wait}}"
       RUNS: "{{context.wt}}-logs/codex-runs-{{session_id}}.txt"

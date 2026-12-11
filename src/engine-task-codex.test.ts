@@ -263,6 +263,7 @@ describe("engine-task's Codex path: codex_run", () => {
     ({ reset, allLimited }) => {
       const p = plugin(`
         if [ "$1" = --wait-reset ]; then printf 'called with %s\\n' "$2"; exit 0; fi
+        for arg in "$@"; do if [ "$arg" = "Reply OK." ]; then echo probe >&2; exit 0; fi; done
         while [ $# -gt 0 ] && [ "$1" != --result ]; do shift; done
         printf '%s\\n' '${JSON.stringify({
           all_accounts_limited: allLimited,
@@ -290,10 +291,11 @@ describe("engine-task's Codex path: codex_run", () => {
         codex_limit_wait: "{{stdout_lines.4}}",
       });
       const waitEnv = { ...env, RESET: retryAt, LIMIT_WAIT: line };
-      expect(sh("codex_wait", waitEnv)).toEqual({
-        status: retryAt ? 0 : 1,
-        out: retryAt ? `${line}\ncalled with ${retryAt}\n` : `${line}\n`,
-      });
+      const waited = sh("codex_wait", waitEnv);
+      expect(waited.status).toBe(allLimited ? 0 : 1);
+      if (allLimited) expect(waited.out).toContain(`${line}\ncalled with `);
+      else expect(waited.out).toBe(`${line}\n`);
+      if (retryAt) expect(waited.out).toBe(`${line}\ncalled with ${retryAt}\n`);
       expect(sh("codex_limited", waitEnv).out.trim()).toBe(
         `Codex usage limits: execute — ${answers}`,
       );

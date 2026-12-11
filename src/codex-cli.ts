@@ -654,7 +654,9 @@ function finishAttempt(
   const reading = rollout ? readRollout(rollout) : {};
   const usage = reading.usage ?? parsed.usage;
   const line = usageLine(usage, reading.rateLimits);
-  const limitMsg = usageLimitMessage(parsed, code);
+  const limitMsg =
+    usageLimitMessage(parsed, code) ??
+    (code !== 0 && reading.rateLimits?.reachedType ? reading.rateLimits.reachedType : undefined);
   let exit = code;
   let limit: { reason: string; resets_at?: string } | undefined;
   if (limitMsg !== undefined) {

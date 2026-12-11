@@ -578,7 +578,7 @@ Each task gets two parent fix rounds. Further requests return to `blocked` with 
 Set `codex.on_failure` to `claude` (default) or `wait` in the project settings. `codex.when_all_limited` is an alias for the same policy. If a file sets both, `on_failure` wins. A setting in the local file overrides either spelling in the shared file.
 
 - In `wait` mode, exit 76 requires a usage-limit answer from every entry during this attempt. The result carries `limit_answers` (account, reason and reported reset) and `limit.resets_at` (the earliest reported reset, if any). An incompatible entry or another failure can exhaust the chain and block the stage.
-- `engine-task` carries that reset in the session's `codex_retry_at` and passes it to `wf-codex --wait-reset ISO`. At the deadline the stage retries the entire chain from the first entry. If every answer omits a reset, the stage blocks with the account details.
+- `engine-task` carries that reset in the session's `codex_retry_at` and passes it to `wf-codex --wait-reset ISO`. At the deadline the stage retries the entire chain from the first entry. If every answer omits a reset, the stage probes the chain every 30 minutes and retries when a probe succeeds.
 - The active wait appears in the plan pane, dashboard, `sessions` and `status` as `codex limit wait: <stage> — <accounts and resets>; retry <time>`. The line says when an account omitted its reset and disappears when the stage runs again.
 - On upgrade, the engine retires legacy sleepers and preserves the pending action during replacement.
   Recovery can retry the stage if the server stops during that handoff.
@@ -993,7 +993,9 @@ dispatcher:
   - `hold deadline=<N>m|h until_…` sets how long the stale and `UNANSWERED` reminders stay silent: default 1 hour, at most 4 hours.
   - A hold with no condition, or on a task not standing at `blocked`, is refused. Any other answer ends the hold; the empty clear after a relay leaves it.
   - The line keeps its slot. The driver answers `HELD task=<ID> session=<P> until=…`, the dispatcher takes no action on it.
-  - `collect` checks every hold on each visit (a queue read, or the command with a 5 second timeout) and lists `NEEDS-PARENT task=<ID> session=<P> reason=hold condition met: <condition>`. It counts as handed only when a `status` or `transition` reply carrying the line is returned (`met_handed` on the hold, kept over a restart); a prompt that was rendered and dropped hands nothing.
+  - The watchdog checks holds each minute and wakes the dispatcher, or main for an agentless dispatcher, when a condition is met or a deadline passes.
+  - `collect` also checks every hold on each visit (a queue read, or the command with a 5 second timeout) and lists `NEEDS-PARENT task=<ID> session=<P> reason=hold condition met: <condition>`.
+  - It counts as handed only when a `status` or `transition` reply carrying the line is returned (`met_handed` on the hold, kept over a restart); a prompt that was rendered and dropped hands nothing.
   - Past the deadline the reminder returns, each visit, as `reason=hold <age>, condition not met: <condition>; still hold?`: a reminder is never silenced for good. A new `hold` restarts the deadline.
   - The plan pane's running row of a held task reads `held until <condition>`.
 - Unlike `driver:` it records no `agent_step` and changes no wake rule of the session's children. A workflow declares `driver:` or `dispatcher:`, not both; an unknown `after` state fails the load.
