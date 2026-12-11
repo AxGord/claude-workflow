@@ -31,7 +31,7 @@ function textRows(node: PaneNode): string[] {
   return node.children.flatMap(textRows);
 }
 
-it("shows pending dependency and overlap rows in Next when two tasks await an answer", () => {
+it("keeps the dependency and overlap rows out of Next, in Waiting with the picker's reason, when two tasks await an answer", () => {
   const file = "/tmp/repro-queue.yaml";
   const now = Date.parse("2026-12-10T18:25:00Z");
   const tasks = [
@@ -58,11 +58,11 @@ it("shows pending dependency and overlap rows in Next when two tasks await an an
 
   const api = describeQueue(parseQueue(JSON.stringify({ batch_size: 3, tasks }), file));
   const queue = queueView(file, api, now);
-  const render = (rows: number, folded: string[] = []) =>
+  const render = (rows: number, folded: string[] = [], tab = "plan") =>
     textRows(
       paneTree({
         snapshot: { at: now, sessions: [], queue, lands: [], recent: 0, days: {}, error: "" },
-        tab: "plan",
+        tab,
         expanded: "",
         folded,
         now,
@@ -78,23 +78,27 @@ it("shows pending dependency and overlap rows in Next when two tasks await an an
   expect(rendered).toContain("pending 10 · done");
   expect(rendered).toContain("Running 0 / 3");
   expect(rendered).toContain("Awaiting you (2)");
+  // nothing is admissible: every pending line waits on an awaiting line or on the chain behind one
   const next = rows.slice(
     rows.findIndex(row => row.includes("⏭ Next (")),
     rows.findIndex(row => row.includes("✓ Done")),
   );
-  expect(next[0]).toContain("Next (5)");
-  expect(next[1]).toContain("AFTER-B");
-  expect(next[2]).toContain("AFTER-A");
-  expect(next).toEqual(
+  expect(next[0]).toContain("Next (0)");
+  expect(next.join("\n")).not.toMatch(/AFTER-|OVERLAP-B|CHAIN-/);
+  expect(queue?.next?.map(l => [l.id, l.wait])).toEqual(
     expect.arrayContaining([
-      expect.stringMatching(/AFTER-A.*after WAIT-A \(awaiting you\)/),
-      expect.stringMatching(/AFTER-B.*after WAIT-B \(awaiting you\)/),
-      expect.stringMatching(/OVERLAP-B.*overlap WAIT-B: src\/other\.ts/),
-      expect.stringMatching(/CHAIN-1.*after AFTER-A \(pending\)/),
+      ["AFTER-A", "after WAIT-A (awaiting you)"],
+      ["AFTER-B", "after WAIT-B (awaiting you)"],
+      ["OVERLAP-B", "overlap WAIT-B: src/other.ts"],
+      ["CHAIN-1", "after AFTER-A (pending)"],
     ]),
   );
-  expect(render(20).join("\n")).toContain("▸ +1 more");
-  expect(render(20, ["next-more"]).join("\n")).toContain("CHAIN-2");
+  const waiting = render(60, [], "waiting").join("\n");
+  expect(waiting).toContain("Waiting 10");
+  expect(waiting).toMatch(/AFTER-B.*after: WAIT-B \(awaiting\)/);
+  expect(waiting).toMatch(/AFTER-A.*after: WAIT-A \(awaiting\)/);
+  expect(waiting).toMatch(/OVERLAP-B/);
+  expect(waiting).toMatch(/└ .*CHAIN-1/s);
 });
 
 it("shows a single running dependency or a pause and leaves a ready row bare", () => {

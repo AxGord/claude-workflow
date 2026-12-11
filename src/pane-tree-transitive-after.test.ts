@@ -13,7 +13,7 @@ async function waitingText(): Promise<string> {
     "# x",
     "batch_size: 3",
     "## Tasks",
-    // five ready lines fill Next's picks; the chain below waits behind them
+    // the ready lines are Next's; the chain below waits behind REACH-MAP
     ...["F-1", "F-2", "F-3", "F-4", "F-5"].map(id => line(id)),
     line("MUT-REACH-MAP"),
     line("MUT-SURVIVOR-LEDGER", " | after: MUT-REACH-MAP"),
@@ -51,10 +51,11 @@ describe("ENG-PANE-TREE-TRANSITIVE-AFTER", () => {
   it("the Waiting tree nests a line under its one real blocker when its other blocker is implied through it", async () => {
     const text = await waitingText();
     const at = (id: string) => text.indexOf(id);
-    // REACH-MAP, then └ SURVIVOR-LEDGER, then └ AUTO-GATE, each hung under the one before; the fourth level is the tree's `… +N` fold
+    // REACH-MAP is Next's (the picker admits it), so SURVIVOR-LEDGER is the root, AUTO-GATE hangs under it and AUTO-KILLER under that
     expect(text).toMatch(
-      /MUT-REACH-MAP[^]*└ [^\n]*MUT-SURVIVOR-LEDGER[^]*└ [^\n]*MUT-AUTO-GATE[^]*└ … \+1/,
+      /MUT-SURVIVOR-LEDGER[^\n]*after: MUT-REACH-MAP \(pending\)[^]*└ [^\n]*MUT-AUTO-GATE[^]*└ [^\n]*MUT-AUTO-KILLER/,
     );
+    expect(text).not.toContain("MUT-REACH-MAP\n");
     expect(at("MUT-AUTO-GATE")).toBeGreaterThan(at("MUT-SURVIVOR-LEDGER"));
     // not a root: no `after:` row listing both blockers
     expect(text).not.toMatch(/after: MUT-REACH-MAP \(pending\), MUT-SURVIVOR-LEDGER \(pending\)/);

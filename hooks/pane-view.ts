@@ -246,10 +246,10 @@ function foldedUnder(id: string, under: ReadonlyMap<string, readonly { id: strin
 /** A Waiting line: what the pane's `queue.waiting` holds. */
 export type WaitingLine = QueueView['waiting'][number]
 
-/** What the Plan and Waiting tabs draw: Next's groups (the first `NEXT_PICKS` picks), Waiting's groups, each tab's count in lines. */
+/** What the Plan and Waiting tabs draw: Next's groups (every pick, answered waits first), Waiting's groups, each tab's count in lines. */
 export type PlanLayout = { next: TreeGroup<QueueLine>[]; nextCount: number; nextPending: number; waiting: TreeGroup<WaitingLine>[]; waitingCount: number }
 
-/** How many picks Next holds: the next five top rows in the picker's order, whatever the window is. */
+/** How many picks Next draws open: the first five in the picker's order, whatever the window is; the rest fold under `+N more`. */
 export const NEXT_PICKS = 5
 
 /** `urgent` first, then `high`, `normal`, `low`: the picker's priority rank, for the answered waits that come back first. */
@@ -283,20 +283,24 @@ function resumePicks(awaiting: readonly AwaitingLine[]): TreeGroup<QueueLine>[] 
 }
 
 /**
- * Next takes the first `NEXT_PICKS` preview rows, with answered waits first. Older snapshots and replay
- * supply ready and unblocked groups. The pane height only affects how many of the selected rows are open.
- * Every other pending, unparked line is in Waiting, once, in the picker's order (`admitIds`),
+ * Next is every line the picker would admit (a line kept out only by the full window is one), in its order, with answered waits first;
+ * `NEXT_PICKS` of them are open and the rest fold under `+N more` in Next, never in Waiting. Older snapshots and replay
+ * supply ready and unblocked groups, of which Next holds the first `NEXT_PICKS`. The pane height only affects how many of the selected rows are open.
+ * Every other pending, unparked line (kept out by `after:`, overlap, owner, exclusive or a hold) is in Waiting, once, in the picker's order (`admitIds`),
  * as a tree by the same rule: a line kept out only by one pending line that is itself in Waiting hangs under it, any other waits as a root
- * with its reason (a ready line past the five says `ready`). Next + Waiting is every pending line that is not parked, plus the answered waits Next resumes;
+ * with its reason (a line the reserve-only window leaves out says `ready`). Next + Waiting is every pending line that is not parked, plus the answered waits Next resumes;
  * `nextPending` leaves those out, so `nextPending + waitingCount` is `pending`.
  */
 export function planLayout(q: QueueView): PlanLayout {
   const top = [...q.ready, ...q.unblocked]
-  const preview = q.next === undefined ? nextGroups(top, q.blocked ?? []) : nextGroups(q.next, [])
-  const next = [...resumePicks(q.awaiting ?? []), ...preview].slice(0, NEXT_PICKS)
+  // the picker's `next` lists every unparked pending line in its order with the refusal it gives (the window aside): a line with none is one it would admit
+  // a snapshot with no `next` (an older engine, a replay) only knows ready and unblocked groups: five of them
+  const next = q.next === undefined
+    ? [...resumePicks(q.awaiting ?? []), ...nextGroups(top, q.blocked ?? [])].slice(0, NEXT_PICKS)
+    : [...resumePicks(q.awaiting ?? []), ...nextGroups(q.next.filter(l => l.wait === undefined), [])]
   const inNext = new Set(next.flatMap(g => g.ids))
   const known = new Set(q.waiting.map(w => w.id))
-  // a ready line past the picks is not in `waiting` (an older snapshot has none of them); it waits for a free slot
+  // a ready line the picker's `next` refuses is not in `waiting` (an older snapshot has none of them); it keeps its refusal
   const behind: WaitingLine[] = (q.next ?? top)
     .filter(l => !inNext.has(l.id) && !known.has(l.id))
     .map(l => ({ id: l.id, why: l.wait ?? 'ready', difficulty: l.difficulty, priority: l.priority ?? '' }))
@@ -951,9 +955,9 @@ export function paneTree(input: PaneInput): PaneNode {
     const waitRows = q.running.filter(l => codexWaitOf(l.id)).length
     const spare = input.rows - 9 - q.running.length * (runTwo ? 2 : 1) - awaitRows - waitRows
     const showReady = Math.max(4, Math.min(10, Math.ceil(spare / (nextTwo ? 4 : 2))))
-    // the groups drawn before `+N more`: whole groups while their rows (hung ones too) fit the cap, the first always
+    // the groups drawn before `+N more`: at most `NEXT_PICKS`, whole groups while their rows (hung ones too) fit the cap, the first always
     let shownGroups = 0
-    for (let rows = 0; shownGroups < nextGroupsAll.length && (shownGroups === 0 || rows + nextGroupsAll[shownGroups]!.lines <= showReady); shownGroups++) rows += nextGroupsAll[shownGroups]!.lines
+    for (let rows = 0; shownGroups < Math.min(NEXT_PICKS, nextGroupsAll.length) && (shownGroups === 0 || rows + nextGroupsAll[shownGroups]!.lines <= showReady); shownGroups++) rows += nextGroupsAll[shownGroups]!.lines
     const nextHiddenLines = nextGroupsAll.slice(shownGroups).reduce((n, g) => n + g.lines, 0)
     // only a top row can start: a hung line waits on the row above it, so the fold row says how many of the hidden lines do
     const nextHiddenTop = nextGroupsAll.length - shownGroups

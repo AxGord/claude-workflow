@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **Plan pane (ENG-PANE-NEXT-ADMISSIBLE-FIRST):** Next now lists the lines the picker would admit,
+  in its order, instead of the first five of the queue's pending lines. Before, a line kept out
+  by `after:` took a Next row ahead of an admissible one, which fell into Waiting marked `ready`.
+  Now answered waits come first, then the admissible lines by priority and file order (a line
+  kept out only by a full window is one); five rows are open and the rest fold under `+N more`
+  in Next, never in Waiting. Waiting holds the lines kept out by `after:`, an overlap, an owner,
+  an exclusive hold or a hold, with their reason, and `Next + Waiting` is still the pending,
+  unparked lines. A snapshot with no `next` list (an older engine, a replay) keeps its five
+  ready or unblocked rows. Pins: `src/pane-next-admissible-first.test.ts` (six blocked lines
+  ahead of two admissible ones: Next lists the two, Waiting the six; seven admissible lines:
+  five open, `+2` in Next, none in Waiting) and `hooks/plan-pane.test.tsx` (`ENG-PANE-NEXT-ADMISSIBLE-FIRST`
+  and `the Plan tab is drawn from the engine's /api/queue answer`), each failing with the
+  change removed. The pane tests that expected blocked rows in Next (`src/pane-next-fills-with-unblocked.test.ts`,
+  `src/pane-next-shows-awaiting-blocker.test.ts`, `src/pane-tree-transitive-after.test.ts`) now expect them in
+  Waiting. Live after a restart of the Claude session that runs the pane.
 - **BREAKING — project settings use YAML.** `settings.yaml` and `settings.local.yaml` hold
   project settings. Codex default and per-stage bands now share the model-table range parser
   and must cover difficulties 1–10. Before restarting, run
