@@ -756,6 +756,7 @@ export function snapshotAt(file: ReplayFile, at: number): Snapshot {
     unblocked: pendingNow.unblocked,
     blocked: pendingNow.blocked,
     waiting: pendingNow.waiting,
+    parked: pendingNow.parked,
     failedLines: failed.map(r => {
       const d = new Date(t0 + (r.end as number));
       return {
@@ -788,6 +789,7 @@ interface PendingView {
   readonly unblocked: QueueLine[];
   readonly blocked: BlockedLine[];
   readonly waiting: QueueView["waiting"];
+  readonly parked: NonNullable<QueueView["parked"]>;
 }
 
 const AGAINST_TEXT: Readonly<Record<QueueAgainst, (id: string) => string>> = {
@@ -830,13 +832,13 @@ function queueAt(file: ReplayFile, lines: readonly Seen[], at: number): PendingV
     .map(plain);
   const ready: QueueLine[] = [];
   const waiting: { id: string; why: string; difficulty: string; priority: string }[] = [];
+  const parked: NonNullable<QueueView["parked"]> = [];
   const unblocked: QueueLine[] = [];
   const blocked: BlockedLine[] = [];
   let pending = unlisted.length;
   for (const q of file.queue?.lines ?? []) {
     if (started(q.id)) continue;
     if (q.added !== undefined && Date.parse(q.added) > Date.parse(file.start) + at) continue;
-    pending++;
     const row: QueueLine = {
       id: q.id,
       status: "pending",
@@ -847,7 +849,11 @@ function queueAt(file: ReplayFile, lines: readonly Seen[], at: number): PendingV
       after: [...(q.after ?? [])],
       priority: q.priority,
     };
-    if (q.hold === "parked") continue;
+    if (q.hold === "parked" || q.hold === "parent-run (model —)") {
+      parked.push({ id: q.id, why: "", difficulty: q.difficulty, priority: q.priority });
+      continue;
+    }
+    pending++;
     const left = (q.after ?? []).filter(id => !landed(id));
     const against = q.against !== undefined && !ended(q.against[1]) ? q.against : undefined;
     const parts = [...left.map(id => `${id} (${state(id)})`), ...(q.fixed ?? [])];
@@ -893,6 +899,7 @@ function queueAt(file: ReplayFile, lines: readonly Seen[], at: number): PendingV
     unblocked: ready.length + unlisted.length > 0 ? [] : unblocked,
     blocked,
     waiting,
+    parked,
   };
 }
 

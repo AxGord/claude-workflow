@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The plan pane counts parked pending tasks separately in its header and removes the redundant
+  Next/Waiting breakdown. `src/pane-drop-pending-breakdown.test.ts` pins both park forms and
+  the total; `hooks/plan-pane.test.tsx` covers the header and Parked group.
+
 - Codex limit waits probe every 30 minutes if any account omitted its reset, up to the
   earliest reported reset. The dispatcher hands up waits with a reset over an hour away once
   per wait. The parent can set `parent_answer` to `retry` to stop the sleeper and retry from
@@ -30,8 +34,7 @@
 - The plan pane's Next section previews pending tasks in picker order even when every task is
   blocked. Each blocked row shows one picker reason, such as a dependency awaiting an answer
   or a conflicting path. `src/pane-next-shows-awaiting-blocker.test.ts` pins both cases and
-  priority order, folding, pause, and that parent-run tasks (`model: —` or git-ignored touches)
-  stay in Waiting without taking a Next slot. `src/pane-next-fills-with-unblocked.test.ts` covers running overlap.
+  priority order, folding, pause, and that parent-run tasks stay out of Next. `src/pane-next-fills-with-unblocked.test.ts` covers running overlap.
 
 - A queue write or human-wait answer that opens admission runs or queues a pick for a linked
   dispatcher. A held parent answer also queues a wake. The owning Claude Code workflow module

@@ -337,7 +337,8 @@ A queue is a YAML file the engine admits from: top-level keys are the header —
 The plan pane previews up to five Next rows. Answered waits come first, then unparked pending tasks
 by priority and queue order. GET `/api/queue` supplies `next` with one short picker refusal per blocked
 row, such as `after <ID> (awaiting you)`, `overlap <ID>: <path>`, or `paused`.
-Parent-run tasks (`model: —` or git-ignored touches) and pending tasks beyond the preview stay in Waiting.
+Tasks with git-ignored touches and pending tasks beyond the preview stay in Waiting.
+The pane header counts parked pending tasks separately from pending; its Waiting tab shows the Parked group.
 
 - Admission: window = `batch_size` − running; pending tasks by `priority:`, then file order; each admitted task is set `running` under the queue's lock (`<file>.lock`, mkdir — two picks never admit one task).
 - Which queue: every queue tool and `wf-queue` takes an optional `queue` NAME beside `file`; neither = the project's `.claude/batch/queue.yaml`, `queue: "<name>"` = `.claude/batch/<name>.yaml` (project = git root of the cwd, a worktree → its main checkout), a full `file` still works; both = error. The dispatcher resolves a name ONCE and `context.queue_file` stays the absolute path task sessions get (never re-resolve a name from a task's own repo). `queue_add` / `--add` on a missing queue addressed by name or by default CREATES it (`batch_size: 1`, `tasks: []`; a full `file` path that does not exist is an error, never created) and says so; the other ops error naming the resolved path.

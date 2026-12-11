@@ -225,6 +225,7 @@ describe("snapshotAt plays the queue: Waiting -> Next -> Running as the lines' s
       ready: q?.ready.map(l => l.id),
       waiting: q?.waiting.map(w => `${w.id}: ${w.why}`),
       pending: q?.pending,
+      parked: q?.parked?.map(p => p.id),
     };
   };
 
@@ -239,11 +240,12 @@ describe("snapshotAt plays the queue: Waiting -> Next -> Running as the lines' s
         "Y: after: R (running), A (pending)",
         "W: overlaps A",
       ],
-      pending: 7,
+      pending: 6,
+      parked: ["P"],
     });
   });
   it("a line waiting for a landed line moves to Next when it lands, then to Running", () => {
-    expect(view(65)).toMatchObject({ running: ["N"], ready: ["A"], pending: 6 });
+    expect(view(65)).toMatchObject({ running: ["N"], ready: ["A"], pending: 5 });
     expect(snapshotAt(file, 65).queue?.waiting.map(w => w.id)).toEqual(["O", "Z", "Y", "W"]);
     expect(view(75)).toMatchObject({ running: ["N", "A"], ready: [] });
     expect(snapshotAt(file, 75).queue?.waiting.find(w => w.id === "Y")?.why).toBe(
@@ -252,7 +254,7 @@ describe("snapshotAt plays the queue: Waiting -> Next -> Running as the lines' s
   });
   it("an overlap wait ends when the other line ends, whatever its outcome", () => {
     expect(snapshotAt(file, 95).queue?.waiting.find(w => w.id === "O")?.why).toBe("overlaps N");
-    expect(view(131)).toMatchObject({ ready: ["Y", "W"], pending: 4 });
+    expect(view(131)).toMatchObject({ ready: ["Y", "W"], pending: 3 });
   });
   it("with nothing admittable, Next lists what the running lines unblock, in the pick's order", () => {
     const s = snapshotAt(file, 75).queue;

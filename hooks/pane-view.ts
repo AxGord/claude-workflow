@@ -288,7 +288,7 @@ function resumePicks(awaiting: readonly AwaitingLine[]): TreeGroup<QueueLine>[] 
  * Every other pending, unparked line is in Waiting, once, in the picker's order (`admitIds`),
  * as a tree by the same rule: a line kept out only by one pending line that is itself in Waiting hangs under it, any other waits as a root
  * with its reason (a ready line past the five says `ready`). Next + Waiting is every pending line that is not parked, plus the answered waits Next resumes;
- * `nextPending` leaves those out, so `nextPending + waitingCount + parked` is `pending`.
+ * `nextPending` leaves those out, so `nextPending + waitingCount` is `pending`.
  */
 export function planLayout(q: QueueView): PlanLayout {
   const top = [...q.ready, ...q.unblocked]
@@ -321,17 +321,10 @@ export function planLayout(q: QueueView): PlanLayout {
     waiting = nextGroups(lines.filter(l => roots.has(l.id)), hung)
   }
   const count = (gs: readonly { lines: number }[]) => gs.reduce((n, g) => n + g.lines, 0)
-  // an answered wait Next resumes is not a pending line: the header's split counts the pending ones only
+  // an answered wait Next resumes is not a pending line
   const resumed = new Set((q.awaiting ?? []).filter(a => a.answered !== undefined).map(a => a.id))
   const nextPending = next.flatMap(g => g.ids).filter(id => !resumed.has(id)).length
   return { next, nextCount: count(next), nextPending, waiting, waitingCount: count(waiting) }
-}
-
-/** The header's split of `pending`: `(next 5 · waiting 294 · parked 16)`, so the parts add up on screen; `parked` only while a line is parked, nothing while none is pending. */
-export function pendingSplit(q: QueueView, layout: PlanLayout): string {
-  if (q.pending === 0) return ''
-  const parked = q.parked?.length ?? 0
-  return ` (next ${layout.nextPending} · waiting ${layout.waitingCount}${parked > 0 ? ` · parked ${parked}` : ''})`
 }
 
 /** What leads a Next row of level `depth`: two cells per level, the hung ones ending in `└ `. */
@@ -995,7 +988,7 @@ export function paneTree(input: PaneInput): PaneNode {
     const reasonOf = (l: FailedLine) => (l.reason === '' ? 'no note' : l.reason)
     const failTwo = !fitsOneLine(shownFailed.map(l => `    ${BAR_W} ${markOf(l.id)} ${failCost.text(l)} ${l.id} ${stampOf(l.date)} ${reasonOf(l)}`), columns)
     body = col(
-      text({}, text({ weight: 'bold' }, q.file.replace(/^.*\//, '')), text({ dimColor: true }, `  pending ${q.pending}${pendingSplit(q, layout!)} · done ${q.done}${q.failed > 0 ? ` · failed ${q.failed}` : ''}`)),
+      text({}, text({ weight: 'bold' }, q.file.replace(/^.*\//, '')), text({ dimColor: true }, `  pending ${q.pending}${(q.parked?.length ?? 0) > 0 ? ` · parked ${q.parked!.length}` : ''} · done ${q.done}${q.failed > 0 ? ` · failed ${q.failed}` : ''}`)),
       runningHeader(runningOverAllowed(q) ? TONE.warn : TONE.ok, `▶ Running ${runningOfWindow(q)}`),
       isOpen('running') && q.running.length === 0 ? text({ dimColor: true }, '  nothing') : null,
       isOpen('running')

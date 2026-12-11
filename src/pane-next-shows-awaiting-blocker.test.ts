@@ -75,7 +75,7 @@ it("shows pending dependency and overlap rows in Next when two tasks await an an
 
   const rows = render(60);
   const rendered = rows.join("\n");
-  expect(rendered).toContain("pending 10 (next 5 · waiting 5)");
+  expect(rendered).toContain("pending 10 · done");
   expect(rendered).toContain("Running 0 / 3");
   expect(rendered).toContain("Awaiting you (2)");
   const next = rows.slice(
@@ -113,7 +113,7 @@ it("shows a single running dependency or a pause and leaves a ready row bare", (
   ]);
 });
 
-it.each(["model", "git-ignored touches"])("keeps parent-run %s in Waiting", reason => {
+it.each(["model", "git-ignored touches"])("keeps parent-run %s out of Next", reason => {
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), "wf-pane-parent-run-"));
   try {
     execFileSync("git", ["init", "-q", repo]);
@@ -129,8 +129,12 @@ it.each(["model", "git-ignored touches"])("keeps parent-run %s in Waiting", reas
     const api = describeQueue(parseQueue(JSON.stringify({ batch_size: 5, tasks }), file));
     const queue = queueView(file, api, 0);
     expect(queue?.next?.map(l => l.id)).toEqual(ready.map(l => l.id));
-    expect(queue?.waiting.map(l => l.id)).toEqual(["MANUAL"]);
-    expect(queue?.waiting[0]?.why).toMatch(/^parent-run/);
+    if (reason === "model") {
+      expect(queue?.parked?.map(l => l.id)).toEqual(["MANUAL"]);
+    } else {
+      expect(queue?.waiting.map(l => l.id)).toEqual(["MANUAL"]);
+      expect(queue?.waiting[0]?.why).toMatch(/^parent-run/);
+    }
 
     // A window pause or dependency can mask the parent-run reason in the picker's report.
     const paused = describeQueue(parseQueue(JSON.stringify({ batch_size: 0, tasks }), file));

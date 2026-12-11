@@ -52,7 +52,7 @@ it("shows the first five pending tasks with picker blockers when only one task i
     );
 
   const rendered = render("plan");
-  expect(rendered).toContain("pending 6 (next 5 · waiting 1)");
+  expect(rendered).toContain("pending 6 · done");
   expect(rendered).toContain("▾ ⏭ Next (5)");
   expect(rendered).toMatch(/SYNC.*SCENE-A.*overlap SCENE: scene\/A.ts.*SCENE-D/s);
   expect(rendered).not.toContain("FOLLOWUP");
