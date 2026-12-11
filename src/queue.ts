@@ -856,21 +856,22 @@ function conflict(
   mode: OverlapMode,
   repoA: string | null,
   repoB: string | null,
-): string | null {
+): { reason: string; touch?: string } | null {
   const sameRepo = sameRepoKey(repoA, repoB);
-  if (sameRepo && exclusiveOf(a)) return `exclusive ${a.id}`;
-  if (sameRepo && exclusiveOf(b)) return `exclusive ${b.id}`;
+  if (sameRepo && exclusiveOf(a)) return { reason: `exclusive ${a.id}` };
+  if (sameRepo && exclusiveOf(b)) return { reason: `exclusive ${b.id}` };
   if (sameRepo) {
     const ta = touchesOf(a);
     const tb = touchesOf(b);
-    if (ta === null || tb === null) return "no touches:";
+    if (ta === null || tb === null) return { reason: "no touches:" };
     const fa = mode === "files" ? ta.filter(p => isFileEntry(p, repoA)) : ta;
     const fb = mode === "files" ? tb.filter(p => isFileEntry(p, repoB)) : tb;
-    for (const x of fa) for (const y of fb) if (pathOverlap(x, y)) return `touches ${x} ~ ${y}`;
+    for (const x of fa)
+      for (const y of fb) if (pathOverlap(x, y)) return { reason: `touches ${x} ~ ${y}`, touch: x };
   }
   const oa = ownerOf(a);
   const ob = ownerOf(b);
-  if (oa !== null && ob !== null && ownerOverlap(oa, ob)) return `owner ${oa}`;
+  if (oa !== null && ob !== null && ownerOverlap(oa, ob)) return { reason: `owner ${oa}` };
   return null;
 }
 
@@ -887,6 +888,7 @@ export interface PickBlock {
   readonly against?: {
     readonly how: "overlap" | "hold" | "runs-alone" | "window-not-empty";
     readonly id: string;
+    readonly touch?: string;
   };
 }
 
@@ -1052,6 +1054,8 @@ export function planPick(
     readonly only?: string;
     /** filled with what keeps each line out that waits on other lines (not a parked, paused or malformed one) */
     readonly blocks?: Map<string, PickBlock>;
+    /** Filled with parent-run ids even when another refusal takes precedence. */
+    readonly parentRun?: Set<string>;
   } = {},
 ): Omit<PickResult, "dryRun"> {
   if (opts.only === undefined && queue.overlapError !== undefined)
@@ -1130,6 +1134,12 @@ export function planPick(
     // `only`: a hand mark asks about one line; the window, a pause and parent-run are not its concern.
     if (opts.only !== undefined && l.id !== opts.only) continue;
     const hand = opts.only !== undefined;
+    const parentModel = (l.meta.model ?? "").startsWith("—");
+    if (!hand && opts.parentRun !== undefined) {
+      const touchRepo = ignoredIn.size > 0 ? resolveRepo(queue, l) : null;
+      if (parentModel || (touchRepo !== null && ignoredTouch(l, ignoredIn.get(touchRepo)) !== null))
+        opts.parentRun.add(l.id);
+    }
     let why: string | null = null;
     let repo: string | null = null;
     let block: PickBlock | undefined;
@@ -1142,7 +1152,7 @@ export function planPick(
     const viaReserve = above && reserveOpen() && priorityOf(l) === "urgent";
     if (!hand && queue.batchSize === 0 && reserve === 0) why = "paused (batch_size 0)";
     else if (above && !viaReserve) why = reserveOpen() ? RESERVE_WHY : "window full";
-    else if (!hand && (l.meta.model ?? "").startsWith("—")) why = "parent-run (model —)";
+    else if (!hand && parentModel) why = "parent-run (model —)";
     else if (l.paused) why = "parked";
     else {
       const after = afterBlock;
@@ -1190,8 +1200,16 @@ export function planPick(
         for (const t of why === null ? taken : []) {
           const c = conflict(l, t, queue.overlap, key, repoKeys.get(t) ?? null);
           if (c !== null) {
-            why = `overlaps ${t.id} (${c})`;
-            block = { after: [], stuck: false, against: { how: "overlap", id: t.id } };
+            why = `overlaps ${t.id} (${c.reason})`;
+            block = {
+              after: [],
+              stuck: false,
+              against: {
+                how: "overlap",
+                id: t.id,
+                ...(c.touch !== undefined ? { touch: c.touch } : {}),
+              },
+            };
             overlapped = true;
             break;
           }
@@ -1385,6 +1403,28 @@ function workflowView(queue: Queue, line: QueueLine): string | undefined {
     : effectiveWorkflow(queue, line, repo);
 }
 
+/** One blocker from the picker refusal for the live pane's Next preview. */
+function nextWait(
+  why: string,
+  block: PickBlock | undefined,
+  byId: ReadonlyMap<string, QueueLine>,
+): string {
+  if (why === RESERVE_WHY) return "paused";
+  const dependency = block?.after[0];
+  if (dependency !== undefined) {
+    const status = byId.get(dependency)?.status;
+    if (status !== undefined) {
+      return `after ${dependency} (${status === "awaiting" ? "awaiting you" : status})`;
+    }
+  }
+  const against = block?.against;
+  if (against?.how === "overlap") {
+    const detail = why.slice(`overlaps ${against.id} (`.length, -1);
+    return `overlap ${against.id}: ${against.touch ?? detail}`;
+  }
+  return waitTail(why, against);
+}
+
 /** Every line of a queue with, for each pending one, the picker's reason evaluated without the window. */
 export function describeQueue(queue: Queue): {
   readonly file: string;
@@ -1396,22 +1436,36 @@ export function describeQueue(queue: Queue): {
   readonly landBranch?: string;
   /** The ids moved to the queue's archive (`<queue>.archive.yaml`), set only when there are some: a land inside the plan pane's window can be of an archived line. */
   readonly archivedIds?: readonly string[];
+  /** Unparked pending lines in picker order, excluding parent-run lines, with at most one short blocker each. */
+  readonly next: readonly { id: string; wait?: string }[];
   readonly lines: readonly QueueLineView[];
 } {
   const blocks = new Map<string, PickBlock>();
-  const plan = planPick(queue, { ignoreWindow: true, blocks });
+  const parentRun = new Set<string>();
+  const plan = planPick(queue, { ignoreWindow: true, blocks, parentRun });
   const landBranch = queue.header.land_branch?.trim() ?? "";
   const why = new Map(plan.reasons.map(r => [r.id, r.why]));
   const fresh = plan.admitted.filter(a => a.resume === undefined);
   const ready = new Map(fresh.map((a, i) => [a.id, i]));
   const unblock = unblockedByRunning(queue, ready);
   const byId = new Map(queue.lines.map(l => [l.id, l]));
-  const admit = new Map(
-    queue.lines
-      .filter(l => l.status === "pending")
-      .sort(admissionOrder)
-      .map((l, i) => [l.id, i]),
-  );
+  const pending = queue.lines.filter(l => l.status === "pending").sort(admissionOrder);
+  const admit = new Map(pending.map((l, i) => [l.id, i]));
+  // A paused ordinary window can still admit urgent lines through the reserve.
+  const nextBlocks =
+    queue.batchSize === 0 && queue.reserveSlots > 0 ? new Map<string, PickBlock>() : blocks;
+  const nextWhy =
+    nextBlocks === blocks
+      ? why
+      : new Map(planPick(queue, { blocks: nextBlocks }).reasons.map(r => [r.id, r.why]));
+  const next = pending
+    .filter(l => !l.paused && !parentRun.has(l.id))
+    .map(l => {
+      const refusal = nextWhy.get(l.id);
+      return refusal === undefined
+        ? { id: l.id }
+        : { id: l.id, wait: nextWait(refusal, nextBlocks.get(l.id), byId) };
+    });
   return {
     file: queue.file,
     batchSize: queue.batchSize,
@@ -1419,6 +1473,7 @@ export function describeQueue(queue: Queue): {
     ...(queue.reserveSlots > 0 ? { reserveSlots: queue.reserveSlots } : {}),
     ...(landBranch !== "" ? { landBranch } : {}),
     ...(queue.archived.size > 0 ? { archivedIds: [...queue.archived.keys()] } : {}),
+    next,
     lines: queue.lines.map(l => ({
       id: l.id,
       afterIds: afterIdsOf(l.meta.after, byId),

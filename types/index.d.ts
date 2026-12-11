@@ -47,7 +47,7 @@ export type QueueLine = {
   after: string[]
   /** urgent / high / low; absent = normal */
   priority?: string
-  /** a `unblocked` row only: what keeps the line from starting, as the picker words it (`waits: <id> (overlap)`, `after: <id> (running)`); absent: nothing, the line is next to admit */
+  /** The short picker refusal shown in Next, or the resume text for an answered wait. */
   wait?: string
 }
 
@@ -78,6 +78,8 @@ export type QueueView = {
   awaiting: AwaitingLine[]
   /** pending tasks the picker would admit with the window ignored (file order) */
   ready: QueueLine[]
+  /** Live Next preview in picker order, excluding parent-run tasks. Older snapshots and replay data omit it. */
+  next?: QueueLine[]
   /** while `ready` is empty: the pending lines kept out only by the running ones, in the order the picker admits them once those end (the picker's own pass with the running lines done); `[]` otherwise */
   unblocked: QueueLine[]
   /** pending, unparked lines kept out ONLY by one pending line (`reason` is exactly `after: <blocker> (pending)`), in the picker's order: Next hangs each under its blocker when the blocker is itself a Next row; absent from a snapshot of an older pane */

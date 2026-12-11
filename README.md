@@ -39,7 +39,7 @@ before Claude Code's built-in Workflow tool became available (v2.1.146, 20 May 2
 - **Subagents** — driver, experimental dispatcher (off unless `WF_DISPATCHER`), recon, reviewer ([Agent types][agents])
 - **22 bundled workflows**, **31 bundled skills** (15 by default, 16 on request) ([Concepts][concepts])
 - **Survives a restart** — picks up live sessions and starts a continuation turn automatically ([Restart][restart])
-- **Live dashboard** — map and plan pane with up to five Next picks, including unblocked tasks ([Dashboard][dashboard])
+- **Live dashboard** — map and plan pane with up to five Next picks and queue blockers ([Dashboard][dashboard])
 
 ## Install
 

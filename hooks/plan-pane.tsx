@@ -169,7 +169,7 @@ export function landShasOf(api: { lines?: { id: string; landedSha?: string }[] }
 type ApiLine = { id: string; status: QueueLine['status']; difficulty?: string; mark?: string; model?: string; after?: string; exclusive: boolean; paused: boolean; reason?: string; wait?: string; pickOrder?: number; unblockOrder?: number; admitOrder?: number; priority?: string; lastNote?: string; lastNoteDate?: string; landedSha?: string; ended?: string; humanWait?: { since: string; session: string; question?: string; show?: string[]; route?: string; answered?: string } }
 
 /** The Plan tab's queue, from the engine's /api/queue answer: the picker's own reasons, no parsing of the file here. */
-export function queueView(file: string, api: { batchSize: number; windowWakePending?: true; reserveSlots?: number; lines: ApiLine[] }, now: number = Date.now()): QueueView {
+export function queueView(file: string, api: { batchSize: number; windowWakePending?: true; reserveSlots?: number; next?: readonly { id: string; wait?: string }[]; lines: ApiLine[] }, now: number = Date.now()): QueueView {
   const lines: (QueueLine & { reason: string })[] = api.lines.map(l => ({
     id: l.id,
     status: l.status,
@@ -240,9 +240,16 @@ export function queueView(file: string, api: { batchSize: number; windowWakePend
     const r = reduced.get(l.id)
     return r === undefined || r.implied === 0 ? l.reason : `after: ${r.blockers.map(b => `${b} (pending)`).join(', ')} (+${r.implied} implied)`
   }
+  const pendingById = new Map(pending.map(l => [l.id, l]))
   return {
     file,
     window: api.batchSize,
+    ...(api.next === undefined ? {} : {
+      next: api.next.flatMap(({ id, wait }) => {
+        const line = pendingById.get(id)
+        return line === undefined ? [] : [{ ...strip(line), wait }]
+      }),
+    }),
     ...(api.windowWakePending === true ? { windowWakePending: true as const } : {}),
     ...(typeof api.reserveSlots === 'number' && api.reserveSlots > 0 ? { reserve: api.reserveSlots } : {}),
     done: lines.filter(l => l.status === 'done').length,

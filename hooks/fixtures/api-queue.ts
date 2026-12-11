@@ -2,6 +2,18 @@
 export const API_QUEUE = {
   "file": "/proj/.claude/batch/queue.yaml",
   "batchSize": 2,
+  "next": [
+    {
+      "id": "NEXT-2"
+    },
+    {
+      "id": "NEXT-1"
+    },
+    {
+      "id": "WAIT-1",
+      "wait": "after NEXT-1 (pending)"
+    }
+  ],
   "lines": [
     {
       "id": "RUN-1",

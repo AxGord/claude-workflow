@@ -17,7 +17,7 @@ const { nodeText, paneTree } = (await import("../hooks/pane-view.ts")) as {
   paneTree: (input: unknown) => unknown;
 };
 
-it("fills the five Next picks with work unblocked by running tasks when only one task is ready", () => {
+it("shows the first five pending tasks with picker blockers when only one task is ready", () => {
   const markdown = [
     "# Plan",
     "batch_size: 3",
@@ -54,7 +54,7 @@ it("fills the five Next picks with work unblocked by running tasks when only one
   const rendered = render("plan");
   expect(rendered).toContain("pending 6 (next 5 · waiting 1)");
   expect(rendered).toContain("▾ ⏭ Next (5)");
-  expect(rendered).toMatch(/SYNC.*SCENE-A.*waits: SCENE \(overlap\).*SCENE-D/s);
+  expect(rendered).toMatch(/SYNC.*SCENE-A.*overlap SCENE: scene\/A.ts.*SCENE-D/s);
   expect(rendered).not.toContain("FOLLOWUP");
   expect(render("waiting")).toMatch(/FOLLOWUP.*after: LEVERS \(running\)/s);
 });

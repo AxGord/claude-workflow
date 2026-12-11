@@ -283,9 +283,8 @@ function resumePicks(awaiting: readonly AwaitingLine[]): TreeGroup<QueueLine>[] 
 }
 
 /**
- * The split of the pending lines between Next and Waiting: Next is the first `NEXT_PICKS` picks of the picker's list (top row and what
- * hangs under it), never tied to the window or the pane's height; an answered wait, which the picker resumes before any pending line,
- * is a pick at the head of them. Ready lines come next, then lines the running ones unblock.
+ * Next takes the first `NEXT_PICKS` preview rows, with answered waits first. Older snapshots and replay
+ * supply ready and unblocked groups. The pane height only affects how many of the selected rows are open.
  * Every other pending, unparked line is in Waiting, once, in the picker's order (`admitIds`),
  * as a tree by the same rule: a line kept out only by one pending line that is itself in Waiting hangs under it, any other waits as a root
  * with its reason (a ready line past the five says `ready`). Next + Waiting is every pending line that is not parked, plus the answered waits Next resumes;
@@ -293,11 +292,12 @@ function resumePicks(awaiting: readonly AwaitingLine[]): TreeGroup<QueueLine>[] 
  */
 export function planLayout(q: QueueView): PlanLayout {
   const top = [...q.ready, ...q.unblocked]
-  const next = [...resumePicks(q.awaiting ?? []), ...nextGroups(top, q.blocked ?? [])].slice(0, NEXT_PICKS)
+  const preview = q.next === undefined ? nextGroups(top, q.blocked ?? []) : nextGroups(q.next, [])
+  const next = [...resumePicks(q.awaiting ?? []), ...preview].slice(0, NEXT_PICKS)
   const inNext = new Set(next.flatMap(g => g.ids))
   const known = new Set(q.waiting.map(w => w.id))
   // a ready line past the picks is not in `waiting` (an older snapshot has none of them); it waits for a free slot
-  const behind: WaitingLine[] = top
+  const behind: WaitingLine[] = (q.next ?? top)
     .filter(l => !inNext.has(l.id) && !known.has(l.id))
     .map(l => ({ id: l.id, why: l.wait ?? 'ready', difficulty: l.difficulty, priority: l.priority ?? '' }))
   const place = new Map((q.admitIds ?? []).map((id, i) => [id, i]))
@@ -965,7 +965,7 @@ export function paneTree(input: PaneInput): PaneNode {
     // only a top row can start: a hung line waits on the row above it, so the fold row says how many of the hidden lines do
     const nextHiddenTop = nextGroupsAll.length - shownGroups
     const nextHiddenLabel = `${q.ready.length > 0 ? 'can start (dependencies done)' : 'start once the running lines end'}, in the picker's order`
-    const nextMoreText = nextHiddenLines === nextHiddenTop ? `+${nextHiddenLines} more ${nextHiddenLabel}` : `+${nextHiddenLines} more lines, ${nextHiddenTop} ${nextHiddenLabel}`
+    const nextMoreText = q.next !== undefined ? `+${nextHiddenLines} more` : nextHiddenLines === nextHiddenTop ? `+${nextHiddenLines} more ${nextHiddenLabel}` : `+${nextHiddenLines} more lines, ${nextHiddenTop} ${nextHiddenLabel}`
     // a row's cost sits right after its kind, right-aligned to the section's widest figure: it is never cut, the id is
     const costCol = (all: { usd?: number; usdFloor?: number }[]) => {
       const w = Math.max(1, ...all.map(l => cells(usdText(l.usd, l.usdFloor))))

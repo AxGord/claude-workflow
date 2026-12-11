@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The plan pane's Next section previews pending tasks in picker order even when every task is
+  blocked. Each blocked row shows one picker reason, such as a dependency awaiting an answer
+  or a conflicting path. `src/pane-next-shows-awaiting-blocker.test.ts` pins both cases and
+  priority order, folding, pause, and that parent-run tasks (`model: —` or git-ignored touches)
+  stay in Waiting without taking a Next slot. `src/pane-next-fills-with-unblocked.test.ts` covers running overlap.
+
 - A queue write or human-wait answer that opens admission runs or queues a pick for a linked
   dispatcher. A held parent answer also queues a wake. The owning Claude Code workflow module
   delivers wakes with the plan pane closed and before fetching pane data. Replies give the

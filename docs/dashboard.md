@@ -20,19 +20,15 @@ The pane's parts:
   - `⏸ Awaiting you (n)`, only while lines wait for their owner (status `awaiting`, § Human waits of [Queue](queue.md#human-waits)), the oldest wait first. Per line: its id, how long it has waited, the question, and each link or file to show. A line the owner already answered (`answered`) is no longer awaited from them: it leaves this section and its count, and Next lists it. These lines hold no slot: they are not in Running.
     - Each row folds on its own: its header line carries `▾` / `▸`, and folded the row is that one line (bar, kind, id, state), with no question or link.
     - A row starts open. A row the person folded keeps that across refreshes; its fold key (`await-<id>`) leaves when the line stops waiting for them, the answer included.
-  - `⏭ Next`: the next five picks, in the picker's order: priority, then file order. Each is a top row with what hangs under it; fewer when fewer lines can start.
-    - Next holds five top rows (`NEXT_PICKS` of `hooks/pane-view.ts`), whatever `batch_size` is and never as many as the pane's height, so its count does not move on a resize. A ready line past them is in Waiting, not folded here.
-    - An answered wait is a pick too: the picker resumes it before any pending line, so its row heads Next (`answered <route>, resumes first`), by priority, then the longest wait, and takes one of the five. It is drawn there only, never also under `Awaiting you`.
-    - Ready lines come after answered waits. Next fills any remaining picks with lines the running ones unblock.
-      - GET `/api/queue` gives these lines `unblockOrder` from a picker pass with current running lines done and ready lines admitted.
-      - A parked, backlog or parent-run line is not listed, nor is anything under a pause; an `after:`-a-pending line is listed only under its blocker (below).
-      - Unblocked lines past the five picks are in Waiting.
-    - A row of that list ends in a dim tail, what keeps it from starting: `waits: <id> (overlap)` (also `(exclusive)`, `(breaking)`), `after: <id> (running)`, `breaking`. It is cut from the picker's own refusal (`waitTail`; `/api/queue` gives it as `wait`), and cut with `…` before the id is. A line next to admit has none.
-    - Next is a tree by `after:`. A pending line kept out only by ONE pending line (from `reason` of `/api/queue`) that is itself a Next row hangs under it as `└ `, the blocker above it since it runs first.
-      - A line's pending blockers are reduced first: one that another blocker already waits on, directly or through a chain of `after:`, is implied and dropped.
-      - A chain nests to three levels; a deeper tail is one `… +N` row. The top rows keep the picker's order, a hung row its own order among its siblings, and the count in `Next (n)` is every line, hung ones too.
-      - A line with two or more independent blockers, or whose blocker is running, is not hung: it stays out of Next, or stays a flat top row with its tail. A hung row has no tail of its own (its blocker is the row above).
-    - It has the pane-height cap, counted in lines, hung ones too, and the `+N more` fold of what the cap hides; nothing to list = `nothing ready`.
+  - `⏭ Next` previews up to five rows. Answered waits come first, by priority and then longest wait,
+    followed by unparked pending tasks in priority and queue order. Tasks beyond five and parent-run
+    tasks (`model: —` or git-ignored touches) stay in Waiting.
+    - GET `/api/queue` supplies the ordered `next` preview with one short picker refusal per blocked row.
+      A ready row has no blocker. The preview ignores window capacity during normal operation and
+      respects admission through the reserve when the ordinary window is paused.
+    - Dependency labels include `after <ID> (awaiting you)`, `after <ID> (running)`, and
+      `after <ID> (pending)`. A touches conflict shows `overlap <ID>: <path>`. A paused row shows `paused`.
+    - The pane-height cap folds hidden preview rows under `+N more`. An empty preview shows `nothing ready`.
     - The priority is a coloured one-cell glyph after the id, one space after the id, never padded to a column: `⇈` urgent red, `↑` high orange, `↓` low grey, normal none and a blank cell.
     - The dashboard's plan rows use the same glyphs, and its `next:` strip lists ready rows followed by unblocked rows.
   - `✓ Done · 14d (n) · $done · parent $P (S%) · branch`: the queue repo's `git log --first-parent` lines carrying a `Slice:` trailer, and the lines that closed with no commit (a report row, below), the Cost tab's 14 days. The heading's parts:
@@ -87,7 +83,7 @@ The pane's parts:
   - `⊘ Dropped (n)` follows it when the queue has a `dropped` line (closed by decision, not a failure), folded until a click.
     - A row reads `bar kind id DD.MM reason`, the recent lines first and the older ones under `+N older`. It has no cost, and the Failed count leaves it out.
     - The dashboard's Plan list has a `Dropped` group, and the line's graph node is dashed.
-  - **Fold rows.** Every `+N more` row of a capped list is a fold row too: Next's `+N more can start (dependencies done), in the picker's order`, the Waiting tab's `+N more`, the Sessions tab's `+N more`.
+  - **Fold rows.** Every `+N more` row of a capped list is a fold row too: Next's `+N more`, the Waiting tab's `+N more`, the Sessions tab's `+N more`.
     - The row follows the first lines and stays at that place: opening it lists the rest below it.
     - It is closed (`▸`) by default. A click opens it (`▾`) and the list shows every line it had folded, in the same order and row form as the shown ones (bar, kind, id, priority glyph); a second click caps it again.
     - One mechanism serves all of them (the pane's `folded` atom, keys `next-more`, `waiting-more`, `sessions-more`), so the state survives a refresh and a closed and reopened pane.
@@ -138,8 +134,8 @@ The pane's parts:
 
   A queue session keeps the tabs below.
 - **Waiting** — every pending task (not parked) that Next does not show, then a folded `Parked` group, with the picker's own reason, from the dashboard's `/api/queue`.
-  - Next plus Waiting is every pending line that is not parked (plus the answered waits Next resumes), and no line is in both: a line Next shows (a top row or one hung under it) is not here. A ready line past Next's five is a root here with the reason `ready`.
-  - It is a tree by the same rule as Next. A root is a line kept out by something outside Waiting (a ready line behind Next's five, a running line, an overlap, an owner, an exclusive hold, a manual `after:`) and shows its reason. A line kept out only by ONE pending line (after the same reduction) that is itself here hangs under it (`└ `, no reason of its own).
+  - Next plus Waiting is every pending line that is not parked (plus the answered waits Next resumes), and no line is in both: a line Next shows is not here. A ready line past Next's five is a root here with the reason `ready`.
+  - Waiting groups dependencies in a tree. A root is a line kept out by something outside Waiting (a ready line behind Next's five, a running line, an overlap, an owner, an exclusive hold, a manual `after:`) and shows its reason. A line kept out only by ONE pending line (after removing transitive blockers) that is itself here hangs under it (`└ `, no reason of its own).
   - A root whose blockers shrank under the reduction shows the reduced set, `after: B (pending), C (pending) (+1 implied)`.
   - A parked line (`parked: true`) is in neither Next nor the counted list: the tab ends in a folded `▸ Parked N` group, a click opens it, and each row shows the line and the first line of its last note (the reason a park wrote, the `⏸` dropped). `Waiting n` does not count it; the header's `parked N` does.
   - The `Waiting n` label counts every line of the tab, hung ones too. Siblings and roots keep the picker's order, so a blocked high line is above a ready normal one.

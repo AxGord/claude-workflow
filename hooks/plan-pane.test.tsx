@@ -5,8 +5,11 @@ import { SINGLE_FOLD_LEVELS, SINGLE_FOLD_ORDER, TAB_LINKS, cells, dayOf, dayText
 import type { PaneEl, PaneNode } from './pane-view'
 import type { PoolState, SessionRow, Snapshot, View } from '../types'
 import { API_POOL } from './fixtures/api-pool'
-import { API_QUEUE } from './fixtures/api-queue'
+import { API_QUEUE as RECORDED_QUEUE } from './fixtures/api-queue'
 import { START_REPLY, TRANSITION_REPLY } from './fixtures/engine-replies'
+
+// Synthetic queues edit lines directly and exercise compatibility with older engine replies.
+const { next: _recordedNext, ...API_QUEUE } = RECORDED_QUEUE
 
 const STATE_DIR = '/state'
 const QUEUE = '/proj/.claude/batch/queue.yaml'
@@ -95,7 +98,7 @@ function mockWakeTurns($: any, on: any, conversation = () => SID): void {
 }
 
 /** `ticking`: the clock moves only when the test advances it, and the 15 s refresh fires on that (returned). */
-function engine(on: any, withQueue: boolean, landed?: { git: string | ((req: unknown) => string); ledger: string }, ticking = false, conversation = () => SID, cancelTimer?: () => boolean) {
+function engine(on: any, withQueue: boolean | 'recorded', landed?: { git: string | ((req: unknown) => string); ledger: string }, ticking = false, conversation = () => SID, cancelTimer?: () => boolean) {
   panes.splice(0)
   fetched.splice(0)
   ran.splice(0)
@@ -198,7 +201,7 @@ function engine(on: any, withQueue: boolean, landed?: { git: string | ((req: unk
       return { value: { status: poolReply.status, ok: poolReply.status === 200, headers: {}, text: poolReply.text } }
     }
     return e.url.includes('/api/queue?file=')
-      ? { value: { status: 200, ok: true, headers: {}, text: JSON.stringify(API_QUEUE) } }
+      ? { value: { status: 200, ok: true, headers: {}, text: JSON.stringify(withQueue === 'recorded' ? RECORDED_QUEUE : API_QUEUE) } }
       : { value: { status: 404, ok: false, headers: {}, text: '{}' } }
   })
   if (!ticking) on('clock.every', () => ({ value: undefined }))
@@ -222,7 +225,7 @@ function engine(on: any, withQueue: boolean, landed?: { git: string | ((req: unk
 }
 
 test('the Plan tab is drawn from the engine\'s /api/queue answer', async ($, on) => {
-  engine(on, true)
+  engine(on, 'recorded')
   await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
   for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
@@ -230,7 +233,7 @@ test('the Plan tab is drawn from the engine\'s /api/queue answer', async ($, on)
     expect(await ui.find({ type: 'Text', text: /RUN-1/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /NEXT-1/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /NEXT-2/ })).toBeDefined()
-    // WAIT-1 waits for NEXT-1 alone: it hangs under it in Next, so Waiting has nothing of its own
+    expect(await ui.find({ type: 'Text', text: /WAIT-1.*after NEXT-1 \(pending\)/ })).toBeDefined()
     expect((await ui.find({ type: 'Text', text: /Waiting/ }))?.text).toContain('Waiting 0')
     expect(await ui.find({ type: 'Text', text: /Next \(3\)/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /PARK-1/ })).toBeUndefined()

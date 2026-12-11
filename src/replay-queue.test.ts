@@ -58,7 +58,7 @@ describe("planPick reports what keeps each waiting line out, as ids", () => {
     expect(blocks.get("B")).toEqual({
       after: [],
       stuck: false,
-      against: { how: "overlap", id: "R" },
+      against: { how: "overlap", id: "R", touch: "src/a/x" },
     });
     expect(blocks.get("M")).toMatchObject({ after: [], stuck: true });
     expect(blocks.get("G")).toEqual({ after: ["F"], stuck: false, dead: ["F"] });
