@@ -186,6 +186,8 @@ When the review budget is exhausted, the task returns to `blocked` with the reas
 Review FIXES cover the brief’s scenario, existing behavior regressions and requested documentation or test pins.
 New edge cases and unnamed crash, restart or race paths go to LESSONS.
 Re-reviews check unresolved items and fix regressions.
+After a rebase, engine reviewers compare the approved patch with the rebased patch using
+`git range-diff`; read-only reviewers can also run `git cherry`, `diff-tree` and `whatchanged`.
 The first Codex round uses the `execute` row.
 Codex fix rounds, including rebase conflicts, use the `fix` row and its `codex.stage_bands.fix` chain when configured.
 The host runs the full leased check after each commit, including a rebase conflict resolution.

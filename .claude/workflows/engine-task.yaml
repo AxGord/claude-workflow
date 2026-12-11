@@ -619,8 +619,7 @@ states:
       {{stdout}}
       Executor first: `review_model` is `{{context.review_model}}` (empty → `model`). When it starts with `codex:` the round runs on Codex, never as an Agent or a SendMessage: ONE `transition` `codex` (every round is a fresh run; its brief carries the previous review and the reviewed commit); the engine files the answer itself and routes MERGE → land, FIXES → work The engine applies the project's Codex failure policy before any Claude rerun.
       Re-entered after a FIXES round (context `reviewer_agent` is set): do not spawn. SendMessage that reviewer: "Fix
-      round for {{context.task}}: the worker amended. Re-check YOUR list against `git -C {{context.wt}} diff
-      {{context.reviewed_sha}} HEAD`. FIXES only for unresolved items from YOUR previous list or a regression the fix
+      round for {{context.task}}: the worker amended. Re-check YOUR list: if `git -C {{context.wt}} merge-base --is-ancestor {{context.reviewed_sha}} HEAD` succeeds, use `git -C {{context.wt}} diff {{context.reviewed_sha}} HEAD`; otherwise use `git -C {{context.wt}} range-diff {{context.reviewed_sha}}^..{{context.reviewed_sha}} master..HEAD`. FIXES only for unresolved items from YOUR previous list or a regression the fix
       round introduced. New edge cases and unnamed crash, restart or race paths go in LESSONS, never FIXES.
       Run every command in the foreground.
       Last line MERGE or FIXES: and a numbered list." Handle its answer as below. (A reviewer that no longer answers → spawn a fresh one as on the first entry.)
@@ -643,8 +642,7 @@ states:
         outside the families the line names is a follow-up. {{rules.reviewer_waits}} Lessons of your own, only when you have one: ONE line `LESSONS: <compact one-line JSON>` just before the verdict line, the worker's form, kinds and `dest` words ({"lessons":[{"id","kind","dest"?,"touches","repro","text"}]}); never the worker's own items. Last line, on a line of its own with nothing else on it — the verdict: `MERGE` or `FIXES:` and a numbered list.{{context.repro_review_note}}
 
         Previous review, if any, of commit `{{context.reviewed_sha}}`: {{context.review_text}}
-        When there is a previous review, compare `git -C {{context.wt}} diff {{context.reviewed_sha}} HEAD`
-        to check for unresolved items and regressions introduced by the fix round.
+        When there is a previous review, check `git -C {{context.wt}} merge-base --is-ancestor {{context.reviewed_sha}} HEAD`. If it succeeds, compare `git -C {{context.wt}} diff {{context.reviewed_sha}} HEAD`; otherwise compare `git -C {{context.wt}} range-diff {{context.reviewed_sha}}^..{{context.reviewed_sha}} master..HEAD`. Check for unresolved items and regressions introduced by the fix round.
 
       After spawning: context_set `reviewer_agent` = its id.
 
@@ -652,7 +650,7 @@ states:
       files it under the queue's backups/slice-logs/<task>/ and routes MERGE → land, FIXES → work; on FIXES the list
       goes to the worker as its fix round, verbatim; a text with no verdict line, a paraphrase of yours, is refused to `review_refile`, never defaulted to a fix round). Re-entered
       after a rebase onto a moved master with the reviewed change unchanged (`git -C {{context.wt}} range-diff
-      ORIG_HEAD...HEAD` shows only the base moved) → `merge` without a new reviewer.
+      {{context.reviewed_sha}}^..{{context.reviewed_sha}} master..HEAD` shows only the base moved) → `merge` without a new reviewer.
     transitions: &review_transitions
       filed: review_filed
       merge: project_land
@@ -1152,7 +1150,7 @@ states:
         You run under Codex CLI, with no SendMessage and no other agent: your run is over when you have sent your final message.
         A previous round of this review, when there is one (empty on the first round): the reviewed commit was `{{context.reviewed_sha}}` and the review said:
         {{context.review_text}}
-        When that is not empty: the worker amended; re-check the previous list against `git -C {{context.wt}} diff {{context.reviewed_sha}} HEAD`. Apply the re-review FIXES rule above.
+        When that is not empty: the worker amended; check `git -C {{context.wt}} merge-base --is-ancestor {{context.reviewed_sha}} HEAD`. If it succeeds, compare `git -C {{context.wt}} diff {{context.reviewed_sha}} HEAD`; otherwise compare `git -C {{context.wt}} range-diff {{context.reviewed_sha}}^..{{context.reviewed_sha}} master..HEAD`. Re-check the previous list and apply the re-review FIXES rule above.
     on_success: codex_run_mode
     on_error: blocked
 

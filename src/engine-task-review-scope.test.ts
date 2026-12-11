@@ -41,6 +41,6 @@ it("gives a replacement Claude reviewer the baseline for a fix round", () => {
     "Previous review, if any, of commit `{{context.reviewed_sha}}`: {{context.review_text}}",
   );
   expect(prompt).toContain(
-    "When there is a previous review, compare `git -C {{context.wt}} diff {{context.reviewed_sha}} HEAD`",
+    "When there is a previous review, check `git -C {{context.wt}} merge-base --is-ancestor {{context.reviewed_sha}} HEAD`",
   );
 });

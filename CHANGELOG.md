@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Read-only reviewers can run `git range-diff`, `cherry`, `diff-tree` and `whatchanged` with the existing Git output safeguards. Engine re-review prompts compare rebased patches against the approved commit and its parent, instead of relying on `ORIG_HEAD` or a diff that includes moved master commits. Pins: `src/read-only-gate-range-diff-repro.test.ts`, `src/read-only-gate.test.ts`, `src/read-only-review-range.test.ts`.
+
 - The plan pane's Next section previews pending tasks in picker order even when every task is
   blocked. Each blocked row shows one picker reason, such as a dependency awaiting an answer
   or a conflicting path. `src/pane-next-shows-awaiting-blocker.test.ts` pins both cases and
