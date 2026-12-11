@@ -5,6 +5,8 @@
 - A conversation ID change after restart pickup restamps the process's active sessions and
   moves its pending continuation, preserving the handover for later resumes.
   `src/pickup-restamps-on-fork.test.ts` pins the fork, old transcript, other owner and missing marker.
+- Corrected the dashboard guide’s plan header counts and parent-run task placement.
+  `src/pane-dashboard-doc-sync.test.ts` pins the rendered descriptions.
 
 - The plan pane counts parked pending tasks separately in its header and removes the redundant
   Next/Waiting breakdown. `src/pane-drop-pending-breakdown.test.ts` pins both park forms and
