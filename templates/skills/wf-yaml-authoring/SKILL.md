@@ -387,7 +387,8 @@ The pane header counts parked and parent-run pending tasks separately from pendi
   allowance. Both fallback states use `full_on_revisit: true` to deliver the current brief and cause.
 
   **Engine review rounds.** `engine-task` permits three review fix rounds and four review visits; a fourth FIXES
-  blocks for the parent. Model escalation starts on the third fix; gate fixes have a separate budget.
+  blocks for the parent. The review prompt starts with the executor step and reserves the cap for visit 4.
+  Model escalation starts on the third fix; gate fixes have a separate budget.
 
   **Parent-directed Codex fixes.** From `engine-task` `blocked`, take `parent_fix` with a nonempty
   `set.parent_fix_brief` in the same transition for review FIXES or a red gate the parent wants fixed. It uses the Codex fix chain

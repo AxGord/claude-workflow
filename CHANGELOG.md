@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Engine-task review prompts now start with the executor step and explicitly apply the round cap only to a FIXES on visit 4, preventing an early parent handoff. `src/review-prompt-cap-misread.test.ts` pins both prompt aliases.
+
 - A conversation ID change after restart pickup restamps the process's active sessions and
   moves its pending continuation, preserving the handover for later resumes.
   `src/pickup-restamps-on-fork.test.ts` pins the fork, old transcript, other owner and missing marker.

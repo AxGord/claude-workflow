@@ -642,10 +642,11 @@ states:
     max_visits: 4
     on_exhausted: blocked
     prompt: &review_prompt |-
-      Gate green on `{{context.branch}}`. The fourth review FIXES reaches the round cap; hand the parent
-      `reason=round cap: fourth review FIXES (review visit {{visits.review}})`; earlier FIXES go to the worker.
+      Executor first: `review_model` is `{{context.review_model}}` (empty → `model`). When it starts with `codex:` the round runs on Codex, never as an Agent or a SendMessage: ONE `transition` `codex` (every round is a fresh run; its brief carries the previous review and the reviewed commit); the engine files the answer itself and routes MERGE → land, FIXES → work. The engine applies the project's Codex failure policy before any Claude rerun. Otherwise spawn or SendMessage the reviewer as directed below.
+      Visit {{visits.review}} of 4. Only a FIXES verdict on visit 4 goes to the parent
+      (`reason=round cap: fourth review FIXES (review visit {{visits.review}})`); on visits 1-3 never hand back for the cap.
+      Gate green on `{{context.branch}}`.
       {{stdout}}
-      Executor first: `review_model` is `{{context.review_model}}` (empty → `model`). When it starts with `codex:` the round runs on Codex, never as an Agent or a SendMessage: ONE `transition` `codex` (every round is a fresh run; its brief carries the previous review and the reviewed commit); the engine files the answer itself and routes MERGE → land, FIXES → work The engine applies the project's Codex failure policy before any Claude rerun.
       Re-entered after a FIXES round (context `reviewer_agent` is set): do not spawn. SendMessage that reviewer: "Fix
       round for {{context.task}}: the worker amended. Re-check YOUR list: if `git -C {{context.wt}} merge-base --is-ancestor {{context.reviewed_sha}} HEAD` succeeds, use `git -C {{context.wt}} diff {{context.reviewed_sha}} HEAD`; otherwise use `git -C {{context.wt}} range-diff {{context.reviewed_sha}}^..{{context.reviewed_sha}} master..HEAD`. FIXES only for unresolved items from YOUR previous list or a regression the fix
       round introduced. New edge cases and unnamed crash, restart or race paths go in LESSONS, never FIXES.
