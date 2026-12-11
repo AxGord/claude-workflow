@@ -13,7 +13,7 @@ describe("docs: installing the plugin from a development checkout", () => {
   it("documents CLAUDE_CODE_PLUGIN_DIRS in the user settings env as the permanent way", () => {
     const text = read("docs/getting-started.md");
     expect(text).toContain("CLAUDE_CODE_PLUGIN_DIRS");
-    expect(text).toContain("settings.json");
+    expect(text).toContain("~/.claude/settings.json");
   });
 
   it("says to disable the marketplace copy, so two `workflow` plugins do not load", () => {

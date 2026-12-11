@@ -1,4 +1,4 @@
-// The agent cap: a project's opt-in `agents.max_live` (`.claude/workflows/settings.json`) bounds how
+// The agent cap: a project's opt-in `agents.max_live` (`.claude/workflows/settings.yaml`) bounds how
 // many agents of ONE Claude Code session tree are live at once. Outside a queue nothing else caps a
 // fan-out, and a nested spawn (a driver's workers and reviewers) multiplies it.
 //
@@ -145,7 +145,7 @@ function agentTranscript(
 export function capMessage(cap: number): string {
   return (
     `Agent cap reached: ${cap} agents of this session are already live ` +
-    `(\`agents.max_live\` = ${cap} in the project's .claude/workflows/settings.json). ` +
+    `(\`agents.max_live\` = ${cap} in the project's .claude/workflows/settings.yaml). ` +
     `Wait for a running agent to finish, then spawn; put the agents you could not start into the next wave.`
   );
 }

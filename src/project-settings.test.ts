@@ -24,7 +24,7 @@ afterEach(() => {
   for (const d of dirs.splice(0)) cleanupDir(d);
 });
 
-/** A throwaway project (a `.git` directory) with the given `settings.json` and `settings.local.json` texts. */
+/** A throwaway project (a `.git` directory) with the given `settings.yaml` and `settings.local.yaml` texts. */
 function project(shared?: object | string, local?: object | string): string {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "wf-local-settings-")));
   dirs.push(root);
@@ -37,8 +37,8 @@ function project(shared?: object | string, local?: object | string): string {
         typeof v === "string" ? v : JSON.stringify(v),
       );
   };
-  put("settings.json", shared);
-  put("settings.local.json", local);
+  put("settings.yaml", shared);
+  put("settings.local.yaml", local);
   return root;
 }
 
@@ -72,7 +72,7 @@ const TASK = {
 };
 
 describe("project settings: the local layer", () => {
-  it("merges settings.local.json over settings.json: objects key by key, a scalar replaced", () => {
+  it("merges settings.local.yaml over settings.yaml: objects key by key, a scalar replaced", () => {
     const dir = project(
       { priority: "low", codex: { accounts: { a: "~/.a", b: "~/.b" } } },
       { priority: "urgent", codex: { accounts: { b: "~/.local-b", c: "~/.c" } } },
@@ -81,7 +81,7 @@ describe("project settings: the local layer", () => {
     expect(projectCodexAccounts(dir)).toEqual({ a: "~/.a", b: "~/.local-b", c: "~/.c" });
   });
 
-  it("a local file alone works, and no local file leaves settings.json as it was", () => {
+  it("a local file alone works, and no local file leaves settings.yaml as it was", () => {
     const only = project(undefined, { codex: { accounts: { c: "~/.c" } } });
     expect(projectCodexAccounts(only)).toEqual({ c: "~/.c" });
     const shared = project({ priority: "high", codex: { accounts: { a: "~/.a" } } });
@@ -102,7 +102,7 @@ describe("project settings: the local layer", () => {
       '{"model_table":{"task":{"execute":{"1-10":{"model":"opus","effort":"high","tier":1}}}}}',
       "tier",
     ],
-    ["{not json", "JSON"],
+    ["priority: [high\n", "Flow sequence"],
   ])("refuses a local file %s, naming the file", (text, why) => {
     const dir = project({ priority: "low" }, text);
     expect(() => projectDefaultPriority(dir)).toThrow(projectLocalSettingsPath(dir));
@@ -136,7 +136,7 @@ describe("project settings: model_table overrides", () => {
     const noAccount = { "1-10": "codex:gpt-5 high" };
     const dir = project(undefined, { model_table: { task: { review: noAccount } } });
     expect(() => projectModelTable(dir, "task", TABLE, TASK.states)).toThrow(
-      /settings\.local\.json.*model_table\.task.*needs account/,
+      /settings\.local\.yaml.*model_table\.task.*needs account/,
     );
     const short = project(undefined, {
       model_table: { task: { plan: { "1-4": "opus high" } } },
@@ -153,7 +153,7 @@ describe("project settings: model_table overrides", () => {
     const rows = { "1-10": "opus high" };
     const local = project(undefined, { model_table: { task: { reveiw: rows } } });
     expect(() => projectModelTable(local, "task", TABLE, TASK.states)).toThrow(
-      /settings\.local\.json: model_table\.task: stage "reveiw" is not a stage/,
+      /settings\.local\.yaml: model_table\.task: stage "reveiw" is not a stage/,
     );
     const shared = project({ model_table: { task: { reveiw: rows } } });
     const err = (() => {
@@ -164,8 +164,8 @@ describe("project settings: model_table overrides", () => {
       }
       return "";
     })();
-    expect(err).toContain(path.join(shared, ".claude", "workflows", "settings.json"));
-    expect(err).not.toContain("settings.local.json");
+    expect(err).toContain(path.join(shared, ".claude", "workflows", "settings.yaml"));
+    expect(err).not.toContain("settings.local.yaml");
     const reads = {
       ...TASK.states,
       work: { ...TASK.states.work, prompt: "{{context.model_fix}}" },
@@ -190,7 +190,7 @@ describe("project settings: model_table overrides", () => {
       const dir = project(undefined, { model_table: { [name]: { review: rows } } });
       await expect(engine.start("task", undefined, undefined, dir)).rejects.toThrow(
         new RegExp(
-          `settings\\.local\\.json: model_table names "${name}", which is not a loaded workflow`,
+          `settings\\.local\\.yaml: model_table names "${name}", which is not a loaded workflow`,
         ),
       );
     }
@@ -237,7 +237,7 @@ describe("project settings: model_table overrides", () => {
     });
     const { engine, storage } = createTestEngine({ task: TASK });
     await expect(engine.start("task", undefined, undefined, dir)).rejects.toThrow(
-      /settings\.local\.json.*model_table\.task/,
+      /settings\.local\.yaml.*model_table\.task/,
     );
     expect(storage.list()).toEqual([]);
   });

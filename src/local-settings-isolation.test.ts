@@ -21,7 +21,7 @@ it("does not resolve a main checkout's local settings while running tests in a l
       `gitdir: ${path.join(main, ".git", "worktrees", "test")}\n`,
     );
     fs.writeFileSync(
-      path.join(settings, "settings.local.json"),
+      path.join(settings, "settings.local.yaml"),
       JSON.stringify({ priority: "urgent" }),
     );
 
@@ -38,7 +38,7 @@ it("reads fixture settings when the temporary directory is reached through a sym
     const settings = path.join(project, ".claude", "workflows");
     fs.mkdirSync(path.join(project, ".git"), { recursive: true });
     fs.mkdirSync(settings, { recursive: true });
-    fs.writeFileSync(path.join(settings, "settings.json"), JSON.stringify({ priority: "high" }));
+    fs.writeFileSync(path.join(settings, "settings.yaml"), JSON.stringify({ priority: "high" }));
     const alias = path.join(root, "alias");
     fs.symlinkSync(project, alias);
     expect(projectDefaultPriority(alias)).toBe("high");
@@ -56,7 +56,7 @@ it("ignores a hostile checkout in the system temporary directory", () => {
     const settings = path.join(root, ".claude", "workflows");
     fs.mkdirSync(settings, { recursive: true });
     fs.writeFileSync(
-      path.join(settings, "settings.local.json"),
+      path.join(settings, "settings.local.yaml"),
       JSON.stringify({ priority: "urgent" }),
     );
     expect(projectDefaultPriority(root)).toBeUndefined();

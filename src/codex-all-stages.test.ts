@@ -50,7 +50,7 @@ afterEach(() => {
   for (const d of dirs.splice(0)) cleanupDir(d);
 });
 
-/** A throwaway project (a `.git` directory) with the given `settings.local.json`. */
+/** A throwaway project (a `.git` directory) with the given `settings.local.yaml`. */
 function project(local?: object): string {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "wf-all-stages-")));
   dirs.push(root);
@@ -58,7 +58,7 @@ function project(local?: object): string {
   fs.mkdirSync(path.join(root, ".claude", "workflows"), { recursive: true });
   if (local !== undefined)
     fs.writeFileSync(
-      path.join(root, ".claude", "workflows", "settings.local.json"),
+      path.join(root, ".claude", "workflows", "settings.local.yaml"),
       JSON.stringify(local),
     );
   return root;

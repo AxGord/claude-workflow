@@ -2,7 +2,8 @@
 // wf-validate: does a project's workflow files still load? A check for a pre-commit or gate step of a
 // project that tracks `.claude/workflows`, outside any session: it builds the SAME Loader the server
 // builds and reports its YAML validation. --project also checks the named project's settings.
-// The conversion mode rewrites the named files in place. Neither mode runs workflows.
+// The conversion mode rewrites workflow tables and replaces settings JSON with YAML.
+// Neither mode runs workflows.
 //   wf-validate [--project <dir>] [<file.yaml | dir>...]
 // One line per file: `ok <name>`, or `fail <file>: <the loader's reason>`; `warn <name>: ...` lines for
 // what the server only warns about at start (a sub_workflow or skill that is not there, a station
@@ -14,17 +15,23 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { Loader } from "./loader.js";
-import { convertModelTable } from "./model-table-convert.js";
+import { convertModelTable, convertProjectSettings } from "./model-table-convert.js";
+import { isProjectSettingsFile, legacySettingsTarget } from "./model-table-source.js";
 import { POOL_GATE_FILE } from "./pool-gate.js";
-import { assertNoProjectModelStages, projectModelTable } from "./project-settings.js";
+import {
+  assertNoProjectModelStages,
+  projectDefaultPriority,
+  projectModelTable,
+} from "./project-settings.js";
 import { stationWarnings } from "./stations.js";
-import { TrustStore } from "./trust.js";
+import { projectOfWorkflowsDir, TrustStore } from "./trust.js";
 import type { WorkflowDefinition } from "./types.js";
 import { workflowDirs } from "./workflow-dirs.js";
 
 export const VALIDATE_USAGE =
   "usage: wf-validate [--project <dir>] [<file.yaml | dir>...]  (default: .claude/workflows)\n" +
-  "       wf-validate --convert-model-table <file>...";
+  "       wf-validate --convert-model-table <file>...\n" +
+  "         Converts workflows in place and replaces project settings JSON with YAML.";
 
 export interface ValidateResult {
   readonly lines: readonly string[];
@@ -70,6 +77,7 @@ function validateDir(
       ? dirs.project
       : null;
   const projectDir = isBundled || isGlobal ? serverProject : dir;
+  const hasSettings = !isBundled && !isGlobal && projectOfWorkflowsDir(dir) !== dir;
   let scratch: string | undefined;
   try {
     let global = isGlobal ? dir : dirs.global;
@@ -88,7 +96,10 @@ function validateDir(
     let ok = true;
     const files = fs
       .readdirSync(dir)
-      .filter(f => YAML_FILE.test(f) && f !== POOL_GATE_FILE)
+      .filter(
+        f =>
+          YAML_FILE.test(f) && f !== POOL_GATE_FILE && !(hasSettings && isProjectSettingsFile(f)),
+      )
       .map(f => path.join(dir, f))
       .filter(f => only === undefined || f === only)
       .sort();
@@ -126,19 +137,84 @@ function validateDir(
   }
 }
 
-function convertFiles(files: readonly string[], cwd: string): ValidateResult {
+/** Publish the complete YAML before removing JSON. A retry can finish an interrupted conversion. */
+function convertSettingsFile(source: string, target: string): string | undefined {
+  const stat = fs.lstatSync(source, { throwIfNoEntry: false });
+  const destination = () => fs.lstatSync(target, { throwIfNoEntry: false });
+  if (!stat && destination()?.isFile()) return `unchanged ${target}`;
+  if (
+    !stat?.isFile() &&
+    !(stat?.isSymbolicLink() && fs.statSync(source, { throwIfNoEntry: false })?.isFile())
+  )
+    throw new Error("expected a regular settings JSON file");
+  let text: string | undefined;
+  try {
+    text = convertProjectSettings(fs.readFileSync(source, "utf8"));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT" && destination()?.isFile())
+      return `unchanged ${target}`;
+    throw err;
+  }
+  if (text === undefined) return undefined;
+  if (!stat.isFile()) throw new Error("expected a regular settings JSON file");
+
+  const scratch = fs.mkdtempSync(path.join(path.dirname(target), ".wf-settings-"));
+  try {
+    const output = path.join(scratch, "settings.yaml");
+    fs.writeFileSync(output, text, { mode: stat.mode & 0o777 });
+    try {
+      fs.linkSync(output, target);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+      if (!destination()?.isFile() || fs.readFileSync(target, "utf8") !== text)
+        throw new Error(`destination already exists: ${target}`);
+    }
+    try {
+      fs.unlinkSync(source);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+    }
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+  return `converted ${source} -> ${target}`;
+}
+
+function convertFile(file: string, globalDir: string): string {
+  const dir = path.dirname(file);
+  if (projectOfWorkflowsDir(dir) !== dir && real(dir) !== globalDir) {
+    const name = path.basename(file);
+    const renamed = legacySettingsTarget(name);
+    if (renamed !== undefined) {
+      const result = convertSettingsFile(file, path.join(dir, renamed));
+      if (result !== undefined) return result;
+    } else if (isProjectSettingsFile(name)) {
+      if (!fs.statSync(file, { throwIfNoEntry: false })?.isFile())
+        throw new Error("expected an existing settings YAML file");
+      return `unchanged ${file}`;
+    }
+  }
+  const json = file.endsWith(".json");
+  if (!json && !YAML_FILE.test(file)) throw new Error("expected a .yaml, .yml or .json file");
+  const { text, changed } = convertModelTable(fs.readFileSync(file, "utf8"), json);
+  if (changed) fs.writeFileSync(file, text);
+  return `${changed ? "converted" : "unchanged"} ${file}`;
+}
+
+function convertFiles(
+  files: readonly string[],
+  env: NodeJS.ProcessEnv,
+  cwd: string,
+): ValidateResult {
   if (!files.length || files.some(file => file.startsWith("-")))
     return { lines: [VALIDATE_USAGE], code: 2 };
   const lines: string[] = [];
+  const globalDir = real(workflowDirs(env, cwd).global);
   let ok = true;
   for (const file of files) {
     const target = path.resolve(cwd, file);
     try {
-      const json = target.endsWith(".json");
-      if (!json && !YAML_FILE.test(target)) throw new Error("expected a .yaml, .yml or .json file");
-      const { text, changed } = convertModelTable(fs.readFileSync(target, "utf8"), json);
-      if (changed) fs.writeFileSync(target, text);
-      lines.push(`${changed ? "converted" : "unchanged"} ${target}`);
+      lines.push(convertFile(target, globalDir));
     } catch (err) {
       ok = false;
       lines.push(`fail ${target}: ${(err as Error).message}`);
@@ -154,7 +230,7 @@ export function runValidate(
   cwd: string = process.cwd(),
 ): ValidateResult {
   if (args.includes("-h") || args.includes("--help")) return { lines: [VALIDATE_USAGE], code: 0 };
-  if (args[0] === "--convert-model-table") return convertFiles(args.slice(1), cwd);
+  if (args[0] === "--convert-model-table") return convertFiles(args.slice(1), env, cwd);
   let parsed;
   try {
     parsed = parseArgs({
@@ -169,6 +245,13 @@ export function runValidate(
     parsed.values.project === undefined ? undefined : path.resolve(cwd, parsed.values.project);
   if (projectCwd && !fs.statSync(projectCwd, { throwIfNoEntry: false })?.isDirectory())
     return { lines: [`fail ${projectCwd}: expected a project directory`], code: 1 };
+  if (projectCwd !== undefined) {
+    try {
+      projectDefaultPriority(projectCwd);
+    } catch (err) {
+      return { lines: [`fail ${(err as Error).message}`], code: 1 };
+    }
+  }
   const targets = parsed.positionals.length
     ? parsed.positionals
     : [path.join(".claude", "workflows")];

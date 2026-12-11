@@ -6,7 +6,7 @@ import { decideTrustWrite } from "./trust-write-gate.js";
 
 // ENG-TRUST-GATE-SKIP-JS: the gate asks about every file in the global workflows directory, also
 // those the engine never loads (a Claude Code native `.js` workflow). The files the engine reads
-// (`.yaml` / `.yml`, `pool-gate.yaml` among them, and `settings.json`) and the directory itself ask.
+// (`.yaml` / `.yml`, `pool-gate.yaml` among them, and settings YAML) and the directory itself ask.
 const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "wf-trust-js-")));
 afterAll(() => fs.rmSync(scratch, { recursive: true, force: true }));
 const HOME = path.join(scratch, "home");
@@ -42,9 +42,9 @@ describe("trust-write-gate: a file the engine does not load passes", () => {
   it("a .yml write still asks", () => {
     expect(tool("Edit", path.join(GLOBAL, "wf.yml"))).toBe("ask");
   });
-  it("pool-gate.yaml and settings.json, which the engine reads, still ask", () => {
+  it("pool-gate.yaml and settings.yaml, which the engine reads, still ask", () => {
     expect(tool("Write", path.join(GLOBAL, "pool-gate.yaml"))).toBe("ask");
-    expect(tool("Write", path.join(GLOBAL, "settings.json"))).toBe("ask");
+    expect(tool("Write", path.join(GLOBAL, "settings.yaml"))).toBe("ask");
   });
   it("removing or moving the directory itself still asks", () => {
     expect(bash(`rm -r ${GLOBAL}`)).toBe("ask");

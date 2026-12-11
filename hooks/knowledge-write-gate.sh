@@ -1,7 +1,7 @@
 #!/bin/sh
 # PreToolUse(Bash|Write|Edit|MultiEdit): the creation of a new memory file under
 # <~/.claude>/projects/*/memory/ is denied (or asked) unless its frontmatter carries a
-# `why-memory: 7|6 <reason>` line, in a project whose .claude/workflows/settings.json sets
+# `why-memory: 7|6 <reason>` line, in a project whose .claude/workflows/settings.yaml sets
 # `memory_write_gate: "deny"|"ask"` (absent = off). An edit of an existing file is not gated. It only
 # decides, never rewrites the call. Fast path, no node: a payload that does not contain `memory`
 # cannot reach a memory directory. Never breaks the call: no node / no build / a failing gate → the

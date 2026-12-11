@@ -47,7 +47,7 @@ describe("Codex-run worker's wf server env", () => {
     for (const d of [path.join(repo, ".git"), path.join(repo, ".claude", "workflows"), home])
       fs.mkdirSync(d, { recursive: true });
     fs.writeFileSync(
-      path.join(repo, ".claude", "workflows", "settings.json"),
+      path.join(repo, ".claude", "workflows", "settings.yaml"),
       JSON.stringify({ codex: { accounts: { w1: home } } }),
     );
     fs.writeFileSync(path.join(scratch, "codex"), FAKE_CODEX, { mode: 0o755 });

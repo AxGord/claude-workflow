@@ -40,7 +40,7 @@ const SOURCE = {
   },
 };
 const TABLE = ModelTableObjectSchema.parse(SOURCE);
-/** A throwaway project with the given `settings.local.json`. */
+/** A throwaway project with the given `settings.local.yaml`. */
 function project(local?: object): string {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "wf-account-chain-")));
   dirs.push(root);
@@ -48,7 +48,7 @@ function project(local?: object): string {
   fs.mkdirSync(path.join(root, ".claude", "workflows"), { recursive: true });
   if (local !== undefined)
     fs.writeFileSync(
-      path.join(root, ".claude", "workflows", "settings.local.json"),
+      path.join(root, ".claude", "workflows", "settings.local.yaml"),
       JSON.stringify(local),
     );
   return root;
@@ -92,7 +92,7 @@ describe("an account chain in the settings and the rows", () => {
   it("the local file's string replaces the shared file's list, and the default rows carry the chain", () => {
     const root = project({ codex: { accounts: ACCOUNTS, default_account: ["w1", "main"] } });
     fs.writeFileSync(
-      path.join(root, ".claude", "workflows", "settings.json"),
+      path.join(root, ".claude", "workflows", "settings.yaml"),
       JSON.stringify({ codex: { accounts: ACCOUNTS, default_account: "w2" } }),
     );
     expect(projectDefaultCodexAccounts(root)).toEqual(["w1", "main"]);

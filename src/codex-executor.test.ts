@@ -117,7 +117,7 @@ describe("model_table Codex rows", () => {
       const settings = path.join(project, ".claude", "workflows");
       fs.mkdirSync(settings, { recursive: true });
       fs.writeFileSync(
-        path.join(settings, "settings.json"),
+        path.join(settings, "settings.yaml"),
         JSON.stringify({ codex: { on_failure: mode } }),
       );
       const { engine, storage } = createTestEngine({
@@ -477,7 +477,7 @@ describe("wf-codex", () => {
     for (const d of [path.join(repo, ".git"), path.join(repo, ".claude", "workflows"), home])
       fs.mkdirSync(d, { recursive: true });
     fs.writeFileSync(
-      path.join(repo, ".claude", "workflows", "settings.json"),
+      path.join(repo, ".claude", "workflows", "settings.yaml"),
       JSON.stringify({ codex: { accounts: { w1: home, w2: home } } }),
     );
     fs.writeFileSync(fake, FAKE_CODEX, { mode: 0o755 });

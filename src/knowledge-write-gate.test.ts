@@ -23,7 +23,7 @@ for (const [dir, settings] of [
 ] as const) {
   fs.mkdirSync(path.join(dir, ".claude", "workflows"), { recursive: true });
   if (settings !== undefined)
-    fs.writeFileSync(path.join(dir, ".claude", "workflows", "settings.json"), settings);
+    fs.writeFileSync(path.join(dir, ".claude", "workflows", "settings.yaml"), settings);
 }
 const env = { HOME } as NodeJS.ProcessEnv;
 const EXISTING = path.join(MEM, "existing.md");

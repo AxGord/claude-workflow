@@ -7,7 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import YAML from "yaml";
-import { parseWorkflowSource } from "./model-table-source.js";
+import { isProjectSettingsFile, parseWorkflowSource } from "./model-table-source.js";
 import { calibrate } from "./calibration.js";
 import {
   type CuratorContext,
@@ -339,7 +339,7 @@ function tunedWorkflows(job: JobConfig, project: string): { file: string; name: 
   for (const d of dirs) {
     let names: string[];
     try {
-      names = fs.readdirSync(d).filter(n => /\.ya?ml$/.test(n));
+      names = fs.readdirSync(d).filter(n => /\.ya?ml$/.test(n) && !isProjectSettingsFile(n));
     } catch {
       continue;
     }

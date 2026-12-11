@@ -95,11 +95,15 @@ for c in wf-skills wf-queue wf-curator wf-routing-census wf-run wf-trust wf-vali
 
 **`wf-validate [--project <dir>] [<file.yaml | dir>...]`** checks that workflow files still load, with no session and no server running. Use it as a pre-commit or gate step for projects that track their workflow files.
 
-**`wf-validate --convert-model-table <file>...`** migrates old model row lists in workflow YAML and
-settings JSON to difficulty range maps. It rewrites the named files in place and prints their
-migration status. Run it before restarting with an engine that requires range maps.
+**`wf-validate --convert-model-table <file>...`** migrates old model rows and Codex bands to
+difficulty ranges. It rewrites workflow YAML and JSON in place, including a JSON workflow named
+`settings.json`. Pass each existing project settings file (`.claude/workflows/settings.json` or
+`settings.local.json` beside it) before restarting the engine. The converter replaces those
+settings documents with YAML.
 
-- The default target is `.claude/workflows` of the current directory. `pool-gate.yaml` in it is the pool gate's config, not a workflow, and is skipped (by the server's loader as well).
+- The default validation target is `.claude/workflows` of the current directory. Validation and the
+  server's loader skip `pool-gate.yaml`. They skip `settings.yaml` and `settings.local.yaml` in
+  project workflow directories and treat those filenames as workflows in the global directory.
 - It uses the server's loader and prints `ok <name>` or `fail <file>: <the loader's reason>` per file.
 - Every tier checks the resolved YAML alone. Add `--project <dir>` to check the selected project's settings overrides against the same file.
 - A reference the server only warns about at start (a `sub_workflow` or a required skill that is not there) is a `warn` line and does not change the result.
@@ -348,7 +352,9 @@ Consent protects against a workflow that **arrives** with a project you have not
 Two of them are guarded. The plugin's PreToolUse hook (`hooks/trust-write-gate.sh`) answers `ask` when an agent's `Write`, `Edit`, `MultiEdit` or `NotebookEdit`, or a Bash command, writes
 
 - the trust record `$STATE_DIR/trusted-workflows.json` (the reason names the file and `wf-trust`), or
-- a file the engine reads in the global workflows directory (`~/.claude/workflows/`, or `$WORKFLOW_DIR`): a `.yaml` or `.yml` workflow runs its `exec` states there without a consent step, and `settings.json` and `settings.local.json` are the project settings files. Any other file there, such as a Claude Code native `.js` workflow, is no question; the directory itself still is.
+- the global workflows directory (`~/.claude/workflows/`, or `$WORKFLOW_DIR`) itself,
+  any `.yaml` or `.yml` file there, and either legacy project settings JSON file. The engine runs
+  global workflow `exec` states without a consent step.
 
 Reading either stays free (`Read`, `cat`, `ls`, `cp` out of the directory), with one exception below, and `wf-trust` run by you in a terminal is not a tool call, so it is not asked. The paths come from the same `STATE_DIR` and `WORKFLOW_DIR` the engine reads.
 
@@ -368,10 +374,10 @@ One known limit is not closed: an agent's Bash can satisfy `wf-trust`'s terminal
 
 ### Memory write gate (opt-in)
 
-Memory is the last row of the [placement table](https://github.com/AxGord/claude-workflow/blob/master/templates/skills/knowledge-placement/SKILL.md): a lesson goes to a check, a workflow, a skill, a doc or a decision first. A project can make the agent say why none of them fits. In `.claude/workflows/settings.json` at the project root:
+Memory is the last row of the [placement table](https://github.com/AxGord/claude-workflow/blob/master/templates/skills/knowledge-placement/SKILL.md): a lesson goes to a check, a workflow, a skill, a doc or a decision first. A project can make the agent say why none of them fits. In `.claude/workflows/settings.yaml` at the project root, set
 
-```json
-{ "memory_write_gate": "deny" }
+```yaml
+memory_write_gate: deny
 ```
 
 `deny` refuses, `ask` asks you. Absent, the key does nothing: no project is gated unless it opts in. The setting is read from the project of the session's working directory (a worktree resolves to its main checkout).
@@ -386,10 +392,11 @@ A new hook needs a Claude Code restart.
 
 ### Agent cap (opt-in)
 
-Nothing but this setting bounds how many agents one session starts: a fan-out prompt can start one per file, and an agent that spawns its own helpers multiplies that (the queue window caps only admitted lines). A project can cap it. In `.claude/workflows/settings.json` at the project root:
+Nothing but this setting bounds how many agents one session starts: a fan-out prompt can start one per file, and an agent that spawns its own helpers multiplies that (the queue window caps only admitted lines). A project can cap it in `.claude/workflows/settings.yaml` at the project root.
 
-```json
-{ "agents": { "max_live": 4 } }
+```yaml
+agents:
+  max_live: 4
 ```
 
 Absent, the key does nothing: no spawn is refused. A positive whole number is the most agents of one session that may be live at once, nested spawns included. The setting is read from the project of the session's working directory (a worktree resolves to its main checkout).

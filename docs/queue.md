@@ -512,8 +512,9 @@ model_table:
 - The ledger records the choice of each stage actually entered in `stages_first`. To tune a bundled workflow, replace its `model_table` in an heir.
 
 Migrate old workflow tables and settings files before restarting the engine with
-`wf-validate --convert-model-table <file>...`. The converter rewrites the files in place, reports
-each changed path and leaves already converted files alone. Old row lists fail to load.
+`wf-validate --convert-model-table <file>...`. It rewrites workflow YAML and JSON in place and
+replaces project settings JSON with YAML. It reports the changed paths and leaves converted
+files alone. See [Local settings](#local-settings-and-model-rows).
 
 **What the engine does with the table**
 
@@ -557,7 +558,8 @@ model_table:
 ```
 
 - A Codex row names its `account` (a name or an [ordered account chain](#an-account-chain)) and a Claude `fallback` written as `<model> <effort>`. Its effort may also be Codex's `ultra`. A Claude row with `account`, `fallback` or `ultra` fails the load.
-- `account` is a name the project maps to a `CODEX_HOME` directory in `.claude/workflows/settings.json`: `{ "codex": { "accounts": { "codex-w1": "~/.codex-w1" } } }`. The interactive default `~/.codex` is refused.
+- Map each `account` name to its `CODEX_HOME` directory under `codex.accounts` in
+  `.claude/workflows/settings.yaml` or `settings.local.yaml`. The interactive default `~/.codex` is refused.
 - The row runs as Codex only for a task whose `context.executor` is `codex` (the line's or the header's `executor:`). Any other task runs the fallback, so a trial opts lines in one by one.
 - Taken as Codex, the stage's keys are `model_<stage>` = `codex:<id>`, `effort_<stage>`, `account_<stage>` (the first configured account) and `accounts_<stage>` (all account names, comma-joined). Execute also has the bare keys. Configured bands also give `codex_account_chain_<stage>` and `codex_account_chain` as JSON launch entries. Fallbacks clear the account keys.
 - In `claude` mode, a nonempty `executor_fallback` puts every Codex row of the task on its fallback. The `model` history line names the reason.
@@ -631,78 +633,81 @@ A task that opted in (`executor: codex`) whose workflow's table has no Codex row
 
 #### Local settings and model rows
 
-`.claude/workflows/settings.local.json` sits beside `settings.json` and is meant to be git-ignored. It holds what is the user's, not the project's: machine paths such as `codex.accounts`, and which model runs a stage.
+`.claude/workflows/settings.yaml` holds the shared settings. Keep personal model choices and
+machine paths such as `codex.accounts` in the git-ignored `settings.local.yaml` beside it.
+The global workflow directory accepts both filenames as workflows.
 
-- The engine reads `settings.json`, then merges the local file over it: objects merge key by key, a scalar or an array of the local file replaces. Each file has the same strict schema, and an unknown key or a value outside its words throws, naming the file.
-- `model_table` is keyed by workflow name, then stage. A settings range map replaces all ranges of a stage declared in the workflow YAML, including its gaps. If both settings files supply the stage, the local map wins. Use quoted JSON keys such as `"7-8"`.
+- Each file has the same strict schema. The local layer merges objects key by key and replaces
+  scalars and arrays. Each parsed range table is replaced as a unit.
+- `model_table` is keyed by workflow name, then stage. A settings range map replaces all ranges of
+  a stage declared in the workflow YAML, including its gaps. The local map wins for that stage.
 - `escalate` and `review` stay the workflow's. A workflow the file does not name is untouched.
 - The loader checks the resolved YAML alone in every tier. A project file that fails validation gives way to a valid same-name workflow in a lower tier.
 - At session start the engine checks the starting project’s override. An undeclared stage, a gap in execute or fix, or a newly skippable state without `on_skip` refuses that start. The error names the settings file, workflow and stage.
 - Run `wf-validate <file.yaml>` for the YAML check, or `wf-validate --project <dir> <file.yaml>` to check that project’s settings as well.
 
-```json
-{
-  "codex": { "accounts": { "codex-w1": "~/.codex-w1" } },
-  "model_table": {
-    "batch-task": {
-      "review": {
-        "1-10": { "model": "codex:gpt-6.1-terra", "effort": "high", "account": "codex-w1", "fallback": "opus high" }
-      }
-    }
-  }
-}
+```yaml
+codex:
+  accounts:
+    codex-w1: ~/.codex-w1
+model_table:
+  batch-task:
+    review:
+      1-10:
+        model: codex:gpt-6.1-terra
+        effort: high
+        account: codex-w1
+        fallback: opus high
 ```
 
-**Default Codex bands.** Set `codex.default_bands` in either settings layer. Each band has a strictly ascending integer `upto`, ending at 10, and a nonempty ordered `chain`. Each account appears once per chain and must be mapped in the merged `codex.accounts`. An entry's `effort` defaults to `high`. The loader warns, with the account and model, when a readable `models_cache.json` lacks the model.
+**Default Codex bands.** Set `codex.default_bands` in either settings layer. Use ascending,
+non-overlapping `N-M` or singleton `N` keys that cover all of 1–10.
 
-```json
-{
-  "codex": {
-    "accounts": {
-      "codex-main": "~/.codex-main",
-      "codex-w1": "~/.codex-w1",
-      "codex-w2": "~/.codex-w2"
-    },
-    "default_bands": [
-      { "upto": 3, "chain": [
-        { "account": "codex-main", "model": "gpt-5.6-terra" },
-        { "account": "codex-w1", "model": "gpt-6.1-terra" },
-        { "account": "codex-w2", "model": "gpt-6.1-terra" }
-      ] },
-      { "upto": 6, "chain": [
-        { "account": "codex-w1", "model": "gpt-6.2-sol" },
-        { "account": "codex-w2", "model": "gpt-6.2-sol" }
-      ] },
-      { "upto": 10, "chain": [
-        { "account": "codex-w1", "model": "gpt-6.2-astra" },
-        { "account": "codex-w2", "model": "gpt-6.2-astra" }
-      ] }
-    ]
-  }
-}
+- `<model> <effort>` uses the account or ordered account list in `codex.default_account`.
+- `{ model, effort, account }` sets one choice for a named account or ordered list of accounts.
+- An ordered list of `{ account, model, effort }` entries lets each account choose its own model
+  and effort. In a list entry, effort defaults to `high`.
+
+Each account appears once per chain and must be mapped in the merged `codex.accounts`.
+The engine warns if a readable `models_cache.json` lacks the configured model.
+
+```yaml
+codex:
+  accounts:
+    codex-w1: ~/.codex-w1
+    codex-w2: ~/.codex-w2
+  default_account: [codex-w1, codex-w2]
+  default_bands:
+    1-4: gpt-6.1-terra high
+    5-6: gpt-6.2-sol high
+    7-10: { model: gpt-6.2-astra, effort: xhigh, account: [codex-w1, codex-w2] }
 ```
 
-The band chain takes precedence over `codex.default_account` and applies wherever the engine supplies a default Codex row. The same stage tries the next entry's own model and effort on a limit or a model rejection. Without `default_bands`, a single name or list in `default_account` keeps using the built-in models.
+Each band applies wherever the engine supplies a default Codex row. On a limit or model rejection,
+the stage tries the next account with its configured model and effort. Without `default_bands`,
+`default_account` keeps using the built-in models.
 
 **Per-stage Codex bands.** Add `stage_bands` alongside `default_bands` under `codex`. Each stage uses the same band and account rules. Stages without an override use `default_bands` or the built-in choices. A name must belong to a loaded model table.
 
 The local layer can replace one stage's bands while keeping the others.
 
-```json
-{
-  "codex": {
-    "stage_bands": {
-      "review_verify": [
-        { "upto": 10, "chain": [{ "account": "codex-w1", "model": "gpt-6.1-terra" }] }
-      ]
-    }
-  }
-}
+```yaml
+codex:
+  stage_bands:
+    review_verify:
+      1-10:
+        - { account: codex-w2, model: gpt-6.2-sol, effort: high }
+        - { account: codex-w1, model: gpt-6.1-terra, effort: medium }
 ```
 
 The selected chain goes into `codex_account_chain_<stage>`.
 
 To switch a stage back to Claude, replace its rows with Claude rows, or delete the stage from the file. With no local file nothing changes. The file is read when a session resolves its table, so a running session sees an edit at its next write.
+
+**Migration.** Run `wf-validate --convert-model-table <file>...` on each existing
+`.claude/workflows/settings.json` and `settings.local.json` before restarting. The converter
+writes the matching YAML files, removes the JSON sources and reports both paths. Session start
+refuses either legacy file. A `wf-run` command invocation exits 64 when either file exists.
 
 **Running the stage: `wf-codex`.** A workflow routes a stage whose model starts with `codex:` to an exec instead of the Agent spawn:
 

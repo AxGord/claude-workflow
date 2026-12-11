@@ -500,13 +500,13 @@ function fakeProbes(load = 0): PoolProbes {
   };
 }
 
-// A throwaway project (a `.git` directory) whose `.claude/workflows/settings.json` holds `settings`, if any.
+// A throwaway project (a `.git` directory) whose `.claude/workflows/settings.yaml` holds `settings`, if any.
 function projectWithSettings(settings?: string): string {
   const root = fs.realpathSync(tmp("wf-proj-"));
   fs.mkdirSync(path.join(root, ".git"));
   if (settings !== undefined) {
     fs.mkdirSync(path.join(root, ".claude", "workflows"), { recursive: true });
-    fs.writeFileSync(path.join(root, ".claude", "workflows", "settings.json"), settings);
+    fs.writeFileSync(path.join(root, ".claude", "workflows", "settings.yaml"), settings);
   }
   return root;
 }
@@ -1547,7 +1547,7 @@ describe("session priority levels", () => {
     for (const bad of ['{ "priority": "max" }', '{ "prio": "high" }', "not json"]) {
       const broken = projectWithSettings(bad);
       await expect(engine.start("p", undefined, undefined, broken)).rejects.toThrow(
-        /settings\.json/,
+        /settings\.yaml/,
       );
       // An explicit level skips the settings lookup for priority.
       const ok = await engine.start("p", undefined, undefined, broken, "low");
@@ -2212,7 +2212,7 @@ describe("wf-run CLI (real processes)", () => {
     const bad = projectWithSettings('{ "priority": "max" }');
     const refused = await wfRun(dir, show, {}, bad).done;
     expect([refused.code, refused.stdout]).toEqual([64, ""]);
-    expect(refused.stderr).toContain("settings.json");
+    expect(refused.stderr).toContain("settings.yaml");
     const open = await wfRun(dir, ["--fail-open", ...show], {}, bad).done;
     expect([open.code, open.stdout]).toEqual([0, "0 unset"]);
     expect(open.stderr).toContain("project settings ignored");

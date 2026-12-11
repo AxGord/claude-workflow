@@ -44,7 +44,7 @@ afterEach(() => {
   for (const d of dirs.splice(0)) cleanupDir(d);
 });
 
-/** A throwaway project (a `.git` directory) with the given `settings.local.json`. */
+/** A throwaway project (a `.git` directory) with the given `settings.local.yaml`. */
 function project(local?: object): string {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "wf-default-codex-")));
   dirs.push(root);
@@ -52,7 +52,7 @@ function project(local?: object): string {
   fs.mkdirSync(path.join(root, ".claude", "workflows"), { recursive: true });
   if (local !== undefined)
     fs.writeFileSync(
-      path.join(root, ".claude", "workflows", "settings.local.json"),
+      path.join(root, ".claude", "workflows", "settings.local.yaml"),
       JSON.stringify(local),
     );
   return root;
@@ -64,31 +64,31 @@ describe("configured Codex difficulty bands", () => {
   const personal = { account: "personal", model: "personal-model" };
   const worker = { account: "worker", model: "work-model", effort: "medium" };
   const expert = { account: "worker", model: "expert-model", effort: "ultra" };
-  const bands = [
-    { upto: 3, chain: [personal, worker] },
-    { upto: 6, chain: [worker] },
-    { upto: 10, chain: [expert] },
-  ];
+  const bands = {
+    "1-3": [personal, worker],
+    "4-6": [worker],
+    "7-10": [expert],
+  };
   const homes = { personal: "/fixtures/personal", worker: "/fixtures/worker" };
 
   it("uses the merged settings bands and selects a chain by difficulty for every default stage", () => {
     const root = project({ codex: { default_bands: bands, default_account: "worker" } });
     fs.writeFileSync(
-      path.join(root, ".claude", "workflows", "settings.json"),
+      path.join(root, ".claude", "workflows", "settings.yaml"),
       JSON.stringify({
         codex: {
           accounts: homes,
-          default_bands: [{ upto: 10, chain: [worker] }],
+          default_bands: { "1-10": [worker] },
         },
       }),
     );
     const { table } = projectCodexDefaults(root, BATCH);
     for (const [d, picked, chain] of [
-      [3, personal, bands[0].chain],
-      [4, worker, bands[1].chain],
-      [6, worker, bands[1].chain],
-      [7, expert, bands[2].chain],
-      [10, expert, bands[2].chain],
+      [3, personal, bands["1-3"]],
+      [4, worker, bands["4-6"]],
+      [6, worker, bands["4-6"]],
+      [7, expert, bands["7-10"]],
+      [10, expert, bands["7-10"]],
     ] as const) {
       const { context } = applyModelTable(
         { difficulty: d, executor: "codex" },
@@ -116,7 +116,7 @@ describe("configured Codex difficulty bands", () => {
         codex: {
           accounts: homes,
           default_bands: bands,
-          stage_bands: { review: [{ upto: 10, chain: [expert, personal] }] },
+          stage_bands: { review: { "1-10": [expert, personal] } },
           on_failure,
         },
       });
@@ -125,7 +125,7 @@ describe("configured Codex difficulty bands", () => {
       expect(result.chains.review).toBe(JSON.stringify([expert, personal]));
       for (const stage of STAGES.filter(stage => stage !== "review")) {
         expect(result.rows[stage]).toBe("codex:personal-model/high@personal");
-        expect(result.chains[stage]).toBe(JSON.stringify(bands[0].chain));
+        expect(result.chains[stage]).toBe(JSON.stringify(bands["1-3"]));
       }
     },
   );
@@ -136,7 +136,7 @@ describe("configured Codex difficulty bands", () => {
     });
     const { engine } = createTestEngine({ task: TASK });
     await expect(engine.start("task", undefined, undefined, dir)).rejects.toThrow(
-      /settings.local.json: codex.stage_bands.reveiw is not a stage/,
+      /settings.local.yaml: codex.stage_bands.reveiw is not a stage/,
     );
   });
 
@@ -147,7 +147,7 @@ describe("configured Codex difficulty bands", () => {
     });
     const { engine, storage } = createTestEngine({ task: TASK, other: TASK });
     await expect(engine.start("task", undefined, undefined, dir)).rejects.toThrow(
-      /settings.local.json: codex.stage_bands.reveiw is not a stage/,
+      /settings.local.yaml: codex.stage_bands.reveiw is not a stage/,
     );
     expect(storage.list()).toEqual([]);
   });
@@ -155,7 +155,7 @@ describe("configured Codex difficulty bands", () => {
   it("refuses an execute gap only in the project that overrides the global table", async () => {
     const server = project();
     const workflows = path.join(server, ".claude", "workflows");
-    const settings = path.join(workflows, "settings.json");
+    const settings = path.join(workflows, "settings.yaml");
     fs.writeFileSync(
       settings,
       JSON.stringify({ model_table: { task: { execute: { "1-3": "haiku low" } } } }),
@@ -210,11 +210,11 @@ describe("configured Codex difficulty bands", () => {
 
   it("validates band order, coverage and mappings while warning about a readable cache mismatch", () => {
     const bad = [
-      { default_bands: [bands[1], bands[0], bands[2]], match: /ascending upto/ },
-      { default_bands: [bands[0]], match: /last upto must be 10/ },
-      { default_bands: [{ upto: 10, chain: [worker, worker] }], match: /appears once/ },
+      { default_bands: { "4-6": bands["4-6"], ...bands }, match: /out of order/ },
+      { default_bands: { "1-3": bands["1-3"] }, match: /without gaps/ },
+      { default_bands: { "1-10": [worker, worker] }, match: /appears once/ },
       {
-        default_bands: [{ upto: 10, chain: [{ ...worker, account: "missing" }] }],
+        default_bands: { "1-10": [{ ...worker, account: "missing" }] },
         match: /account "missing".*codex.accounts/,
       },
     ];
@@ -428,7 +428,7 @@ describe("a session under the default Codex rows", () => {
     }
   });
 
-  it("an opted-in task with the account in settings.local.json runs the default Codex rows by band", async () => {
+  it("an opted-in task with the account in settings.local.yaml runs the default Codex rows by band", async () => {
     const dir = project(ACCOUNT);
     expect((await resolved(dir, 2, { executor: "codex" })).rows).toEqual({
       plan: "codex:gpt-6.1-terra/high@codex-w1",

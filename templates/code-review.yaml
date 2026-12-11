@@ -152,7 +152,7 @@ states:
       for macro-heavy / engine-critical / no-linter batches. Never silent session-model inheritance; pass `effort` too (task-delegation table); fable only on user request.
 
       Launch up to N batch agents in ONE message (N = the room left under the
-      project's `agents.max_live` (`.claude/workflows/settings.json`): the cap
+      project's `agents.max_live` (`.claude/workflows/settings.yaml`): the cap
       counts EVERY live agent of the session tree, the agent running this
       state included; unset = 8. A hook refuses a spawn past it, and a
       refused batch goes into the next wave, never skipped: merge only after
@@ -224,7 +224,7 @@ states:
 
          Launch up to N batch agents in ONE message (N = the room left
          under the project's `agents.max_live`
-         (`.claude/workflows/settings.json`): the cap counts EVERY live agent
+         (`.claude/workflows/settings.yaml`): the cap counts EVERY live agent
          of the session tree, the agent running this state included; unset =
          8. A hook refuses a spawn past it, and a refused batch goes into the
          next wave, never skipped: report only after every batch has run), each

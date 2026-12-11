@@ -6,7 +6,13 @@ import { WorkflowDefinitionSchema } from "./types.js";
 import type { Storage } from "./storage.js";
 import type { Loader } from "./loader.js";
 import type { Engine } from "./engine.js";
-import { actionStateNames, actionStateRefusal, runsCommand } from "./trust.js";
+import { isProjectSettingsFile } from "./model-table-source.js";
+import {
+  actionStateNames,
+  actionStateRefusal,
+  projectOfWorkflowsDir,
+  runsCommand,
+} from "./trust.js";
 
 export interface ModifyInput {
   readonly add_state?: { readonly name: string } & Partial<StateDefinition>;
@@ -138,8 +144,15 @@ export class Modifier {
 
     // Write YAML
     const writeDir = this._loader.getWriteDir(scope);
-    const yamlContent = YAML.stringify(full);
     const filePath = path.join(writeDir, `${name}.yaml`);
+    const parent = path.dirname(filePath);
+    if (
+      writeDir === this._loader.projectDir &&
+      projectOfWorkflowsDir(parent) !== parent &&
+      isProjectSettingsFile(path.basename(filePath))
+    )
+      throw new Error(`"${path.basename(filePath)}" is reserved for project settings`);
+    const yamlContent = YAML.stringify(full);
     fs.mkdirSync(writeDir, { recursive: true });
     fs.writeFileSync(filePath, yamlContent);
 

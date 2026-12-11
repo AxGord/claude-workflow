@@ -29,7 +29,7 @@ function project(name: string, settings: string | undefined): string {
   fs.mkdirSync(path.join(dir, ".git"), { recursive: true });
   fs.mkdirSync(path.join(dir, ".claude", "workflows"), { recursive: true });
   if (settings !== undefined)
-    fs.writeFileSync(path.join(dir, ".claude", "workflows", "settings.json"), settings);
+    fs.writeFileSync(path.join(dir, ".claude", "workflows", "settings.yaml"), settings);
   return dir;
 }
 const CAP2 = project("cap2", '{"agents":{"max_live":2}}');
@@ -352,10 +352,10 @@ describe("agent cap: the hook script", () => {
     expect(r.stderr).toMatch(/^agent-cap-gate: .*max_live.* — the call passes as is\n$/);
   });
 
-  it("a max_live only in settings.local.json of a main checkout still reaches the gate and refuses at the cap", () => {
+  it("a max_live only in settings.local.yaml of a main checkout still reaches the gate and refuses at the cap", () => {
     const dir = project("cap-local", '{"priority":"high"}');
     fs.writeFileSync(
-      path.join(dir, ".claude", "workflows", "settings.local.json"),
+      path.join(dir, ".claude", "workflows", "settings.local.yaml"),
       '{"agents":{"max_live":1}}',
     );
     expect(run(payload(dir, "sess-local")).stdout).toBe("");

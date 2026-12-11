@@ -110,7 +110,7 @@ describe("stage validation by workflow tier", () => {
     const source = TABLE.replace("4-8: opus", "5-8: opus") + STATES;
     const { cwd, workflows, file, env } = projectWorkflow(global, source);
     fs.writeFileSync(
-      path.join(workflows, "settings.json"),
+      path.join(workflows, "settings.yaml"),
       JSON.stringify({ model_table: { task: { execute: { "1-10": "opus high" } } } }),
     );
     const projectLoader = loader.forProject(workflows);
@@ -129,7 +129,7 @@ describe("stage validation by workflow tier", () => {
     const cwd = path.join(dir, "project");
     const workflows = path.join(cwd, ".claude", "workflows");
     fs.mkdirSync(workflows, { recursive: true });
-    const settings = path.join(workflows, "settings.json");
+    const settings = path.join(workflows, "settings.yaml");
     fs.writeFileSync(
       settings,
       JSON.stringify({ model_table: { plain: { plan: { "1-10": "opus high" } } } }),
@@ -160,7 +160,7 @@ describe("stage validation by workflow tier", () => {
         TABLE.replace(/7-8: opus xhigh\s+9-10: fable xhigh/, "1-10: opus xhigh") +
         STATES.replace("    on_skip: work\n", "");
       const { cwd, workflows, file, env } = projectWorkflow(global, source);
-      const settings = path.join(workflows, "settings.local.json");
+      const settings = path.join(workflows, "settings.local.yaml");
       fs.writeFileSync(
         settings,
         JSON.stringify({ model_table: { task: { [stage]: { [range]: "haiku low" } } } }),
@@ -608,30 +608,32 @@ describe("model table migration", () => {
     }
   });
 
-  it("migrates settings JSON in place, keeps unrelated bytes, and honors a local replacement range", () => {
+  it("migrates settings JSON to YAML and honors a local replacement range", () => {
     const { dir, loader } = fixture();
     const project = path.join(dir, "project");
     const settings = path.join(project, ".claude", "workflows");
     fs.mkdirSync(settings, { recursive: true });
     fs.mkdirSync(path.join(project, ".git"));
-    const shared = path.join(settings, "settings.json");
-    const local = path.join(settings, "settings.local.json");
+    const legacy = path.join(settings, "settings.json");
+    const shared = path.join(settings, "settings.yaml");
+    const local = path.join(settings, "settings.local.yaml");
     const old = `{
   "priority" : "high",
   "model_table": {"task":{"execute":[{"upto":8,"model":"opus","effort":"high"},{"upto":10,"model":"fable","effort":"xhigh"}],"plan":[{"upto":10,"model":"sonnet","effort":"high"}]}},
   "agents" : {"max_live": 3}
 }
 `;
-    fs.writeFileSync(shared, old);
+    fs.writeFileSync(legacy, old);
     const wf = loader.get("task")!;
     expect(() => projectModelTable(project, "task", wf.model_table!, wf.states)).toThrow(
       /settings\.json.*wf-validate --convert-model-table/,
     );
-    expect(runValidate(["--convert-model-table", shared], {}, dir).code).toBe(0);
+    expect(runValidate(["--convert-model-table", legacy], {}, dir).code).toBe(0);
     const migrated = fs.readFileSync(shared, "utf8");
-    expect(migrated).toMatch(/^\{\n {2}"priority" : "high",\n {2}"model_table": /);
-    expect(migrated).toMatch(/,\n {2}"agents" : \{"max_live": 3\}\n\}\n$/);
-    expect(JSON.parse(migrated)).toMatchObject({
+    expect(fs.existsSync(legacy)).toBe(false);
+    expect(parse(migrated)).toMatchObject({
+      priority: "high",
+      agents: { max_live: 3 },
       model_table: {
         task: {
           execute: { "1-8": "opus high", "9-10": "fable xhigh" },

@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **BREAKING — project settings use YAML.** `settings.yaml` and `settings.local.yaml` hold
+  project settings. Codex default and per-stage bands now share the model-table range parser
+  and must cover difficulties 1–10. Before restarting, run
+  `wf-validate --convert-model-table <file>...` on existing project and local settings JSON.
+  The converter writes the YAML, removes the settings JSON, and prints both paths. It rewrites
+  workflow YAML and JSON in place. The settings filenames remain available to global workflows.
+  `src/settings-yaml-one-table.test.ts` pins chain parity across all difficulties, refusal at
+  start and in `wf-run`, gap, overlap and source-order validation, both settings layers,
+  converter retries and conflicts, project paths reserved for settings, global workflow loading,
+  validation, creation and deletion, and in-place conversion of workflows named `settings`.
+  `src/pool-gate.test.ts` exercises
+  pool failure from isolated projects so legacy settings in the runner's checkout cannot mask it.
+
 - Engine-task review prompts now start with the executor step and explicitly apply the round cap only to a FIXES on visit 4, preventing an early parent handoff. `src/review-prompt-cap-misread.test.ts` pins both prompt aliases.
 
 - A conversation ID change after restart pickup restamps the process's active sessions and

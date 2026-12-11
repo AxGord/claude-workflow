@@ -37,7 +37,7 @@ describe("trust-write-gate: forms asked", () => {
     expect(tool("Write", "file_path", "x.yaml", GLOBAL)).toBe("ask");
   });
 
-  it.each(["settings.json", "settings.local.json"])(
+  it.each(["settings.yaml", "settings.local.yaml", "settings.json", "settings.local.json"])(
     "a write of the project settings file %s in the global directory",
     name => {
       expect(tool("Write", "file_path", path.join(GLOBAL, name))).toBe("ask");

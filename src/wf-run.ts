@@ -7,7 +7,7 @@
 //   wf-run --usage [--since 90m|24h|2d]    per label over the leases that ended in the window: n, mean held, mean used, idle and overrun thread-minutes, cpu minutes, p90 queue wait
 // The child gets WF_THREADS = the threads granted (absent for a lock-only or --efficiency run)
 // and WF_PRIORITY = this run's priority. Without --priority it is WF_PRIORITY from the environment
-// (a session exec's), else the project's `.claude/workflows/settings.json` `priority` level, else 0 (--status and --usage read neither);
+// (a session exec's), else the project's `.claude/workflows/settings.yaml` `priority` level, else 0 (--status and --usage read neither);
 // the run keeps WF_PRIORITY_LEVEL so `set_priority` can re-rank it.
 // --est SEC is the run's expected time; without it the pool takes the p90 of the last runs of the
 // same label (its history, recorded when a run exits 0), once it has 3.
@@ -16,6 +16,7 @@
 // --fail-open: a pool that cannot be used (unwritable dir, broken config) runs the command
 // without a lease (one stderr line) instead of failing it; busy is still a wait.
 import os from "node:os";
+import { assertNoLegacyProjectSettings } from "./project-settings.js";
 import { commandPriority, runCommand as run, FORWARDED } from "./pool-command.js";
 import {
   EX_TEMPFAIL,
@@ -233,6 +234,7 @@ function parseArgs(argv: readonly string[]): Options {
   // A session exec's own priority (its level's plus its task offset plus its step's) is the default; outside a session
   // the project's settings level is. Standalone commands queue nothing, so they read neither.
   const queues = !status && !usage && budgetBy === undefined && shrink === undefined;
+  if (queues) assertNoLegacyProjectSettings(process.cwd());
   const inherited =
     priority === undefined && queues ? commandPriority(process.cwd(), failOpen) : undefined;
   return {

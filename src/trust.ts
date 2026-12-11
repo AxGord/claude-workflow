@@ -12,7 +12,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ClaudeFolderTrust, folderTrustKeys } from "./claude-trust.js";
-import { parseWorkflowSource } from "./model-table-source.js";
+import { isProjectSettingsFile, parseWorkflowSource } from "./model-table-source.js";
 import { WorkflowFileSchema } from "./types.js";
 
 export const TRUST_FILE = "trusted-workflows.json";
@@ -261,7 +261,7 @@ export function actionFilesIn(dir: string, store: TrustStore, root: string): Act
   if (!fs.existsSync(dir)) return [];
   const out: ActionFile[] = [];
   for (const f of fs.readdirSync(dir).sort()) {
-    if (!f.endsWith(".yaml") && !f.endsWith(".yml")) continue;
+    if (isProjectSettingsFile(f) || (!f.endsWith(".yaml") && !f.endsWith(".yml"))) continue;
     const file = path.join(dir, f);
     const raw = fs.readFileSync(file);
     let parsed;

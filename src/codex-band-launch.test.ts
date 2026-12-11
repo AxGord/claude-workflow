@@ -37,7 +37,7 @@ function fixture(mode: "wait" | "claude" = "wait") {
   const pool = path.join(root, "pool");
   fs.mkdirSync(settings, { recursive: true });
   fs.writeFileSync(
-    path.join(settings, "settings.json"),
+    path.join(settings, "settings.yaml"),
     JSON.stringify({ codex: { on_failure: mode, accounts } }),
   );
   vi.stubEnv("WF_POOL_DIR", pool);

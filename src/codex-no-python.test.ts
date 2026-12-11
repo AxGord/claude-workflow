@@ -32,7 +32,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":5}}'
       { mode: 0o755 },
     );
     fs.writeFileSync(
-      path.join(workflows, "settings.json"),
+      path.join(workflows, "settings.yaml"),
       JSON.stringify({
         codex: { accounts: { fixture: home } },
       }),

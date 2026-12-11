@@ -1,6 +1,6 @@
-// A project's own engine settings: `.claude/workflows/settings.json` at its root (a worktree
+// A project's own engine settings: `.claude/workflows/settings.yaml` at its root (a worktree
 // counts as its main checkout, like the queue and the pool's project), with the user's gitignored
-// `settings.local.json` beside it deep-merged over it (objects merge key by key; a scalar or an
+// `settings.local.yaml` beside it deep-merged over it (objects merge key by key; a scalar or an
 // array of the local file replaces). Keys: `priority`, `memory_write_gate`, `agents` (`max_live`),
 // `codex` (`accounts`: the CODEX_HOME of each account a model_table Codex row names; `default_account`:
 // the default account chain; `default_bands`: difficulty bands with a model per account;
@@ -10,6 +10,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import {
+  CodexBandsSchema,
+  type CodexBands,
   STAGE_NAME,
   defaultCodexStagesOf,
   modelTableErrors,
@@ -19,26 +21,26 @@ import {
   withStageOverrides,
 } from "./model-table.js";
 import { accountHome, cachedModelSupport, codexModelId } from "./codex.js";
-import { parseSettingsSource } from "./model-table-source.js";
+import {
+  LEGACY_SETTINGS_FILES,
+  PROJECT_SETTINGS_FILE,
+  PROJECT_LOCAL_SETTINGS_FILE,
+  parseSettingsSource,
+} from "./model-table-source.js";
 import { projectRoot } from "./pool.js";
 import {
   CodexAccountSchema,
   CodexAccountsSchema,
-  CodexChainSchema,
-  DIFFICULTY_MAX,
-  DIFFICULTY_MIN,
+  MODEL_TABLE_CONVERTER,
   ModelRangesSchema,
   PriorityLevelSchema,
+  type CodexChain,
   type ModelTable,
   type PriorityLevel,
   type StateDefinition,
   type WorkflowDefinition,
   accountChain,
 } from "./types.js";
-
-export const PROJECT_SETTINGS_FILE = "settings.json";
-/** The user's own layer of the project settings: machine paths and personal choices, kept out of git. */
-export const PROJECT_LOCAL_SETTINGS_FILE = "settings.local.json";
 
 /** How the knowledge write gate answers a new memory file with no `why-memory:` line. */
 export const MemoryWriteGateSchema = z.enum(["deny", "ask"]);
@@ -48,23 +50,6 @@ export type MemoryWriteGateMode = z.infer<typeof MemoryWriteGateSchema>;
 const AgentsSettingsSchema = z.strictObject({
   max_live: z.number().int().positive(),
 });
-
-const CodexBandsSchema = z
-  .array(
-    z.strictObject({
-      upto: z.number().int().min(DIFFICULTY_MIN).max(DIFFICULTY_MAX),
-      chain: CodexChainSchema,
-    }),
-  )
-  .nonempty()
-  .refine(
-    bands => bands.every((band, i) => i === 0 || band.upto > bands[i - 1].upto),
-    "bands must have strictly ascending upto",
-  )
-  .refine(
-    bands => bands.at(-1)?.upto === DIFFICULTY_MAX,
-    `the last upto must be ${DIFFICULTY_MAX}`,
-  );
 
 /**
  * Codex: each account a model_table row names → its `CODEX_HOME` directory (absolute, or `~/…`);
@@ -186,63 +171,93 @@ function deepMerge(base: Json, over: Json): Json {
   return out;
 }
 
-/**
- * The project's settings: `settings.json` with `settings.local.json` merged over it, `{}` when
- * neither exists. Each file is checked on its own: one that is not JSON, names an unknown key or a
- * value outside its key's words throws, naming it — a silently ignored typo would run every task at
- * the wrong level, leave a gate off or run a stage on the wrong model.
- */
-function readProjectSettings(cwd: string): ProjectSettings {
-  const root = path.join(settingsRoot(cwd), ".claude", "workflows");
+function settingsDir(cwd: string): string {
+  return path.join(settingsRoot(cwd), ".claude", "workflows");
+}
+
+function refuseLegacySettings(dir: string): void {
+  const files = [...LEGACY_SETTINGS_FILES.keys()]
+    .map(file => path.join(dir, file))
+    .filter(file => fs.lstatSync(file, { throwIfNoEntry: false }) !== undefined);
+  if (files.length > 0) {
+    throw new Error(
+      `legacy project settings: ${files.join(", ")}. Run ${MODEL_TABLE_CONVERTER} with these paths before restarting.`,
+    );
+  }
+}
+
+/** Check the file names even when priority comes from a flag, session or environment. */
+export function assertNoLegacyProjectSettings(cwd: string): void {
+  refuseLegacySettings(settingsDir(cwd));
+}
+
+type CodexSettings = NonNullable<ProjectSettings["codex"]>;
+type ResolvedSettings = Omit<ProjectSettings, "codex"> & {
+  codex?: Omit<CodexSettings, "default_bands" | "stage_bands"> & {
+    default_bands?: CodexBands;
+    stage_bands?: Record<string, CodexBands>;
+  };
+};
+
+/** Parse each YAML layer first, then merge it. Parsed range maps replace whole bands or stages. */
+function readProjectSettings(cwd: string): ResolvedSettings {
+  const root = settingsDir(cwd);
+  refuseLegacySettings(root);
   const shared = readSettingsFile(path.join(root, PROJECT_SETTINGS_FILE));
   const local = readSettingsFile(path.join(root, PROJECT_LOCAL_SETTINGS_FILE));
-  const settings: ProjectSettings = deepMerge(shared, local);
-  const codex = settings.codex;
-  if (codex?.default_bands !== undefined) {
-    const file =
-      local.codex?.default_bands === undefined
-        ? PROJECT_SETTINGS_FILE
-        : PROJECT_LOCAL_SETTINGS_FILE;
-    validateCodexBands(
-      codex.default_bands,
-      codex.accounts ?? {},
-      path.join(root, file),
-      "codex.default_bands",
-    );
-  }
-  for (const [stage, bands] of Object.entries(codex?.stage_bands ?? {})) {
-    const file =
-      local.codex?.stage_bands?.[stage] === undefined
-        ? PROJECT_SETTINGS_FILE
-        : PROJECT_LOCAL_SETTINGS_FILE;
-    validateCodexBands(
+  const { codex, ...settings }: ProjectSettings = deepMerge(shared, local);
+  if (codex === undefined) return settings;
+  const { default_bands, stage_bands, ...rest } = codex;
+  const resolve = (bands: z.infer<typeof CodexBandsSchema>, setting: string, fromLocal: boolean) =>
+    resolveCodexBands(
       bands,
-      codex?.accounts ?? {},
-      path.join(root, file),
-      `codex.stage_bands.${stage}`,
+      rest,
+      path.join(root, fromLocal ? PROJECT_LOCAL_SETTINGS_FILE : PROJECT_SETTINGS_FILE),
+      setting,
     );
-  }
-  return settings;
+  return {
+    ...settings,
+    codex: {
+      ...rest,
+      default_bands:
+        default_bands &&
+        resolve(default_bands, "codex.default_bands", local.codex?.default_bands !== undefined),
+      stage_bands:
+        stage_bands &&
+        Object.fromEntries(
+          Object.entries(stage_bands).map(([stage, bands]) => [
+            stage,
+            resolve(
+              bands,
+              `codex.stage_bands.${stage}`,
+              local.codex?.stage_bands?.[stage] !== undefined,
+            ),
+          ]),
+        ),
+    },
+  };
 }
 
 // Settings are reread on every state entry. Warn once per configured account/model mismatch.
 const warnedBandModels = new Set<string>();
 
-function validateCodexBands(
+function resolveCodexBands(
   bands: z.infer<typeof CodexBandsSchema>,
-  accounts: Readonly<Record<string, string>>,
+  codex: Pick<CodexSettings, "accounts" | "default_account">,
   file: string,
   setting: string,
-): void {
-  for (const { upto, chain } of bands) {
+): CodexBands {
+  return bands.map(({ from, upto, choice }) => {
+    const where = `${file}: ${setting} (${from}-${upto})`;
+    const chain = Array.isArray(choice)
+      ? choice
+      : expandBandChoice(choice, codex.default_account, where);
     for (const entry of chain) {
       let home: string;
       try {
-        home = accountHome(entry.account, accounts);
+        home = accountHome(entry.account, codex.accounts ?? {});
       } catch (err) {
-        throw new Error(`${file}: ${setting} (upto ${upto}): ${(err as Error).message}`, {
-          cause: err,
-        });
+        throw new Error(`${where}: ${(err as Error).message}`, { cause: err });
       }
       const model = codexModelId(entry.model);
       const key = JSON.stringify([file, entry.account, home, model]);
@@ -253,7 +268,24 @@ function validateCodexBands(
         );
       }
     }
-  }
+    return { from, upto, chain };
+  });
+}
+
+function expandBandChoice(
+  choice: {
+    model: string;
+    effort: NonNullable<CodexChain[number]["effort"]>;
+    account?: CodexSettings["default_account"];
+  },
+  defaultAccount: CodexSettings["default_account"],
+  where: string,
+): CodexChain {
+  const account = choice.account ?? defaultAccount;
+  if (account === undefined) throw new Error(`${where}: a scalar band needs codex.default_account`);
+  const [first, ...rest] = accountChain(account);
+  const entry = (account: string) => ({ account, model: choice.model, effort: choice.effort });
+  return [entry(first), ...rest.map(entry)];
 }
 
 /** The project's default priority level, or undefined when the file names none. */
@@ -294,7 +326,7 @@ export function projectDefaultCodexAccounts(
 }
 
 function defaultCodexAccounts(
-  codex: ProjectSettings["codex"],
+  codex: Pick<CodexSettings, "accounts" | "default_account"> | undefined,
   validate = true,
 ): [string, ...string[]] | undefined {
   if (codex === undefined) return undefined;
@@ -368,7 +400,7 @@ export function assertProjectCodexStages(
 
 /** The settings files that carry `model_table` rows for the workflow `name`, for an error to name. */
 export function modelTableSources(cwd: string, name: string): string {
-  const root = path.join(settingsRoot(cwd), ".claude", "workflows");
+  const root = settingsDir(cwd);
   return [PROJECT_SETTINGS_FILE, PROJECT_LOCAL_SETTINGS_FILE]
     .map(f => path.join(root, f))
     .filter(f => readSettingsFile(f).model_table?.[name] !== undefined)
@@ -382,14 +414,14 @@ export function projectModelTableWorkflows(cwd: string): string[] {
 
 /** A workflow with no table cannot accept stage overrides from either settings layer. */
 export function assertNoProjectModelStages(cwd: string, name: string): void {
-  const root = path.join(settingsRoot(cwd), ".claude", "workflows");
+  const root = settingsDir(cwd);
   for (const filename of [PROJECT_SETTINGS_FILE, PROJECT_LOCAL_SETTINGS_FILE]) {
     const file = path.join(root, filename);
     const text = readSettingsText(file);
     if (text === undefined) continue;
     let settings: unknown;
     try {
-      settings = JSON.parse(text);
+      settings = parseSettingsSource(text);
     } catch {
       // No identifiable override. Consumers of other settings (such as priority) validate them.
       continue;

@@ -69,10 +69,10 @@ describe("transition `set`", () => {
     const settings = path.join(other, ".claude", "workflows");
     fs.mkdirSync(settings, { recursive: true });
     fs.writeFileSync(
-      path.join(settings, "settings.local.json"),
+      path.join(settings, "settings.local.yaml"),
       JSON.stringify({
         codex: {
-          stage_bands: { unrelated: [{ upto: 10, chain: [{ account: "a", model: "m" }] }] },
+          stage_bands: { unrelated: { "1-10": [{ account: "a", model: "m" }] } },
           accounts: { a: other },
         },
       }),

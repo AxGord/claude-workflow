@@ -206,7 +206,7 @@ export function parseCodexArgs(argv: readonly string[], cwd: string): CodexCliOp
   }
   if (account === "")
     throw new Error(
-      "empty Codex account chain: configure codex.stage_bands, codex.default_bands, codex.default_account or one codex.accounts entry in project settings",
+      "empty Codex account chain: configure codex.stage_bands, codex.default_bands, codex.default_account or one codex.accounts entry in the project’s settings.yaml or settings.local.yaml",
     );
   if (!account && !chain && !limitMode && waitReset === undefined)
     throw new Error("--account, --chain, --failure-mode or --wait-reset is required");

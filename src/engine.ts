@@ -41,6 +41,7 @@ import { decideResume, resumeInstruction } from "./resume.js";
 import { REBOUND_KEY, REPLACED_KEY, rebindLines } from "./refresh.js";
 import { projectNameOf, projectRoot } from "./pool.js";
 import {
+  assertNoLegacyProjectSettings,
   assertNoProjectModelStages,
   assertProjectCodexStages,
   projectCodexDefaults,
@@ -593,6 +594,7 @@ export class Engine {
       throw new Error(`Workflow "${workflowName}" not found${note ? `. ${note}` : ""}`);
     }
 
+    assertNoLegacyProjectSettings(cwd ?? process.cwd());
     if (!wf.model_table) assertNoProjectModelStages(cwd ?? process.cwd(), workflowName);
 
     const reserve = async (savedParent: SessionState | null) => {

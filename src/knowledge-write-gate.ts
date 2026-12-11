@@ -8,7 +8,7 @@
 // existing file passes, an index line of `MEMORY.md` / `PARENT.md` / `ARCHIVE.md` included (a name with
 // no lower-case letter is an index), and so does a file that is not `.md`. A skills write is not
 // guarded by this hook. The gate is opt-in per project: `memory_write_gate: "deny" | "ask"` in the
-// project's `.claude/workflows/settings.json`; with the key absent no call is touched. The guard only
+// project's `.claude/workflows/settings.yaml`; with the key absent no call is touched. The guard only
 // decides: it never rewrites a call.
 //
 // A speed bump for a confused agent, not a sandbox. Write / Edit / MultiEdit read the frontmatter of the

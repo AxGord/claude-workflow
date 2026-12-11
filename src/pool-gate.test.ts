@@ -636,11 +636,12 @@ describe("pool-gate hook (real processes)", () => {
 
   describe("wf-run --fail-open (the gate passes it)", () => {
     const asRoot = process.getuid?.() === 0;
-    const wfRun = (pool: string, ...flags: string[]) =>
+    // Keep the host checkout's settings out of these pool failure cases.
+    const wfRun = (cwd: string, pool: string, ...flags: string[]) =>
       spawnSync(
         path.join(plugin, "scripts", "wf-run"),
         [...flags, "--threads", "2-3", "--", "sh", "-c", 'echo "t=$WF_THREADS"; exit 4'],
-        { env: cleanEnv({ WF_POOL_DIR: pool }), encoding: "utf8" },
+        { cwd, env: cleanEnv({ WF_POOL_DIR: pool }), encoding: "utf8" },
       );
     const readOnly = () => {
       const dir = tmp("wf-gate-ro-");
@@ -653,14 +654,15 @@ describe("pool-gate hook (real processes)", () => {
       ["a pool dir that cannot be created", () => path.join(readOnly(), "pool")],
     ] as const)
       it(`${name}: the command runs unleased with its min share, its exit code kept`, () => {
+        const cwd = project();
         const dir = pool();
-        const r = wfRun(dir, "--fail-open");
+        const r = wfRun(cwd, dir, "--fail-open");
         expect(r.status).toBe(4);
         if (asRoot) return; // root writes anyway: the lease is real
         expect(r.stdout).toBe("t=2\n");
         expect(r.stderr).toMatch(/^wf-run: pool unavailable \(.+\) — running without a lease\n$/);
         // Without the flag the pool's failure is the run's: the command never starts.
-        const strict = wfRun(dir);
+        const strict = wfRun(cwd, dir);
         expect(strict.status).toBe(1);
         expect(strict.stdout).toBe("");
       });

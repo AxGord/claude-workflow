@@ -148,7 +148,7 @@ describe("engine-task's Codex path: wiring", () => {
   it("the local settings file (the Codex account) is git-ignored, the workflow itself is tracked", () => {
     const ignored = (file: string): number | null =>
       spawnSync("git", ["check-ignore", "-q", file], { cwd: ROOT }).status;
-    expect(ignored(".claude/workflows/settings.local.json")).toBe(0);
+    expect(ignored(".claude/workflows/settings.local.yaml")).toBe(0);
     expect(ignored(".claude/workflows/engine-task.yaml")).toBe(1);
   });
 

@@ -92,7 +92,7 @@ export const EffortSchema = z.enum(["low", "medium", "high", "xhigh", "max"]);
 /** The prefix of a row's `model` that runs the stage on OpenAI Codex CLI (`codex:<model id>`), not a Claude agent. */
 export const CODEX_MODEL_PREFIX = "codex:";
 
-/** A Codex account: the name `.claude/workflows/settings.json` `codex.accounts` maps to a `CODEX_HOME` directory. */
+/** A Codex account: the name `.claude/workflows/settings.yaml` `codex.accounts` maps to a `CODEX_HOME` directory. */
 export const CodexAccountSchema = z
   .string()
   .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/, "an account name is letters, digits, `.`, `_` or `-`");
@@ -111,11 +111,15 @@ export const CodexAccountsSchema = z.union([
 const CodexEffortSchema = z.union([EffortSchema, z.literal("ultra")]);
 
 /** An ordered stage launch chain, with model and optional effort on each account. */
+export const CodexModelSchema = z
+  .string()
+  .regex(/^(?:codex:)?[^\s:@]+$/, "expected a Codex model ID");
+
 export const CodexChainSchema = z
   .array(
     z.strictObject({
       account: CodexAccountSchema,
-      model: z.string().regex(/^(?:codex:)?[^\s:@]+$/, "expected a Codex model ID"),
+      model: CodexModelSchema,
       effort: CodexEffortSchema.optional(),
     }),
   )
@@ -139,7 +143,7 @@ const ChoiceSchema = z
   .object({ model: z.string().regex(/^\S+$/), effort: CodexEffortSchema })
   .strict();
 
-function choiceText(value: unknown): unknown {
+export function choiceText(value: unknown): unknown {
   if (typeof value !== "string") return value;
   const words = value.trim().match(/^(\S+)\s+(\S+)$/);
   return words ? { model: words[1], effort: words[2] } : value;
@@ -192,46 +196,52 @@ export function modelRanges(value: unknown): [string, unknown][] | undefined {
   return Object.entries(value);
 }
 
-export const ModelRangesSchema = z.unknown().transform((value, ctx): ModelRow[] => {
-  const fail = (message: string, path: (string | number)[] = []): void =>
-    ctx.addIssue({ code: "custom", message, path });
-  const entries = modelRanges(value);
-  if (!entries) {
-    fail(
-      Array.isArray(value)
-        ? `old model table rows: run ${MODEL_TABLE_CONVERTER}`
-        : "expected a map of difficulty ranges",
-    );
-    return z.NEVER;
-  }
-  let previous: ModelRow | undefined;
-  const rows: ModelRow[] = [];
-  for (const [key, value] of entries) {
-    const range = /^([1-9]|10)(?:-([1-9]|10))?$/.exec(key);
-    const from = Number(range?.[1]);
-    const upto = Number(range?.[2] ?? range?.[1]);
-    if (!range || upto < from) {
-      fail(`invalid difficulty range "${key}": use N or N-M within 1..10`, [key]);
-      continue;
+/** Parse ordered range keys for any stage or band value schema. */
+export function difficultyRangesSchema<T, I>(choice: z.ZodType<T, z.ZodTypeDef, I>) {
+  return z.unknown().transform((value, ctx): { from: number; upto: number; choice: T }[] => {
+    const fail = (message: string, path: (string | number)[] = []): void =>
+      ctx.addIssue({ code: "custom", message, path });
+    const entries = modelRanges(value);
+    if (!entries) {
+      fail(
+        Array.isArray(value)
+          ? `old difficulty rows: run ${MODEL_TABLE_CONVERTER}`
+          : "expected a map of difficulty ranges",
+      );
+      return z.NEVER;
     }
-    const selection = ModelSelectionSchema.safeParse(value);
-    if (!selection.success) {
-      for (const issue of selection.error.issues) {
-        if (typeof value === "string" && issue.code === "invalid_type" && issue.path.length === 0)
-          fail("expected <model> <effort>", [key]);
-        else ctx.addIssue({ ...issue, path: [key, ...issue.path] });
+    let previous: { from: number; upto: number } | undefined;
+    const rows: { from: number; upto: number; choice: T }[] = [];
+    for (const [key, value] of entries) {
+      const range = /^([1-9]|10)(?:-([1-9]|10))?$/.exec(key);
+      const from = Number(range?.[1]);
+      const upto = Number(range?.[2] ?? range?.[1]);
+      if (!range || upto < from) {
+        fail(`invalid difficulty range "${key}": use N or N-M within 1..10`, [key]);
+        continue;
       }
-      continue;
+      if (previous && from < previous.from) fail(`range "${key}" is out of order`, [key]);
+      else if (previous && from <= previous.upto)
+        fail(`range "${key}" overlaps the previous range`, [key]);
+      previous = { from, upto };
+      const selection = choice.safeParse(value);
+      if (!selection.success) {
+        for (const issue of selection.error.issues) {
+          if (typeof value === "string" && issue.code === "invalid_type" && issue.path.length === 0)
+            fail("expected <model> <effort>", [key]);
+          else ctx.addIssue({ ...issue, path: [key, ...issue.path] });
+        }
+        continue;
+      }
+      rows.push({ from, upto, choice: selection.data });
     }
-    if (previous && from < previous.from) fail(`range "${key}" is out of order`, [key]);
-    else if (previous && from <= previous.upto)
-      fail(`range "${key}" overlaps the previous range`, [key]);
-    const row = { from, upto, ...selection.data };
-    rows.push(row);
-    previous = row;
-  }
-  return rows;
-});
+    return rows;
+  });
+}
+
+export const ModelRangesSchema = difficultyRangesSchema(ModelSelectionSchema).transform(
+  (rows): ModelRow[] => rows.map(({ from, upto, choice }) => ({ from, upto, ...choice })),
+);
 
 /** One source format: named stage range maps, visit thresholds and review class choices. */
 export const ModelTableObjectSchema = z
@@ -866,11 +876,11 @@ export interface WorkflowOverrides {
 
 export const START_CWD_DESCRIPTION =
   "Absolute path of an existing directory the session works in (e.g. a sub-agent's git worktree); " +
-  "exec states without their own cwd run there. Start checks model tables against this project's settings. " +
+  "exec states without their own cwd run there. Start checks model tables against this project's YAML settings. " +
   "Default: the server's cwd";
 
 export const START_PRIORITY_DESCRIPTION =
-  "Priority level of the session's pool leases: low | normal | high | urgent. Default: the parent session's level, else the project's `.claude/workflows/settings.json` priority, else normal";
+  "Priority level of the session's pool leases: low | normal | high | urgent. Default: the parent session's level, else the project's `.claude/workflows/settings.yaml` priority, else normal";
 
 export const WorkflowStartInputSchema = z.object({
   workflow: z.string().optional().describe('Name of the workflow to start. Defaults to "master"'),

@@ -225,15 +225,26 @@ Size a range's `max` from a measurement of held against used (`LC_ALL=C ps`), no
   - A flexible lease's samples mix every size it ran on: the estimate is rougher than a ledger curve, which still wins when there is one.
   - The samples are per machine and survive an empty pool (they live in `pool.json`).
 - **Priority levels**: a session has a level — `low` (−100), `normal` (0, the default), `high` (100), `urgent` (200) — set by `start({ priority })` and inherited by its child sessions (an explicit `priority` on a child's `start` overrides it for that subtree).
-  - A project can set the level of ALL its root sessions: `{ "priority": "urgent" }` in `.claude/workflows/settings.json` at the project root (a worktree resolves to its main checkout; the file is not a workflow, the loader reads only `*.yaml`). The same file holds `memory_write_gate` (`"deny"` or `"ask"`, [Memory write gate](/getting-started#memory-write-gate-opt-in)), `agents.max_live` (a positive whole number, [Agent cap](/getting-started#agent-cap-opt-in)) and `codex` (each Codex account's `CODEX_HOME`, [A stage on Codex](/queue#a-stage-on-codex-codex-rows)); an unknown key or value is refused.
-  - A git-ignored `settings.local.json` beside it is merged over it, and can replace the difficulty ranges of stages declared in a workflow’s `model_table` at session start ([Local settings](/queue#local-settings-and-model-rows)).
+  - Set `priority: urgent` in `.claude/workflows/settings.yaml` at the project root to give root
+    sessions that default. A worktree uses its main checkout's settings. The workflow loader skips
+    the settings files.
+  - The git-ignored `settings.local.yaml` beside it merges over it. Either file can replace the
+    difficulty ranges of stages declared in a workflow’s `model_table` at session start.
+    See [Local settings](/queue#local-settings-and-model-rows).
   - `codex.default_account` names the account of the engine's default Codex rows, or an ordered list of accounts tried in turn ([Default rows](/queue#the-engine-s-default-codex-rows), [Account chain](/queue#an-account-chain)).
-  - `codex.default_bands` supplies ordered account/model/effort choices by difficulty in place of the built-in Codex defaults. `codex.stage_bands` overrides those choices for named stages. See [Local settings and model rows](/queue#local-settings-and-model-rows).
+  - `codex.default_bands` replaces the built-in choices, and `codex.stage_bands` overrides choices for
+    named stages. Both use model-table range keys and require full coverage from 1 through 10.
   - `codex.on_failure` is `claude` (default) or `wait` (Codex-only stages, including on failure). `codex.when_all_limited` is accepted as an alias. [Codex failure policy](/queue#when-a-codex-run-fails)
   - `start` reads it from the session's cwd when neither an explicit `priority` nor a parent gives one. A `wf-run` outside a session (no `WF_PRIORITY`, no `--priority`) takes the same level from its cwd's project, keeping it as `WF_PRIORITY_LEVEL`. Without the file everything is as before (`normal` / 0).
   - A child still inherits its parent, never the file; `set_priority` still changes a session later.
-  - The keys are `priority` (`low` / `normal` / `high` / `urgent`), `memory_write_gate` (`deny` / `ask`), `agents` (`{ "max_live": <positive integer> }`), `codex` (`accounts`, `default_account`, `default_bands`, `stage_bands`, `on_failure` and alias `when_all_limited`) and `model_table` (`{ "<workflow>": { "<stage>": { "1-10": "opus high" } } }`). An unknown key, a bad value or invalid JSON makes `start` fail naming the file, and `wf-run` exit 64.
-    - `wf-run --fail-open` prints one stderr line and runs at 0; `wf-run --status` and `--usage` queue nothing and never read the file.
+  - The keys are `priority`, `memory_write_gate` (`deny` or `ask`), `agents.max_live` (a positive
+    integer), `codex` (including `accounts` for `CODEX_HOME` mappings), and `model_table` (workflow,
+    stage, then ranges). When reading settings, an unknown key, a bad value or invalid YAML makes
+    `start` fail naming the file, and `wf-run` exit 64.
+    - For invalid YAML settings, `wf-run --fail-open` prints a warning and runs at 0 when reading the
+      project default. A legacy JSON settings path always refuses a `wf-run` command with exit 64
+      and refuses session start. Use `wf-validate --convert-model-table <file>...` to migrate it.
+    - `wf-run --status` and `--usage` operate independently of project settings.
   - A lease's priority = the session level + the step's own `resource.priority`, so a step fine-tunes within its level (keep it under ±100).
   - `set_priority({ session_id, level })` changes the level of a session and of its active descendants at once (later children inherit it) and re-ranks their WAITING pool entries in the same pass; running leases keep theirs — there is no preemption.
   - Every exec gets `WF_PRIORITY` (that sum) and `WF_PRIORITY_LEVEL`; `wf-run` without `--priority` queues at `WF_PRIORITY` (outside a session: the project default above) and keeps the level, so a nested `wf-run` is re-ranked with its session.

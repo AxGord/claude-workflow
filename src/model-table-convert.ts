@@ -9,7 +9,8 @@ import {
   YAMLMap,
   type Document,
 } from "yaml";
-import { DIFFICULTY_MAX, DIFFICULTY_MIN } from "./types.js";
+import { z } from "zod";
+import { CodexChainSchema, DIFFICULTY_MAX, DIFFICULTY_MIN } from "./types.js";
 
 function scalar(text: string, json: boolean): Scalar<string> {
   const node = new Scalar(text);
@@ -48,6 +49,12 @@ function compactChoice(choice: unknown, json: boolean): unknown {
   return value;
 }
 
+function legacyRangeEnd(upto: unknown, from: number): number {
+  if (typeof upto !== "number" || !Number.isInteger(upto) || upto < from || upto > DIFFICULTY_MAX)
+    throw new Error(`invalid or out-of-order upto: ${String(upto)}`);
+  return upto;
+}
+
 function convertStage(value: unknown, doc: Document, json: boolean): YAMLMap | undefined {
   if (!isSeq(value)) return undefined;
   const ranges = new YAMLMap(doc.schema);
@@ -58,9 +65,7 @@ function convertStage(value: unknown, doc: Document, json: boolean): YAMLMap | u
   let from = DIFFICULTY_MIN;
   for (const row of value.items) {
     if (!isMap(row)) throw new Error("old model table row must be an object");
-    const upto = row.get("upto");
-    if (typeof upto !== "number" || !Number.isInteger(upto) || upto < from || upto > DIFFICULTY_MAX)
-      throw new Error(`old model table row has invalid or out-of-order upto: ${String(upto)}`);
+    const upto = legacyRangeEnd(row.get("upto"), from);
     const removed = row.items.find(pair => isScalar(pair.key) && pair.key.value === "upto");
     const key = scalar(`${from}-${upto}`, json);
     key.commentBefore =
@@ -178,4 +183,58 @@ export function convertModelTable(text: string, json: boolean): ModelTableConver
   const checked = parseDocument(converted, { prettyErrors: false });
   if (checked.errors.length > 0) throw checked.errors[0];
   return { text: converted, changed };
+}
+
+const LegacyBandSchema = z.strictObject({ upto: z.number(), chain: CodexChainSchema });
+
+function convertBands(value: unknown, doc: Document): YAMLMap | undefined {
+  if (!isSeq(value)) return undefined;
+  const ranges = new YAMLMap(doc.schema);
+  let from = DIFFICULTY_MIN;
+  for (const raw of value.toJSON()) {
+    const { upto: end, chain } = LegacyBandSchema.parse(raw);
+    const upto = legacyRangeEnd(end, from);
+    const { model, effort } = chain[0];
+    const uniform =
+      effort !== undefined &&
+      chain.every(entry => entry.model === model && entry.effort === effort);
+    const accounts = chain.map(entry => entry.account);
+    const choice = uniform
+      ? { model, effort, account: accounts.length === 1 ? accounts[0] : accounts }
+      : chain;
+    ranges.items.push(new Pair(`${from}-${upto}`, doc.createNode(choice)));
+    from = upto + 1;
+  }
+  if (from !== DIFFICULTY_MAX + 1) throw new Error("old Codex bands must end at upto 10");
+  return ranges;
+}
+
+/** Convert settings JSON to block YAML. A named workflow uses the in-place converter. */
+export function convertProjectSettings(text: string): string | undefined {
+  JSON.parse(text);
+  const doc = parseDocument(text, { prettyErrors: false });
+  if (doc.errors.length > 0) throw doc.errors[0];
+  if (!isMap(doc.contents)) throw new Error("expected a project settings object");
+  if (doc.has("name")) return undefined;
+
+  const table = doc.get("model_table", true);
+  if (isMap(table)) for (const pair of table.items) convertStages(pair.value, doc, false);
+
+  const codex = doc.get("codex", true);
+  if (isMap(codex)) {
+    const defaults = convertBands(codex.get("default_bands", true), doc);
+    if (defaults) codex.set("default_bands", defaults);
+    const stages = codex.get("stage_bands", true);
+    if (isMap(stages))
+      for (const pair of stages.items) pair.value = convertBands(pair.value, doc) ?? pair.value;
+  }
+  visit(doc, {
+    Collection(_key, node) {
+      node.flow = false;
+    },
+    Scalar(_key, node) {
+      node.type = undefined;
+    },
+  });
+  return doc.toString({ lineWidth: 0 });
 }

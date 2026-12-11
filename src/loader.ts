@@ -18,7 +18,7 @@ import { carryRules, expandRules } from "./brief-rules.js";
 import { stationWarnings } from "./stations.js";
 import { driverRefError } from "./driver.js";
 import { POOL_GATE_FILE } from "./pool-gate.js";
-import { parseWorkflowSource } from "./model-table-source.js";
+import { isProjectSettingsFile, parseWorkflowSource } from "./model-table-source.js";
 import { modelTableErrors } from "./model-table.js";
 import { resumeErrors } from "./resume.js";
 import {
@@ -317,6 +317,13 @@ export class Loader {
   private _findFile(dir: string, name: string): string | null {
     for (const ext of [".yaml", ".yml"]) {
       const fp = path.join(dir, name + ext);
+      const parent = path.dirname(fp);
+      if (
+        dir === this._projectDir &&
+        projectOfWorkflowsDir(parent) !== parent &&
+        isProjectSettingsFile(path.basename(fp))
+      )
+        continue;
       if (fs.existsSync(fp)) return fp;
     }
     return null;
@@ -548,10 +555,16 @@ export class Loader {
       failures.push({ name, file: fp, reason, stale: false });
     };
 
-    // pool-gate.yaml shares the directory but is the pool gate's config, not a workflow.
+    // The pool gate shares the workflow directory. Project settings share only the project tier.
+    const hasSettings = untrusted !== undefined && projectOfWorkflowsDir(dir) !== dir;
     const files = fs
       .readdirSync(dir)
-      .filter(f => (f.endsWith(".yaml") || f.endsWith(".yml")) && f !== POOL_GATE_FILE);
+      .filter(
+        f =>
+          (f.endsWith(".yaml") || f.endsWith(".yml")) &&
+          f !== POOL_GATE_FILE &&
+          !(hasSettings && isProjectSettingsFile(f)),
+      );
 
     for (const file of files) {
       const fp = path.join(dir, file);

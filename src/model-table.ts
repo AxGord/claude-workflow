@@ -2,14 +2,20 @@
 // the reviewer's choice by the diff's class — as pure functions over a session's context and the
 // visits of the frame that declares the table. The engine applies it on every write that sets one of
 // its input keys or enters a state; this module holds no state.
+import { z } from "zod";
 import { codexModelId } from "./codex.js";
 import type { CodexChain, ModelRow, ModelSelection, ModelTable, StateDefinition } from "./types.js";
 import {
   CODEX_MODEL_PREFIX,
+  CodexChainSchema,
+  CodexModelSchema,
   DIFFICULTY_MAX,
   DIFFICULTY_MIN,
   ModelRangesSchema,
+  ModelSelectionObjectSchema,
   accountChain,
+  choiceText,
+  difficultyRangesSchema,
 } from "./types.js";
 
 /** The context keys the table reads (`difficulty`, `review_class`) and writes (the rest). */
@@ -200,7 +206,7 @@ export function absentStages(t: ModelTable, names: string[], difficulty: number)
     : [];
 }
 
-function hasGap(rows: Rows): boolean {
+function hasGap(rows: readonly Pick<ModelRow, "from" | "upto">[]): boolean {
   return (
     rows.at(-1)?.upto !== DIFFICULTY_MAX ||
     rows.some((row, i) => row.from !== (rows[i - 1]?.upto ?? DIFFICULTY_MIN - 1) + 1)
@@ -316,7 +322,21 @@ function codexRowsOver(claude: Rows, bands: Rows): ModelRow[] {
   });
 }
 
-type CodexBands = readonly { upto: number; chain: CodexChain }[];
+const CodexBandChoiceSchema = ModelSelectionObjectSchema.pick({
+  model: true,
+  effort: true,
+  account: true,
+}).extend({ model: CodexModelSchema });
+
+export const CodexBandsSchema = difficultyRangesSchema(
+  z.union([
+    z.string().pipe(z.preprocess(choiceText, CodexBandChoiceSchema)),
+    CodexBandChoiceSchema.required({ account: true }),
+    CodexChainSchema,
+  ]),
+).refine(rows => !hasGap(rows), "difficulty ranges must cover 1..10 without gaps");
+
+export type CodexBands = readonly { from: number; upto: number; chain: CodexChain }[];
 
 /**
  * Fill default Codex rows, preferring the stage's bands over the shared or built-in bands.
@@ -338,8 +358,8 @@ export function withDefaultCodexRows(
     if (bands === undefined && account === undefined && !wait) continue;
     const rows =
       bands?.map(
-        ({ upto, chain }, i): Row => ({
-          from: (bands[i - 1]?.upto ?? DIFFICULTY_MIN - 1) + 1,
+        ({ from, upto, chain }): Row => ({
+          from,
           upto,
           model: `${CODEX_MODEL_PREFIX}${codexModelId(chain[0].model)}`,
           effort: chain[0].effort ?? "high",

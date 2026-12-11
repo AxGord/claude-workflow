@@ -78,8 +78,8 @@ interface Fixture {
   readonly stage?: "work" | "repro" | "repro_route" | "review" | "review_verify" | "rebase_fix";
   readonly route?: "codex" | "codex_fix";
   readonly supported?: Readonly<Record<string, readonly string[] | null>>;
-  readonly defaultBands?: readonly { upto: number; chain: CodexChain }[];
-  readonly fixBands?: readonly { upto: number; chain: CodexChain }[];
+  readonly defaultBands?: Readonly<Record<string, CodexChain>>;
+  readonly fixBands?: Readonly<Record<string, CodexChain>>;
   readonly difficulty?: string;
   readonly script?: string;
   readonly attemptTimeout?: number;
@@ -155,7 +155,7 @@ async function attemptStage(mode: WhenAllLimited, failure: Failure, fixture: Fix
       fallback: "sonnet high",
     };
     fs.writeFileSync(
-      path.join(settings, "settings.local.json"),
+      path.join(settings, "settings.local.yaml"),
       JSON.stringify({
         codex: {
           accounts,
@@ -320,15 +320,12 @@ it("runs only the limited stage on its Claude row when another entry is incompat
     },
     {
       supported: { rejected: ["other-model"], worker: ["work-model"] },
-      defaultBands: [
-        {
-          upto: 10,
-          chain: [
-            { account: "rejected", model: "unavailable" },
-            { account: "worker", model: "work-model" },
-          ],
-        },
-      ],
+      defaultBands: {
+        "1-10": [
+          { account: "rejected", model: "unavailable" },
+          { account: "worker", model: "work-model" },
+        ],
+      },
       script: `printf '%s\\n' '{"type":"turn.failed","error":{"message":"You have hit your usage limit."}}'; exit 1`,
       checkNextStage: true,
     },
@@ -362,8 +359,8 @@ it("uses the local failure mode over either settings spelling", () => {
   try {
     const settings = path.join(dir, ".claude", "workflows");
     fs.mkdirSync(settings, { recursive: true });
-    const shared = path.join(settings, "settings.json");
-    const local = path.join(settings, "settings.local.json");
+    const shared = path.join(settings, "settings.yaml");
+    const local = path.join(settings, "settings.local.yaml");
     fs.writeFileSync(shared, JSON.stringify({ codex: { on_failure: "claude" } }));
     fs.writeFileSync(local, JSON.stringify({ codex: { when_all_limited: "wait" } }));
     expect(projectCodexWhenAllLimited(dir)).toBe("wait");
@@ -389,16 +386,13 @@ it.each(["wait", "claude"] as const)(
       stage: "repro",
       difficulty: "3",
       supported: { personal: ["personal-model"], worker: ["work-model", "hard-model"] },
-      defaultBands: [
-        {
-          upto: 3,
-          chain: [
-            { account: "personal", model: "personal-model" },
-            { account: "worker", model: "work-model", effort: "medium" },
-          ],
-        },
-        { upto: 10, chain: [{ account: "worker", model: "hard-model" }] },
-      ],
+      defaultBands: {
+        "1-3": [
+          { account: "personal", model: "personal-model" },
+          { account: "worker", model: "work-model", effort: "medium" },
+        ],
+        "4-10": [{ account: "worker", model: "hard-model" }],
+      },
       script: `if [ "$(basename "$CODEX_HOME")" = personal ]; then
         echo '{"type":"turn.failed","error":{"message":"You have hit your usage limit."}}'
         exit 1
@@ -424,16 +418,13 @@ it.each(["wait", "claude"] as const)(
     const { result, choices, runLog } = await attemptStage(mode, EXIT_77, {
       stage: "repro",
       supported: { cached: ["other-model"], rejected: null, worker: ["work-model"] },
-      defaultBands: [
-        {
-          upto: 10,
-          chain: [
-            { account: "cached", model: "cached-model" },
-            { account: "rejected", model: "rejected-model" },
-            { account: "worker", model: "work-model" },
-          ],
-        },
-      ],
+      defaultBands: {
+        "1-10": [
+          { account: "cached", model: "cached-model" },
+          { account: "rejected", model: "rejected-model" },
+          { account: "worker", model: "work-model" },
+        ],
+      },
       script: `if [ "$(basename "$CODEX_HOME")" = rejected ]; then
         echo '{"type":"turn.failed","error":{"code":"model_not_found"}}'
         exit 1
@@ -520,8 +511,8 @@ it("launches the fix round with its own configured chain and falls back on the f
     route: "codex_fix",
     difficulty: "10",
     supported: { worker: null, repair: null },
-    defaultBands: [{ upto: 10, chain: [execute] }],
-    fixBands: [{ upto: 10, chain: [fix] }],
+    defaultBands: { "1-10": [execute] },
+    fixBands: { "1-10": [fix] },
   });
   expect(choices).toEqual(['repair fix-model "medium"']);
   expect(result.context).toMatchObject({

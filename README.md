@@ -113,8 +113,11 @@ A state whose stages all lack a range follows its `on_skip` route. At session st
 can replace the ranges of a declared stage. Use `wf-validate --project <dir> <file.yaml>` to check a
 workflow with that project’s overrides.
 
-Migrate existing YAML and settings JSON with `wf-validate --convert-model-table <file>...` before
-restarting the engine. The converter preserves YAML comments.
+Project settings live in `.claude/workflows/settings.yaml` with an optional `settings.local.yaml`
+layer. The global workflow directory can contain workflows with either filename. Codex default
+and per-stage bands use the same range keys and cover difficulties 1–10. Before restarting the
+engine, run `wf-validate --convert-model-table <file>...` on old workflow and project settings files.
+It rewrites workflow YAML and JSON in place and replaces project settings JSON with YAML.
 
 ## Documentation
 

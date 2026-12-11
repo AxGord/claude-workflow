@@ -1155,7 +1155,7 @@ export function registerTools(
     "create",
     {
       description:
-        "Create a new workflow definition (saves as YAML for reuse). A definition with an exec or fetch state is refused: write that file yourself in a project the user trusted (Claude Code's folder trust, or `wf-trust`).",
+        "Create a new workflow definition (saves as YAML for reuse). The settings filenames are reserved in project workflow directories. A definition with an exec or fetch state is refused: write that file yourself in a project the user trusted (Claude Code's folder trust, or `wf-trust`).",
       inputSchema: z
         .object({
           name: z.string().min(1).describe("Workflow name"),
@@ -1195,7 +1195,8 @@ export function registerTools(
   server.registerTool(
     "delete",
     {
-      description: "Delete a workflow definition (removes YAML file).",
+      description:
+        "Delete a workflow definition (removes its YAML file). The settings filenames are reserved in project workflow directories.",
       inputSchema: z
         .object({
           name: z.string().min(1).describe("Workflow name to delete"),

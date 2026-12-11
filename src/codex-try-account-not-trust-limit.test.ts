@@ -28,7 +28,7 @@ it("tries the first Codex account even when a previous run recorded a future res
   fs.mkdirSync(settings, { recursive: true });
   for (const home of Object.values(accounts)) fs.mkdirSync(home);
   fs.writeFileSync(
-    path.join(settings, "settings.json"),
+    path.join(settings, "settings.yaml"),
     JSON.stringify({ codex: { accounts, on_failure: "wait" } }),
   );
   fs.mkdirSync(path.join(pool, "codex"), { recursive: true });

@@ -25,7 +25,7 @@ it("records the local reset named in Codex's dated usage-limit message", async (
   fs.mkdirSync(path.join(repo, ".claude", "workflows"), { recursive: true });
   fs.mkdirSync(home, { recursive: true });
   fs.writeFileSync(
-    path.join(repo, ".claude", "workflows", "settings.json"),
+    path.join(repo, ".claude", "workflows", "settings.yaml"),
     JSON.stringify({ codex: { accounts: { "codex-w1": home } } }),
   );
   vi.mocked(runCommand).mockImplementation(
@@ -89,7 +89,7 @@ it("classifies a failed rollout's reached type even without a limit message", as
   fs.mkdirSync(path.join(repo, ".claude", "workflows"), { recursive: true });
   fs.mkdirSync(path.join(home, "sessions", "2026", "12", "11"), { recursive: true });
   fs.writeFileSync(
-    path.join(repo, ".claude", "workflows", "settings.json"),
+    path.join(repo, ".claude", "workflows", "settings.yaml"),
     JSON.stringify({ codex: { accounts: { test: home } } }),
   );
   fs.writeFileSync(

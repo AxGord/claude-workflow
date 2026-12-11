@@ -28,7 +28,7 @@ describe("wf-run --status with a malformed project settings file", () => {
     fs.mkdirSync(path.join(root, ".git"));
     fs.mkdirSync(path.join(root, ".claude", "workflows"), { recursive: true });
     fs.writeFileSync(
-      path.join(root, ".claude", "workflows", "settings.json"),
+      path.join(root, ".claude", "workflows", "settings.yaml"),
       '{ "priority": "max" ',
     );
     const pool = fs.mkdtempSync(path.join(os.tmpdir(), "wf-pool-"));
@@ -43,7 +43,7 @@ describe("wf-run --status with a malformed project settings file", () => {
       env: { ...base, WF_POOL_DIR: pool },
       encoding: "utf8",
     });
-    expect(res.stderr).not.toContain("settings.json");
+    expect(res.stderr).not.toContain("settings.yaml");
     expect(res.status).toBe(0);
   });
 });

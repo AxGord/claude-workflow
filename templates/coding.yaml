@@ -169,7 +169,7 @@ states:
 
       Launch the file agents in ONE message per wave, at most N of them
       (N = the room left under the project's `agents.max_live`
-      (`.claude/workflows/settings.json`): the cap counts EVERY live agent of
+      (`.claude/workflows/settings.yaml`): the cap counts EVERY live agent of
       the session tree, the agent running this state included; unset = 4.
       A hook refuses a spawn past it, and a refused file goes into the next
       wave, never skipped: integrate only after every file has run), each
@@ -332,7 +332,7 @@ states:
       (empty = no difficulty: the rule above); on a later visit read them with `status` + `key`.
 
       Launch up to N batch agents in ONE message (N = the room left under the
-      project's `agents.max_live` (`.claude/workflows/settings.json`): the cap
+      project's `agents.max_live` (`.claude/workflows/settings.yaml`): the cap
       counts EVERY live agent of the session tree, the agent running this
       state included; unset = 8. A hook refuses a spawn past it, and a
       refused batch goes into the next wave, never skipped: merge only after

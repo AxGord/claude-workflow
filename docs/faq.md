@@ -57,17 +57,18 @@ Definitions are frozen at session start (snapshot isolation); hot-reload affects
 
 ## Claude Code asked me about a write to `trusted-workflows.json` or `~/.claude/workflows/`
 
-An agent tried to write the exec-consent record or a workflow (`.yaml`, `.yml`, `settings.json` or `settings.local.json`) into the global workflows directory.
+An agent tried to change the exec-consent record, the global workflows directory, or a YAML or
+legacy settings JSON file in that directory.
 
 Other files there, a native `.js` workflow for one, pass without this question. A workflow there runs its `exec` states without a consent step, so the plugin's PreToolUse hook (`hooks/trust-write-gate.sh`) makes it a question to you. Confirm only what you asked for; approve a project yourself with `<plugin dir>/scripts/wf-trust <project>` in a terminal (the question prints that path). What the guard covers and does not: [Trusting project workflows](/getting-started#what-consent-does-and-does-not-protect-against).
 
 ## Claude Code refused a new memory file with a list of seven rows
 
-The project set `memory_write_gate` in `.claude/workflows/settings.json`, and the agent created a new file under `~/.claude/projects/*/memory/` with no `why-memory:` line in its frontmatter. The agent writes the file again with `why-memory: 7 <why no row 1-6 fits>`, or places the knowledge in a row that fits. Delete the key to turn the gate off. Details and limits: [Memory write gate](/getting-started#memory-write-gate-opt-in).
+The project set `memory_write_gate` in `.claude/workflows/settings.yaml`, and the agent created a new file under `~/.claude/projects/*/memory/` with no `why-memory:` line in its frontmatter. The agent writes the file again with `why-memory: 7 <why no row 1-6 fits>`, or places the knowledge in a row that fits. Delete the key to turn the gate off. Details and limits: [Memory write gate](/getting-started#memory-write-gate-opt-in).
 
 ## Claude Code refused an Agent spawn naming `agents.max_live`
 
-The project set `agents.max_live` in `.claude/workflows/settings.json`, and that many agents of the session are already live. Wait for a running agent to finish, then spawn the rest in the next wave. Raise or delete the key to lift the cap. Details: [Agent cap](/getting-started#agent-cap-opt-in).
+The project set `agents.max_live` in `.claude/workflows/settings.yaml`, and that many agents of the session are already live. Wait for a running agent to finish, then spawn the rest in the next wave. Raise or delete the key to lift the cap. Details: [Agent cap](/getting-started#agent-cap-opt-in).
 
 ## A project install from a git URL does not run
 
