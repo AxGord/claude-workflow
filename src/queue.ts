@@ -1150,7 +1150,8 @@ export function planPick(
       deadAfter.push({ id: l.id, dead: afterBlock.dead });
     const above = !hand && opts.ignoreWindow !== true && count() >= queue.batchSize;
     const viaReserve = above && reserveOpen() && priorityOf(l) === "urgent";
-    if (!hand && queue.batchSize === 0 && reserve === 0) why = "paused (batch_size 0)";
+    if (!hand && opts.ignoreWindow !== true && queue.batchSize === 0 && reserve === 0)
+      why = "paused (batch_size 0)";
     else if (above && !viaReserve) why = reserveOpen() ? RESERVE_WHY : "window full";
     else if (!hand && parentModel) why = "parent-run (model —)";
     else if (l.paused) why = "parked";
@@ -1380,7 +1381,11 @@ function unblockedByRunning(
   queue: Queue,
   ready: ReadonlyMap<string, number>,
 ): ReadonlyMap<string, number> {
-  if (!queue.lines.some(l => l.status === "running")) return new Map();
+  if (
+    (queue.batchSize === 0 && queue.reserveSlots === 0) ||
+    !queue.lines.some(l => l.status === "running")
+  )
+    return new Map();
   const after = planPick(
     {
       ...queue,
@@ -1451,20 +1456,13 @@ export function describeQueue(queue: Queue): {
   const byId = new Map(queue.lines.map(l => [l.id, l]));
   const pending = queue.lines.filter(l => l.status === "pending").sort(admissionOrder);
   const admit = new Map(pending.map((l, i) => [l.id, i]));
-  // A paused ordinary window can still admit urgent lines through the reserve.
-  const nextBlocks =
-    queue.batchSize === 0 && queue.reserveSlots > 0 ? new Map<string, PickBlock>() : blocks;
-  const nextWhy =
-    nextBlocks === blocks
-      ? why
-      : new Map(planPick(queue, { blocks: nextBlocks }).reasons.map(r => [r.id, r.why]));
   const next = pending
     .filter(l => !l.paused && !parentRun.has(l.id))
     .map(l => {
-      const refusal = nextWhy.get(l.id);
+      const refusal = why.get(l.id);
       return refusal === undefined
         ? { id: l.id }
-        : { id: l.id, wait: nextWait(refusal, nextBlocks.get(l.id), byId) };
+        : { id: l.id, wait: nextWait(refusal, blocks.get(l.id), byId) };
     });
   return {
     file: queue.file,

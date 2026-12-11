@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The plan pane keeps Next populated when the window is paused or all pending work is blocked.
+  It previews admission without window or reserve limits, and falls back to the first five blocked
+  picks with their reasons when none is admissible. `src/pane-next-empty-regression.test.ts` pins
+  paused, blocked and admissible-first queues. The pane reloads its source without a restart.
+
 - Stale tasks with linked workers check transcript, worktree and log writes before escalation;
   active workers get a wait mark, while quiet workers' notices name their last activity. The
   dispatcher does not suggest closing for silence. `src/stale-worker-alive.test.ts` pins the

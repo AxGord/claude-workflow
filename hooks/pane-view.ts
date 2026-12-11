@@ -283,7 +283,8 @@ function resumePicks(awaiting: readonly AwaitingLine[]): TreeGroup<QueueLine>[] 
 }
 
 /**
- * Next is every line the picker would admit (a line kept out only by the full window is one), in its order, with answered waits first;
+ * Next is every line the picker would admit ignoring the window and reserve, in its order, with answered waits first;
+ * if none is admissible, it shows the first `NEXT_PICKS` pending lines with their wait tails;
  * `NEXT_PICKS` of them are open and the rest fold under `+N more` in Next, never in Waiting. Older snapshots and replay
  * supply ready and unblocked groups, of which Next holds the first `NEXT_PICKS`. The pane height only affects how many of the selected rows are open.
  * Every other pending, unparked line (kept out by `after:`, overlap, owner, exclusive or a hold) is in Waiting, once, in the picker's order (`admitIds`),
@@ -293,11 +294,13 @@ function resumePicks(awaiting: readonly AwaitingLine[]): TreeGroup<QueueLine>[] 
  */
 export function planLayout(q: QueueView): PlanLayout {
   const top = [...q.ready, ...q.unblocked]
-  // the picker's `next` lists every unparked pending line in its order with the refusal it gives (the window aside): a line with none is one it would admit
+  // The preview lists every unparked pending line in picker order with its refusal, ignoring window capacity.
   // a snapshot with no `next` (an older engine, a replay) only knows ready and unblocked groups: five of them
+  const admissible = (q.next ?? []).filter(l => l.wait === undefined || l.wait === 'window full' || l.wait === 'paused' || l.wait === 'not admitted: reserve is for answered/urgent lines')
+  const pendingPicks = admissible.length > 0 ? admissible : (q.next ?? []).slice(0, NEXT_PICKS)
   const next = q.next === undefined
     ? [...resumePicks(q.awaiting ?? []), ...nextGroups(top, q.blocked ?? [])].slice(0, NEXT_PICKS)
-    : [...resumePicks(q.awaiting ?? []), ...nextGroups(q.next.filter(l => l.wait === undefined), [])]
+    : [...resumePicks(q.awaiting ?? []), ...nextGroups(pendingPicks, [])]
   const inNext = new Set(next.flatMap(g => g.ids))
   const known = new Set(q.waiting.map(w => w.id))
   // a ready line the picker's `next` refuses is not in `waiting` (an older snapshot has none of them); it keeps its refusal
