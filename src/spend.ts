@@ -465,6 +465,21 @@ export function agentContextOf(
   return file === undefined ? undefined : lastTurnContext(file);
 }
 
+/** Last modification of an agent transcript, without reading its contents. */
+export function agentActivityAt(agentId: string, claudeSessionId?: string): number | undefined {
+  const file = transcriptOf(
+    bareId(agentId),
+    claudeSessionId ? [claudeSessionId] : [],
+    projectsDir(),
+  );
+  if (!file) return undefined;
+  try {
+    return fs.statSync(file).mtimeMs;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * What an agent's transcript says of it now: `activeAt` = when the file last changed (ms), `context` = its
  * last turn's size. Each is absent when the transcript cannot be found or read (`lastTurnContext`).

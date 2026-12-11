@@ -68,6 +68,7 @@ import { OWNER_START_KEY, killProcessGroup, ownerAlive, processStart } from "./p
 import { otherServerAlive, ownerConversation, ownerPid, thisServer } from "./owner-pid.js";
 import { ledgerEntry, rootSessionIdOf, type LedgerEntry, type LedgerSpend } from "./ledger.js";
 import {
+  agentActivityAt,
   agentContextOf,
   agentReadingOf,
   isAgentId,
@@ -388,6 +389,40 @@ function driverWaitNote(s: SessionState, st: Staleness | undefined, at: number):
   if (st && Number.isFinite(linkedAt) && at - linkedAt >= st.after_s * 1000)
     return ` — the driver may be waiting on its ${last.role} ${last.agent_id}, linked at this step ${last.at}, before the stale window: it may have died at an API usage limit; SendMessage the driver: wake your agent (it SendMessages that agent once "Continue from your transcript and files", whatever its session); never spawn a driver while it lives${deliveredNote}`;
   return ` — the driver may be waiting on its ${last.role} ${last.agent_id}, linked at this step: wait, not gone; check that agent (status, SendMessage to the driver) before any ping; never spawn a driver while it lives${deliveredNote}`;
+}
+
+/** Latest filesystem write under a worker's tree; do not follow symlinks into other trees. */
+function latestTreeWrite(root: string): number | undefined {
+  let latest: number | undefined;
+  const pending = [root];
+  while (pending.length) {
+    const file = pending.pop()!;
+    try {
+      const stat = fs.lstatSync(file);
+      if (stat.isSymbolicLink()) continue;
+      latest = Math.max(latest ?? 0, stat.mtimeMs);
+      if (stat.isDirectory()) {
+        for (const entry of fs.readdirSync(file)) {
+          if (entry !== ".git" && entry !== "node_modules") pending.push(path.join(file, entry));
+        }
+      }
+    } catch {
+      // A file can disappear during the walk, or a tree may be inaccessible.
+    }
+  }
+  return latest;
+}
+
+function workerActivity(s: SessionState): { linked: boolean; at?: number } {
+  const workers = (s.agent_links ?? []).filter(l => l.role === "worker");
+  if (!workers.length) return { linked: false };
+  const times = workers.map(l => agentActivityAt(l.agent_id, s.claude_session_id));
+  const wt = s.context.wt;
+  if (typeof wt === "string" && wt) {
+    for (const dir of [wt, `${wt}.log`, `${wt}-logs`]) times.push(latestTreeWrite(dir));
+  }
+  const found = times.filter((t): t is number => t !== undefined);
+  return { linked: true, at: found.length ? Math.max(...found) : undefined };
 }
 
 /** What a STALE line of a session whose driver acked the parent's answer adds: the answer arrived, so the silence is the worker's. */
@@ -1604,21 +1639,25 @@ export class Engine {
       const st = this.staleness(s, parents, now);
       const of = s.parent_session_id ? `, child of ${s.parent_session_id}` : "";
       const agent = s.agent_id ? `, agent ${s.agent_id}` : "";
-      const wait = driverWaitNote(s, st, now) + ackedNote(s, now);
-      if (st)
-        lines.push(
-          `STALE: session ${s.session_id} (${where(s)}${of}${agent}) — ${staleNote(st)}${wait}`,
-        );
+      const activity = st ? workerActivity(s) : { linked: false, at: undefined };
+      const active = activity.at !== undefined && now - activity.at < limit * 60000;
+      const wait = !st
+        ? ""
+        : active
+          ? `driver idle ${formatSeconds(st.idle_s)}, worker active ${formatSeconds(Math.max(0, (now - activity.at!) / 1000))} ago: wait`
+          : staleNote(st) + driverWaitNote(s, st, now) + ackedNote(s, now);
+      if (st) lines.push(`STALE: session ${s.session_id} (${where(s)}${of}${agent}) — ${wait}`);
       if (hold) lines.push(hold.line);
       else if (
         st &&
         descendantsOnly &&
         typeof s.context.task === "string" &&
-        st.idle_s >= limit * 60
+        st.idle_s >= limit * 60 &&
+        !active
       ) {
         const state = s.stack[s.active_frame].current_state;
         lines.push(
-          `NEEDS-PARENT task=${s.context.task} session=${s.session_id} reason=stale ${formatSeconds(st.idle_s)}, no engine call since ${st.since} state=${state} agent=${s.agent_id ?? "none"} see=state collect`,
+          `NEEDS-PARENT task=${s.context.task} session=${s.session_id} reason=stale ${formatSeconds(st.idle_s)}, no engine call since ${st.since}${activity.linked ? `, worker last active ${activity.at === undefined ? "unknown" : new Date(activity.at).toISOString()}` : ""} state=${state} agent=${s.agent_id ?? "none"} see=state collect`,
         );
       }
     }

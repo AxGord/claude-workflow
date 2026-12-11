@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Stale tasks with linked workers check transcript, worktree and log writes before escalation;
+  active workers get a wait mark, while quiet workers' notices name their last activity. The
+  dispatcher does not suggest closing for silence. `src/stale-worker-alive.test.ts` pins the
+  active and quiet worker cases and the dispatcher wording. Restart the engine to apply it.
+
 - **Plan pane (ENG-PANE-NEXT-ADMISSIBLE-FIRST):** Next now lists the lines the picker would admit,
   in its order, instead of the first five of the queue's pending lines. Before, a line kept out
   by `after:` took a Next row ahead of an admissible one, which fell into Waiting marked `ready`.

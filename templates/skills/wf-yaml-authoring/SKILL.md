@@ -172,6 +172,10 @@ workflows share the server process — their first delivery may be a digest;
 the status() hint is the recovery, but don't rely on it for load-bearing
 one-shot instructions).
 
+A linked worker’s recent transcript, worktree or log writes suppress a stale task escalation; the
+STALE mark says to wait. Older or unknown activity is named in the escalation. The dispatcher
+hands it back without proposing closure; the parent can wait or respawn the driver.
+
 **stale_after** (per state, seconds; `0` = never): a session whose state saw no engine call
 (any write) for longer is STALE — its agent may be dead or stuck. Unset, by type: prompt 1800,
 exec/fetch 3600, a `resource:`/`fanout:` exec 14400; an exec's default is never below its own

@@ -159,7 +159,8 @@ then needs nothing.
   agent "is waiting on its own background work": nothing to do.
 - **A driver that ended with no last line** (its notification says it finished, failed or was stopped, and no
   LANDED / CLOSED / NEEDS-PARENT of that task reached you; "ended without delivering a report" is this case):
-  a driver waiting on its worker ends this way too, because Claude Code delivers only SubagentHandback text. First
+  Never offer close, stop or abort for silence; closing a running task is a parent decision on a blocked or failed session.
+  A driver waiting on its worker ends this way too, because Claude Code delivers only SubagentHandback text. First
   `status({session_id: P})`: a STALE line that says the driver may be waiting on its worker, or a LINKED AGENTS
   worker, means wait, not gone, unless that STALE line says `SendMessage the driver: wake your agent` (the worker
   has been silent past the stale window, as after an API usage limit): SendMessage the driver "Dispatcher ping: wake
@@ -176,7 +177,7 @@ then needs nothing.
 - **A `DELIVERY:` line** (`status` / `transition` of D, or a STALE line that says the agent already delivered): the
   agent of that task session has written its deliverable, and its driver, asleep in a wait, never hears of it. SendMessage
   that driver (`tasks`: its `driver=`) ONCE "Delivery is in: call status on your session <P> and continue." Never the agent.
-- **Stale sessions** the prompt lists: a session with an agent → SendMessage that agent asking where it
+- **Stale sessions** the prompt lists: never offer close, stop or abort for staleness. Hand back the stale line verbatim with no remedy added; only ping, respawn a driver on the SAME session, or state the facts. An active worker means wait. A session with an agent → SendMessage that agent asking where it
   stands; gone (its SendMessage fails with an error) → for a task session, the fresh driver of the bullet above; no answer, or "ended without delivering a report", is not gone. A stale task session
   WITHOUT an agent is not yours to advance: hand back `NEEDS-PARENT task=<ID> session=<P> reason=stale, no agent see=state collect`.
   A task session stale past the queue header's `stale_task_after: N` (minutes, default 60) comes with a ready
