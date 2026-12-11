@@ -6,3 +6,6 @@ export function codexWaitLine(
   const line = context.codex_limit_wait;
   return state === "codex_wait" && typeof line === "string" && line !== "" ? line : undefined;
 }
+export function isCodexRetryAnswer(key: string, value: unknown): boolean {
+  return key === "parent_answer" && typeof value === "string" && value.trim() === "retry";
+}

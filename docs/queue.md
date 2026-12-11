@@ -581,8 +581,10 @@ Each task gets two parent fix rounds. Further requests return to `blocked` with 
 Set `codex.on_failure` to `claude` (default) or `wait` in the project settings. `codex.when_all_limited` is an alias for the same policy. If a file sets both, `on_failure` wins. A setting in the local file overrides either spelling in the shared file.
 
 - In `wait` mode, exit 76 requires a usage-limit answer from every entry during this attempt. The result carries `limit_answers` (account, reason and reported reset) and `limit.resets_at` (the earliest reported reset, if any). An incompatible entry or another failure can exhaust the chain and block the stage.
-- `engine-task` carries that reset in the session's `codex_retry_at` and passes it to `wf-codex --wait-reset ISO`. At the deadline the stage retries the entire chain from the first entry. If every answer omits a reset, the stage probes the chain every 30 minutes and retries when a probe succeeds.
+- `engine-task` carries the earliest reported reset in `codex_retry_at`. If every account reports a reset, it sleeps until that time. If any account omits its reset, it probes the chain every 30 minutes. `wf-codex --probe-until ISO` caps the probe at a reported reset, so that reset or a successful probe retries the stage from the first account.
 - The active wait appears in the plan pane, dashboard, `sessions` and `status` as `codex limit wait: <stage> — <accounts and resets>; retry <time>`. The line says when an account omitted its reset and disappears when the stage runs again.
+- When a reported reset is more than an hour away, the dispatcher hands the parent a `CODEX-WAIT` line once per wait. The task keeps running and needs no answer.
+- To retry immediately, set `parent_answer` to `retry` on the waiting task session with `context_set`. The engine stops that session's sleeper and retries from the first account through the wait's success route, without spending a fix round. The answer is refused outside a Codex limit wait. Ending the session also stops its sleeper.
 - On upgrade, the engine retires legacy sleepers and preserves the pending action during replacement.
   Recovery can retry the stage if the server stops during that handoff.
 

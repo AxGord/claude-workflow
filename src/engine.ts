@@ -1,4 +1,5 @@
 import { isClosingMove } from "./stations.js";
+import { codexWaitLine, isCodexRetryAnswer } from "./codex-wait.js";
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
@@ -442,7 +443,7 @@ export class Engine {
   private readonly _holdChecked = new Map<string, { at: number; met: boolean }>();
   // The ledger's run times, re-read by its appended tail.
   private _estimates: Estimates | undefined;
-  /** The stale episodes (`dispatcher|task session|since`) the watchdog already woke a dispatcher for. */
+  /** The stale and Codex wait episodes the watchdog already woke a dispatcher for. */
   private readonly _staleWoken = new Set<string>();
   private readonly _holdWoken = new Set<string>();
   private _watchdog: ReturnType<typeof setInterval> | undefined;
@@ -1032,7 +1033,11 @@ export class Engine {
       }
     }
 
-    for (const [key, value] of keys) session = this._withKey(session, key, value, actor);
+    for (const [key, value] of keys) {
+      if (isCodexRetryAnswer(key, value))
+        throw new Error('Use context_set with parent_answer "retry" to end a Codex limit wait.');
+      session = this._withKey(session, key, value, actor);
+    }
 
     const now = new Date().toISOString();
 
@@ -1410,6 +1415,7 @@ export class Engine {
       return;
     }
 
+    this._aborting.add(sessionId);
     this._killSessionProcesses(session);
 
     const now = new Date().toISOString();
@@ -1420,6 +1426,9 @@ export class Engine {
       updated_at: now,
       history: [...session.history, { frame: session.active_frame, event, at: now }],
       outcome: "abandoned",
+      running_exec: undefined,
+      pending_action: undefined,
+      codex_retry_requested: undefined,
     };
 
     await this._storage.write(sessionId, updated);
@@ -1515,7 +1524,28 @@ export class Engine {
     const parents = activeParents(tree);
     const lines: string[] = [];
     const limit = this._staleTaskLimit(sessionId);
+    const handed = this._storage.read(sessionId)?.context.codex_waits_handed;
+    const acknowledged = new Set(typeof handed === "string" ? handed.split(/\s+/) : []);
     for (const s of tree) {
+      const frame = s.stack[s.active_frame];
+      const codexWait = codexWaitLine(frame.current_state, s.context);
+      if (codexWait) {
+        const { task, codex_retry_at: retryAt } = s.context;
+        const notice = `${s.session_id}-${s.active_frame}-${frame.state_visits.codex_wait ?? 0}`;
+        if (
+          descendantsOnly &&
+          !s.suspended_at &&
+          !s.codex_retry_requested &&
+          typeof task === "string" &&
+          typeof retryAt === "string" &&
+          Date.parse(retryAt) - now > 3600000 &&
+          !acknowledged.has(notice)
+        )
+          lines.push(
+            `CODEX-WAIT task=${task} session=${s.session_id} notice=${notice}: ${codexWait}`,
+          );
+        continue;
+      }
       const hold = descendantsOnly ? this._holdVerdict(s, now) : undefined;
       if (hold?.kind === "silent") continue;
       const st = this.staleness(s, parents, now);
@@ -1961,7 +1991,7 @@ export class Engine {
   }
 
   /**
-   * Check idle dispatchers once a minute for stale tasks and held conditions or deadlines.
+   * Check idle dispatchers once a minute for stale tasks, held conditions or deadlines, and long Codex waits.
    * Owe a wake to the linked dispatcher, or to main for an agentless dispatcher, once per episode.
    */
   public async watchdogPass(now: number = Date.now()): Promise<string[]> {
@@ -1976,6 +2006,8 @@ export class Engine {
       )
         continue;
       const episodes = this.staleLines(d.session_id, true, now).flatMap(line => {
+        const wait = /^CODEX-WAIT task=\S+ session=\S+ notice=([^:]+): /.exec(line);
+        if (wait) return [`${d.session_id}|codex|${wait[1]}`];
         const m =
           /^NEEDS-PARENT task=\S+ session=(\w+) reason=stale .*no engine call since (\S+) /.exec(
             line,
@@ -2012,7 +2044,7 @@ export class Engine {
             ...cur.context,
             [MAIN_WAKE_OWED_KEY]: {
               id: randomBytes(12).toString("hex"),
-              message: `A held or stale task needs attention. Run status({ session_id: "${d.session_id}" }) and follow its prompt.`,
+              message: `Task update. Run status({ session_id: "${d.session_id}" }) and follow its prompt.`,
             },
           },
         };
@@ -2725,6 +2757,10 @@ export class Engine {
     value: unknown,
     actor?: string,
   ): Promise<{ derived: string | undefined; delivery?: Delivery; note?: string }> {
+    if (isCodexRetryAnswer(key, value)) {
+      await this._retryCodexWait(sessionId);
+      return { derived: undefined, note: "Codex limit wait retry requested." };
+    }
     const session = this._storage.read(sessionId);
     if (!session) throw new Error(`Session "${sessionId}" not found`);
     const keyed = this._withHold(this._withKey(session, key, value, actor), key, value);
@@ -2752,6 +2788,39 @@ export class Engine {
       derived: last.event === "model" ? last.detail : undefined,
       ...(delivery ? { delivery, note: this._deliveryNote(updated, delivery) } : {}),
     };
+  }
+
+  /** Interrupt the recorded wait without queueing behind the transition that is waiting. */
+  private async _retryCodexWait(sessionId: string): Promise<void> {
+    const waiting = await this._storage.update(sessionId, cur => {
+      if (!cur || cur.suspended_at || this._aborting.has(sessionId)) return null;
+      const frame = cur.stack[cur.active_frame];
+      if (
+        typeof cur.context.task !== "string" ||
+        !codexWaitLine(frame?.current_state, cur.context) ||
+        this._resolveState(cur, frame.workflow, frame.current_state)?.type !== "exec"
+      )
+        return null;
+      return { ...cur, codex_retry_requested: true };
+    });
+    if (!waiting)
+      throw new Error("retry refused: the session must be at an active Codex limit wait");
+    Engine._stopCodexWait(waiting);
+    if (this._orphanedExec(waiting))
+      void this.serializeSession(sessionId, () => this.adoptOrphanedExec(sessionId)).catch(err =>
+        console.error(`Could not resume Codex wait for ${sessionId}:`, err),
+      );
+  }
+
+  private static _stopCodexWait(session: SessionState): void {
+    const run = session.running_exec;
+    if (
+      run?.state === "codex_wait" &&
+      run.frame === session.active_frame &&
+      Executor.sameBoot(run) &&
+      !fs.existsSync(run.rc)
+    )
+      killProcessGroup(run.pgid);
   }
 
   /** `session` with the delivery this write of `key` made, when it is the `delivers:` key of its step and not empty. */
@@ -3458,9 +3527,10 @@ export class Engine {
     const savedResult =
       saved?.frame === frameIndex && saved.state === stateName ? saved.result : undefined;
     const retryAt = session.context.codex_retry_at;
-    const codexWait = frame.workflow === "engine-task" && stateName === "codex_wait";
+    const codexWait = stateName === "codex_wait";
     const scheduledCodexWait =
-      codexWait && typeof retryAt === "string" && Date.parse(retryAt) > Date.now();
+      !!codexWaitLine(stateName, session.context) &&
+      (!retryAt || (typeof retryAt === "string" && Date.parse(retryAt) > Date.now()));
     // Recorded in the session while it runs, so a server that exits mid-exec
     // leaves a resume what it needs to take the run over.
     let run: DetachedRun | undefined;
@@ -3539,9 +3609,13 @@ export class Engine {
           state: stateName,
           server: thisServer(),
         };
-        await this._storage.update(session.session_id, cur =>
+        const recorded = await this._storage.update(session.session_id, cur =>
           cur && cur.stack.length > 0 ? { ...cur, running_exec: record } : null,
         );
+        if (codexWait) {
+          if (!recorded || this._aborting.has(session.session_id)) killProcessGroup(record.pgid);
+          else if (recorded.codex_retry_requested) Engine._stopCodexWait(recorded);
+        }
       },
     };
     const own =
@@ -3594,7 +3668,14 @@ export class Engine {
     try {
       // A pre-upgrade engine-task sleeper used the old account limit files.
       // Reap it immediately and let the current wait state retry the chain.
-      const legacyWait = own && codexWait && !retryAt && !session.context.codex_limit_wait;
+      const legacyWait =
+        own &&
+        frame.workflow === "engine-task" &&
+        codexWait &&
+        !retryAt &&
+        !session.context.codex_limit_wait;
+      const waiting = codexWait ? this._storage.read(session.session_id) : null;
+      if (waiting?.codex_retry_requested) Engine._stopCodexWait(waiting);
       result =
         savedResult ??
         (own
@@ -3613,7 +3694,8 @@ export class Engine {
           throw new Error(
             `Session "${session.session_id}" ended while its action state ran (aborting)`,
           );
-        result = await this._executor.execute(state, vars, execCtx);
+        if (!codexWait || !this._storage.read(session.session_id)?.codex_retry_requested)
+          result = await this._executor.execute(state, vars, execCtx);
       } else {
         run = own;
       }
@@ -3647,7 +3729,7 @@ export class Engine {
     const current = this._storage.read(session.session_id);
     const aborting = this._aborting.has(session.session_id);
     if (!current || current.stack.length === 0 || aborting) {
-      if (result.pid) killProcessGroup(result.pid);
+      if (result?.pid) killProcessGroup(result.pid);
       if (run) Executor.discardRun(run);
       const why = !current ? "deleted" : current.stack.length === 0 ? current.outcome : "aborting";
       throw new Error(`Session "${session.session_id}" ended while its action state ran (${why})`);
@@ -3667,10 +3749,17 @@ export class Engine {
     }
 
     // Determine target state
+    const retryRequested = codexWait && current.codex_retry_requested === true;
+    if (retryRequested)
+      result = { type: "exec", success: true, exit_code: 0, stdout: "", stderr: "" };
+    if (!result) throw new Error(`Action state "${stateName}" finished without a result`);
     let routedName: string | undefined;
     let detail: string;
 
-    if (
+    if (retryRequested) {
+      routedName = state.on_success;
+      detail = "parent requested Codex retry";
+    } else if (
       state.on_timeout !== undefined &&
       result.type === "exec" &&
       result.exit_code === EXIT_CODE_TIMEOUT
@@ -3832,11 +3921,35 @@ export class Engine {
         running_exec: undefined,
         pending_action: undefined,
         capped_action_result: undefined,
+        ...(codexWait ? { codex_retry_requested: undefined } : {}),
       },
       setKeys,
     );
 
-    await this._storage.write(session.session_id, updated);
+    if (codexWait) {
+      const stillWaiting = (cur: SessionState | null): cur is SessionState =>
+        cur?.active_frame === frameIndex &&
+        cur.stack[frameIndex]?.current_state === stateName &&
+        cur.stack[frameIndex].total_transitions === frame.total_transitions &&
+        !this._aborting.has(session.session_id) &&
+        !cur.suspended_at &&
+        cur.context.claude_code_pid === session.context.claude_code_pid;
+      const written = await this._storage.update(session.session_id, cur =>
+        stillWaiting(cur) && (cur.codex_retry_requested === true) === retryRequested
+          ? updated
+          : null,
+      );
+      if (!written) {
+        const latest = this._storage.read(session.session_id);
+        if (stillWaiting(latest) && latest.codex_retry_requested && !retryRequested)
+          return this._runActionState(latest, state, taskOps, depth, latest.running_exec);
+        if (run && (!latest?.stack.length || this._aborting.has(session.session_id)))
+          Executor.discardRun(run);
+        throw new Error(`Session "${session.session_id}" changed while its Codex wait ended`);
+      }
+    } else {
+      await this._storage.write(session.session_id, updated);
+    }
     if (run) Executor.discardRun(run);
 
     // Check target state
@@ -4179,6 +4292,7 @@ export class Engine {
     const now = new Date().toISOString();
     const children = this._getActiveChildren(parentSessionId);
     for (const child of children) {
+      this._aborting.add(child.session_id);
       this._killSessionProcesses(child);
       const updated: SessionState = {
         ...child,
@@ -4190,6 +4304,9 @@ export class Engine {
           { frame: child.active_frame, event: "cascade_abandon", at: now },
         ],
         outcome: "abandoned",
+        running_exec: undefined,
+        pending_action: undefined,
+        codex_retry_requested: undefined,
       };
       await this._storage.write(child.session_id, updated);
       await this._endHuman(child, "cascade_abandon");

@@ -11,7 +11,7 @@ max_transitions: 100000
 # then wakes the agent before it reads its id. Task starts in this mode
 # require the linked dispatcher's agent id as actor (the id is available through status key dispatcher_agent).
 # In this mode,
-# the main conversation then gets only the task drivers' NEEDS-PARENT lines, a LESSONS block per
+# the main conversation gets the task drivers' NEEDS-PARENT lines, informational CODEX-WAIT lines, a LESSONS block per
 # `lessons_every` lands (a queue header key, default 5), an OWED message per ended line that carries `on_end_tell_parent:`, a DEAD-AFTER message per waiting line whose `after:` can never be met, and a HANDOVER at a state the agent does not drive.
 # The agent auto-compacts like any agent; the engine never replaces it (main replaces a dead or broken one itself, docs/queue.md).
 # Unset, nothing here applies: the main conversation dispatches as the prompts below say. An environment
@@ -291,6 +291,10 @@ states:
       agent is yours: `status(P)` and advance it. A `NEEDS-PARENT task=… reason=stale …` line in that list is a
       task session stale past the queue header's `stale_task_after: N` (minutes, default 60): treat it as a
       NEEDS-PARENT line of that task (above) once — look at its agent and state, then answer or tell the user.
+      A `CODEX-WAIT task=<ID> session=<P> notice=<token>: …` line reports a Codex limit wait with a reset
+      more than an hour away. Hand it up verbatim, then append its token to the space-separated
+      `codex_waits_handed` on this dispatcher. If you drive the dispatcher yourself, tell the user and
+      record the token. The task keeps its slot and can continue automatically.
 
       Owed steps (a queue line carrying `on_end_tell_parent: <text>` has ended, done or failed, and its step is not yet handed
       over; the engine writes `owed_handed:` on the queue line when you `context_set` the key `owed_handed` to its id):

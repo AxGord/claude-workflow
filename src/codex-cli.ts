@@ -4,6 +4,7 @@
 //            [--cwd DIR] [--add-dir DIR]… [--agent-type TYPE]
 //            [--prompt TEXT | --prompt-file FILE] [--result FILE] [--last-message FILE] [--events FILE]
 //            [--wait-timeout SEC] [--tool-timeout SEC] [--attempt-timeout SEC] [--expect-verdict repro|review]
+//            [--probe-until ISO]
 //   wf-codex --failure-mode [--cwd DIR]
 //   wf-codex --wait-reset ISO
 // The pool serializes runs for each account. A fresh stage tries its configured chain in order,
@@ -50,7 +51,7 @@ import { CodexAccountSchema, CodexChainSchema, type CodexChain } from "./types.j
 
 const USAGE =
   "usage: wf-codex (--account NAME[,NAME…] --model codex:<id> --effort LEVEL | --chain JSON) [--cwd DIR] [--add-dir DIR]… [--agent-type TYPE] " +
-  "[--prompt TEXT | --prompt-file FILE] [--result FILE] [--last-message FILE] [--events FILE] [--wait-timeout SEC] [--tool-timeout SEC] [--attempt-timeout SEC] [--expect-verdict repro|review]\n" +
+  "[--prompt TEXT | --prompt-file FILE] [--result FILE] [--last-message FILE] [--events FILE] [--wait-timeout SEC] [--tool-timeout SEC] [--attempt-timeout SEC] [--expect-verdict repro|review] [--probe-until ISO]\n" +
   "       wf-codex --failure-mode [--cwd DIR]\n" +
   "       wf-codex --wait-reset ISO\n";
 
@@ -121,6 +122,8 @@ export interface CodexCliOptions {
   readonly limitMode: boolean;
   /** `--wait-reset`: sleep until this run's reset timestamp. */
   readonly waitReset?: number;
+  /** `--probe-until`: stop probing at this reset and let the workflow retry the stage. */
+  readonly probeUntil?: number;
 }
 
 /** `a,b` as an ordered list of account names: each a well-formed name, none twice; throws naming the bad one. */
@@ -178,6 +181,7 @@ export function parseCodexArgs(argv: readonly string[], cwd: string): CodexCliOp
       case "--tool-timeout":
       case "--attempt-timeout":
       case "--expect-verdict":
+      case "--probe-until":
         o[flag.slice(2)] = value();
         break;
       default:
@@ -221,11 +225,18 @@ export function parseCodexArgs(argv: readonly string[], cwd: string): CodexCliOp
   const attemptTimeoutSec = secs("attempt-timeout");
   if (attemptTimeoutSec !== undefined && attemptTimeoutSec * 1000 > 2_147_483_647)
     throw new Error("--attempt-timeout: seconds exceed the timer range");
+  const probeUntil = o["probe-until"] === undefined ? undefined : Date.parse(o["probe-until"]);
+  if (
+    probeUntil !== undefined &&
+    (!Number.isFinite(probeUntil) || limitMode || waitReset !== undefined)
+  )
+    throw new Error("--probe-until requires a reset timestamp and an account or chain run");
   const opts: CodexCliOptions = {
     accounts: chain?.map(entry => entry.account) ?? (account ? parseAccountChain(account) : []),
     ...(chain !== undefined ? { chain } : {}),
     limitMode,
     ...(waitReset !== undefined ? { waitReset } : {}),
+    ...(probeUntil !== undefined ? { probeUntil } : {}),
     cwd: path.resolve(cwd, o.cwd ?? "."),
     addDirs,
     ...(attemptTimeoutSec !== undefined ? { attemptTimeoutSec } : {}),
@@ -375,8 +386,10 @@ export async function runCodex(opts: CodexCliOptions): Promise<number> {
     const args = codexExecArgs({ ...launch, model, effort: choice.effort });
     const maxAttempts = wait ? WAIT_ATTEMPTS_PER_ACCOUNT : 1;
     for (let n = 1; n <= maxAttempts; n++) {
+      if (opts.probeUntil !== undefined && Date.now() >= opts.probeUntil) return 0;
       if (skipIncompatible && opts.lastMessage) fs.rmSync(opts.lastMessage, { force: true });
       const attempt = await attemptOn(choice, home, args, brief, opts, poolDir, wait);
+      if (opts.probeUntil !== undefined && Date.now() >= opts.probeUntil) return 0;
       if (attempt.launched) lastRun = { ...attempt, choice };
       spent += attempt.usage?.total ?? 0;
       if (attempt.interrupted) {
@@ -522,6 +535,10 @@ async function attemptOn(
   let code = 1;
   let cpuMs: number | undefined;
   const waitSec = opts.waitTimeoutSec ?? (wait ? DEFAULT_ATTEMPT_TIMEOUT_SEC : undefined);
+  const waitTimeoutMs = boundedByReset(
+    waitSec === undefined ? undefined : waitSec * 1000,
+    opts.probeUntil,
+  );
   try {
     const attemptId = randomUUID();
     const pool = new Pool(poolDir);
@@ -538,7 +555,7 @@ async function attemptOn(
       },
       {
         signal: ac.signal,
-        waitTimeoutMs: waitSec === undefined ? undefined : waitSec * 1000,
+        waitTimeoutMs,
         onProgress: (self, view) => stderrLines(describeWait(self, view) + "\n"),
       },
     );
@@ -557,6 +574,20 @@ async function attemptOn(
     const { lease } = got;
     let cleanupFailed = false;
     try {
+      const attemptSec = opts.attemptTimeoutSec ?? (wait ? DEFAULT_ATTEMPT_TIMEOUT_SEC : undefined);
+      const runTimeoutMs = boundedByReset(
+        attemptSec === undefined ? undefined : attemptSec * 1000,
+        opts.probeUntil,
+      );
+      if (runTimeoutMs === 0)
+        return {
+          launched: false,
+          started,
+          exit: 124,
+          interrupted: false,
+          parsed: parseExecEvents(""),
+          stderr,
+        };
       const env: NodeJS.ProcessEnv = {
         ...process.env,
         CODEX_HOME: home,
@@ -586,8 +617,7 @@ async function attemptOn(
           ],
           {
             ...priority,
-            runTimeoutSec:
-              opts.attemptTimeoutSec ?? (wait ? DEFAULT_ATTEMPT_TIMEOUT_SEC : undefined),
+            runTimeoutSec: runTimeoutMs === undefined ? undefined : runTimeoutMs / 1000,
           },
           lease.threads,
           pgid => lease.attach(pgid),
@@ -637,6 +667,14 @@ async function attemptOn(
   } finally {
     for (const sig of FORWARDED) process.off(sig, interrupt);
   }
+}
+
+function boundedByReset(
+  timeoutMs: number | undefined,
+  reset: number | undefined,
+): number | undefined {
+  if (reset === undefined) return timeoutMs;
+  return Math.max(0, Math.min(timeoutMs ?? 2_147_483_647, reset - Date.now()));
 }
 
 function finishAttempt(

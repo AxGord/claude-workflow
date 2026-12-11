@@ -70,7 +70,7 @@ The engine's own slice workflow is a tracked file: `.claude/workflows/engine-tas
 - A Codex worker runs static checks and focused tests before committing. `project_gate` runs the full leased check, including `check:ci`, on the host. A red result follows the same fix route and becomes the next Codex brief's `fix_cause`.
 - A failed run and a run with no final message (or no verdict line, for a review) set `executor_fallback`, and the stage reruns on its Claude row in `repro_claude`, `work_claude` or `review_claude`, which count no visit of the stage's own state.
 - A usage limit of every account of the stage's chain reruns the stage the same way without `executor_fallback`: the engine's account keys give it its Claude row while the limits last. A limit whose reset Codex did not report leaves no record, so it still sets `executor_fallback`. `tokens_codex` and `codex-runs-<session>.txt` in the log directory record each run.
-- In `codex.on_failure: wait`, `codex_wait` holds for the earliest eligible reset. The CLI skips unsupported accounts and retries transient failures twice per account. Configuration errors and exhausted chains reach `blocked` with a `NEEDS-PARENT` reason.
+- In `codex.on_failure: wait`, `codex_wait` holds for the earliest reported reset and probes every 30 minutes if any account omitted its reset. The CLI skips unsupported accounts and retries transient failures twice per account. Configuration errors and exhausted chains reach `blocked` with a `NEEDS-PARENT` reason.
 - A wait-mode line needs `difficulty` so the engine can choose its Codex stage rows. A line with no difficulty blocks before its first stage.
 
 **The base the checks list against**

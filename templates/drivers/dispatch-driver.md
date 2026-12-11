@@ -121,6 +121,9 @@ then needs nothing.
   waiting queue line whose `after:` names a line that failed or was dropped with no `split_into` can never be admitted. Hand each
   back (§ Hand-backs) FIRST, then `context_set({session_id: D, key: "dead_after_handed", value: "<ID>"})`; the engine writes
   `dead_after_handed:` on that queue line, so it is told once, and told again only when its `after:` names another dead line.
+- **`CODEX-WAIT task=<ID> session=<P> notice=<token>: …`**: hand it to main verbatim, then append the token
+  to the space-separated `codex_waits_handed` on D with `context_set`. The task keeps its slot.
+  Main may set `parent_answer` to `retry` directly on P to interrupt the sleeper and retry the chain.
 - **A message from main**:
   Main's answer to a NEEDS-PARENT is the `parent_answer` key above, not a message. A decision that still reaches you
   in the old form is relayed:
@@ -132,7 +135,7 @@ then needs nothing.
   - `dispatch` (the owning conversation's workflow module sends this after an automatic pick, a held parent answer,
     or a stale watchdog wake) → read `status({session_id: D})`. At `dispatch`, start the admitted lines first as in
     § `dispatch`, then handle held parent answers at `collect`. At `collect`, relay any `PARENT-ANSWER:` lines and
-    handle any `NEEDS-PARENT … reason=stale` lines. If neither appears or D is in another state, end the turn.
+    handle any `NEEDS-PARENT … reason=stale` lines and any `CODEX-WAIT` lines. Then end the turn.
     A legacy `answer` message also means to read status and relay held parent answers.
   - `refill` (or `lines added`, or an `answered` wake) → read `status({session_id: D})`. If it shows
     `dispatch`, start the admitted lines. At `collect`, relay any held parent answers and check the state again if
@@ -185,7 +188,7 @@ then needs nothing.
 - **A replaced dispatcher** (`REBIND:` lines the engine appends to a `transition` or `status` reply, and `collect`
   renders as `{{rebind}}`): main replaced the dispatcher agent before you (§ Replacement) and `link_agent` linked you. Nothing in D
   is lost with it: everything you need is in D's context keys and the queue, none in a transcript (`tasks`, `lessons_pending`,
-  `lessons_handed`, `asks_reminded`, `stale_reminded`, `drivers_respawned`; the held parent answers and the owed steps are the engine's).
+  `lessons_handed`, `asks_reminded`, `stale_reminded`, `codex_waits_handed`, `drivers_respawned`; the held parent answers and the owed steps are the engine's).
   - The `REBIND:` line came with main's message that the run was restarted (§ After a restart; a fresh dispatcher was linked because the old one failed a
     SendMessage): send NO `DISPATCHER CHANGED`. The `Continue` message of § After a restart already moves each driver's reports to you, and a second message
     after it would end a just-woken driver's turn mid-work. Only record `dispatcher_rebound` (the `context_set` below).
@@ -236,6 +239,7 @@ anywhere in this file means this `SendMessage`.
 5. An `AWAITING task=<ID> session=<P> question=…` line, a driver's, verbatim. Main asks the user and records the answer with
    `answer({session_id: P, route, text})`. The engine runs or queues the pick. The reply names a manual wake if delivery is unavailable or unconfirmed.
 6. A `REPORT task=<ID> session=<P> see=<file>` line, a driver's, verbatim. Main reads the file; nothing to answer.
+7. A `CODEX-WAIT task=<ID> session=<P> notice=<token>: …` line, verbatim. The wait continues automatically.
 Before a LESSONS or HANDOVER message, these calls, in this order:
 `context_set({session_id: D, key: "lessons_handed", value: "<the whole message>"})`, then
 `context_set({session_id: D, key: "lessons_pending", value: ""})`. The message survives in D's context if the

@@ -235,3 +235,28 @@ it("waits exactly until the supplied reset without launching an account", async 
     vi.useRealTimers();
   }
 });
+
+it("caps the probe's account lock and command at the reported reset", async () => {
+  const f = fixture();
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    const reset = Date.parse("2100-01-01T00:00:02.000Z");
+    vi.setSystemTime(reset - 2000);
+    acquire.mockImplementationOnce(() => {
+      vi.setSystemTime(reset - 1000);
+      return { status: "granted", lease: { threads: 0, release() {} } };
+    });
+    f.launch.mockImplementationOnce(() => {
+      f.spawned();
+      vi.setSystemTime(reset);
+      return Promise.resolve({ code: 124 });
+    });
+    expect(await f.run(["--probe-until", new Date(reset).toISOString()])).toBe(0);
+    const [, options] = acquire.mock.calls[0] as [unknown, { waitTimeoutMs: number }];
+    expect(options.waitTimeoutMs).toBe(2000);
+    expect(f.launch.mock.calls[0][2].runTimeoutSec).toBe(1);
+    expect(f.launch).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
+});

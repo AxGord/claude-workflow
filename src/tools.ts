@@ -1,4 +1,5 @@
-import { codexWaitLine } from "./codex-wait.js";
+import { codexWaitLine, isCodexRetryAnswer } from "./codex-wait.js";
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import fs from "node:fs";
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -1031,7 +1032,7 @@ export function registerTools(
     "context_set",
     {
       description:
-        "Save key-value data in the session context for later use. A dispatcher's `tasks` entry (`ID=P driver=<id>`) whose id is not the agent linked with role `driver` to task session P is refused, naming the right id. A task driver writes `parent_answer_ack` (the first words of the answer) first thing when the parent's answer to its NEEDS-PARENT reached it: the question's `unanswered` mark and its UNANSWERED reminder end there, and status and `sessions` show `answered, acked <time>` for it. A nonempty `parent_answer` queues a wake for the linked dispatcher to relay it. If delivery is unavailable or unconfirmed, the reply gives the manual wake at collect or dispatch. A task session's `parent_answer` of `hold until_done: <queue id>` or `hold until_cmd: <command>` (optionally `hold deadline=<N>m|h …`, default 1h, at most 4h) holds a task standing at `blocked` until the engine sees the condition met; a `hold` with no condition, or off `blocked`, is refused, and any other answer ends the hold. When a following transition reads the key, put it in that transition's `set` (one call), or wait for this call to return before calling transition (separate message, not the same parallel batch). The key a state's `delivers:` names, written while the session stands at that state, is a DELIVERY: the answer says so, and warns when the session still owns a live pool waiter or lease (stop or await it before your last message).",
+        "Save key-value data in the session context for later use. A task session's `parent_answer` of `retry` interrupts its active Codex limit wait and retries the chain from the first account. It is refused off a Codex limit wait. A dispatcher's `tasks` entry (`ID=P driver=<id>`) whose id is not the agent linked with role `driver` to task session P is refused, naming the right id. A task driver writes `parent_answer_ack` (the first words of the answer) first thing when the parent's answer to its NEEDS-PARENT reached it: the question's `unanswered` mark and its UNANSWERED reminder end there, and status and `sessions` show `answered, acked <time>` for it. Other nonempty `parent_answer` values queue a wake for the linked dispatcher to relay them. If delivery is unavailable or unconfirmed, the reply gives the manual wake at collect or dispatch. A task session's `parent_answer` of `hold until_done: <queue id>` or `hold until_cmd: <command>` (optionally `hold deadline=<N>m|h …`, default 1h, at most 4h) holds a task standing at `blocked` until the engine sees the condition met; a `hold` with no condition, or off `blocked`, is refused, and any other answer ends the hold. When a following transition reads the key, put it in that transition's `set` (one call), or wait for this call to return before calling transition (separate message, not the same parallel batch). The key a state's `delivers:` names, written while the session stands at that state, is a DELIVERY: the answer says so, and warns when the session still owns a live pool waiter or lease (stop or await it before your last message).",
       annotations: ENGINE_STATE_ONLY,
       inputSchema: z
         .object({
@@ -1046,8 +1047,9 @@ export function registerTools(
         })
         .strict(),
     },
-    args =>
-      engine.serializeSession(sessionKey(args.session_id), async () => {
+    args => {
+      const retry = isCodexRetryAnswer(args.key, args.value);
+      const write = async (): Promise<CallToolResult> => {
         try {
           const sid = engine.resolveSessionId(args.session_id);
           engine.assertNotSuspended(sid);
@@ -1058,6 +1060,10 @@ export function registerTools(
             args.value,
             args.actor,
           );
+          if (retry)
+            return {
+              content: [{ type: "text", text: [warning, deliveryNote].filter(Boolean).join("\n") }],
+            };
           // the last held answer cleared: a slot the engine owes its pick is taken now
           const settled =
             args.key === "parent_answer" ? await engine.settleOwedSlotAbove(sid) : undefined;
@@ -1081,7 +1087,9 @@ export function registerTools(
             isError: true,
           };
         }
-      }),
+      };
+      return retry ? write() : engine.serializeSession(sessionKey(args.session_id), write);
+    },
   );
 
   // 6. modify

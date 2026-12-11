@@ -688,6 +688,8 @@ export interface SessionState {
   /** The latest delivery of a state's `delivers:` key; live only while the session stands at the step it names. */
   readonly delivery?: Delivery;
   readonly running_exec?: RunningExec;
+  /** The parent asked the current Codex limit wait to take its success route. */
+  readonly codex_retry_requested?: true;
   /**
    * The action state a server began and has not routed yet, written before its
    * exec waits for a lease or spawns: left without a `running_exec` by a server

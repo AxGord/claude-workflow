@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Codex limit waits probe every 30 minutes if any account omitted its reset, up to the
+  earliest reported reset. The dispatcher hands up waits with a reset over an hour away once
+  per wait. The parent can set `parent_answer` to `retry` to stop the sleeper and retry from
+  the first account through the success route. Aborting the session stops its sleeper.
+  `src/codex-wait-probes-unreported.test.ts` pins mixed and fully reported reset timing,
+  the dispatcher handoff, retry success and refusal, and sleeper cleanup on retry and abort.
+  `src/codex-band-launch.test.ts` pins the reset deadline for an in-flight probe.
+
 - Engine tasks allow three review fix rounds and four review visits before the fourth FIXES blocks.
   Model escalation starts on the third fix; gate and parent-fix budgets remain separate. `src/engine-task-fix-budget.test.ts` pins approval
   after three fixes and the fourth-FIXES cap; `src/engine-task-codex.test.ts` pins the driver and fallback budgets.

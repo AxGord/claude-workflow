@@ -326,7 +326,10 @@ describe("the instructions no rotation rests on", () => {
       expect(md).toContain("never repeat that earlier line");
     }
   });
-  it("the DRIVER block tells main six messages and no REFRESH", () => {
-    expect(read("src/driver.ts")).toContain("ONLY with these six");
+  it("the DRIVER block lists the supported messages", () => {
+    const driver = read("src/driver.ts");
+    expect(driver).toContain("It sends you the following messages");
+    expect(driver).toContain("CODEX-WAIT task=<ID>");
+    expect(driver).not.toContain("REFRESH");
   });
 });

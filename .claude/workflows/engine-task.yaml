@@ -1381,21 +1381,27 @@ states:
       if [ -z "$RESET" ] && [ -z "$LIMIT_WAIT" ]; then exit 0; fi
       printf '%s\n' "$LIMIT_WAIT"
       printf '%s\n' "$LIMIT_WAIT" >> "$RUNS" || exit 1
-      if [ -n "$RESET" ]; then
-        "$WF_PLUGIN_ROOT/scripts/wf-codex" --wait-reset "$RESET"
-      else
-        case "$LIMIT_WAIT" in *'some entries did not report a limit') exit 1;; esac
-        set --
-        if [ -n "$CHAIN" ]; then set -- --chain "$CHAIN"; else set -- --account "$A" --model "$M" --effort "$E"; fi
-        while :; do
-          next=$(node -p 'new Date(Date.now() + 1800000).toISOString()') || exit 1
-          "$WF_PLUGIN_ROOT/scripts/wf-codex" --wait-reset "$next" || exit 1
-          "$WF_PLUGIN_ROOT/scripts/wf-codex" "$@" --cwd "$WT" --prompt 'Reply OK.' >/dev/null
-          rc=$?
-          [ "$rc" = 0 ] && exit 0
-          [ "$rc" = 76 ] || exit "$rc"
-        done
-      fi
+      # The per-account answers in LIMIT_WAIT also cover sessions saved before this update.
+      case "$LIMIT_WAIT" in
+        *'some entries did not report a limit') exit 1;;
+        *' reset not reported'*) ;;
+        *) if [ -n "$RESET" ]; then exec "$WF_PLUGIN_ROOT/scripts/wf-codex" --wait-reset "$RESET"; fi;;
+      esac
+      if [ -n "$CHAIN" ]; then set -- --chain "$CHAIN"; else set -- --account "$A" --model "$M" --effort "$E"; fi
+      if [ -n "$RESET" ]; then set -- "$@" --probe-until "$RESET"; fi
+      while :; do
+        next=$(node -p '
+          const reset = Date.parse(process.argv[1]);
+          const probeAt = Date.now() + 1800000;
+          Number.isFinite(reset) && reset <= probeAt ? "" : new Date(probeAt).toISOString()
+        ' "$RESET") || exit 1
+        if [ -z "$next" ]; then exec "$WF_PLUGIN_ROOT/scripts/wf-codex" --wait-reset "$RESET"; fi
+        "$WF_PLUGIN_ROOT/scripts/wf-codex" --wait-reset "$next" || exit 1
+        "$WF_PLUGIN_ROOT/scripts/wf-codex" "$@" --cwd "$WT" --prompt 'Reply OK.' >/dev/null
+        rc=$?
+        [ "$rc" = 0 ] && exit 0
+        [ "$rc" = 76 ] || exit "$rc"
+      done
     env:
       A: "{{context.codex_account}}"
       CHAIN: "{{context.codex_chain}}"

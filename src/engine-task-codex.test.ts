@@ -313,7 +313,6 @@ describe("engine-task's Codex path: codex_run", () => {
       expect(waited.status).toBe(allLimited ? 0 : 1);
       if (allLimited) expect(waited.out).toContain(`${line}\ncalled with `);
       else expect(waited.out).toBe(`${line}\n`);
-      if (retryAt) expect(waited.out).toBe(`${line}\ncalled with ${retryAt}\n`);
       expect(sh("codex_limited", waitEnv).out.trim()).toBe(
         `Codex usage limits: execute — ${answers}`,
       );

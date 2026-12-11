@@ -193,8 +193,7 @@ The first Codex round uses the `execute` row.
 Codex fix rounds, including rebase conflicts, use the `fix` row and its `codex.stage_bands.fix` chain when configured.
 
 Held task conditions and deadlines are checked every minute, waking the dispatcher or main when
-attention is due. Codex wait mode retries at a reported reset; without a reset it probes the
-account chain every 30 minutes and retries the stage when a probe succeeds.
+attention is due. The dispatcher also reports Codex limit waits whose reset is over an hour away.
 
 The host runs the full leased check after each commit, including a rebase conflict resolution.
 A red gate saves its output under the queue’s `backups/slice-logs/<task>/gate-N.txt` and passes it to the fix worker.
@@ -220,7 +219,9 @@ even when the lease has no recorded process group. If either UUID is unavailable
 Each Codex stage starts at the first account in its configured chain and advances on a usage limit.
 In wait mode, the stage waits only after every entry reports a limit in that attempt.
 The plan pane, dashboard, `sessions` and `status` show the accounts, their resets and the retry time.
-At the earliest reported reset, the stage retries the whole chain. With no reported reset, it blocks.
+At the earliest reported reset, the stage retries the whole chain. If any account omitted its reset,
+it also probes the chain every 30 minutes until a probe succeeds or that reset arrives.
+The parent can retry early by setting the task session's `parent_answer` to `retry`.
 After an upgrade, stages waiting on old account limits retry from the first account.
 If recovery stops before a replacement wait starts, the next restart still retries the stage.
 After a restart, `status` shows any current Codex wait immediately while recovery runs.
