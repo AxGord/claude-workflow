@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Retained gate output prioritizes diagnostic lines over passing tests whose names mention failures
+  or errors. `src/gate-output-passing-repro.test.ts` pins the reported Vitest failure;
+  `src/gate-output-kept.test.ts` pins diagnostic forms, generic failure priority, sentence-ending
+  punctuation, dotted paths, and passing-line boundaries.
+
 - Check held task conditions and deadlines on the watchdog and wake an idle dispatcher or main. Codex rollout limit types now trigger the limit route, with periodic probes when no reset is reported. Regression coverage: `hold-met-wakes-dispatcher.test.ts`, `codex-limit-reset-parse.test.ts`, and `engine-task-codex.test.ts`.
 
 - Restart pickup preserves an active delivery claim when more roots are posted, and queues roots added after preparation for a following turn. `src/pickup-marker-repost-claim.test.ts` pins confirmation and one delivery per root.

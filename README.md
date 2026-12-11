@@ -198,7 +198,8 @@ account chain every 30 minutes and retries the stage when a probe succeeds.
 The host runs the full leased check after each commit, including a rebase conflict resolution.
 A red gate saves its output under the queue’s `backups/slice-logs/<task>/gate-N.txt` and passes it to the fix worker.
 The file caps output at 12,000 bytes, keeping failing-test sections and error lines ahead of ordinary output.
-Each failure line starts a section with up to 40 continuation lines.
+Recognized diagnostics start sections with up to 40 continuation lines; passing test lines are ordinary output.
+Generic failure and error lines follow recognized diagnostics, ahead of ordinary output.
 Failure sections get an equal share of the available space before leftover bytes extend them in order.
 The minimum share is 600 bytes. If some sections cannot get a share, the log reports how many it omitted.
 A cut section ends with `[section truncated]`. An oversized header is clipped at a UTF-8 character boundary.

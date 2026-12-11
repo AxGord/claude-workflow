@@ -13,17 +13,20 @@ const output = readFileSync(log, "utf8");
 const header = `Gate output (cap ${cap} bytes; failing tests and errors first when truncated):\n`;
 let body = output;
 if (Buffer.byteLength(header + body) > cap) {
-  const failure = /\b(fail(?:ed|ure|ures)?|[\w]*error|exception)\b|✗|×|\bis \d+ chars \(max \d+\)/i;
+  const failure = /^(?:FAIL\s|[✗×]|⎯+\s*Failed Tests\b|(?:[\w]*Error|Exception):|npm (?:ERR!|error\b)|.+:\d+(?::\d+)?(?:\s|:)|.+\bis \d+ chars \(max \d+\))/i;
+  const genericFailure = /(?<![\w/.-])(?:fail(?:ed|ure|ures)?|[\w]*error|exception)(?![\w/-]|\.(?=[\w/.-]))/i;
   const continuation = /^(?:[ \t]+\S|[-+] |(?:Expected|Received):|❯|[ \t]*[> ]?\s*\d+\s*\||⎯)/;
   const lines = output.match(/[^\n]*\n|[^\n]+$/g) ?? [];
   const failures = [];
+  const genericFailures = [];
   const ordinary = [];
   const maxContinuations = 40;
   let section = [];
+  let generic = false;
   let blank = [];
   let continuations = 0;
   const flush = () => {
-    if (section.length) failures.push(section);
+    if (section.length) (generic ? genericFailures : failures).push(section);
     for (const line of blank) ordinary.push(line);
     section = [];
     blank = [];
@@ -32,8 +35,17 @@ if (Buffer.byteLength(header + body) > cap) {
   // Carry blank lines only when a diagnostic continuation follows them.
   for (const line of lines) {
     const visible = line.replace(/\x1b\[[0-9;]*m/g, "");
-    if (failure.test(visible)) {
+    const trimmed = visible.trimStart();
+    if (/^[✓✔]/.test(trimmed)) {
       flush();
+      ordinary.push(line);
+    } else if (failure.test(trimmed)) {
+      flush();
+      generic = false;
+      section.push(line);
+    } else if (genericFailure.test(trimmed)) {
+      flush();
+      generic = true;
       section.push(line);
     } else if (section.length && continuations < maxContinuations && !visible.trim()) {
       blank.push(line);
@@ -50,6 +62,7 @@ if (Buffer.byteLength(header + body) > cap) {
     }
   }
   flush();
+  failures.push(...genericFailures);
 
   const marker = "\n[output truncated at cap]\n";
   const sectionMarker = "[section truncated]\n";

@@ -371,7 +371,9 @@ Parent-run tasks (`model: —` or git-ignored touches) and pending tasks beyond 
   **Gate fixes.** In `engine-task`, take `fix` from `gate_failed` for a failure the slice can fix, passing
   the gate output, including the retained file path and failing tests, as `set.fix_cause`. Red checks save
   `backups/slice-logs/<task>/gate-N.txt` beside the queue’s batch directory, capped at 12,000 bytes with
-  failing-test sections and error lines ahead of ordinary output. Each failure line starts a section
+  failing-test sections and error lines ahead of ordinary output. Passing test lines are ordinary output.
+  Generic failure and error lines follow recognized diagnostics, ahead of ordinary output.
+  Each recognized diagnostic starts a section
   with up to 40 continuation lines. Sections get equal shares of the available space before leftover
   bytes extend them in order. The minimum share is 600 bytes, and the log counts omitted sections.
   A cut section ends with `[section truncated]`; oversized headers are clipped at a UTF-8 character

@@ -200,3 +200,85 @@ it("retries the same ordinal when interrupted before publication", () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+it("recognizes diagnostics while keeping passing lines out of failure sections", () => {
+  const dir = mkdtempSync(join(tmpdir(), "gate-diagnostics-"));
+  try {
+    const log = join(dir, "output");
+    const diagnostics = [
+      "× broken test",
+      "⎯⎯ Failed Tests 1 ⎯⎯",
+      "FAIL test.ts",
+      "AssertionError: bad",
+      "Error: bad",
+      "npm ERR! bad",
+      "npm error bad",
+      "src/file.ts:12:3 error TS1234",
+    ];
+    const passing = "  \u001b[32m✔ logs an error\u001b[0m\n";
+    writeFileSync(
+      log,
+      diagnostics.join("\n") + "\n" + passing + "codex-failure/temp\n".repeat(800),
+    );
+    const result = spawnSync(
+      "node",
+      [join(root, "scripts/keep-gate-output.mjs"), join(dir, "batch/q"), "DIAG", log],
+      { encoding: "utf8" },
+    );
+    expect(result.status).toBe(0);
+    const kept = readFileSync(join(dir, "backups/slice-logs/DIAG/gate-1.txt"), "utf8");
+    expect(kept).toContain(diagnostics.join("\n") + "\n");
+    expect(kept.indexOf(passing)).toBeGreaterThan(kept.indexOf("src/file.ts:12:3"));
+    expect(kept.indexOf(passing)).toBeLessThan(kept.indexOf("codex-failure/temp"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("retains generic failures after explicit diagnostics and ahead of ordinary output", () => {
+  const dir = mkdtempSync(join(tmpdir(), "gate-generic-"));
+  try {
+    const log = join(dir, "output");
+    const passing = "  ✓ a failed build logs an error\n";
+    writeFileSync(
+      log,
+      passing +
+        "ordinary output\n".repeat(2000) +
+        "Build failed\nfatal error: something broke\nFAIL real.test.ts\n",
+    );
+    const result = spawnSync(
+      "node",
+      [join(root, "scripts/keep-gate-output.mjs"), join(dir, "batch/q"), "GENERIC", log],
+      { encoding: "utf8" },
+    );
+    expect(result.status).toBe(0);
+    const kept = readFileSync(join(dir, "backups/slice-logs/GENERIC/gate-1.txt"), "utf8");
+    expect(kept).toContain("FAIL real.test.ts\nBuild failed\nfatal error: something broke\n");
+    expect(kept.indexOf(passing)).toBeGreaterThan(kept.indexOf("fatal error:"));
+    expect(Buffer.byteLength(kept)).toBeLessThanOrEqual(12000);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("retains sentence-ending failures without prioritizing dotted paths", () => {
+  const dir = mkdtempSync(join(tmpdir(), "gate-punctuation-"));
+  try {
+    const log = join(dir, "output");
+    writeFileSync(
+      log,
+      "failed.log\nerror.txt\n".repeat(800) + "ordinary output\n".repeat(1000) + "Build failed.\n",
+    );
+    const result = spawnSync(
+      "node",
+      [join(root, "scripts/keep-gate-output.mjs"), join(dir, "batch/q"), "PUNCT", log],
+      { encoding: "utf8" },
+    );
+    expect(result.status).toBe(0);
+    const kept = readFileSync(join(dir, "backups/slice-logs/PUNCT/gate-1.txt"), "utf8");
+    expect(kept.split("\n")[1]).toBe("Build failed.");
+    expect(kept).not.toContain("more failure sections omitted");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
