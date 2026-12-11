@@ -149,11 +149,10 @@ async function attemptStage(mode: WhenAllLimited, failure: Failure, fixture: Fix
         ? {}
         : { worker: failure.accounts === "refused-home" ? "~/.codex" : home };
     const unknownAccount = {
-      upto: 10,
       model: MODEL,
       effort: "high",
       account: "missing",
-      fallback: { model: "sonnet", effort: "high" },
+      fallback: "sonnet high",
     };
     fs.writeFileSync(
       path.join(settings, "settings.local.json"),
@@ -171,7 +170,7 @@ async function attemptStage(mode: WhenAllLimited, failure: Failure, fixture: Fix
         },
         model_table:
           failure.accounts === "unknown"
-            ? { [WORKFLOW]: { execute: [unknownAccount] } }
+            ? { [WORKFLOW]: { execute: { "1-10": unknownAccount } } }
             : undefined,
       }),
     );

@@ -88,6 +88,9 @@ export function renderGraph(dagre, workflowName, wf, currentState, stack, liveKe
       if (state.on_fail && g.hasNode(state.on_fail))
         g.setEdge(name, state.on_fail, { label: 'on_fail', type: 'on_fail' }, `of:${name}`);
     }
+    if (state.on_skip && g.hasNode(state.on_skip))
+      g.setEdge(name, state.on_skip, { label: 'skip', type: 'on_complete' }, `skip:${name}`);
+
     // Action state routing edges
     if (state.type === 'exec' || state.type === 'fetch') {
       if (state.cases) {

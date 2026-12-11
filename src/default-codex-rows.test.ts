@@ -2,8 +2,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { parse } from "yaml";
+import { parse, stringify } from "yaml";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Engine } from "./engine.js";
 import {
   applyModelTable,
   CLAUDE_ONLY_STAGES,
@@ -17,17 +18,17 @@ import {
 } from "./model-table.js";
 import { projectCodexDefaults, projectDefaultCodexAccounts } from "./project-settings.js";
 import { cleanupDir, createTestEngine, isolatePoolDir } from "./test-helpers.js";
-import type { ModelTable } from "./types.js";
+import { ModelTableObjectSchema } from "./types.js";
+import { runValidate } from "./validate-cli.js";
 
 // ENG-ENGINE-TASK-CODEX-ROWS, ENG-CODEX-ALL-STAGES: the engine ships a default Codex table (by difficulty band, over
 // EVERY stage of the workflow's table) for a task that opted in with `executor: codex` whose workflow's table has no Codex row
 // of its own. The account is never a default: settings name it, and without one the stages run their Claude rows.
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const BATCH = (
-  parse(fs.readFileSync(path.join(ROOT, "templates", "batch-task.yaml"), "utf8")) as {
-    model_table: ModelTable;
-  }
-).model_table;
+const { model_table: SOURCE } = parse(
+  fs.readFileSync(path.join(ROOT, "templates", "batch-task.yaml"), "utf8"),
+) as { model_table: { stages: Record<string, Record<string, string>> } };
+const BATCH = ModelTableObjectSchema.parse(SOURCE);
 const STAGES = ["plan", "execute", "fix", "review", "review_verify"] as const;
 const DIFFICULTIES = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 
@@ -142,34 +143,69 @@ describe("configured Codex difficulty bands", () => {
   it("refuses a stage-band typo repeated in another loaded workflow's overrides", async () => {
     const dir = project({
       codex: { accounts: homes, stage_bands: { reveiw: bands } },
-      model_table: { other: { reveiw: [{ upto: 10, model: "sonnet", effort: "high" }] } },
+      model_table: { other: { reveiw: { "1-10": "sonnet high" } } },
     });
     const { engine, storage } = createTestEngine({ task: TASK, other: TASK });
     await expect(engine.start("task", undefined, undefined, dir)).rejects.toThrow(
-      /settings.local.json: model_table.other: stage "reveiw" is not a stage/,
+      /settings.local.json: codex.stage_bands.reveiw is not a stage/,
     );
     expect(storage.list()).toEqual([]);
   });
 
-  it("accepts a stage-band name added by a valid override in another loaded workflow", async () => {
-    const dir = project({
-      codex: { accounts: homes, stage_bands: { split: bands } },
-      model_table: { other: { split: [{ upto: 10, model: "sonnet", effort: "high" }] } },
+  it("refuses an execute gap only in the project that overrides the global table", async () => {
+    const server = project();
+    const workflows = path.join(server, ".claude", "workflows");
+    const settings = path.join(workflows, "settings.json");
+    fs.writeFileSync(
+      settings,
+      JSON.stringify({ model_table: { task: { execute: { "1-3": "haiku low" } } } }),
+    );
+    const { loader, executor, storage, dir: global } = createTestEngine({ task: TASK });
+    dirs.push(global);
+    const serverLoader = loader.forProject(workflows);
+    const engine = new Engine(storage, serverLoader, executor);
+    const foreign = project();
+    fs.rmdirSync(path.join(foreign, ".claude", "workflows"));
+
+    const task = await engine.start("task", undefined, undefined, foreign, undefined, {
+      difficulty: "5",
     });
-    const { engine } = createTestEngine({
-      task: TASK,
-      other: {
-        ...TASK,
-        model_table: { rows: BATCH.stages!.execute },
-        states: {
-          ...TASK.states,
-          claim: { ...TASK.states.claim, prompt: "{{context.model_split}}" },
-        },
-      },
+    expect(task.context).toMatchObject({ model_execute: "sonnet", effort_execute: "high" });
+    await expect(engine.start("task", undefined, task.sessionId, server)).rejects.toThrow(
+      `${settings}: model_table.task: model_table stage "execute": difficulty ranges must cover 1..10 without gaps`,
+    );
+    expect(serverLoader.names()).toEqual(["task"]);
+    expect(serverLoader.broken()).toEqual([]);
+    expect(storage.list()).toEqual([task.sessionId]);
+  });
+
+  it("keeps a global heir of a server project workflow visible in another project", async () => {
+    const server = project();
+    const foreign = project();
+    const workflows = path.join(server, ".claude", "workflows");
+    fs.writeFileSync(path.join(workflows, "base.yaml"), stringify({ name: "base", ...TASK }));
+    fs.writeFileSync(
+      path.join(foreign, ".claude", "workflows", "foreign.yaml"),
+      stringify({ name: "foreign", initial: "work", states: TASK.states }),
+    );
+    const { loader, executor, storage, dir: global } = createTestEngine({});
+    dirs.push(global);
+    fs.writeFileSync(path.join(global, "heir.yaml"), "name: heir\nextends: base\n");
+    const engine = new Engine(storage, loader.forProject(workflows), executor);
+
+    const file = path.join(global, "heir.yaml");
+    const env = { WORKFLOW_DIR: global };
+    expect(runValidate([file], env, server)).toEqual({ code: 0, lines: ["ok heir"] });
+    expect(runValidate(["--project", foreign, file], env, server)).toEqual({
+      code: 0,
+      lines: ["ok heir"],
     });
-    await expect(engine.start("task", undefined, undefined, dir)).resolves.toMatchObject({
-      currentStateName: "claim",
+    const root = await engine.start("foreign", undefined, undefined, foreign);
+    const heir = await engine.start("heir", undefined, root.sessionId, foreign, undefined, {
+      difficulty: "5",
     });
+    expect(heir).toMatchObject({ currentWorkflow: "heir", currentStateName: "claim" });
+    expect(heir.context).toMatchObject({ model_execute: "sonnet", effort_execute: "high" });
   });
 
   it("validates band order, coverage and mappings while warning about a readable cache mismatch", () => {
@@ -230,8 +266,9 @@ describe("configured Codex difficulty bands", () => {
 describe("the engine's default Codex rows", () => {
   it("lays Codex rows by band over every stage, the table's own row as each fallback", () => {
     const t = withDefaultCodexRows(BATCH, "codex-w1");
-    expect(t.stages!.execute).toEqual([
+    expect(t.stages.execute).toEqual([
       {
+        from: 1,
         upto: 3,
         model: "codex:gpt-6.1-terra",
         effort: "high",
@@ -239,6 +276,7 @@ describe("the engine's default Codex rows", () => {
         fallback: { model: "sonnet", effort: "high" },
       },
       {
+        from: 4,
         upto: 6,
         model: "codex:gpt-6.2-sol",
         effort: "high",
@@ -246,6 +284,7 @@ describe("the engine's default Codex rows", () => {
         fallback: { model: "sonnet", effort: "high" },
       },
       {
+        from: 7,
         upto: 8,
         model: "codex:gpt-6.2-astra",
         effort: "high",
@@ -253,6 +292,7 @@ describe("the engine's default Codex rows", () => {
         fallback: { model: "opus", effort: "high" },
       },
       {
+        from: 9,
         upto: 10,
         model: "codex:gpt-6.2-astra",
         effort: "high",
@@ -261,7 +301,7 @@ describe("the engine's default Codex rows", () => {
       },
     ]);
     // `escalate` and the review classes stay the table's: a class entry is a Claude choice
-    expect(Object.keys(t.stages!)).toEqual(Object.keys(BATCH.stages!));
+    expect(Object.keys(t.stages)).toEqual(Object.keys(BATCH.stages));
     expect(t.escalate).toEqual(BATCH.escalate);
     expect(t.review).toEqual(BATCH.review);
     expect(modelTableErrors(t, new Set(["work"]))).toEqual([]);
@@ -298,15 +338,12 @@ describe("the engine's default Codex rows", () => {
     }
   });
 
-  it("gives a table of plain `rows` its execute rows, and leaves a table with a Codex row of its own alone", () => {
-    const plain: ModelTable = {
-      rows: [
-        { upto: 5, model: "sonnet", effort: "high" },
-        { upto: 10, model: "opus", effort: "high" },
-      ],
-    };
+  it("gives an execute-only table its Codex rows and keeps a table with Codex rows of its own", () => {
+    const plain = ModelTableObjectSchema.parse({
+      stages: { execute: { "1-5": "sonnet high", "6-10": "opus high" } },
+    });
     expect(defaultCodexStagesOf(plain)).toEqual(["execute"]);
-    expect(withDefaultCodexRows(plain, "a").rows!.map(r => [r.upto, r.model])).toEqual([
+    expect(withDefaultCodexRows(plain, "a").stages.execute.map(r => [r.upto, r.model])).toEqual([
       [3, "codex:gpt-6.1-terra"],
       [5, "codex:gpt-6.2-sol"],
       [6, "codex:gpt-6.2-sol"],
@@ -315,10 +352,6 @@ describe("the engine's default Codex rows", () => {
     const own = withDefaultCodexRows(BATCH, "a");
     expect(hasCodexRows(own)).toBe(true);
     expect(withDefaultCodexRows(own, "b")).toBe(own);
-    // a stage name no engine list knows gets its Codex row too; no stage is Claude-only
-    expect(
-      defaultCodexStagesOf({ stages: { recon: [{ upto: 10, model: "opus", effort: "high" }] } }),
-    ).toEqual(["recon"]);
     expect(CLAUDE_ONLY_STAGES.size).toBe(0);
   });
 
@@ -348,7 +381,7 @@ describe("the engine's default Codex rows", () => {
 // A task workflow with the real batch-task table, whose first state reads every stage.
 const TASK = {
   initial: "claim",
-  model_table: BATCH,
+  model_table: SOURCE,
   states: {
     claim: {
       prompt:
@@ -432,7 +465,7 @@ describe("a session under the default Codex rows", () => {
   it("the local model_table is laid over the default: a stage it names runs its own rows", async () => {
     const dir = project({
       ...ACCOUNT,
-      model_table: { task: { review: [{ upto: 10, model: "opus", effort: "high" }] } },
+      model_table: { task: { review: { "1-10": "opus high" } } },
     });
     const r = await resolved(dir, 5, { executor: "codex" });
     expect(r.rows.review).toBe("opus/high");
@@ -443,18 +476,17 @@ describe("a session under the default Codex rows", () => {
     const own = {
       ...TASK,
       model_table: {
-        ...BATCH,
+        ...SOURCE,
         stages: {
-          ...BATCH.stages,
-          execute: [
-            {
-              upto: 10,
+          ...SOURCE.stages,
+          execute: {
+            "1-10": {
               model: "codex:gpt-9",
               effort: "high",
               account: "x",
-              fallback: { model: "opus", effort: "high" },
+              fallback: "opus high",
             },
-          ],
+          },
         },
       },
     };

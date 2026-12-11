@@ -7,6 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import YAML from "yaml";
+import { parseWorkflowSource } from "./model-table-source.js";
 import { calibrate } from "./calibration.js";
 import {
   type CuratorContext,
@@ -383,7 +384,7 @@ function showAt(dir: string, rev: string, name: string): string | undefined {
 const picksOf = (text: string | undefined): ReturnType<typeof stagePicks> | undefined => {
   if (text === undefined) return undefined;
   try {
-    return stagePicks(YAML.parse(text));
+    return stagePicks(parseWorkflowSource(text));
   } catch {
     return undefined;
   }

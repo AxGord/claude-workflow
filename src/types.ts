@@ -89,11 +89,6 @@ export const DIFFICULTY_MAX = 10;
 /** The Agent tool's effort levels: a row naming another is a typo. */
 export const EffortSchema = z.enum(["low", "medium", "high", "xhigh", "max"]);
 
-/** One model choice: what an Agent call of that step takes. */
-export const ModelChoiceObjectSchema = z
-  .object({ model: z.string().min(1), effort: EffortSchema })
-  .strict();
-
 /** The prefix of a row's `model` that runs the stage on OpenAI Codex CLI (`codex:<model id>`), not a Claude agent. */
 export const CODEX_MODEL_PREFIX = "codex:";
 
@@ -137,39 +132,140 @@ export function accountChain(account: string | readonly string[]): string[] {
   return typeof account === "string" ? [account] : [...account];
 }
 
-/**
- * A `model_table` row: the difficulties up to `upto` (after the previous row's) take this model and effort.
- * A Codex row (`model: codex:<id>`) also names its `account` and the Claude `fallback` the stage runs on
- * when the task did not opt in (`context.executor` is not `codex`) or Codex hit its usage limit; its
- * effort may be Codex's `ultra` too.
- */
-export const ModelRowObjectSchema = z
-  .object({
-    upto: z.number().int().min(DIFFICULTY_MIN).max(DIFFICULTY_MAX),
-    model: z.string().min(1),
-    effort: CodexEffortSchema,
-    account: CodexAccountsSchema.optional(),
-    fallback: ModelChoiceObjectSchema.optional(),
-  })
+/** The error shared by workflow and settings loaders. */
+export const MODEL_TABLE_CONVERTER = "wf-validate --convert-model-table <file>...";
+
+const ChoiceSchema = z
+  .object({ model: z.string().regex(/^\S+$/), effort: CodexEffortSchema })
   .strict();
 
-/**
- * A task workflow's `model_table:` (the loader names the nearest key for a typo): `rows` map
- * `context.difficulty` to `model` / `effort` (ascending `upto`, the last row's 10); each `escalate`
- * entry (`state: N`) moves one row up once that state's visits reach N; `review` maps the
- * `context.review_class` an exec measured from the diff to the reviewer's model and effort. `stages`
- * (named agent steps — any lowercase name; the bundled workflows use plan, execute, review, review_verify, fix) each map the difficulty by their own
- * rows; `stages.execute` replaces `rows` (the model / effort every workflow already reads), and
- * `escalate` moves the execute and fix stages only.
- */
+function choiceText(value: unknown): unknown {
+  if (typeof value !== "string") return value;
+  const words = value.trim().match(/^(\S+)\s+(\S+)$/);
+  return words ? { model: words[1], effort: words[2] } : value;
+}
+
+const FallbackSchema = z.preprocess(
+  choiceText,
+  ChoiceSchema.extend({ effort: EffortSchema }).refine(
+    c => !c.model.startsWith(CODEX_MODEL_PREFIX),
+    {
+      message: "fallback must name a Claude model",
+    },
+  ),
+);
+
+export const ModelSelectionObjectSchema = ChoiceSchema.extend({
+  account: CodexAccountsSchema.optional(),
+  fallback: z
+    .string()
+    .transform((text, ctx) => {
+      const result = FallbackSchema.safeParse(text);
+      if (result.success) return result.data;
+      ctx.addIssue({ code: "custom", message: "expected a Claude fallback as <model> <effort>" });
+      return z.NEVER;
+    })
+    .optional(),
+});
+
+const ModelSelectionSchema = z.preprocess(
+  choiceText,
+  ModelSelectionObjectSchema.superRefine((row, ctx) => {
+    const fail = (message: string): void => ctx.addIssue({ code: "custom", message });
+    if (row.model.startsWith(CODEX_MODEL_PREFIX)) {
+      if (row.model === CODEX_MODEL_PREFIX) fail("a Codex row needs a model ID after codex:");
+      if (row.account === undefined) fail("a Codex row needs account");
+      if (row.fallback === undefined) fail("a Codex row needs fallback: <model> <effort>");
+    } else if (row.account !== undefined || row.fallback !== undefined || row.effort === "ultra") {
+      fail("account, fallback and ultra belong to a Codex row");
+    }
+  }),
+);
+
+export type ModelSelection = z.infer<typeof ModelSelectionSchema>;
+export type ModelRow = ModelSelection & { from: number; upto: number; accountChain?: CodexChain };
+
+/** Read ranges in source order. Files supply Maps because JS objects enumerate integer keys first. */
+export function modelRanges(value: unknown): [string, unknown][] | undefined {
+  if (value instanceof Map) return [...value].map(([key, row]) => [String(key), row]);
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
+  return Object.entries(value);
+}
+
+export const ModelRangesSchema = z.unknown().transform((value, ctx): ModelRow[] => {
+  const fail = (message: string, path: (string | number)[] = []): void =>
+    ctx.addIssue({ code: "custom", message, path });
+  const entries = modelRanges(value);
+  if (!entries) {
+    fail(
+      Array.isArray(value)
+        ? `old model table rows: run ${MODEL_TABLE_CONVERTER}`
+        : "expected a map of difficulty ranges",
+    );
+    return z.NEVER;
+  }
+  let previous: ModelRow | undefined;
+  const rows: ModelRow[] = [];
+  for (const [key, value] of entries) {
+    const range = /^([1-9]|10)(?:-([1-9]|10))?$/.exec(key);
+    const from = Number(range?.[1]);
+    const upto = Number(range?.[2] ?? range?.[1]);
+    if (!range || upto < from) {
+      fail(`invalid difficulty range "${key}": use N or N-M within 1..10`, [key]);
+      continue;
+    }
+    const selection = ModelSelectionSchema.safeParse(value);
+    if (!selection.success) {
+      for (const issue of selection.error.issues) {
+        if (typeof value === "string" && issue.code === "invalid_type" && issue.path.length === 0)
+          fail("expected <model> <effort>", [key]);
+        else ctx.addIssue({ ...issue, path: [key, ...issue.path] });
+      }
+      continue;
+    }
+    if (previous && from < previous.from) fail(`range "${key}" is out of order`, [key]);
+    else if (previous && from <= previous.upto)
+      fail(`range "${key}" overlaps the previous range`, [key]);
+    const row = { from, upto, ...selection.data };
+    rows.push(row);
+    previous = row;
+  }
+  return rows;
+});
+
+/** One source format: named stage range maps, visit thresholds and review class choices. */
 export const ModelTableObjectSchema = z
   .object({
-    rows: z.array(ModelRowObjectSchema).nonempty().optional(),
-    stages: z.record(z.array(ModelRowObjectSchema).nonempty()).optional(),
+    stages: z.record(ModelRangesSchema).optional(),
     escalate: z.record(z.number().int().positive()).optional(),
-    review: z.record(ModelChoiceObjectSchema).optional(),
+    review: z.record(ModelSelectionSchema).optional(),
+    rows: z
+      .unknown()
+      .superRefine((_value, ctx) => {
+        ctx.addIssue({
+          code: "custom",
+          message: `old model table rows: run ${MODEL_TABLE_CONVERTER}`,
+        });
+      })
+      .optional(),
   })
-  .strict();
+  .strict()
+  .transform(({ stages, ...rest }, ctx) => {
+    if (!stages?.execute) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["stages", "execute"],
+        message: "model_table needs stages.execute",
+      });
+      return z.NEVER;
+    }
+    const resolved: Record<string, ModelRow[]> & { execute: ModelRow[] } = {
+      ...stages,
+      execute: stages.execute,
+    };
+    const { escalate, review } = rest;
+    return { stages: resolved, ...(escalate && { escalate }), ...(review && { review }) };
+  });
 
 export type ModelTable = z.infer<typeof ModelTableObjectSchema>;
 
@@ -364,6 +460,8 @@ export const StateDefinitionSchema = z
     resets_visits: z.array(z.string()).optional(),
     // a move past max_visits enters this state instead of being refused
     on_exhausted: z.string().optional(),
+    // Route around a state when none of the stages it reads has a row for the difficulty.
+    on_skip: z.string().min(1).optional(),
     sub_workflow: z.string().optional(),
     on_complete: z.string().optional(),
     on_fail: z.string().optional(),
@@ -466,6 +564,10 @@ export const WorkflowDefinitionSchema = z
     states: z.record(StateDefinitionSchema),
   })
   .strict();
+
+export const ResolvedWorkflowSchema = WorkflowDefinitionSchema.extend({
+  model_table: z.custom<ModelTable>().optional(),
+});
 
 export type WorkflowDefinition = z.infer<typeof WorkflowDefinitionSchema>;
 
@@ -764,7 +866,8 @@ export interface WorkflowOverrides {
 
 export const START_CWD_DESCRIPTION =
   "Absolute path of an existing directory the session works in (e.g. a sub-agent's git worktree); " +
-  "exec states without their own cwd run there. Default: the server's cwd";
+  "exec states without their own cwd run there. Start checks model tables against this project's settings. " +
+  "Default: the server's cwd";
 
 export const START_PRIORITY_DESCRIPTION =
   "Priority level of the session's pool leases: low | normal | high | urgent. Default: the parent session's level, else the project's `.claude/workflows/settings.json` priority, else normal";

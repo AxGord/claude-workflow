@@ -27,6 +27,7 @@ export function allTargets(s: StateDefinition): string[] {
     s.on_timeout,
     s.on_error,
     s.on_exhausted,
+    s.on_skip,
     s.on_fail,
   ].filter((t): t is string => t !== undefined);
 }

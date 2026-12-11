@@ -28,18 +28,18 @@ afterEach(() => {
 });
 
 const CHAIN_ROW = {
-  upto: 10,
   model: "codex:gpt-6.1-terra",
   effort: "high",
   account: ["w1", "w2"],
-  fallback: { model: "opus", effort: "high" },
+  fallback: "opus high",
 } as const;
-const TABLE: ModelTable = {
+const SOURCE = {
   stages: {
-    execute: [{ ...CHAIN_ROW, account: [...CHAIN_ROW.account] }],
-    review: [{ upto: 10, model: "opus", effort: "high" }],
+    execute: { "1-10": { ...CHAIN_ROW, account: [...CHAIN_ROW.account] } },
+    review: { "1-10": "opus high" },
   },
 };
+const TABLE = ModelTableObjectSchema.parse(SOURCE);
 /** A throwaway project with the given `settings.local.json`. */
 function project(local?: object): string {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "wf-account-chain-")));
@@ -58,8 +58,9 @@ const ACCOUNTS = { w1: "~/.w1", w2: "~/.w2", main: "~/.main" };
 describe("an account chain in the settings and the rows", () => {
   it("a row's `account` is a name or a non-empty list without a repeat", () => {
     const row = (account: unknown) =>
-      ModelTableObjectSchema.safeParse({ stages: { execute: [{ ...CHAIN_ROW, account }] } })
-        .success;
+      ModelTableObjectSchema.safeParse({
+        stages: { execute: { "1-10": { ...CHAIN_ROW, account } } },
+      }).success;
     expect(row("w1")).toBe(true);
     expect(row(["w1", "w2"])).toBe(true);
     expect(row([])).toBe(false);
@@ -96,27 +97,27 @@ describe("an account chain in the settings and the rows", () => {
     );
     expect(projectDefaultCodexAccounts(root)).toEqual(["w1", "main"]);
     const base: ModelTable = {
-      stages: { execute: [{ upto: 10, model: "sonnet", effort: "high" }] },
+      stages: { execute: [{ from: 1, upto: 10, model: "sonnet", effort: "high" }] },
     };
-    expect(projectCodexDefaults(root, base).table.stages!.execute[0].account).toEqual([
+    expect(projectCodexDefaults(root, base).table.stages.execute[0].account).toEqual([
       "w1",
       "main",
     ]);
     const one = project({ codex: { accounts: ACCOUNTS, default_account: "w2" } });
-    expect(projectCodexDefaults(one, base).table.stages!.execute[0].account).toBe("w2");
+    expect(projectCodexDefaults(one, base).table.stages.execute[0].account).toBe("w2");
   });
 
   it("a settings row with an account list loads like a workflow's own", () => {
     const root = project({
-      model_table: { task: { execute: [{ ...CHAIN_ROW, account: ["w1", "w2"] }] } },
+      model_table: { task: { execute: SOURCE.stages.execute } },
     });
     const merged = projectModelTable(
       root,
       "task",
-      { stages: { execute: [{ upto: 10, model: "sonnet", effort: "high" }] } },
+      { stages: { execute: [{ from: 1, upto: 10, model: "sonnet", effort: "high" }] } },
       { s: { prompt: "{{context.model_execute}}" } },
     );
-    expect(merged.stages!.execute[0].account).toEqual(["w1", "w2"]);
+    expect(merged.stages.execute[0].account).toEqual(["w1", "w2"]);
   });
 });
 
@@ -149,7 +150,7 @@ describe("the derived account keys", () => {
   it("a review_class entry keeps the review stage Claude and causes no refresh by itself", () => {
     const t: ModelTable = {
       stages: {
-        execute: TABLE.stages!.execute,
+        execute: TABLE.stages.execute,
         review: [{ ...CHAIN_ROW, account: ["w1", "w2"] }],
       },
       review: { light: { model: "sonnet", effort: "medium" } },
@@ -170,7 +171,7 @@ describe("the engine resolves each stage independently of past limits", () => {
     const { engine, storage, dir } = createTestEngine({
       task: {
         initial: "work",
-        model_table: TABLE,
+        model_table: SOURCE,
         states: {
           work: { prompt: "{{context.account_execute}}", transitions: { next: "again" } },
           again: { prompt: "{{context.account_execute}}", transitions: { next: "last" } },

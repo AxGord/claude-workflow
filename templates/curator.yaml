@@ -16,11 +16,11 @@ model_table:
   stages:
     # `execute` is required by the loader; here it only sets the fallback `model` / `effort`.
     execute:
-      - { upto: 10, model: sonnet, effort: high }
+      1-10: sonnet high
     judge:
-      - { upto: 10, model: sonnet, effort: high }
+      1-10: sonnet high
     verify:
-      - { upto: 10, model: sonnet, effort: high }
+      1-10: sonnet high
 
 driver:
   model: haiku

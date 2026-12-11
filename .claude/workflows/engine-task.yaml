@@ -11,23 +11,23 @@ description: "One slice of the workflow engine itself (a line of this repo's .cl
 model_table:
   stages:
     plan:
-      - { upto: 3, model: sonnet, effort: high }
-      - { upto: 6, model: opus, effort: high }
-      - { upto: 8, model: opus, effort: high }
-      - { upto: 10, model: opus, effort: xhigh }
+      1-3: sonnet high
+      4-6: opus high
+      7-8: opus high
+      9-10: opus xhigh
     execute:
-      - { upto: 3, model: sonnet, effort: high }
-      - { upto: 6, model: sonnet, effort: high }
-      - { upto: 8, model: opus, effort: high }
-      - { upto: 10, model: opus, effort: xhigh }
+      1-3: sonnet high
+      4-6: sonnet high
+      7-8: opus high
+      9-10: opus xhigh
     review:
-      - { upto: 8, model: opus, effort: high }
-      - { upto: 10, model: opus, effort: xhigh }
+      1-8: opus high
+      9-10: opus xhigh
     review_verify:
-      - { upto: 10, model: sonnet, effort: high }
+      1-10: sonnet high
     fix:
-      - { upto: 6, model: sonnet, effort: high }
-      - { upto: 10, model: opus, effort: high }
+      1-6: sonnet high
+      7-10: opus high
   escalate:
     work: 4
   review:

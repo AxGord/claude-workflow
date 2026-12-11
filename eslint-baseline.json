@@ -144,12 +144,6 @@
     "count": 1
   },
   {
-    "file": "src/loader.ts",
-    "rule": "@typescript-eslint/no-unsafe-assignment",
-    "message": "Unsafe assignment of an `any` value.",
-    "count": 1
-  },
-  {
     "file": "src/modifier.ts",
     "rule": "@typescript-eslint/no-unnecessary-type-assertion",
     "message": "This assertion is unnecessary since it does not change the type of the expression.",

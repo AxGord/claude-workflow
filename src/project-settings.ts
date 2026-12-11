@@ -5,7 +5,7 @@
 // `codex` (`accounts`: the CODEX_HOME of each account a model_table Codex row names; `default_account`:
 // the default account chain; `default_bands`: difficulty bands with a model per account;
 // `stage_bands`: overrides by stage; `on_failure`: whether to allow Claude fallback) and
-// `model_table` (per workflow, per stage: rows that replace the workflow's own rows of that stage).
+// `model_table` (per workflow, per stage: a range map replacing the ranges of a declared stage).
 import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
@@ -13,13 +13,13 @@ import {
   STAGE_NAME,
   defaultCodexStagesOf,
   modelTableErrors,
-  stagesSpawned,
   WHEN_ALL_LIMITED_MODES,
   type WhenAllLimited,
   withDefaultCodexRows,
   withStageOverrides,
 } from "./model-table.js";
 import { accountHome, cachedModelSupport, codexModelId } from "./codex.js";
+import { parseSettingsSource } from "./model-table-source.js";
 import { projectRoot } from "./pool.js";
 import {
   CodexAccountSchema,
@@ -27,7 +27,7 @@ import {
   CodexChainSchema,
   DIFFICULTY_MAX,
   DIFFICULTY_MIN,
-  ModelRowObjectSchema,
+  ModelRangesSchema,
   PriorityLevelSchema,
   type ModelTable,
   type PriorityLevel,
@@ -85,14 +85,14 @@ const CodexSettingsSchema = z.strictObject({
 });
 
 /**
- * Model rows per workflow name, per stage (`execute` = the rows behind `model` / `effort`): each
- * stage's rows replace the workflow's own rows of that stage, a stage it lacks is added.
+ * Model ranges per workflow name, per stage (`execute` = the rows behind `model` / `effort`): each
+ * entry replaces all the ranges of a stage declared in the workflow.
  */
 const ModelTableSettingsSchema = z.record(
   z.string().min(1),
   z.record(
     z.string().regex(STAGE_NAME, "a stage name is lowercase letters and `_`"),
-    z.array(ModelRowObjectSchema).nonempty(),
+    ModelRangesSchema,
   ),
 );
 
@@ -144,17 +144,21 @@ export function projectLocalSettingsPath(cwd: string): string {
   return path.join(settingsRoot(cwd), ".claude", "workflows", PROJECT_LOCAL_SETTINGS_FILE);
 }
 
-/** `file` parsed against the schema, `{}` when it does not exist; any other fault throws naming the file. */
-function readSettingsFile(file: string): ProjectSettings {
-  let text: string;
+function readSettingsText(file: string): string | undefined {
   try {
-    text = fs.readFileSync(file, "utf8");
+    return fs.readFileSync(file, "utf8");
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return {};
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw new Error(`${file}: ${(err as Error).message}`);
   }
+}
+
+/** `file` parsed against the schema, `{}` when it does not exist; any other fault throws naming the file. */
+function readSettingsFile(file: string): ProjectSettings {
+  const text = readSettingsText(file);
+  if (text === undefined) return {};
   try {
-    const settings = ProjectSettingsSchema.parse(JSON.parse(text));
+    const settings = ProjectSettingsSchema.parse(parseSettingsSource(text));
     const codex = settings.codex;
     if (codex?.when_all_limited !== undefined) codex.on_failure ??= codex.when_all_limited;
     return settings;
@@ -336,32 +340,17 @@ export function projectCodexDefaults(
     : { table: over };
 }
 
-/** A stage override can apply to any loaded model table, including stages added in settings. */
+/** A stage override can apply to any loaded model table, using its declared stages. */
 export function assertProjectCodexStages(
   cwd: string,
-  workflows: ReadonlyMap<string, Pick<WorkflowDefinition, "model_table" | "states">>,
+  workflows: ReadonlyMap<string, Pick<WorkflowDefinition, "model_table">>,
 ): void {
   const settings = readProjectSettings(cwd);
   const stages = Object.keys(settings.codex?.stage_bands ?? {});
   if (stages.length === 0) return;
   const known = new Set<string>();
-  for (const [name, { model_table, states }] of workflows) {
-    if (!model_table) continue;
-    known.add("execute");
-    const declared = Object.keys(model_table.stages ?? {});
-    for (const stage of declared) known.add(stage);
-    const overrides = settings.model_table?.[name];
-    if (
-      overrides &&
-      stages.some(
-        stage =>
-          stage !== "execute" && !declared.includes(stage) && Object.hasOwn(overrides, stage),
-      )
-    ) {
-      const validated = projectModelTable(cwd, name, model_table, states);
-      for (const stage of Object.keys(validated.stages ?? {})) known.add(stage);
-    }
-  }
+  for (const { model_table } of workflows.values())
+    for (const stage of Object.keys(model_table?.stages ?? {})) known.add(stage);
   const unknown = stages.filter(stage => !known.has(stage));
   if (unknown.length === 0) return;
   const localFile = projectLocalSettingsPath(cwd);
@@ -391,15 +380,34 @@ export function projectModelTableWorkflows(cwd: string): string[] {
   return Object.keys(readProjectSettings(cwd).model_table ?? {});
 }
 
-/**
- * `table` (the workflow `name`'s own model_table) with the project's `model_table` rows for `name`
- * laid over it, stage by stage; `table` itself when the settings name no stage of that workflow. A
- * stage the table lacks is added only when a state reads or spawns on it (a misspelled stage would
- * otherwise sit unread while the stage meant keeps its committed model). A result the table checks
- * refuse (rows not ascending, a Codex row without `account` / `fallback`, a stage a state reads that
- * the table lacks) throws too, naming the settings file the rows came from, so a bad row never runs a
- * task on a half-built table.
- */
+/** A workflow with no table cannot accept stage overrides from either settings layer. */
+export function assertNoProjectModelStages(cwd: string, name: string): void {
+  const root = path.join(settingsRoot(cwd), ".claude", "workflows");
+  for (const filename of [PROJECT_SETTINGS_FILE, PROJECT_LOCAL_SETTINGS_FILE]) {
+    const file = path.join(root, filename);
+    const text = readSettingsText(file);
+    if (text === undefined) continue;
+    let settings: unknown;
+    try {
+      settings = JSON.parse(text);
+    } catch {
+      // No identifiable override. Consumers of other settings (such as priority) validate them.
+      continue;
+    }
+    if (!isObject(settings) || !isObject(settings.model_table)) continue;
+    if (!Object.hasOwn(settings.model_table, name)) continue;
+    const stages = settings.model_table[name];
+    const [stage] = isObject(stages) ? Object.keys(stages) : [];
+    throw new Error(
+      `${file}: model_table.${name}: ` +
+        (stage === undefined
+          ? "the workflow declares no model_table"
+          : `stage "${stage}" is not a stage of the workflow's model_table (none declared)`),
+    );
+  }
+}
+
+/** Replace the named workflow's declared stage ranges and check coverage and skip routes at start. */
 export function projectModelTable(
   cwd: string,
   name: string,
@@ -408,14 +416,13 @@ export function projectModelTable(
 ): ModelTable {
   const stages = readProjectSettings(cwd).model_table?.[name];
   if (stages === undefined) return table;
-  const known = new Set(["execute", ...Object.keys(table.stages ?? {}), ...stagesSpawned(states)]);
-  const unknown = Object.keys(stages).filter(stage => !known.has(stage));
   const where = (): string => `${modelTableSources(cwd, name)}: model_table.${name}`;
-  if (unknown.length > 0)
-    throw new Error(
-      `${where()}: stage ${unknown.map(u => `"${u}"`).join(", ")} is not a stage of the workflow's ` +
-        `model_table and no state reads it (stages: ${[...known].join(", ")})`,
-    );
+  for (const stage of Object.keys(stages)) {
+    if (!Object.hasOwn(table.stages, stage))
+      throw new Error(
+        `${where()}: stage "${stage}" is not a stage of the workflow's model_table (declared: ${Object.keys(table.stages).join(", ")})`,
+      );
+  }
   const merged = withStageOverrides(table, stages);
   const errors = modelTableErrors(merged, new Set(Object.keys(states)), states);
   if (errors.length > 0) throw new Error(`${where()}: ${errors.join("; ")}`);

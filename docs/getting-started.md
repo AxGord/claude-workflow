@@ -93,13 +93,18 @@ for c in wf-skills wf-queue wf-curator wf-routing-census wf-run wf-trust wf-vali
 
 `npm install -g claude-mcp-workflow` puts them on the `PATH` instead.
 
-**`wf-validate [<file.yaml | dir>...]`** checks that a project's workflow files still load, with no session and no server running. Use it as a pre-commit or gate step of a project that tracks its workflow files: a file the engine refuses to load (an `exec` state with `on_success` and no `on_error`, an unknown key, a transition to a missing state) stops every session of that workflow, and nothing else notices until one starts.
+**`wf-validate [--project <dir>] [<file.yaml | dir>...]`** checks that workflow files still load, with no session and no server running. Use it as a pre-commit or gate step for projects that track their workflow files.
+
+**`wf-validate --convert-model-table <file>...`** migrates old model row lists in workflow YAML and
+settings JSON to difficulty range maps. It rewrites the named files in place and prints their
+migration status. Run it before restarting with an engine that requires range maps.
 
 - The default target is `.claude/workflows` of the current directory. `pool-gate.yaml` in it is the pool gate's config, not a workflow, and is skipped (by the server's loader as well).
-- It builds the loader the server builds (bundled templates, your global directory, the target as the project tier) and prints one line per file: `ok <name>`, or `fail <file>: <the loader's reason>`.
+- It uses the server's loader and prints `ok <name>` or `fail <file>: <the loader's reason>` per file.
+- Every tier checks the resolved YAML alone. Add `--project <dir>` to check the selected project's settings overrides against the same file.
 - A reference the server only warns about at start (a `sub_workflow` or a required skill that is not there) is a `warn` line and does not change the result.
 - Exit 0 when every file loads (a directory that does not exist is a note, also 0), 1 when a file does not load, 2 on a bad argument.
-- It only reads: no state directory is touched, and the files' `exec` / `fetch` states are checked, never run, so it asks no trust question.
+- Validation reads workflow files and checks `exec` and `fetch` states without running them.
 
 **`wf-orphans <worktree>`** lists the processes still alive inside a worktree: a server, a watcher, a test runner or a detached `nohup` command a worker left behind. Call it from the check or report state of a task flow and refuse to end while it exits 1.
 

@@ -15,48 +15,32 @@ import {
 } from "./model-table.js";
 import { InMemoryStorage, cleanupDir, createFixtureDir, createTestEngine } from "./test-helpers.js";
 import type { LedgerEntry } from "./ledger.js";
-import type { ModelTable } from "./types.js";
+import { ModelTableObjectSchema } from "./types.js";
 
-const TABLE: ModelTable = {
-  rows: [
-    { upto: 3, model: "haiku", effort: "low" },
-    { upto: 7, model: "sonnet", effort: "high" },
-    { upto: 10, model: "opus", effort: "high" },
-  ],
+const TABLE_SOURCE = {
+  stages: { execute: { "1-3": "haiku low", "4-7": "sonnet high", "8-10": "opus high" } },
   escalate: { fixes: 2, blocked: 2 },
-  review: { light: { model: "sonnet", effort: "medium" } },
+  review: { light: "sonnet medium" },
 };
+const TABLE = ModelTableObjectSchema.parse(TABLE_SOURCE);
 
 /** The same table with every stage: execute and fix escalate, plan / review / review_verify do not. */
-const STAGED: ModelTable = {
+const STAGED_SOURCE = {
+  ...TABLE_SOURCE,
   stages: {
-    plan: [
-      { upto: 3, model: "sonnet", effort: "high" },
-      { upto: 10, model: "opus", effort: "xhigh" },
-    ],
-    execute: [
-      { upto: 3, model: "haiku", effort: "low" },
-      { upto: 7, model: "sonnet", effort: "high" },
-      { upto: 10, model: "opus", effort: "high" },
-    ],
-    review: [
-      { upto: 7, model: "opus", effort: "high" },
-      { upto: 10, model: "opus", effort: "xhigh" },
-    ],
-    review_verify: [{ upto: 10, model: "sonnet", effort: "high" }],
-    fix: [
-      { upto: 5, model: "sonnet", effort: "high" },
-      { upto: 10, model: "opus", effort: "high" },
-    ],
+    plan: { "1-3": "sonnet high", "4-10": "opus xhigh" },
+    execute: TABLE_SOURCE.stages.execute,
+    review: { "1-7": "opus high", "8-10": "opus xhigh" },
+    review_verify: { "1-10": "sonnet high" },
+    fix: { "1-5": "sonnet high", "6-10": "opus high" },
   },
-  escalate: { fixes: 2, blocked: 2 },
-  review: { light: { model: "sonnet", effort: "medium" } },
 };
+const STAGED = ModelTableObjectSchema.parse(STAGED_SOURCE);
 
 /** A task workflow: claim → work ⇄ fixes, work → blocked → work, review exec, done. */
 const TASK = {
   initial: "claim",
-  model_table: TABLE,
+  model_table: TABLE_SOURCE,
   states: {
     claim: { prompt: "claim", transitions: { go: "work" } },
     work: {
@@ -122,18 +106,13 @@ describe("model_table (pure)", () => {
     });
   });
 
-  it("names rows out of order, a last row short of 10 and an escalate state that does not exist", () => {
-    const bad: ModelTable = {
-      rows: [
-        { upto: 5, model: "a", effort: "low" },
-        { upto: 5, model: "b", effort: "low" },
-        { upto: 9, model: "c", effort: "high" },
-      ],
+  it("names an execute gap and an escalate state that does not exist", () => {
+    const bad = ModelTableObjectSchema.parse({
+      stages: { execute: { "1-5": "a low", "7-9": "c high" } },
       escalate: { nowhere: 1 },
-    };
+    });
     expect(modelTableErrors(bad, new Set(["work"]))).toEqual([
-      "model_table row 2: upto 5 is not above 5",
-      "model_table: the last row's upto is 9, not 10",
+      'model_table stage "execute": difficulty ranges must cover 1..10 without gaps',
       'model_table escalate → unknown state "nowhere"',
     ]);
     expect(modelTableErrors(TABLE, new Set(["fixes", "blocked"]))).toEqual([]);
@@ -147,7 +126,7 @@ describe("model_table (pure)", () => {
       model_step: 2,
       escalations: 0,
     });
-    expect(set?.note).toBe("difficulty 5 → sonnet/high (row 2 of 3)");
+    expect(set?.note).toBe("difficulty 5 → sonnet/high (row 2 of 3) [execute sonnet/high]");
     // nothing moved: unchanged, so an agent's own model stays
     expect(applyModelTable({ ...set!.context, model: "mine" }, TABLE, {}, new Set())).toBeNull();
     const up = applyModelTable(set!.context, TABLE, { fixes: 2 }, new Set());
@@ -156,7 +135,7 @@ describe("model_table (pure)", () => {
       model_step: 3,
       escalations: 1,
     });
-    expect(up?.note).toBe("escalated from row 2 → opus/high (row 3 of 3, +1)");
+    expect(up?.note).toBe("escalated from row 2 → opus/high (row 3 of 3, +1) [execute opus/high]");
     const light = applyModelTable(
       { ...set!.context, review_class: "light" },
       TABLE,
@@ -280,42 +259,24 @@ describe("model_table stages (pure)", () => {
     expect(code.note).toBe("review code → opus/xhigh (the review stage)");
   });
 
-  it("a table without stages writes no stage key", () => {
+  it("an execute-only table writes the execute keys and their aliases", () => {
     const r = applyModelTable({ difficulty: 5 }, TABLE, {}, SET)!.context;
-    expect(Object.keys(r).filter(k => /^(model|effort)_/.test(k) && k !== "model_step")).toEqual(
-      [],
-    );
-    expect(r).not.toHaveProperty("model_reached");
+    expect(r).toMatchObject({ model_execute: "sonnet", effort_execute: "high", model_reached: 0 });
   });
 
-  it("refuses a malformed or reserved stage name, rows given twice, no execute rows and a stage short of 10", () => {
-    const bad = {
-      rows: [{ upto: 10, model: "a", effort: "low" }],
-      stages: {
-        execute: [{ upto: 10, model: "a", effort: "low" }],
-        Planning: [{ upto: 10, model: "a", effort: "low" }],
-        model: [{ upto: 10, model: "a", effort: "low" }],
-        step: [{ upto: 10, model: "a", effort: "low" }],
-        short: [{ upto: 4, model: "a", effort: "low" }],
-      },
-    } as ModelTable;
+  it("refuses a malformed or reserved stage name and requires an execute stage", () => {
+    const fill = { "1-10": "a low" };
+    const bad = ModelTableObjectSchema.parse({
+      stages: { execute: fill, Planning: fill, model: fill, step: fill },
+    });
     expect(modelTableErrors(bad, new Set())).toEqual([
-      "model_table: `rows` and `stages.execute` both set — give the execute rows once",
       'model_table stages: stage name "Planning" does not match ^[a-z][a-z_]*$',
-      'model_table stages: "model" is not a stage name (it collides with the table\'s own keys)',
-      'model_table stages: "step" is not a stage name (it collides with the table\'s own keys)',
-      'model_table stage "short": the last row\'s upto is 4, not 10',
+      `model_table stages: "model" is not a stage name (it collides with the table's own keys)`,
+      `model_table stages: "step" is not a stage name (it collides with the table's own keys)`,
     ]);
-    const recon = {
-      stages: {
-        ...STAGED.stages!,
-        recon: [{ upto: 10, model: "haiku", effort: "low" }],
-      },
-    };
-    expect(modelTableErrors(recon as ModelTable, new Set(["fixes", "blocked"]))).toEqual([]);
-    expect(modelTableErrors({ stages: { plan: STAGED.stages!.plan } }, new Set())).toEqual([
-      "model_table: needs `rows` or `stages.execute`",
-    ]);
+    expect(() => ModelTableObjectSchema.parse({ stages: { plan: fill } })).toThrow(
+      "needs stages.execute",
+    );
     expect(modelTableErrors(STAGED, new Set(["fixes", "blocked"]))).toEqual([]);
   });
 
@@ -328,7 +289,7 @@ describe("model_table stages (pure)", () => {
     expect(modelTableErrors(STAGED, new Set(["fixes", "blocked"]), states)).toEqual([
       'model_table: a state reads the stage "wizard", which stages does not declare (declared: plan, execute, review, review_verify, fix)',
     ]);
-    expect(modelTableErrors(TABLE, new Set(["fixes", "blocked"]), states)).toEqual([]);
+    expect(modelTableErrors(TABLE, new Set(["fixes", "blocked"]), states)).toHaveLength(2);
   });
 });
 
@@ -345,22 +306,21 @@ describe("model_table (loader)", () => {
     console.error = (...a: unknown[]) => void errors.push(a.map(String).join(" "));
     try {
       const loader = load({
-        typo: { ...TASK, model_table: { ...TABLE, escalte: { fixes: 2 } } },
+        typo: { ...TASK, model_table: { ...TABLE_SOURCE, escalte: { fixes: 2 } } },
         rowtypo: {
           ...TASK,
-          model_table: { rows: [{ upto: 10, modle: "x", effort: "low" }] },
+          model_table: {
+            stages: { execute: { "1-10": { model: "x", effort: "low", modle: "x" } } },
+          },
         },
         effort: {
           ...TASK,
-          model_table: { rows: [{ upto: 10, model: "x", effort: "huge" }] },
+          model_table: { stages: { execute: { "1-10": "x huge" } } },
         },
         order: {
           ...TASK,
           model_table: {
-            rows: [
-              { upto: 7, model: "a", effort: "low" },
-              { upto: 3, model: "b", effort: "low" },
-            ],
+            stages: { execute: { "4-10": "a low", "1-3": "b low" } },
           },
         },
         ok: TASK,
@@ -371,45 +331,39 @@ describe("model_table (loader)", () => {
     }
     const all = errors.join("\n");
     expect(all).toContain('model_table: unknown key "escalte" — did you mean "escalate"?');
-    expect(all).toContain('model_table.rows.0: unknown key "modle" — did you mean "model"?');
-    expect(all).toContain("model_table.rows.0.effort");
-    expect(all).toContain("model_table: the last row's upto is 3, not 10");
+    expect(all).toContain(
+      'model_table.stages.execute.1-10: unknown key "modle" — did you mean "model"?',
+    );
+    expect(all).toContain("model_table.stages.execute.1-10.effort");
+    expect(all).toContain('range "1-3" is out of order');
   });
 
-  it("a workflow reading a stage its table lacks fails the load; one reading a declared stage loads", () => {
-    const errors: string[] = [];
-    const orig = console.error;
-    console.error = (...a: unknown[]) => void errors.push(a.map(String).join(" "));
-    let names: string[];
-    try {
-      const staged = (prompt: string): object => ({
-        ...TASK,
-        model_table: STAGED,
-        states: {
-          ...TASK.states,
-          claim: { prompt, transitions: { go: "work" } },
-        },
-      });
-      names = load({
-        bad: staged("{{context.model_wizard}}"),
-        good: staged("{{context.model_fix}}/{{context.effort_plan}}"),
-      })
-        .names()
-        .sort();
-    } finally {
-      console.error = orig;
-    }
-    expect(names).toEqual(["good"]);
-    expect(errors.join("\n")).toContain('a state reads the stage "wizard"');
+  it("rejects a global workflow at load when a state reads an undeclared stage", async () => {
+    const staged = (prompt: string): object => ({
+      ...TASK,
+      model_table: STAGED_SOURCE,
+      states: {
+        ...TASK.states,
+        claim: { prompt, transitions: { go: "work" } },
+      },
+    });
+    const { engine, loader, storage, dir } = createTestEngine({
+      bad: staged("{{context.model_wizard}}"),
+      good: staged("{{context.model_fix}}/{{context.effort_plan}}"),
+    });
+    dirs.push(dir);
+    expect(loader.names().sort()).toEqual(["good"]);
+    await expect(engine.start("bad", undefined, undefined, dir)).rejects.toThrow(
+      /a state reads the stage "wizard"/,
+    );
+    expect(storage.list()).toEqual([]);
+    expect((await engine.start("good", undefined, undefined, dir)).currentStateName).toBe("claim");
   });
 
   it("a table declaring recon loads, writes model_recon / effort_recon and the ledger keeps the pair; `model` as a stage is refused", async () => {
     const recon = {
-      ...STAGED,
-      stages: {
-        ...STAGED.stages!,
-        recon: [{ upto: 10, model: "haiku", effort: "low" }],
-      },
+      ...STAGED_SOURCE,
+      stages: { ...STAGED_SOURCE.stages, recon: { "1-10": "haiku low" } },
     };
     const errors: string[] = [];
     const orig = console.error;
@@ -431,10 +385,10 @@ describe("model_table (loader)", () => {
         bad: {
           ...TASK,
           model_table: {
-            ...STAGED,
+            ...STAGED_SOURCE,
             stages: {
-              ...STAGED.stages!,
-              model: [{ upto: 10, model: "x", effort: "low" }],
+              ...STAGED_SOURCE.stages,
+              model: { "1-10": "x low" },
             },
           },
         },
@@ -444,7 +398,7 @@ describe("model_table (loader)", () => {
     }
     expect(loader.names().sort()).toEqual(["good"]);
     expect(errors.join("\n")).toContain('"model" is not a stage name');
-    const dir = createFixtureDir({ good: loader.get("good")! });
+    const dir = createFixtureDir({ good: { ...loader.get("good")!, model_table: recon } });
     dirs.push(dir);
     const storage = new InMemoryStorage();
     const engine = new Engine(storage, new Loader(null, dir, null), new Executor());
@@ -461,7 +415,7 @@ describe("model_table (loader)", () => {
   });
 
   it("a heir keeps its base's table unless it sets its own", () => {
-    const own: ModelTable = { rows: [{ upto: 10, model: "x", effort: "max" }] };
+    const own = { stages: { execute: { "1-10": "x max" } } };
     const loader = load({
       base: TASK,
       heir: {
@@ -471,7 +425,7 @@ describe("model_table (loader)", () => {
       heir2: { extends: "base", model_table: own },
     });
     expect(loader.get("heir")?.model_table).toEqual(TABLE);
-    expect(loader.get("heir2")?.model_table).toEqual(own);
+    expect(loader.get("heir2")?.model_table).toEqual(ModelTableObjectSchema.parse(own));
   });
 });
 
@@ -484,7 +438,7 @@ describe("model_table (engine)", () => {
     dirs.push(dir);
     const s = await engine.start("task", undefined, undefined, dir);
     expect(await engine.setContext(s.sessionId, "difficulty", 2)).toBe(
-      "difficulty 2 → haiku/low (row 1 of 3)",
+      "difficulty 2 → haiku/low (row 1 of 3) [execute haiku/low]",
     );
     await expect(engine.setContext(s.sessionId, "difficulty", "eleven")).rejects.toThrow(
       'difficulty "eleven" is not a whole number 1..10',
@@ -538,9 +492,9 @@ describe("model_table (engine)", () => {
       .history.filter(h => h.event === "model")
       .map(h => h.detail);
     expect(notes).toEqual([
-      "difficulty 3 → haiku/low (row 1 of 3)",
-      "escalated from row 1 → sonnet/high (row 2 of 3, +1)",
-      "escalated from row 2 → opus/high (row 3 of 3, +2)",
+      "difficulty 3 → haiku/low (row 1 of 3) [execute haiku/low]",
+      "escalated from row 1 → sonnet/high (row 2 of 3, +1) [execute sonnet/high]",
+      "escalated from row 2 → opus/high (row 3 of 3, +2) [execute opus/high]",
     ]);
   });
 
@@ -588,7 +542,7 @@ describe("model_table (engine)", () => {
     dirs.push(dir);
     const s = await engine.start("task", undefined, undefined, dir);
     expect(await engine.setContext(s.sessionId, "difficulty", 10)).toBe(
-      "difficulty 10 → opus/high (row 3 of 3)",
+      "difficulty 10 → opus/high (row 3 of 3) [execute opus/high]",
     );
     expect(storage.read(s.sessionId)!.stack).toHaveLength(2);
   });
@@ -680,7 +634,7 @@ describe("model_table (engine)", () => {
     const AS_RUN = {
       ...TASK,
       initial: "plan",
-      model_table: STAGED,
+      model_table: STAGED_SOURCE,
       states: {
         ...TASK.states,
         plan: {

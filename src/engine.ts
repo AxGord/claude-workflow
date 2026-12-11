@@ -41,6 +41,7 @@ import { decideResume, resumeInstruction } from "./resume.js";
 import { REBOUND_KEY, REPLACED_KEY, rebindLines } from "./refresh.js";
 import { projectNameOf, projectRoot } from "./pool.js";
 import {
+  assertNoProjectModelStages,
   assertProjectCodexStages,
   projectCodexDefaults,
   projectCodexWhenAllLimited,
@@ -75,12 +76,14 @@ import {
 } from "./spend.js";
 import {
   MODEL_KEYS,
+  absentStages,
   applyModelTable,
   codexStagesLine,
   codexOn,
   difficultyError,
   parseDifficulty,
   recordStagesUsed,
+  stageModelsRead,
   stagesSpawned,
 } from "./model-table.js";
 import { render } from "./template.js";
@@ -265,13 +268,18 @@ export interface StatusResult {
   readonly dispatcherHandoff?: string;
 }
 
-/** Where a move actually lands once `on_exhausted` routes are followed. */
+/** Where a move lands after applying its entry routes. */
 interface EnteredTarget {
   readonly name: string;
   readonly state: StateDefinition | undefined;
   readonly visits: number;
   /** History detail when the move was rerouted past an exhausted state. */
   readonly exhausted?: string;
+  readonly skipped: readonly string[];
+}
+
+function skipHistory(skipped: readonly string[], frame: number, at: string): HistoryEntry[] {
+  return skipped.map(detail => ({ frame, event: "skip", detail, at }));
 }
 
 export interface SignalNotice {
@@ -585,6 +593,8 @@ export class Engine {
       throw new Error(`Workflow "${workflowName}" not found${note ? `. ${note}` : ""}`);
     }
 
+    if (!wf.model_table) assertNoProjectModelStages(cwd ?? process.cwd(), workflowName);
+
     const reserve = async (savedParent: SessionState | null) => {
       const parent = savedParent && this.migrateNestedDispatcher(savedParent);
       const parentDispatcher = parent && this._activeDispatcher(parent);
@@ -613,11 +623,10 @@ export class Engine {
       const frame: StackFrame = {
         workflow: workflowName,
         current_state: wf.initial,
-        state_visits: { [wf.initial]: 1 },
+        state_visits: {},
         total_transitions: 0,
       };
 
-      const globalKey = `${workflowName}:${wf.initial}`;
       const rootSessionId = parentSessionId
         ? rootSessionIdOf(parent ?? { session_id: parentSessionId })
         : sessionId;
@@ -645,7 +654,6 @@ export class Engine {
           // `{{project_root}}` / WF_PROJECT_ROOT, fixed here for the same reason
           project_root: projectRoot(cwd ?? process.cwd()),
         },
-        global_state_visits: { [globalKey]: 1 },
         ...(claudeSessionId ? { claude_session_id: claudeSessionId } : {}),
       };
       if (
@@ -656,7 +664,23 @@ export class Engine {
         throw new Error(
           `${difficultyError(initial[MODEL_KEYS.difficulty])} (the workflow's model_table maps it)`,
         );
-      const modelled = this._withEntry(created, new Set(Object.keys(initial)));
+      const target = this._enterTarget(created, frame, wf.initial);
+      // Entry validates the starting project's effective model table before saving a session.
+      const modelled = this._withEntry(
+        {
+          ...created,
+          stack: [
+            {
+              ...frame,
+              current_state: target.name,
+              ...this._visitsOnEntry(frame, target.state, target.name, target.visits),
+            },
+          ],
+          history: [...created.history, ...skipHistory(target.skipped, 0, now)],
+          global_state_visits: { [`${workflowName}:${target.name}`]: 1 },
+        },
+        new Set(Object.keys(initial)),
+      );
       // Kept in the context: a dispatcher after a restart or compaction re-spawns the driver from it.
       // The opt-in is read once, here: the key's presence is what later calls go by.
       const dispatcherCall =
@@ -693,11 +717,22 @@ export class Engine {
 
       return { session, dispatcherCall };
     };
-    const { session, dispatcherCall } = parentSessionId
-      ? await this._storage.withParentLock(parentSessionId, reserve)
-      : await reserve(null);
+    const { session, dispatcherCall } = await (parentSessionId
+      ? this._storage.withParentLock(parentSessionId, reserve)
+      : reserve(null)
+    ).catch(error => {
+      this._snapshots.delete(sessionId);
+      throw error;
+    });
 
-    const status = await this._enterInitial(session, workflowName, wf.initial);
+    const entered = session.stack[0].current_state;
+    const status = await this._enterInitial(
+      session,
+      workflowName,
+      entered,
+      [],
+      entered !== wf.initial,
+    );
     if (status.dispatcherHandoff) return status;
     if (dispatcherCall !== undefined) return { ...status, driverCall: dispatcherCall };
     return wf.driver ? { ...status, driverCall: String(session.context[DRIVER_CALL_KEY]) } : status;
@@ -746,18 +781,26 @@ export class Engine {
     session: SessionState,
     workflowName: string,
     initial: string,
+    taskOps: TaskOp[],
+    skipped: boolean,
   ): Promise<StatusResult> {
     const initialState = this._resolveState(session, workflowName, initial);
+    if (skipped && initialState?.terminal && !Object.keys(initialState.transitions ?? {}).length)
+      return this._popStack(
+        session,
+        initialState.outcome === "fail" ? "fail" : "complete",
+        taskOps,
+      );
     if (this._isSkillGate(initialState)) {
-      return this._handleSkillGate(session, initialState!, []);
+      return this._handleSkillGate(session, initialState!, taskOps);
     }
     if (initialState?.sub_workflow) {
-      return this._pushSubWorkflow(session, initialState, []);
+      return this._pushSubWorkflow(session, initialState, taskOps);
     }
     if (this._isActionState(initialState)) {
-      return this._executeActionState(session, initialState!, []);
+      return this._executeActionState(session, initialState!, taskOps);
     }
-    return this._buildStatus(session, []);
+    return this._buildStatus(session, taskOps);
   }
 
   /** The Agent call that spawns a `dispatcher:` workflow's dispatcher on this new session. */
@@ -1011,15 +1054,6 @@ export class Engine {
         );
     }
 
-    // Check max_transitions
-    const maxTransitions = wf.max_transitions ?? DEFAULT_MAX_TRANSITIONS;
-    if (frame.total_transitions >= maxTransitions && !isClosingMove(wf, requested)) {
-      throw new Error(
-        `Max transitions (${maxTransitions}) reached for workflow "${frame.workflow}"` +
-          ` — only a move that closes the run is accepted now`,
-      );
-    }
-
     if (
       frame.workflow === "engine-task" &&
       frame.current_state === "blocked" &&
@@ -1049,7 +1083,20 @@ export class Engine {
       state: targetState,
       visits: targetVisits,
       exhausted,
+      skipped,
     } = this._enterTarget(session, roundFrame, requested);
+
+    // Check max_transitions
+    const maxTransitions = wf.max_transitions ?? DEFAULT_MAX_TRANSITIONS;
+    if (
+      frame.total_transitions >= maxTransitions &&
+      !isClosingMove(wf, skipped.length ? targetStateName : requested)
+    ) {
+      throw new Error(
+        `Max transitions (${maxTransitions}) reached for workflow "${frame.workflow}"` +
+          ` — only a move that closes the run is accepted now`,
+      );
+    }
 
     const updatedFrame: StackFrame = {
       ...roundFrame,
@@ -1089,7 +1136,11 @@ export class Engine {
       wake_on_dispatch: wakeOnDispatch ? true : undefined,
       stack: session.stack.map((f, i) => (i === session.active_frame ? updatedFrame : f)),
       updated_at: now,
-      history: [...session.history, historyEntry],
+      history: [
+        ...session.history,
+        ...skipHistory(skipped, session.active_frame, now),
+        historyEntry,
+      ],
       global_state_visits: { ...prevGlobal, [globalKey]: (prevGlobal[globalKey] ?? 0) + 1 },
     });
 
@@ -2983,7 +3034,6 @@ export class Engine {
       // Claude mode applies the default Codex rows before settings overrides. Wait mode fills
       // Claude bands after those overrides so every opted-in stage keeps a Codex route.
       if (wf.model_table) {
-        this._assertSettingsTables(session);
         const cwd = Engine._cwdOf(session) ?? process.cwd();
         const codexMode = projectCodexWhenAllLimited(cwd);
         const wait = codexMode === "wait";
@@ -2991,6 +3041,7 @@ export class Engine {
         const defaults =
           optedIn && !wait ? projectCodexDefaults(cwd, wf.model_table) : { table: wf.model_table };
         const table = projectModelTable(cwd, frame.workflow, defaults.table, wf.states);
+        this._assertSettingsTables(session);
         return {
           table: wait && optedIn ? projectCodexDefaults(cwd, table, wait).table : table,
           codexMode,
@@ -3006,8 +3057,7 @@ export class Engine {
 
   /**
    * A settings `model_table` key that names no loaded workflow with a table is a typo: refuse it.
-   * Read only where a session already reads the settings for a table, so a start with an explicit
-   * priority and no table still never touches the file.
+   * Sessions running a table check the other configured workflow names against their catalogue.
    */
   private _assertSettingsTables(session: SessionState): void {
     const cwd = Engine._cwdOf(session) ?? process.cwd();
@@ -3036,6 +3086,7 @@ export class Engine {
   private _withModel(
     session: SessionState,
     changed: ReadonlySet<string> = new Set(),
+    tableChanged = false,
   ): SessionState {
     if (session.stack.length === 0) return session;
     const found = this._modelTableOf(session);
@@ -3056,6 +3107,7 @@ export class Engine {
       found.notice,
       found.codexMode,
       state?.claude_fallback,
+      tableChanged,
     );
     const derived: SessionState = r
       ? {
@@ -3075,6 +3127,7 @@ export class Engine {
   private _withEntry(
     session: SessionState,
     changed: ReadonlySet<string> = new Set(),
+    tableChanged = false,
   ): SessionState {
     if (
       session.context[MAIN_WAKE_OWED_KEY] !== undefined ||
@@ -3085,7 +3138,9 @@ export class Engine {
       delete context[OWNER_WAKE_CLAIM_KEY];
       session = { ...session, context };
     }
-    return this._withDispatchWake(this._withResume(this._withModel(session, changed)));
+    return this._withDispatchWake(
+      this._withResume(this._withModel(session, changed, tableChanged)),
+    );
   }
 
   /** Carry the automatic pick's wake intent through automatic steps, including a resumed exec. */
@@ -3296,22 +3351,23 @@ export class Engine {
 
     const frame = session.stack[session.active_frame];
     const wf = this._getWorkflow(session.session_id, frame.workflow);
-    const maxTransitions = wf.max_transitions ?? DEFAULT_MAX_TRANSITIONS;
-    if (
-      frame.total_transitions >= maxTransitions &&
-      !isClosingMove(wf, transitions[transitionName])
-    ) {
-      throw new Error(
-        `Max transitions (${maxTransitions}) reached for workflow "${frame.workflow}"`,
-      );
-    }
-
     const {
       name: targetStateName,
       state: resolvedTarget,
       visits: targetVisits,
       exhausted,
+      skipped,
     } = this._enterTarget(session, frame, transitions[transitionName]);
+
+    const maxTransitions = wf.max_transitions ?? DEFAULT_MAX_TRANSITIONS;
+    if (
+      frame.total_transitions >= maxTransitions &&
+      !isClosingMove(wf, skipped.length ? targetStateName : transitions[transitionName])
+    ) {
+      throw new Error(
+        `Max transitions (${maxTransitions}) reached for workflow "${frame.workflow}"`,
+      );
+    }
 
     const now = new Date().toISOString();
     const updatedFrame: StackFrame = {
@@ -3337,7 +3393,11 @@ export class Engine {
       ...session,
       stack: session.stack.map((f, i) => (i === session.active_frame ? updatedFrame : f)),
       updated_at: now,
-      history: [...session.history, historyEntry],
+      history: [
+        ...session.history,
+        ...skipHistory(skipped, session.active_frame, now),
+        historyEntry,
+      ],
       global_state_visits: { ...prevGlobal, [globalKey]: (prevGlobal[globalKey] ?? 0) + 1 },
     });
 
@@ -3367,7 +3427,7 @@ export class Engine {
       return this._executeActionState(updated, resolvedTarget!, taskOps);
     }
 
-    return this._buildStatus(updated, taskOps, actionPrompt);
+    return this._buildStatus(updated, taskOps, skipped.length ? undefined : actionPrompt);
   }
 
   private _visitsOnEntry(
@@ -3383,34 +3443,58 @@ export class Engine {
     return { state_visits: stateVisits, visit_base: visitBase };
   }
 
-  /**
-   * The state a move into `requested` enters. Past its max_visits the move
-   * follows that state's `on_exhausted` route, and on through the next one's
-   * while it is exhausted too; a state without the route refuses the move.
-   */
-  private _enterTarget(session: SessionState, frame: StackFrame, requested: string): EnteredTarget {
-    const passed: string[] = [];
+  /** Follow stage skips and visit limits before counting or entering the final state. */
+  private _enterTarget(
+    session: SessionState,
+    frame: StackFrame,
+    requested: string,
+    checkVisits = true,
+  ): EnteredTarget {
+    const passed = new Set<string>();
+    const exhaustedStates: string[] = [];
+    const skipped: string[] = [];
+    const difficulty = parseDifficulty(session.context[MODEL_KEYS.difficulty]);
+    let found: ReturnType<Engine["_modelTableOf"]> | undefined;
     let name = requested;
-    let state = this._resolveState(session, frame.workflow, name);
-    let visits = (frame.state_visits[name] ?? 0) + 1;
-    // A human wait's own cap ignores answer rounds. An explicit reset starts a new budget
-    // for any state, and for other states a more recent answer also starts a new budget.
-    const budgetVisits = (): number =>
-      visits -
-      Math.max(frame.visit_base?.[name] ?? 0, state?.human ? 0 : (frame.round_base?.[name] ?? 0));
-    while (state?.max_visits && budgetVisits() > state.max_visits) {
-      const next = state.on_exhausted;
-      if (!next) throw new Error(`State "${name}" max_visits (${state.max_visits}) exceeded`);
-      passed.push(name);
-      if (passed.includes(next))
-        throw new Error(`on_exhausted routes loop: ${[...passed, next].join(" → ")}`);
+    while (true) {
+      const state = this._resolveState(session, frame.workflow, name);
+      const visits = (frame.state_visits[name] ?? 0) + 1;
+      let next: string | undefined;
+      const stageReads = state && difficulty !== null ? stageModelsRead(state) : [];
+      if (state && difficulty !== null && stageReads.length > 0) {
+        if (found === undefined) found = this._modelTableOf(session);
+        const missing = found ? absentStages(found.table, stageReads, difficulty) : [];
+        if (missing.length > 0) {
+          const reason = missing.map(
+            stage => `stage ${stage} has no model for difficulty ${difficulty}`,
+          );
+          skipped.push(`skipped ${name}: ${reason.join(", ")}`);
+          next = state.on_skip;
+          if (!next) throw new Error(`State "${name}" needs on_skip: ${reason.join(", ")}`);
+        }
+      }
+      // A human wait's cap ignores answer rounds. An explicit reset starts a new budget.
+      const budgetVisits =
+        visits -
+        Math.max(frame.visit_base?.[name] ?? 0, state?.human ? 0 : (frame.round_base?.[name] ?? 0));
+      if (!next && checkVisits && state?.max_visits && budgetVisits > state.max_visits) {
+        next = state.on_exhausted;
+        if (!next) throw new Error(`State "${name}" max_visits (${state.max_visits}) exceeded`);
+        exhaustedStates.push(name);
+      }
+      if (!next) {
+        const exhausted = exhaustedStates.length
+          ? `max_visits exhausted: ${exhaustedStates.join(", ")} → ${name}`
+          : undefined;
+        return { name, state, visits, exhausted, skipped };
+      }
+      passed.add(name);
+      if (passed.has(next)) {
+        const route = skipped.length ? "on_skip/on_exhausted" : "on_exhausted";
+        throw new Error(`${route} routes loop: ${[...passed, next].join(" → ")}`);
+      }
       name = next;
-      state = this._resolveState(session, frame.workflow, name);
-      visits = (frame.state_visits[name] ?? 0) + 1;
     }
-    const exhausted =
-      passed.length > 0 ? `max_visits exhausted: ${passed.join(", ")} → ${name}` : undefined;
-    return { name, state, visits, exhausted };
   }
 
   private _buildTemplateVars(session: SessionState, withResume = true): Record<string, unknown> {
@@ -3810,10 +3894,39 @@ export class Engine {
 
     const now = new Date().toISOString();
 
+    // Auto context_set from action state definition (rendered with action result vars).
+    // Based on the re-read copy: a context_set that landed during the exec survives.
+    let ctx = current.context;
+    const setKeys = new Set(result.success ? Object.keys(state.context_set ?? {}) : []);
+    if (result.success && state.context_set) {
+      const renderVars = withResult(vars, result);
+      const entries = Object.entries(state.context_set).map(
+        ([k, v]) => [k, render(v, renderVars)] as const,
+      );
+      ctx = { ...ctx, ...Object.fromEntries(entries) };
+    }
+
+    let entered: EnteredTarget;
+    try {
+      entered = this._enterTarget({ ...session, context: ctx }, frame, routedName);
+    } catch (err) {
+      return unroutable(err as Error);
+    }
+    const {
+      name: targetStateName,
+      state: enteredState,
+      visits: targetVisits,
+      exhausted,
+      skipped,
+    } = entered;
+
     // Check max_transitions
     const wf = this._getWorkflow(session.session_id, frame.workflow);
     const maxTransitions = wf.max_transitions ?? DEFAULT_MAX_TRANSITIONS;
-    if (frame.total_transitions >= maxTransitions && !isClosingMove(wf, routedName)) {
+    if (
+      frame.total_transitions >= maxTransitions &&
+      !isClosingMove(wf, skipped.length ? targetStateName : routedName)
+    ) {
       await this._storage.update(session.session_id, cur =>
         cur
           ? {
@@ -3830,21 +3943,13 @@ export class Engine {
       );
     }
 
-    let entered: EnteredTarget;
-    try {
-      entered = this._enterTarget(session, frame, routedName);
-    } catch (err) {
-      return unroutable(err as Error);
-    }
-    const { name: targetStateName, state: enteredState, visits: targetVisits, exhausted } = entered;
-
-    // A rerouted move shows the exhausted-route state's own prompt: the action's
-    // prompt was written for the state it routes to by default.
-    const promptTemplate = exhausted
-      ? undefined
-      : result.success
-        ? state.success_prompt
-        : state.error_prompt;
+    // If entry routing changes the destination, present the state we actually entered.
+    const promptTemplate =
+      exhausted || skipped.length
+        ? undefined
+        : result.success
+          ? state.success_prompt
+          : state.error_prompt;
     const actionPrompt = promptTemplate
       ? render(promptTemplate, withResult(vars, result))
       : undefined;
@@ -3885,18 +3990,6 @@ export class Engine {
       bgPids = { ...(bgPids ?? {}), [`${frame.current_state}:${Date.now()}`]: result.pid };
     }
 
-    // Auto context_set from action state definition (rendered with action result vars).
-    // Based on the re-read copy: a context_set that landed during the exec survives.
-    let ctx = current.context;
-    const setKeys = new Set(result.success ? Object.keys(state.context_set ?? {}) : []);
-    if (result.success && state.context_set) {
-      const renderVars = withResult(vars, result);
-      const entries = Object.entries(state.context_set).map(
-        ([k, v]) => [k, render(v, renderVars)] as const,
-      );
-      ctx = { ...ctx, ...Object.fromEntries(entries) };
-    }
-
     let updated: SessionState = this._withEntry(
       {
         ...session,
@@ -3914,7 +4007,11 @@ export class Engine {
           i === session.active_frame ? { ...updatedFrame, dispatcher: f.dispatcher } : f,
         ),
         updated_at: now,
-        history: [...session.history, historyEntry],
+        history: [
+          ...session.history,
+          ...skipHistory(skipped, session.active_frame, now),
+          historyEntry,
+        ],
         global_state_visits: { ...prevGlobal, [globalKey]: (prevGlobal[globalKey] ?? 0) + 1 },
         last_action_result: result,
         background_pids: bgPids,
@@ -4005,8 +4102,16 @@ export class Engine {
     const newFrame: StackFrame = {
       workflow: subName,
       current_state: wf.initial,
-      state_visits: { [wf.initial]: 1 },
+      state_visits: {},
       total_transitions: 0,
+    };
+    const active_frame = session.stack.length;
+    const pending = { ...session, stack: [...session.stack, newFrame], active_frame };
+    const target = this._enterTarget(pending, newFrame, wf.initial);
+    const enteredFrame: StackFrame = {
+      ...newFrame,
+      current_state: target.name,
+      ...this._visitsOnEntry(newFrame, target.state, target.name, target.visits),
       ...(dispatcher
         ? {
             dispatcher: {
@@ -4016,44 +4121,30 @@ export class Engine {
           }
         : {}),
     };
-
-    const newStack = [...session.stack, newFrame];
-    const globalKey = `${subName}:${wf.initial}`;
+    const globalKey = `${subName}:${target.name}`;
     const prevGlobal = session.global_state_visits ?? {};
     const updated: SessionState = {
-      ...session,
-      stack: newStack,
-      active_frame: newStack.length - 1,
+      ...pending,
+      stack: [...session.stack, enteredFrame],
       updated_at: now,
       history: [
         ...session.history,
-        {
-          frame: newStack.length - 1,
-          event: "push",
-          workflow: subName,
-          to: wf.initial,
-          at: now,
-        },
+        ...skipHistory(target.skipped, active_frame, now),
+        { frame: active_frame, event: "push", workflow: subName, to: target.name, at: now },
       ],
       global_state_visits: { ...prevGlobal, [globalKey]: (prevGlobal[globalKey] ?? 0) + 1 },
     };
-    const entered = this._withDispatchWake(this._withResume(updated));
+    const modelled = this._withModel(updated, undefined, wf.model_table !== undefined);
+    const entered = this._withDispatchWake(this._withResume(modelled));
 
     await this._storage.write(session.session_id, entered);
-
-    // Check if the initial state of sub_workflow is itself a skill gate, sub_workflow, or action
-    const initialState = this._resolveState(entered, subName, wf.initial);
-    if (this._isSkillGate(initialState)) {
-      return this._handleSkillGate(entered, initialState!, taskOps ?? []);
-    }
-    if (initialState?.sub_workflow) {
-      return this._pushSubWorkflow(entered, initialState, taskOps);
-    }
-    if (this._isActionState(initialState)) {
-      return this._executeActionState(entered, initialState!, taskOps ?? []);
-    }
-
-    return this._buildStatus(entered, taskOps);
+    return this._enterInitial(
+      entered,
+      subName,
+      target.name,
+      taskOps ?? [],
+      target.skipped.length > 0,
+    );
   }
 
   /**
@@ -4164,8 +4255,8 @@ export class Engine {
     );
 
     // Determine next state in parent
-    const nextStateName = outcome === "complete" ? parentState?.on_complete : parentState?.on_fail;
-    if (!nextStateName) {
+    const requested = outcome === "complete" ? parentState?.on_complete : parentState?.on_fail;
+    if (!requested) {
       // Parent doesn't have on_complete/on_fail yet — park as pending_pop.
       // modify can add it later, which will retry the pop.
       const parked: SessionState = {
@@ -4177,16 +4268,21 @@ export class Engine {
       return this._buildStatus(parked, taskOps);
     }
 
-    const nextVisits = (parentFrame.state_visits[nextStateName] ?? 0) + 1;
+    const {
+      name: nextStateName,
+      state: nextState,
+      visits: nextVisits,
+      skipped,
+    } = this._enterTarget(
+      { ...session, stack: newStack, active_frame: parentIdx },
+      parentFrame,
+      requested,
+      false,
+    );
     const updatedParent: StackFrame = {
       ...parentFrame,
       current_state: nextStateName,
-      ...this._visitsOnEntry(
-        parentFrame,
-        this._resolveState(session, parentFrame.workflow, nextStateName),
-        nextStateName,
-        nextVisits,
-      ),
+      ...this._visitsOnEntry(parentFrame, nextState, nextStateName, nextVisits),
       total_transitions: parentFrame.total_transitions + 1,
     };
 
@@ -4201,30 +4297,38 @@ export class Engine {
       delete context[WAKE_OWED_KEY];
       delete context[SLOT_OWED_KEY];
     }
-    const updated: SessionState = this._withEntry({
-      ...session,
-      context,
-      stack: newStack,
-      active_frame: parentIdx,
-      updated_at: now,
-      history: [
-        ...session.history,
-        { frame: session.active_frame, event: "pop", at: now },
-        {
-          frame: parentIdx,
-          from: parentFrame.current_state,
-          to: nextStateName,
-          via: `on_${outcome}`,
-          at: now,
-        },
-      ],
-      global_state_visits: { ...prevGlobal, [globalKey]: (prevGlobal[globalKey] ?? 0) + 1 },
-    });
+    const childWf = this._getWorkflow(
+      session.session_id,
+      session.stack[session.active_frame].workflow,
+    );
+    const updated: SessionState = this._withEntry(
+      {
+        ...session,
+        context,
+        stack: newStack,
+        active_frame: parentIdx,
+        updated_at: now,
+        history: [
+          ...session.history,
+          { frame: session.active_frame, event: "pop", at: now },
+          ...skipHistory(skipped, parentIdx, now),
+          {
+            frame: parentIdx,
+            from: parentFrame.current_state,
+            to: nextStateName,
+            via: `on_${outcome}`,
+            at: now,
+          },
+        ],
+        global_state_visits: { ...prevGlobal, [globalKey]: (prevGlobal[globalKey] ?? 0) + 1 },
+      },
+      undefined,
+      childWf.model_table !== undefined,
+    );
 
     await this._storage.write(session.session_id, updated);
 
     // Check if the new parent state is also a sub_workflow or terminal
-    const nextState = this._resolveState(updated, parentFrame.workflow, nextStateName);
     if (nextState?.terminal) {
       const hasTransitions = nextState.transitions && Object.keys(nextState.transitions).length > 0;
       if (!hasTransitions) {

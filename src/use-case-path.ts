@@ -11,16 +11,17 @@ export interface StageRow {
   readonly effort: string;
 }
 
-/** A row of a stage in the model table: the model and effort of every difficulty up to `upto`. */
+/** A range in the exported snapshot. Contiguous ranges omit the lower bound. */
 export interface TableRow extends StageRow {
+  readonly from?: number;
   readonly upto: number;
 }
 
-/** The project's `model_table.stages`, as its workflow file writes it. */
+/** A snapshot of the project's stage ranges. */
 export type StageTable = Readonly<Record<string, readonly TableRow[]>>;
 
 /**
- * A stage's row at a difficulty: the first row whose `upto` reaches it, else the last. The engine's own lookup is
+ * A stage's row at a difficulty. The engine's own lookup is
  * `chooseStages` (src/model-table.ts); this is the same answer without its imports, and a test holds the two equal.
  */
 export function stageRow(
@@ -30,8 +31,10 @@ export function stageRow(
 ): StageRow | undefined {
   const rows = table[stage];
   if (!rows || rows.length === 0) return undefined;
-  const { model, effort } = rows.find(r => difficulty <= r.upto) ?? rows[rows.length - 1];
-  return { model, effort };
+  const row = rows.find(
+    (r, i) => difficulty >= (r.from ?? (rows[i - 1]?.upto ?? 0) + 1) && difficulty <= r.upto,
+  );
+  return row && { model: row.model, effort: row.effort };
 }
 
 /** What the project's workflow files say about the path (the snapshot's `workflow`). */

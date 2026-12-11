@@ -242,9 +242,9 @@ const PIPE = {
   initial: "claim",
   model_table: {
     stages: {
-      execute: [{ upto: 10, model: "sonnet", effort: "high" }],
-      review: [{ upto: 10, model: "opus", effort: "high" }],
-      fix: [{ upto: 10, model: "sonnet", effort: "high" }],
+      execute: { "1-10": "sonnet high" },
+      review: { "1-10": "opus high" },
+      fix: { "1-10": "sonnet high" },
     },
   },
   states: {
@@ -345,7 +345,7 @@ const DISPATCH = {
 };
 const ONE = {
   initial: "claim",
-  model_table: { stages: { execute: [{ upto: 10, model: "sonnet", effort: "high" }] } },
+  model_table: { stages: { execute: { "1-10": "sonnet high" } } },
   states: {
     claim: { prompt: "claim", transitions: { go: "work_spawn" } },
     work_spawn: { prompt: "worker {{context.model}}", transitions: { next: "done" } },

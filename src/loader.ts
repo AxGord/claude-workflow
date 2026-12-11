@@ -1,25 +1,24 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import YAML from "yaml";
 import { ZodError } from "zod";
 import { resetDeliveredPrompts } from "./tools.js";
 import type { WorkflowDefinition, WorkflowFile } from "./types.js";
 import {
-  WorkflowDefinitionSchema,
+  ResolvedWorkflowSchema,
   WorkflowFileSchema,
   WorkflowFileObjectSchema,
   StateDefinitionSchema,
   ResourceObjectSchema,
   FanoutObjectSchema,
   ModelTableObjectSchema,
-  ModelRowObjectSchema,
-  ModelChoiceObjectSchema,
+  ModelSelectionObjectSchema,
 } from "./types.js";
 import { carryRules, expandRules } from "./brief-rules.js";
 import { stationWarnings } from "./stations.js";
 import { driverRefError } from "./driver.js";
 import { POOL_GATE_FILE } from "./pool-gate.js";
+import { parseWorkflowSource } from "./model-table-source.js";
 import { modelTableErrors } from "./model-table.js";
 import { resumeErrors } from "./resume.js";
 import {
@@ -85,9 +84,9 @@ function knownKeysAt(issuePath: readonly (string | number)[]): readonly string[]
   if (issuePath.length === 0) return Object.keys(WorkflowFileObjectSchema.shape);
   if (issuePath[0] === "model_table") {
     if (issuePath[1] === "rows" || issuePath[1] === "stages")
-      return Object.keys(ModelRowObjectSchema.shape);
-    if (issuePath[1] === "review") return Object.keys(ModelChoiceObjectSchema.shape);
-    return Object.keys(ModelTableObjectSchema.shape);
+      return Object.keys(ModelSelectionObjectSchema.shape);
+    if (issuePath[1] === "review") return Object.keys(ModelSelectionObjectSchema.shape);
+    return Object.keys(ModelTableObjectSchema.innerType().shape);
   }
   if (issuePath[2] === "retry") return ["max", "interval"];
   if (issuePath[2] === "resource") return Object.keys(ResourceObjectSchema.shape);
@@ -126,8 +125,8 @@ export class Loader {
   private _workflows: Map<string, WorkflowDefinition> = new Map();
   /** The names whose loaded definition is the project tier's own file. */
   private _projectNames: ReadonlySet<string> = new Set();
-  /** The files of the project tier that parsed and passed the schema (a later merge or validation can still refuse them: `broken()`). */
-  private _projectFiles: readonly TierEntry[] = [];
+  /** Parsed files by tier, including definitions shadowed by a higher tier. */
+  private _tiers: readonly Tier[] = [];
   private _untrusted: readonly UntrustedFile[] = [];
   private _broken: readonly BrokenFile[] = [];
   /** The bundled tier of the last load; a file that fails the next read keeps its entry here. */
@@ -225,10 +224,25 @@ export class Loader {
     return this._globalDir;
   }
 
-  /** The name and file of every project-tier file that passed the schema, one per name; a file in `broken()` failed later (its merge or validation). */
+  /** The project files that passed the schema, including any refused after resolving extends. */
   public projectFiles(): readonly { name: string; file: string }[] {
     this._syncTrust();
-    return this._projectFiles.map(({ file, def }) => ({ name: def.name, file }));
+    const project = this._projectDir && this._tiers.at(-1);
+    return project ? [...project.values()].map(({ file, def }) => ({ name: def.name, file })) : [];
+  }
+
+  /** Resolve and validate the specific file, even if a higher tier defines the same name. */
+  public getFile(file: string): WorkflowDefinition | undefined {
+    this._syncTrust();
+    for (const [tier, entries] of this._tiers.entries()) {
+      const entry = [...entries.values()].find(e => e.file === file);
+      if (!entry) continue;
+      const wf = Loader._resolveWorkflow(this._tiers, entry.def.name, tier);
+      const errors = this._validate(wf);
+      if (errors.length > 0) throw new Error(errors.join("; "));
+      return wf;
+    }
+    return undefined;
   }
 
   /** The workflows the project tier defines itself (not those it only inherits from below). */
@@ -357,9 +371,7 @@ export class Loader {
         found = Loader._find(tiers, name, found.tier - 1)
       ) {
         try {
-          const merged = WorkflowDefinitionSchema.parse(
-            Loader._expandRules(Loader._resolve(tiers, name, found.tier, [])),
-          );
+          const merged = Loader._resolveWorkflow(tiers, name, found.tier);
           const errors = this._validate(merged);
           if (errors.length === 0) {
             for (const w of stationWarnings(merged)) console.error(w);
@@ -395,9 +407,15 @@ export class Loader {
     }
     this._workflows = next;
     this._projectNames = own;
-    this._projectFiles = projectTier < 0 ? [] : [...tiers[projectTier].values()];
+    this._tiers = tiers;
     this._untrusted = untrusted;
     this._broken = failures;
+  }
+
+  private static _resolveWorkflow(tiers: readonly Tier[], name: string, tier: number) {
+    return ResolvedWorkflowSchema.parse(
+      Loader._expandRules(Loader._resolve(tiers, name, tier, [])),
+    );
   }
 
   /** The highest tier at or below `maxTier` that defines `name`. */
@@ -502,9 +520,7 @@ export class Loader {
     const tier = this._loadDir(dir, broken, undefined, true);
     for (const [name, entry] of tier) {
       try {
-        const errors = this._validate(
-          WorkflowDefinitionSchema.parse(Loader._expandRules(Loader._resolve([tier], name, 0, []))),
-        );
+        const errors = this._validate(Loader._resolveWorkflow([tier], name, 0));
         if (errors.length > 0)
           broken.push({ name, file: entry.file, reason: errors.join("; "), stale: false });
       } catch (err) {
@@ -541,7 +557,7 @@ export class Loader {
       const fp = path.join(dir, file);
       try {
         const raw = fs.readFileSync(fp, "utf-8");
-        const parsed = YAML.parse(raw);
+        const parsed = parseWorkflowSource(raw);
         const declared = (parsed as { name?: unknown } | null)?.name;
         const fallbackName = typeof declared === "string" ? declared : file.replace(/\.ya?ml$/, "");
         const checked = WorkflowFileSchema.safeParse(parsed);
@@ -627,6 +643,9 @@ export class Loader {
             `state "${name}" resets_visits must name another existing state: "${target}"`,
           );
       }
+
+      if (state.on_skip !== undefined && !stateNames.has(state.on_skip))
+        errors.push(`state "${name}" on_skip → unknown state "${state.on_skip}"`);
 
       if (state.on_exhausted !== undefined) {
         if (!stateNames.has(state.on_exhausted))
@@ -744,9 +763,11 @@ export class Loader {
     return errors;
   }
 
-  public validateReferences(): string[] {
+  public validateReferences(
+    workflows: ReadonlyMap<string, WorkflowDefinition> = this._workflows,
+  ): string[] {
     const errors: string[] = [];
-    for (const [wfName, wf] of this._workflows) {
+    for (const [wfName, wf] of workflows) {
       for (const [stateName, state] of Object.entries(wf.states)) {
         if (state.sub_workflow && !this._workflows.has(state.sub_workflow))
           errors.push(`${wfName}/${stateName}: sub_workflow "${state.sub_workflow}" not found`);
@@ -766,7 +787,9 @@ export class Loader {
    * Returns a flat list of error strings; non-empty result means the workflow set
    * references a non-existent required skill (typo or removed skill).
    */
-  public validateSkillReferences(): string[] {
+  public validateSkillReferences(
+    workflows: ReadonlyMap<string, WorkflowDefinition> = this._workflows,
+  ): string[] {
     const errors: string[] = [];
 
     const skillDirs: string[] = [];
@@ -777,7 +800,7 @@ export class Loader {
     const exists = (name: string): boolean =>
       skillDirs.some(d => fs.existsSync(path.join(d, name, "SKILL.md")));
 
-    for (const [wfName, wf] of this._workflows) {
+    for (const [wfName, wf] of workflows) {
       for (const [stateName, state] of Object.entries(wf.states)) {
         if (!state.skills) continue;
         for (const ref of state.skills) {

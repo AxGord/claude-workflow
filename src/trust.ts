@@ -11,8 +11,8 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import YAML from "yaml";
 import { ClaudeFolderTrust, folderTrustKeys } from "./claude-trust.js";
+import { parseWorkflowSource } from "./model-table-source.js";
 import { WorkflowFileSchema } from "./types.js";
 
 export const TRUST_FILE = "trusted-workflows.json";
@@ -266,7 +266,7 @@ export function actionFilesIn(dir: string, store: TrustStore, root: string): Act
     const raw = fs.readFileSync(file);
     let parsed;
     try {
-      parsed = WorkflowFileSchema.safeParse(YAML.parse(raw.toString("utf8")));
+      parsed = WorkflowFileSchema.safeParse(parseWorkflowSource(raw.toString("utf8")));
     } catch {
       continue;
     }

@@ -108,6 +108,14 @@ Ask the agent to run it. It calls `start` with `workflow: "ship"` and gets the p
 call returns the next prompt. The `test` state runs by itself and routes on the exit code: a failure goes back to `do`.
 Open `http://localhost:3100` to watch the session and its graph.
 
+Workflow model tables declare each stage’s difficulty ranges. An optional stage can leave gaps.
+A state whose stages all lack a range follows its `on_skip` route. At session start, project settings
+can replace the ranges of a declared stage. Use `wf-validate --project <dir> <file.yaml>` to check a
+workflow with that project’s overrides.
+
+Migrate existing YAML and settings JSON with `wf-validate --convert-model-table <file>...` before
+restarting the engine. The converter preserves YAML comments.
+
 ## Documentation
 
 The full documentation is the site **https://axgord.github.io/claude-workflow/** (sources in `docs/`).

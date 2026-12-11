@@ -474,6 +474,7 @@ function renderDetail(session) {
     const actorHtml = h.actor ? ` <span class="actor ${actorClass(h.actor)}">${escapeHtml(h.actor)}</span>` : '';
     const detailHtml = h.detail ? ` <span class="detail">(${escapeHtml(h.detail)})</span>` : '';
     if (h.event === 'action') return `<div class="entry">[${h.frame}] ${ui.square()}<span class="auto">[auto]</span> ${escapeHtml(h.from || '')} → ${escapeHtml(h.to || '')}${detailHtml}</div>`;
+    if (h.event === 'skip') return `<div class="entry">[${h.frame}] ${escapeHtml(h.detail || '')}</div>`;
     if (h.event === 'skill_gate') return `<div class="entry">[${h.frame}] <span class="skills">[skills]</span> ${escapeHtml(h.from || '')} → ${escapeHtml(h.to || '')}</div>`;
     if (h.event) return `<div class="entry">[${h.frame}] ${escapeHtml(h.event)}${h.workflow ? ' (' + escapeHtml(h.workflow) + ')' : ''}${actorHtml}</div>`;
     return `<div class="entry">[${h.frame}] ${escapeHtml(h.from || '')} → ${escapeHtml(h.to || '')} via "${escapeHtml(h.via || '')}"${actorHtml}</div>`;

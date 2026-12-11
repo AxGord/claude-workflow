@@ -7,7 +7,7 @@ import YAML from "yaml";
 import { describe, expect, it } from "vitest";
 import type { LedgerEntry } from "./ledger.js";
 import { chooseStages } from "./model-table.js";
-import type { ModelTable } from "./types.js";
+import { ModelTableObjectSchema } from "./types.js";
 import {
   assertUseCaseClean,
   foldUseCase,
@@ -177,8 +177,20 @@ describe("a stage's row at a difficulty (stageRow) is the engine's own lookup", 
     it(`${name}: every stage, every difficulty`, () => {
       const stages = Object.keys(table);
       expect(stages.length).toBeGreaterThan(0);
+      const ranges = Object.fromEntries(
+        Object.entries(table).map(([name, rows]) => [
+          name,
+          Object.fromEntries(
+            rows.map((row, i) => [
+              `${row.from ?? (rows[i - 1]?.upto ?? 0) + 1}-${row.upto}`,
+              `${row.model} ${row.effort}`,
+            ]),
+          ),
+        ]),
+      );
+      const engineTable = ModelTableObjectSchema.parse({ stages: ranges });
       for (let d = 1; d <= 10; d++) {
-        const engine = chooseStages({ stages: table } as unknown as ModelTable, d, {});
+        const engine = chooseStages(engineTable, d, {});
         for (const stage of stages)
           expect(stageRow(table, stage, d), `${stage} at ${d}`).toEqual({
             model: engine[stage].model,

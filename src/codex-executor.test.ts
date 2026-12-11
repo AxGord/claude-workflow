@@ -26,7 +26,7 @@ import { Pool, type PoolState } from "./pool.js";
 import { processStart } from "./process.js";
 import { editQueueLine, formatTask, planPick, readQueue, setQueueHeaderKey } from "./queue.js";
 import { cleanupDir, createTestEngine, isolatePoolDir } from "./test-helpers.js";
-import { ModelTableObjectSchema, type ModelTable } from "./types.js";
+import { ModelTableObjectSchema } from "./types.js";
 
 const SRC = path.dirname(fileURLToPath(import.meta.url));
 
@@ -47,49 +47,28 @@ const tmp = (tag: string): string => {
   return d;
 };
 
-const CODEX_ROW = {
-  upto: 10,
-  model: "codex:gpt-6.1-terra",
-  effort: "high",
-  account: "w1",
-  fallback: { model: "opus", effort: "high" },
-} as const;
-
-const TABLE: ModelTable = {
-  stages: {
-    plan: [{ ...CODEX_ROW }],
-    execute: [{ ...CODEX_ROW }],
-    review: [{ upto: 10, model: "opus", effort: "high" }],
-  },
+const CODEX = {
+  "1-10": { model: "codex:gpt-6.1-terra", effort: "high", account: "w1", fallback: "opus high" },
 };
+const SOURCE = { stages: { plan: CODEX, execute: CODEX, review: { "1-10": "opus high" } } };
+const TABLE = ModelTableObjectSchema.parse(SOURCE);
 
 describe("model_table Codex rows", () => {
   it("parses a Codex row and names what it lacks or a Claude row carries", () => {
-    expect(ModelTableObjectSchema.parse({ stages: { plan: [CODEX_ROW] } })).toBeTruthy();
-    expect(
-      modelTableErrors(
-        {
-          stages: {
-            plan: [{ upto: 10, model: "codex:x", effort: "high" }],
-            fix: [{ upto: 10, model: "opus", effort: "ultra", account: "w1" }],
-            execute: [
-              {
-                upto: 10,
-                model: "codex:y",
-                effort: "high",
-                account: "w1",
-                fallback: { model: "codex:z", effort: "high" },
-              },
-            ],
-          },
+    const bad = ModelTableObjectSchema.safeParse({
+      stages: {
+        plan: { "1-10": "codex:x high" },
+        fix: { "1-10": { model: "opus", effort: "ultra", account: "w1" } },
+        execute: {
+          "1-10": { model: "codex:y", effort: "high", account: "w1", fallback: "codex:z high" },
         },
-        new Set(),
-      ),
-    ).toEqual([
-      'model_table stage "plan" row 1: a Codex row needs `account` (a name settings.json `codex.accounts` maps)',
-      'model_table stage "plan" row 1: a Codex row needs `fallback: { model, effort }` (the Claude row the stage runs on without Codex)',
-      'model_table stage "fix" row 1: `account`, effort `ultra` belong(s) to a Codex row (model `codex:<id>`)',
-      'model_table stage "execute" row 1: a Codex row\'s `fallback` is a Claude model, not another Codex one',
+      },
+    });
+    expect(bad.error?.issues.map(issue => [issue.path.join("."), issue.message])).toEqual([
+      ["stages.plan.1-10", "a Codex row needs account"],
+      ["stages.plan.1-10", "a Codex row needs fallback: <model> <effort>"],
+      ["stages.fix.1-10", "account, fallback and ultra belong to a Codex row"],
+      ["stages.execute.1-10.fallback", "expected a Claude fallback as <model> <effort>"],
     ]);
     expect(modelTableErrors(TABLE, new Set())).toEqual([]);
   });
@@ -129,8 +108,8 @@ describe("model_table Codex rows", () => {
   });
 
   it.each([
-    { mode: "claude", model: CODEX_ROW.fallback.model, fallback: "codex w1 usage limit" },
-    { mode: "wait", model: CODEX_ROW.model, fallback: undefined },
+    { mode: "claude", model: "opus", fallback: "codex w1 usage limit" },
+    { mode: "wait", model: CODEX["1-10"].model, fallback: undefined },
   ])(
     "engine writes of executor and executor_fallback re-derive stage rows in $mode mode",
     async ({ mode, model, fallback }) => {
@@ -144,7 +123,7 @@ describe("model_table Codex rows", () => {
       const { engine, storage } = createTestEngine({
         task: {
           initial: "work",
-          model_table: TABLE,
+          model_table: SOURCE,
           states: {
             work: { prompt: "{{context.model_plan}}", transitions: { done: "end" } },
             end: { terminal: true, outcome: "complete" },
@@ -154,7 +133,7 @@ describe("model_table Codex rows", () => {
       const s = await engine.start("task", undefined, undefined, project);
       await engine.setContext(s.sessionId, "difficulty", 3);
       await engine.setContext(s.sessionId, "executor", "codex");
-      expect(storage.read(s.sessionId)!.context.model_plan).toBe(CODEX_ROW.model);
+      expect(storage.read(s.sessionId)!.context.model_plan).toBe(CODEX["1-10"].model);
       await engine.setContext(s.sessionId, "executor_fallback", "codex w1 usage limit");
       const context = storage.read(s.sessionId)!.context;
       expect(context.model_plan).toBe(model);

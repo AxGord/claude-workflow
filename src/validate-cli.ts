@@ -1,10 +1,9 @@
 #!/usr/bin/env node
 // wf-validate: does a project's workflow files still load? A check for a pre-commit or gate step of a
 // project that tracks `.claude/workflows`, outside any session: it builds the SAME Loader the server
-// builds (bundled templates, the global directory, the directory under test as the project tier) and
-// reports what that loader says; there is no second validator. It only reads: no state directory, no
-// session, no server, and no trust question (nothing it loads runs, so exec/fetch files are checked too).
-//   wf-validate [<file.yaml | dir>...]   default: .claude/workflows of the cwd
+// builds and reports its YAML validation. --project also checks the named project's settings.
+// The conversion mode rewrites the named files in place. Neither mode runs workflows.
+//   wf-validate [--project <dir>] [<file.yaml | dir>...]
 // One line per file: `ok <name>`, or `fail <file>: <the loader's reason>`; `warn <name>: ...` lines for
 // what the server only warns about at start (a sub_workflow or skill that is not there, a station
 // without a prompt) never change the exit status. A directory that does not exist is a note, not a failure.
@@ -13,14 +12,19 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
 import { Loader } from "./loader.js";
+import { convertModelTable } from "./model-table-convert.js";
 import { POOL_GATE_FILE } from "./pool-gate.js";
+import { assertNoProjectModelStages, projectModelTable } from "./project-settings.js";
 import { stationWarnings } from "./stations.js";
 import { TrustStore } from "./trust.js";
+import type { WorkflowDefinition } from "./types.js";
 import { workflowDirs } from "./workflow-dirs.js";
 
 export const VALIDATE_USAGE =
-  "usage: wf-validate [<file.yaml | dir>...]  (default: .claude/workflows)";
+  "usage: wf-validate [--project <dir>] [<file.yaml | dir>...]  (default: .claude/workflows)\n" +
+  "       wf-validate --convert-model-table <file>...";
 
 export interface ValidateResult {
   readonly lines: readonly string[];
@@ -54,22 +58,33 @@ function validateDir(
   only: string | undefined,
   env: NodeJS.ProcessEnv,
   cwd: string,
+  projectCwd?: string,
 ): { lines: string[]; ok: boolean } {
   const dirs = workflowDirs(env, cwd);
-  const scratch: string[] = [];
+  const isBundled = real(dir) === real(dirs.bundled);
+  const isGlobal = !isBundled && real(dir) === real(dirs.global);
+  // A shared file can extend a workflow in the server's project tier. --project selects
+  // settings for the second check; the YAML still resolves against the same catalogue.
+  const serverProject =
+    dirs.project && fs.statSync(dirs.project, { throwIfNoEntry: false })?.isDirectory()
+      ? dirs.project
+      : null;
+  const projectDir = isBundled || isGlobal ? serverProject : dir;
+  let scratch: string | undefined;
   try {
-    let global = dirs.global;
-    // A missing global directory is not created for a read (the loader would); the directory under
-    // test is its own tier, not also the global one.
-    if (!fs.existsSync(global) || real(global) === real(dir)) {
-      global = fs.mkdtempSync(path.join(os.tmpdir(), "wf-validate-"));
-      scratch.push(global);
+    let global = isGlobal ? dir : dirs.global;
+    // The loader creates a missing global directory. Validation keeps that write in scratch space.
+    if (!fs.existsSync(global) || (isBundled && real(global) === real(dir))) {
+      scratch = fs.mkdtempSync(path.join(os.tmpdir(), "wf-validate-"));
+      global = scratch;
     }
-    const loader = quiet(() => new Loader(dirs.bundled, global, dir, TrustStore.describeOnly()));
+    const loader = quiet(
+      () =>
+        new Loader(isBundled ? dir : dirs.bundled, global, projectDir, TrustStore.describeOnly()),
+    );
     const broken = new Map(loader.broken().map(b => [b.file, b.reason]));
-    const loaded = new Map(loader.projectFiles().map(f => [f.file, f.name]));
     const lines: string[] = [];
-    const names: string[] = [];
+    const checked = new Map<string, WorkflowDefinition>();
     let ok = true;
     const files = fs
       .readdirSync(dir)
@@ -78,32 +93,58 @@ function validateDir(
       .filter(f => only === undefined || f === only)
       .sort();
     for (const file of files) {
-      const reason = broken.get(file);
-      const name = loaded.get(file);
-      if (reason !== undefined) {
+      try {
+        const reason = broken.get(file);
+        if (reason !== undefined) throw new Error(reason);
+        const wf = loader.getFile(file);
+        if (!wf)
+          throw new Error(
+            "not loaded (another file of this directory declares the same name and replaced it)",
+          );
+        if (projectCwd !== undefined) {
+          if (wf.model_table) projectModelTable(projectCwd, wf.name, wf.model_table, wf.states);
+          else assertNoProjectModelStages(projectCwd, wf.name);
+        }
+        checked.set(wf.name, wf);
+        lines.push(`ok ${wf.name}`);
+      } catch (err) {
         ok = false;
-        lines.push(`fail ${file}: ${reason}`);
-      } else if (name === undefined) {
-        ok = false;
-        lines.push(
-          `fail ${file}: not loaded (another file of this directory declares the same name and replaced it)`,
-        );
-      } else {
-        names.push(name);
-        lines.push(`ok ${name}`);
+        lines.push(`fail ${file}: ${(err as Error).message}`);
       }
     }
     if (files.length === 0) lines.push(`note: no workflow files in ${dir}`);
-    for (const name of names) {
-      const def = loader.get(name);
-      for (const w of def ? stationWarnings(def) : []) lines.push(`warn ${name}: ${w}`);
-    }
-    for (const w of [...loader.validateReferences(), ...loader.validateSkillReferences()])
-      if (names.some(n => w.startsWith(`${n}/`))) lines.push(`warn ${w}`);
+    for (const [name, def] of checked)
+      for (const w of stationWarnings(def)) lines.push(`warn ${name}: ${w}`);
+    for (const w of [
+      ...loader.validateReferences(checked),
+      ...loader.validateSkillReferences(checked),
+    ])
+      lines.push(`warn ${w}`);
     return { lines, ok };
   } finally {
-    for (const d of scratch) fs.rmSync(d, { recursive: true, force: true });
+    if (scratch) fs.rmSync(scratch, { recursive: true, force: true });
   }
+}
+
+function convertFiles(files: readonly string[], cwd: string): ValidateResult {
+  if (!files.length || files.some(file => file.startsWith("-")))
+    return { lines: [VALIDATE_USAGE], code: 2 };
+  const lines: string[] = [];
+  let ok = true;
+  for (const file of files) {
+    const target = path.resolve(cwd, file);
+    try {
+      const json = target.endsWith(".json");
+      if (!json && !YAML_FILE.test(target)) throw new Error("expected a .yaml, .yml or .json file");
+      const { text, changed } = convertModelTable(fs.readFileSync(target, "utf8"), json);
+      if (changed) fs.writeFileSync(target, text);
+      lines.push(`${changed ? "converted" : "unchanged"} ${target}`);
+    } catch (err) {
+      ok = false;
+      lines.push(`fail ${target}: ${(err as Error).message}`);
+    }
+  }
+  return { lines, code: ok ? 0 : 1 };
 }
 
 /** What `wf-validate <args>` prints and exits with, run from `cwd`. */
@@ -113,9 +154,24 @@ export function runValidate(
   cwd: string = process.cwd(),
 ): ValidateResult {
   if (args.includes("-h") || args.includes("--help")) return { lines: [VALIDATE_USAGE], code: 0 };
-  const flag = args.find(a => a.startsWith("-"));
-  if (flag !== undefined) return { lines: [`unknown argument ${flag}`, VALIDATE_USAGE], code: 2 };
-  const targets = args.length > 0 ? args : [path.join(".claude", "workflows")];
+  if (args[0] === "--convert-model-table") return convertFiles(args.slice(1), cwd);
+  let parsed;
+  try {
+    parsed = parseArgs({
+      args: [...args],
+      options: { project: { type: "string" } },
+      allowPositionals: true,
+    });
+  } catch (err) {
+    return { lines: [(err as Error).message, VALIDATE_USAGE], code: 2 };
+  }
+  const projectCwd =
+    parsed.values.project === undefined ? undefined : path.resolve(cwd, parsed.values.project);
+  if (projectCwd && !fs.statSync(projectCwd, { throwIfNoEntry: false })?.isDirectory())
+    return { lines: [`fail ${projectCwd}: expected a project directory`], code: 1 };
+  const targets = parsed.positionals.length
+    ? parsed.positionals
+    : [path.join(".claude", "workflows")];
   const lines: string[] = [];
   let ok = true;
   for (const arg of targets) {
@@ -135,8 +191,8 @@ export function runValidate(
     }
     try {
       const r = stat.isDirectory()
-        ? validateDir(target, undefined, env, cwd)
-        : validateDir(path.dirname(target), target, env, cwd);
+        ? validateDir(target, undefined, env, cwd, projectCwd)
+        : validateDir(path.dirname(target), target, env, cwd, projectCwd);
       lines.push(...r.lines);
       ok &&= r.ok;
     } catch (err) {

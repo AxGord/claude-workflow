@@ -9,12 +9,12 @@ max_transitions: 50
 model_table:
   stages:
     execute:
-      - { upto: 6, model: sonnet, effort: high }
-      - { upto: 8, model: opus, effort: high }
-      - { upto: 10, model: opus, effort: xhigh }
+      1-6: sonnet high
+      7-8: opus high
+      9-10: opus xhigh
     review:
-      - { upto: 8, model: opus, effort: high }
-      - { upto: 10, model: opus, effort: xhigh }
+      1-8: opus high
+      9-10: opus xhigh
 
 states:
   classify:

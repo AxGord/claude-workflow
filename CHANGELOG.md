@@ -27,6 +27,25 @@
   after three fixes and the fourth-FIXES cap; `src/engine-task-codex.test.ts` pins the driver and fallback budgets.
   `src/review-visits-verify-only-fix.test.ts`, `src/blocked-routes-back-to-codex-fix.test.ts`, and
   `src/parent-edited-review.test.ts` cover the revised visit limits and parent-directed routes.
+- **BREAKING — difficulty ranges in model tables.** Declare ascending `N-M` or `N` keys
+  in each stage. Execute and fix cover 1–10. Other stages can leave gaps, and a state that
+  reads only uncovered stages follows `on_skip` and records the skip in history.
+  Before restart, run `wf-validate --convert-model-table <file>...` on old workflow YAML
+  and project and local settings JSON. The bundled workflows retain their model choices.
+  `src/stage-row-gates-step.test.ts` pins difficulties 2, 5 and 8, Codex choices and
+  fallback, partial coverage and rescoring, entry routes, cycles and caps, review choices, load refusals,
+  singleton order, escalation, default Codex gaps, and bundled, YAML and JSON migration.
+  **Settings overrides can only replace stages declared in YAML.** Each tier validates the
+  resolved YAML alone. Session start checks the starting project's overrides. Use
+  `wf-validate --project <dir> <file.yaml>` to check both before starting.
+  `src/stage-row-gates-step.test.ts` covers same-name fallback, YAML gaps that settings would
+  fill, and project-specific refusal of an undeclared stage, execute gap or missing skip route.
+  It also pins refusal by both `wf-validate --project` and `start` when settings name a stage
+  for a workflow with no YAML model table.
+  `src/default-codex-rows.test.ts` covers foreign starts and a global heir of a server-project base.
+  `src/model-table.test.ts` covers undeclared references in a global file.
+  `src/stage-row-gates-step.test.ts` also pins "resolves review class accounts with only execute ranges"
+  for both executor selection orders and "preserves the fallback header and child comments when compacting a YAML choice."
 
 - Retained gate output prioritizes diagnostic lines over passing tests whose names mention failures
   or errors. `src/gate-output-passing-repro.test.ts` pins the reported Vitest failure;

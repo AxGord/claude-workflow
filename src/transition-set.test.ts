@@ -5,14 +5,7 @@ import { Engine } from "./engine.js";
 import { Executor } from "./executor.js";
 import { registerTools } from "./tools.js";
 import { InMemoryStorage, cleanupDir, createFixtureDir, createTestLoader } from "./test-helpers.js";
-import type { ModelTable } from "./types.js";
-
-const TABLE: ModelTable = {
-  rows: [
-    { upto: 5, model: "sonnet", effort: "high" },
-    { upto: 10, model: "opus", effort: "high" },
-  ],
-};
+const TABLE = { stages: { execute: { "1-5": "sonnet high", "6-10": "opus high" } } };
 
 const WF = {
   initial: "claim",

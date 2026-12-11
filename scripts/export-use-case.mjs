@@ -33,7 +33,6 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import YAML from "yaml";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -76,10 +75,9 @@ function readLedger(file) {
 async function projectSnapshot({ project, workflow, projectDir, args, stats, workflowFacts }) {
   const { exclusiveHoldOn, readQueue } = await load("queue.js");
   const queue = args.queue ?? path.join(projectDir, ".claude", "batch", "queue.yaml");
+  const { parseWorkflowSource } = await load("model-table-source.js");
   const yaml = name =>
-    YAML.parse(fs.readFileSync(path.join(projectDir, ".claude", "workflows", `${name}.yaml`), "utf8"), {
-      merge: true,
-    });
+    parseWorkflowSource(fs.readFileSync(path.join(projectDir, ".claude", "workflows", `${name}.yaml`), "utf8"), true);
   const dated = args["model-table"];
   return {
     project,
@@ -89,7 +87,7 @@ async function projectSnapshot({ project, workflow, projectDir, args, stats, wor
     workflow: workflowFacts(
       yaml(workflow),
       yaml(args.worker ?? "slice-worker"),
-      dated === undefined ? undefined : YAML.parse(fs.readFileSync(dated, "utf8"), { merge: true }),
+      dated === undefined ? undefined : parseWorkflowSource(fs.readFileSync(dated, "utf8"), true),
     ),
     stats,
   };

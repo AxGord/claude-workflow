@@ -1549,7 +1549,7 @@ describe("session priority levels", () => {
       await expect(engine.start("p", undefined, undefined, broken)).rejects.toThrow(
         /settings\.json/,
       );
-      // an explicit level never reads the file
+      // An explicit level skips the settings lookup for priority.
       const ok = await engine.start("p", undefined, undefined, broken, "low");
       expect(levelOf(ok.sessionId)).toBe("low");
       await engine.abort(ok.sessionId);

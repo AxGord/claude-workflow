@@ -871,6 +871,7 @@ export function registerTools(
             return `  [${h.frame}] [auto] ${h.from} --${detailStr}--> ${h.to} at ${h.at}`;
           if (h.event === "skill_gate")
             return `  [${h.frame}] [auto] ${h.from} --skills--> ${h.to} at ${h.at}`;
+          if (h.event === "skip") return `  [${h.frame}] ${h.detail} at ${h.at}`;
           if (h.event === "model") return `  [${h.frame}] model_table: ${h.detail} at ${h.at}`;
           if (h.event)
             return `  [${h.frame}] ${h.event}${h.workflow ? ` (${h.workflow})` : ""}${actorStr} at ${h.at}`;
@@ -941,7 +942,7 @@ export function registerTools(
     "transition",
     {
       description:
-        "Transition to the next state in the active workflow. If the new state has a sub_workflow, it auto-pushes. If terminal, it auto-pops to parent. An unlinked opted-in dispatcher reaching report, collect or dispatch shows its DRIVER handoff. `set` = {key: value, ...} written to the context FIRST, in order, then the transition is taken, in one call (a key this transition or the state it leads to reads: pass it here, not in a context_set sent in the same parallel batch, which has no ordering guarantee). All or nothing: a refused key or a refused transition writes none of them. A context_set that is not in `set` must have RETURNED first.",
+        "Transition to the next state in the active workflow. If the new state has a sub_workflow, it auto-pushes. If terminal, it auto-pops to parent. A state whose referenced model stages all have difficulty gaps follows its on_skip route. An unlinked opted-in dispatcher reaching report, collect or dispatch shows its DRIVER handoff. `set` = {key: value, ...} written to the context FIRST, in order, then the transition is taken, in one call (a key this transition or the state it leads to reads: pass it here, not in a context_set sent in the same parallel batch, which has no ordering guarantee). All or nothing: a refused key or a refused transition writes none of them. A context_set that is not in `set` must have RETURNED first.",
       annotations: ENGINE_STATE_ONLY,
       inputSchema: z
         .object({

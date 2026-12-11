@@ -1,0 +1,59 @@
+# Bundled tables immediately before the difficulty range migration.
+batch-task.yaml:
+  model_table:
+    stages:
+      plan:
+        - { upto: 3, model: sonnet, effort: high }
+        - { upto: 6, model: opus, effort: high }
+        - { upto: 8, model: opus, effort: high }
+        - { upto: 10, model: opus, effort: xhigh }
+      execute:
+        - { upto: 3, model: sonnet, effort: high }
+        - { upto: 6, model: sonnet, effort: high }
+        - { upto: 8, model: opus, effort: high }
+        - { upto: 10, model: opus, effort: xhigh }
+      review:
+        - { upto: 8, model: opus, effort: high }
+        - { upto: 10, model: opus, effort: xhigh }
+      review_verify:
+        - { upto: 10, model: sonnet, effort: high }
+      fix:
+        - { upto: 6, model: sonnet, effort: high }
+        - { upto: 10, model: opus, effort: high }
+    escalate:
+      work: 3
+    review:
+      light: { model: sonnet, effort: medium }
+
+bug-fix.yaml:
+  model_table:
+    stages:
+      execute:
+        - { upto: 6, model: sonnet, effort: high }
+        - { upto: 8, model: opus, effort: high }
+        - { upto: 10, model: opus, effort: xhigh }
+      review:
+        - { upto: 8, model: opus, effort: high }
+        - { upto: 10, model: opus, effort: xhigh }
+
+coding.yaml:
+  model_table:
+    stages:
+      execute:
+        - { upto: 6, model: sonnet, effort: high }
+        - { upto: 8, model: opus, effort: high }
+        - { upto: 10, model: opus, effort: xhigh }
+      review:
+        - { upto: 8, model: opus, effort: high }
+        - { upto: 10, model: opus, effort: xhigh }
+
+curator.yaml:
+  model_table:
+    stages:
+      # `execute` is required by the loader; here it only sets the fallback `model` / `effort`.
+      execute:
+        - { upto: 10, model: sonnet, effort: high }
+      judge:
+        - { upto: 10, model: sonnet, effort: high }
+      verify:
+        - { upto: 10, model: sonnet, effort: high }

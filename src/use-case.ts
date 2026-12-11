@@ -8,8 +8,8 @@
 import path from "node:path";
 import { bandOf } from "./calibration.js";
 import { wholeUsd, type LedgerEntry } from "./ledger.js";
-import type { ModelTable } from "./types.js";
-import type { PathFacts } from "./use-case-path.js";
+import { DIFFICULTY_MIN, ModelRangesSchema } from "./types.js";
+import type { PathFacts, TableRow } from "./use-case-path.js";
 
 export interface UseCaseOptions {
   /** The project's directory name (the basename of its git root): the only project read. */
@@ -390,8 +390,9 @@ export function workflowFacts(
 ): WorkflowFacts {
   if (!isDoc(pipeline) || !isDoc(worker) || !isDoc(tableFrom))
     throw new Error("a workflow file is not a mapping");
-  const table = tableFrom.model_table as ModelTable | undefined;
-  if (!table?.stages) throw new Error("slice-pipeline: no model_table.stages");
+  const table = tableFrom.model_table;
+  if (!isDoc(table) || !isDoc(table.stages))
+    throw new Error("slice-pipeline: no model_table.stages");
   const driver = pipeline.driver;
   if (!isDoc(driver) || typeof driver.model !== "string" || typeof driver.effort !== "string")
     throw new Error("slice-pipeline: no driver block with a model and an effort");
@@ -439,10 +440,23 @@ export function workflowFacts(
   if (typeof land_lock !== "string") throw new Error("slice-pipeline: land holds no lock");
   return {
     table: Object.fromEntries(
-      Object.entries(table.stages).map(([name, rows]) => [
-        name,
-        rows.map(r => ({ upto: r.upto, model: r.model, effort: r.effort })),
-      ]),
+      Object.entries(table.stages).map(([name, ranges]) => {
+        // The exporter also accepts a dated copy from before the model table migration.
+        const rows: readonly TableRow[] = Array.isArray(ranges)
+          ? (ranges as TableRow[])
+          : ModelRangesSchema.parse(ranges);
+        return [
+          name,
+          rows.map(({ from, upto, model, effort }, i) => ({
+            ...(from !== undefined && from !== (rows[i - 1]?.upto ?? DIFFICULTY_MIN - 1) + 1
+              ? { from }
+              : {}),
+            upto,
+            model,
+            effort,
+          })),
+        ];
+      }),
     ),
     driver: { model: driver.model, effort: driver.effort },
     recon_from,

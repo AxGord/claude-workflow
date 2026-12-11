@@ -3,7 +3,7 @@
 // curator-counts.ts reads git and the ledger and calls it.
 import { bandOf, reviewRounds, stageSpend } from "./calibration.js";
 import type { LedgerEntry } from "./ledger.js";
-import { DIFFICULTY_MAX, DIFFICULTY_MIN } from "./types.js";
+import { DIFFICULTY_MAX, DIFFICULTY_MIN, ModelRangesSchema } from "./types.js";
 
 /** A cell with fewer lands than this on either side is thin: its figures are noise, not evidence. */
 export const THIN_BELOW = 5;
@@ -11,35 +11,41 @@ export const THIN_BELOW = 5;
 /** A stage's pick by difficulty (1..10): `model/effort`. */
 export type StagePicks = ReadonlyMap<number, string>;
 
-/**
- * The `model_table:` of a parsed workflow as picks per stage: each `stages.<name>` list, and `rows` as the
- * `execute` stage when `stages.execute` does not replace it. Rows are read as written (`upto`, `model`, `effort`);
- * a malformed row ends its stage's list. `escalate` and `review` (by review class) are not stage rows.
- */
+/** The picks written in a workflow revision, including revisions before the range migration. */
 export function stagePicks(doc: unknown): Map<string, StagePicks> {
   const out = new Map<string, StagePicks>();
   const table = (doc as { model_table?: unknown } | null | undefined)?.model_table;
   if (typeof table !== "object" || table === null) return out;
   const t = table as { rows?: unknown; stages?: unknown };
-  const lists: [string, unknown][] = [];
-  if (typeof t.stages === "object" && t.stages !== null)
-    for (const [name, rows] of Object.entries(t.stages)) lists.push([name, rows]);
-  if (!lists.some(([name]) => name === "execute")) lists.push(["execute", t.rows]);
-  for (const [name, rows] of lists) {
-    if (!Array.isArray(rows)) continue;
-    const picks = new Map<number, string>();
-    let from = DIFFICULTY_MIN;
-    for (const r of rows) {
-      const row = r as { upto?: unknown; model?: unknown; effort?: unknown } | null;
-      if (typeof row?.upto !== "number" || typeof row.model !== "string") break;
-      const effort = typeof row.effort === "string" ? row.effort : "-";
-      for (let d = from; d <= Math.min(row.upto, DIFFICULTY_MAX); d++)
-        picks.set(d, `${row.model}/${effort}`);
-      from = Math.max(from, row.upto + 1);
+  const stages = new Map(Object.entries(t.stages ?? {}));
+  if (!stages.has("execute") && t.rows !== undefined) stages.set("execute", t.rows);
+  for (const [name, values] of stages) {
+    if (Array.isArray(values)) {
+      out.set(name, legacyStagePicks(values));
+      continue;
     }
+    const rows = ModelRangesSchema.safeParse(values);
+    if (!rows.success) continue;
+    const picks = new Map<number, string>();
+    for (const { from, upto, model, effort } of rows.data)
+      for (let d = from; d <= upto; d++) picks.set(d, `${model}/${effort}`);
     out.set(name, picks);
   }
   return out;
+}
+
+function legacyStagePicks(rows: readonly unknown[]): StagePicks {
+  const picks = new Map<number, string>();
+  let from = DIFFICULTY_MIN;
+  for (const r of rows) {
+    const row = r as { upto?: unknown; model?: unknown; effort?: unknown } | null;
+    if (typeof row?.upto !== "number" || typeof row.model !== "string") break;
+    const effort = typeof row.effort === "string" ? row.effort : "-";
+    for (let d = from; d <= Math.min(row.upto, DIFFICULTY_MAX); d++)
+      picks.set(d, `${row.model}/${effort}`);
+    from = Math.max(from, row.upto + 1);
+  }
+  return picks;
 }
 
 export interface RowChange {

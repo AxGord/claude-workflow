@@ -17,31 +17,28 @@ import { projectCodexWhenAllLimited } from "./project-settings.js";
 import { parseQueue, planPick } from "./queue.js";
 import { formatStatus } from "./tools.js";
 import { cleanupDir, createTestEngine, isolatePoolDir } from "./test-helpers.js";
-import type { ModelTable } from "./types.js";
+import { WorkflowFileSchema, ModelTableObjectSchema } from "./types.js";
 
 // ENG-CODEX-ALL-STAGES: a task opted in to Codex runs EVERY stage of its workflow's model_table on Codex; settings
 // `codex.when_all_limited: wait` holds a stage whose accounts are all limited until the earliest reset instead of
 // running it on Claude. A status line names the stages that ran on each executor.
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-const opus = (upto: number, effort: "medium" | "high" = "high") => ({
-  upto,
-  model: "opus",
-  effort,
-});
+const standard = { "1-3": "opus high", "4-6": "opus high", "7-10": "opus high" };
 
 /** The anyparse slice-pipeline model_table: every stage on opus, stages beyond plan/execute/fix/review. */
-const SLICE_PIPELINE: ModelTable = {
+const SOURCE = {
   stages: {
-    recon: [opus(10, "medium")],
-    split: [opus(10)],
-    review: [opus(3), opus(6), opus(10)],
-    review_verify: [opus(10)],
-    plan: [opus(3), opus(6), opus(10)],
-    execute: [opus(3), opus(6), opus(10)],
-    fix: [opus(3), opus(6), opus(10)],
+    recon: { "1-10": "opus medium" },
+    split: { "1-10": "opus high" },
+    review: standard,
+    review_verify: { "1-10": "opus high" },
+    plan: standard,
+    execute: standard,
+    fix: standard,
   },
 };
+const SLICE_PIPELINE = ModelTableObjectSchema.parse(SOURCE);
 
 const dirs: string[] = [];
 let pool = { dir: "", restore: (): void => {} };
@@ -97,21 +94,23 @@ describe("an opted-in task runs every model_table stage on Codex", () => {
     const table = withDefaultCodexRows(SLICE_PIPELINE, "codex-w1");
     const out = applyModelTable(opted(), table, {}, CHANGED)!.context;
     const ran = Object.fromEntries(
-      Object.keys(SLICE_PIPELINE.stages!).map(s => [s, out[`model_${s}`]]),
+      Object.keys(SLICE_PIPELINE.stages).map(s => [s, out[`model_${s}`]]),
     );
     expect(ran).toEqual(
       Object.fromEntries(
-        Object.keys(SLICE_PIPELINE.stages!).map(s => [s, expect.stringMatching(/^codex:/)]),
+        Object.keys(SLICE_PIPELINE.stages).map(s => [s, expect.stringMatching(/^codex:/)]),
       ),
     );
   });
 
   it("covers a stage name no engine list knows, with the difficulty bands and the table's row as fallback", () => {
     const t = withDefaultCodexRows(
-      { stages: { execute: [opus(10)], triage_2: [opus(5), opus(10)] } },
+      ModelTableObjectSchema.parse({
+        stages: { execute: standard, triage_2: { "1-5": "opus high", "6-10": "opus high" } },
+      }),
       "a",
     );
-    expect(t.stages!.triage_2.map(r => [r.upto, r.model, r.fallback?.model])).toEqual([
+    expect(t.stages.triage_2.map(r => [r.upto, r.model, r.fallback?.model])).toEqual([
       [3, "codex:gpt-6.1-terra", "opus"],
       [5, "codex:gpt-6.2-sol", "opus"],
       [6, "codex:gpt-6.2-sol", "opus"],
@@ -125,12 +124,12 @@ describe("an opted-in task runs every model_table stage on Codex", () => {
     for (const file of fs
       .readdirSync(path.join(ROOT, "templates"))
       .filter(f => f.endsWith(".yaml"))) {
-      const wf = parse(fs.readFileSync(path.join(ROOT, "templates", file), "utf8")) as {
-        model_table?: ModelTable;
-      };
+      const wf = WorkflowFileSchema.parse(
+        parse(fs.readFileSync(path.join(ROOT, "templates", file), "utf8")),
+      );
       if (!wf.model_table?.stages) continue;
       const t = withDefaultCodexRows(wf.model_table, "a");
-      for (const [name, rows] of Object.entries(t.stages!))
+      for (const [name, rows] of Object.entries(t.stages))
         expect(
           rows.every(r => r.model.startsWith("codex:")),
           `${file} ${name}`,
@@ -235,7 +234,7 @@ describe("the status line of stages on Codex and on Claude", () => {
   it("status prints it for the session's own context", async () => {
     const TASK = {
       initial: "claim",
-      model_table: SLICE_PIPELINE,
+      model_table: SOURCE,
       states: {
         claim: {
           prompt: "{{context.model_recon}} {{context.model_split}}",

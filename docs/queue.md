@@ -477,53 +477,57 @@ Rubric, by the work:
 
 +1 when the premise is a stale measurement or a hypothesis.
 
-A task workflow may declare which agent does a task of a given difficulty, at every stage of the task (planning, doing, reviewing, verifying a fix round, fixing):
+A workflow declares model choices by stage and difficulty. This example runs planning at difficulty 7 or higher.
 
 ```yaml
 model_table:
-  stages:                                # each stage has its own rows; ascending `upto`, the last row's is 10
+  stages:
     plan:
-      - { upto: 3, model: sonnet, effort: high }
-      - { upto: 10, model: opus, effort: high }
-    execute:                             # the model / effort every workflow already reads
-      - { upto: 2, model: haiku, effort: low }
-      - { upto: 6, model: sonnet, effort: high }
-      - { upto: 10, model: opus, effort: high }
+      7-8: opus xhigh
+      9-10: fable xhigh
+    execute:
+      1-3: haiku low
+      4-6: sonnet high
+      7-10: opus high
     review:
-      - { upto: 10, model: opus, effort: high }
-    review_verify:                       # review round 2 and later
-      - { upto: 10, model: sonnet, effort: high }
+      1-10: opus high
+    review_verify:
+      1-10: sonnet high
     fix:
-      - { upto: 6, model: sonnet, effort: high }
-      - { upto: 10, model: opus, effort: high }
-  escalate:                              # execute and fix move one row up per entry whose state's visits reach N
-    work: 3                              # the 3rd work = the second fix round
-  review:                                # overrides the review stage by the diff's class (`review_class`)
-    light: { model: sonnet, effort: medium }
+      1-6: sonnet high
+      7-10: opus high
+  escalate:
+    work: 3
+  review:
+    light: sonnet medium
 ```
 
 **Stages**
 
-- `stages` is optional. A table with only `rows: [{ upto, model, effort }]` (the execute rows) behaves as before and writes no stage key; `rows` and `stages.execute` are the same thing, given once.
-- The stage name is any `^[a-z][a-z_]*$` except `model`, `effort`, `step`, `reached` (they collide with the table's own keys).
-- `plan`, `execute`, `review`, `review_verify` and `fix` are the five the bundled workflows give a meaning.
-- A workflow adds its own for any step it spawns an agent for — e.g. a `recon` stage (`recon: [{ upto: 10, model: haiku, effort: low }]`) writes `model_recon` / `effort_recon`, which a state reads as `{{context.model_recon}}`.
-- A state that reads `{{context.model_<x>}}` / `{{context.effort_<x>}}` for a stage the table does not declare fails the load.
-- The ledger's `stages` records the as-run row of each stage a state spawned on (`stages_first`; a context without it: every `model_<x>` / `effort_<x>` pair).
-- The bundled `batch-task` starts from values calibrated on one project (154 round-1 review findings over 39 tasks) — replace the table whole in an heir to tune it for yours.
+- Supply ranges in ascending difficulty order using `N-M` or `N` for one difficulty, within 1–10. Ranges cannot overlap. Each value is `<model> <effort>` or `{ model, effort }`. Review classes accept the same choices, including the Codex object form below.
+- `stages.execute` is required. Both `execute` and `fix` (when declared) must cover 1–10. Other stages can omit difficulties.
+- A state belongs to the stages whose `{{context.model_<stage>}}` it reads. If none of those stages has a range at the session's difficulty, the engine follows the state's `on_skip: <target>` without entering it. A state that can be skipped must declare an existing target. Without a difficulty, the state runs as usual.
+- Skips leave the stage's model, effort and account keys empty. History records, for example, `skipped plan: stage plan has no model for difficulty 5`.
+- Stage names match `^[a-z][a-z_]*$`, with `model`, `effort`, `step` and `reached` reserved. Declare each stage a state reads in the workflow’s YAML table.
+- The ledger records the choice of each stage actually entered in `stages_first`. To tune a bundled workflow, replace its `model_table` in an heir.
+
+Migrate old workflow tables and settings files before restarting the engine with
+`wf-validate --convert-model-table <file>...`. The converter rewrites the files in place, reports
+each changed path and leaves already converted files alone. Old row lists fail to load.
 
 **What the engine does with the table**
 
 - `context_set` of `difficulty` (the claim sets the queue line's) makes the engine write these into the session's context:
   - `model`, `effort` (= the execute row), `model_step` (its row, 1-based) and `escalations`;
-  - under `stages`, `model_<stage>` / `effort_<stage>` for every declared stage (and `model_reached`, the `escalate` entries reached).
+  - `model_<stage>` / `effort_<stage>` for each matching range and `model_reached` for the reached escalation thresholds.
 
-  The `context_set` answer names them (`model_table: difficulty 5 → sonnet/high (row 2 of 3) [plan opus/high, execute sonnet/high, …]`), and a `model` line goes into the history. Under a table a `difficulty` outside 1..10 is refused.
-- On every move into a state (a transition, an action's route, a skill gate, a pop) the rows are recomputed:
+  The `context_set` answer names them (`model_table: difficulty 5 → sonnet/high (row 2 of 3) [execute sonnet/high, …]`), and a `model` line goes into the history. Under a table a `difficulty` outside 1..10 is refused.
+- On state entry (start, transition, action route, skill gate, push or pop) the rows are recomputed:
   - the difficulty's own row plus one per `escalate` entry whose state has been visited at least N times in that frame, capped by the last row;
   - for the `execute` and `fix` stages only; the other stages keep the difficulty's row;
   - a move rewrites the stage keys only when an escalation moved, so a value an agent set itself stays until then.
-- `review_class` set writes `review_model` / `review_effort`: the class's `review` entry, else the `review` stage's row, else (no stages) the task's own model and effort. Under `stages` they always equal `model_review` / `effort_review`.
+- Setting `review_class` writes `review_model` and `review_effort` from the class entry, falling back to the review range and then the execute choice. A covered review range also gets `model_review` and `effort_review`.
+  - Changing the executor or fallback reselects an active class choice. A Codex class writes `account_review` and `accounts_review` with a covered review range or in a table with no review stage. A declared review gap leaves those stage keys empty.
   - An exec's `context_set` sets it, e.g. `scripts/review-class.sh <base> <tip>`.
   - `light` when every changed path is a test or a doc: `docs/` / `specs/` at the repo root, `tests/` / `__tests__/` anywhere, `*.md` / `.rst` / `.adoc`, `*.test.*` / `*Test.*`, CHANGELOG / LICENSE / README.
   - A nested `docs/` package, a `.txt` build file, `docs/**/.vitepress/` and any script (`.ts`/`.js`/`.vue`…) under `docs/` / `specs/` are code.
@@ -534,7 +538,7 @@ model_table:
   - No hidden state crosses sessions. In the bundled `batch-task`, `blocked` ends the session (failed), and the retry that re-runs the line (`queue_mark` `retry: true`, `wf-queue --running <ID> --retry`) raises its `difficulty:` by one in the line itself (at most 10), so the new session starts a row up — the blocked re-entry's step, visible in the queue.
   - A line without `difficulty:` is retried unchanged.
 - The table is the nearest one down the session's stack, so a sub-workflow without one runs under its caller's; a heir inherits its base's table unless it sets its own whole.
-- These fail the load: rows out of order, a last row short of 10 (in `rows` or any stage), a malformed or reserved stage name, an `escalate` state that does not exist, an unknown effort (`low`, `medium`, `high`, `xhigh`, `max`).
+- Each `escalate` key names an existing state. Claude efforts are `low`, `medium`, `high`, `xhigh` and `max`.
 
 #### A stage on Codex (`codex:` rows)
 
@@ -544,11 +548,15 @@ A row may run its stage on OpenAI Codex CLI (`codex exec`, signed in with a Chat
 model_table:
   stages:
     execute:
-      - { upto: 3, model: codex:gpt-6.1-terra, effort: high, account: codex-w1, fallback: { model: opus, effort: high } }
-      - { upto: 10, model: opus, effort: high }
+      1-3:
+        model: codex:gpt-6.1-terra
+        effort: high
+        account: [codex-w1, codex-w2]
+        fallback: opus high
+      4-10: opus high
 ```
 
-- A Codex row names its `account` (a name, or an ordered list: [account chain](#an-account-chain)) and a Claude `fallback`; its effort may also be Codex's `ultra`. A Claude row with `account`, `fallback` or `ultra` fails the load.
+- A Codex row names its `account` (a name or an [ordered account chain](#an-account-chain)) and a Claude `fallback` written as `<model> <effort>`. Its effort may also be Codex's `ultra`. A Claude row with `account`, `fallback` or `ultra` fails the load.
 - `account` is a name the project maps to a `CODEX_HOME` directory in `.claude/workflows/settings.json`: `{ "codex": { "accounts": { "codex-w1": "~/.codex-w1" } } }`. The interactive default `~/.codex` is refused.
 - The row runs as Codex only for a task whose `context.executor` is `codex` (the line's or the header's `executor:`). Any other task runs the fallback, so a trial opts lines in one by one.
 - Taken as Codex, the stage's keys are `model_<stage>` = `codex:<id>`, `effort_<stage>`, `account_<stage>` (the first configured account) and `accounts_<stage>` (all account names, comma-joined). Execute also has the bare keys. Configured bands also give `codex_account_chain_<stage>` and `codex_account_chain` as JSON launch entries. Fallbacks clear the account keys.
@@ -613,7 +621,7 @@ A task that opted in (`executor: codex`) whose workflow's table has no Codex row
 | 4 to 6 | `codex:gpt-6.2-sol`, effort `high` |
 | 7 to 10 | `codex:gpt-6.2-astra`, effort `high` |
 
-- The stages are every stage the table has, whatever its name (`plan`, `execute`, `fix`, `review`, `review_verify`, `recon`, `split` and any other), and `rows` for a table without stages. A `review_class` entry can choose a Claude review in `claude` mode. No stage is exempt from the default rows today.
+- The defaults apply to every named stage and preserve its gaps. A `review_class` entry can choose a review model in `claude` mode.
 - Drivers and the dispatcher are not stages of a `model_table` and stay Claude.
 - The table's own row for each band is the row's `fallback`, so a stage that falls back, or a task that did not opt in, runs exactly the Claude rows it ran before.
 - In `claude` mode a table with any Codex row of its own gets no default.
@@ -626,17 +634,20 @@ A task that opted in (`executor: codex`) whose workflow's table has no Codex row
 `.claude/workflows/settings.local.json` sits beside `settings.json` and is meant to be git-ignored. It holds what is the user's, not the project's: machine paths such as `codex.accounts`, and which model runs a stage.
 
 - The engine reads `settings.json`, then merges the local file over it: objects merge key by key, a scalar or an array of the local file replaces. Each file has the same strict schema, and an unknown key or a value outside its words throws, naming the file.
-- `model_table` there is keyed by workflow name, then stage. A stage's rows replace the workflow's own rows of that stage; a stage the table lacks is added. `execute` replaces the rows behind `model` / `effort`.
+- `model_table` is keyed by workflow name, then stage. A settings range map replaces all ranges of a stage declared in the workflow YAML, including its gaps. If both settings files supply the stage, the local map wins. Use quoted JSON keys such as `"7-8"`.
 - `escalate` and `review` stay the workflow's. A workflow the file does not name is untouched.
-- A typo is refused, never ignored: a session under a `model_table` throws (at its start) for a workflow name that is not loaded or has no table, and a stage the table lacks that no state reads (`reveiw` for `review`). The error names the file the rows came from.
-- The merged table is checked like a workflow's own (ascending `upto` ending at 10, a Codex row with `account` and `fallback`). A bad result stops the session's start, naming the file.
+- The loader checks the resolved YAML alone in every tier. A project file that fails validation gives way to a valid same-name workflow in a lower tier.
+- At session start the engine checks the starting project’s override. An undeclared stage, a gap in execute or fix, or a newly skippable state without `on_skip` refuses that start. The error names the settings file, workflow and stage.
+- Run `wf-validate <file.yaml>` for the YAML check, or `wf-validate --project <dir> <file.yaml>` to check that project’s settings as well.
 
 ```json
 {
   "codex": { "accounts": { "codex-w1": "~/.codex-w1" } },
   "model_table": {
     "batch-task": {
-      "review": [{ "upto": 10, "model": "codex:gpt-6.1-terra", "effort": "high", "account": "codex-w1", "fallback": { "model": "opus", "effort": "high" } }]
+      "review": {
+        "1-10": { "model": "codex:gpt-6.1-terra", "effort": "high", "account": "codex-w1", "fallback": "opus high" }
+      }
     }
   }
 }
@@ -673,7 +684,7 @@ A task that opted in (`executor: codex`) whose workflow's table has no Codex row
 
 The band chain takes precedence over `codex.default_account` and applies wherever the engine supplies a default Codex row. The same stage tries the next entry's own model and effort on a limit or a model rejection. Without `default_bands`, a single name or list in `default_account` keeps using the built-in models.
 
-**Per-stage Codex bands.** Add `stage_bands` alongside `default_bands` under `codex`. Each stage uses the same band and account rules. Stages without an override use `default_bands` or the built-in choices. A name must belong to a loaded model table. A `model_table` override can add a stage name only after the override passes validation for its workflow.
+**Per-stage Codex bands.** Add `stage_bands` alongside `default_bands` under `codex`. Each stage uses the same band and account rules. Stages without an override use `default_bands` or the built-in choices. A name must belong to a loaded model table.
 
 The local layer can replace one stage's bands while keeping the others.
 
