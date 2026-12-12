@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A master waiting at `run_project` refuses a separate start of its selected workflow,
+  even with `force`, and points to `modify` and `execute` so the master can finish its tail.
+  `src/start-under-waiting-master.test.ts` pins the refusal and the unaffected child and root starts.
+  Restart the engine to apply the change.
+
 - The plan pane flags an answered human wait without a linked driver as waiting on main,
   with the route to take, including in the default queue-backed Plan tab and a narrow
   single-task pane. `src/driverless-answer-takes-route.test.ts` pins both views on the next

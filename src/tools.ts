@@ -341,7 +341,7 @@ function syncContextEpoch(): void {
 }
 
 const START_FORCE_DESCRIPTION =
-  "A reason, to start a SECOND root session (no parent_session_id) in a process that already has an active root; without it that start is refused. A sub-agent never needs it: it passes parent_session_id";
+  "A reason, to start a SECOND root session (no parent_session_id) in a process that already has an active root; without it that start is refused. A sub-agent never needs it: it passes parent_session_id. It cannot bypass the refusal of a separate root for a master waiting at run_project for the selected workflow";
 const FORCE_DESCRIPTION =
   "Skip the PID ownership check (for cross-process operations); with `reason`, also overrides the session-scope refusal (a session outside the caller's own subtree)";
 const REASON_DESCRIPTION =
@@ -734,7 +734,7 @@ export function registerTools(
     "start",
     {
       description:
-        "Start a workflow. Returns the first prompt, session ID, and available transitions (the rules block is one line after the first start in a context; `full: true` prints it whole). An opted-in dispatcher at report, collect or dispatch with no linked agent returns its DRIVER handoff. Starting a task under an opted-in dispatcher requires the linked dispatcher's agent id as `actor`. A concurrent start of the same live task is refused. A start without parent_session_id while this process already has an active root session is refused (a sub-agent never gets a root: pass parent_session_id).",
+        "Start a workflow. Returns the first prompt, session ID, and available transitions (the rules block is one line after the first start in a context; `full: true` prints it whole). An opted-in dispatcher at report, collect or dispatch with no linked agent returns its DRIVER handoff. Starting a task under an opted-in dispatcher requires the linked dispatcher's agent id as `actor`. A concurrent start of the same live task is refused. A start without parent_session_id while this process already has an active root session is refused (a sub-agent never gets a root: pass parent_session_id). When master waits at run_project, starting its selected project workflow as a separate root is refused even with force; use modify and transition execute on master.",
       annotations: ENGINE_STATE_ONLY,
       inputSchema: z
         .object({

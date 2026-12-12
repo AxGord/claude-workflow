@@ -609,6 +609,21 @@ export class Engine {
     // A parentless start while this process holds an active root is refused: the old idempotent
     // reply handed the root's id to whoever asked (a sub-agent that then aborted it).
     if (!parentSessionId) {
+      // Starting the selected workflow as a root would leave master's tail waiting forever.
+      const waitingMaster = this._storage.readAll().find(session => {
+        const frame = session.stack[session.active_frame];
+        return (
+          session.context.claude_code_pid === ownerPid() &&
+          !session.suspended_at &&
+          frame?.workflow === "master" &&
+          frame.current_state === "run_project" &&
+          session.context.project_workflow === workflowName
+        );
+      });
+      if (waitingMaster)
+        throw new Error(
+          "start refused: master is waiting at run_project for this workflow. Call modify on the master to add the sub-workflow and execute transition, then transition execute.",
+        );
       const refusal = secondRootRefusal(this._storage, ownerPid(), forceReason);
       if (refusal) throw new Error(refusal);
       if (forceReason?.trim())

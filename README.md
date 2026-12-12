@@ -76,6 +76,10 @@ writing the YAML by hand. Step by step:
 [Getting started](https://axgord.github.io/claude-workflow/getting-started), which also covers the other
 install channels (this repository, npm, a local checkout, manual) and the CLAUDE.md snippet.
 
+When `master` waits at `run_project`, use its `modify` and `execute` instructions to run the selected
+project workflow. Starting that workflow as a separate root is refused, even with `force`, so the
+master can finish its remaining steps. Child starts remain available.
+
 ## Quick start
 
 Save this as `.claude/workflows/ship.yaml` in your project:

@@ -229,6 +229,7 @@ Notes on the tools above:
 - `status`, `full: true`: everything. A repeat `status` of a session in the same context names the unchanged context keys and lists only the history after the last one; the state's prompt is always whole. `/clear`, `/compact` and a restart begin a new context, which gets everything again.
 - `start`, `reply: "id"`: answer only `SESSION: <id> @ <state>`, no prompt or rules.
 - `start`, `force: "<reason>"`: a second root. Without `parent_session_id`, a start in a process that already has an active root is refused, naming the root by workflow and state, never its id. A sub-agent never gets a root.
+- When `master` waits at `run_project`, starting its selected project workflow as a separate root is refused, even with `force`. Follow the master prompt to `modify` it and transition `execute`, preserving its remaining steps. Child starts remain available.
 - `start`: a workflow with `driver:` ends the answer with the driver's Agent call.
 - `dispatcher:` opts a workflow into the dispatcher agent (bundled `batch`: `WF_DISPATCHER`). Until the agent is linked, `start`, `status`, and `transition` show its DRIVER handoff at `report`, `collect`, and `dispatch`. Main spawns, links, then wakes the agent so it can read its id and pass it as `actor` on task starts. See [the dispatcher agent](/queue#the-dispatcher-agent-dispatcher-opt-in).
 - `start` under a session a dispatcher agent drives: a second start of a `context.task` that already runs there is refused, even on concurrent calls. The refusal names the running session.
