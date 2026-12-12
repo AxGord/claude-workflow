@@ -174,6 +174,9 @@ for a linked dispatcher. Pick rows carry the task columns, including workflow fr
 then the queue header, then the research default when available. A recorded human-wait answer uses the same pick, and a
 `parent_answer` queues a wake so the dispatcher can relay the decision.
 The owning Claude Code workflow module delivers the wake even with the plan pane closed.
+A task’s nonempty `ask_parent` also queues a main-conversation wake, including when a
+dispatcher is linked: the link alone cannot establish that its agent is still running.
+The wake names the question and task; repeated writes while it is pending share its ID.
 Automatic delivery needs a recorded conversation ID and a workflow module that supports
 dispatcher wakes. The reply gives a manual wake to use if delivery is unavailable or
 unconfirmed. At `collect`, a dispatcher with only `refill: pick` uses that route.

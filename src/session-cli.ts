@@ -197,12 +197,12 @@ async function ownerWake(
     if (!current?.stack.length || current.claude_session_id !== owner || current.suspended_at)
       return null;
     const context = { ...current.context };
-    const main = context[MAIN_WAKE_OWED_KEY] as { id?: string } | undefined;
+    const main = context[MAIN_WAKE_OWED_KEY] as { id?: string; allowAgent?: boolean } | undefined;
     const agentWake = context[WAKE_OWED_KEY];
     const campaign = current.stack[current.active_frame]?.dispatcher;
     const agent = campaign ? campaign.agent_id : current.agent_id;
     if (
-      !(main?.id && !agent && key === `main:${main.id}`) &&
+      !(main?.id && (!agent || main.allowAgent === true) && key === `main:${main.id}`) &&
       !(typeof agentWake === "string" && agentWake && agent && key === `agent:${agentWake}`)
     )
       return null;

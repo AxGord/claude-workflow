@@ -1002,6 +1002,7 @@ dispatcher:
   - a window change as `queue_header` with `until`, and what a repeated `reason=unanswered` question is.
 - `status({ session_id, key: "routes" })` answers the session's transitions at its current state, `a|b|c` (`(none)` at a state with none; a context key named `routes` wins). The dispatcher reads it to put `routes=` on a `NEEDS-PARENT` line.
 - A `transition` or `status` reply carries `UNANSWERED: task=<ID> session=<P> driver=<id> asked=<time> (<n> ago): <question>` for each driver question (`ask_parent`) in the session's sub-tree that no move has answered for over 10 minutes: the dispatcher's next pass shows an answer that never reached its driver, with no polling.
+- A nonempty task `ask_parent` queues a main-conversation wake with the question and task session, even if a dispatcher is linked. A link does not establish that its agent is still running. Repeated writes while a wake is pending share its ID; the pane delivers it using a recoverable claim.
 - A parent's answer to a `NEEDS-PARENT` is `context_set({session_id: <session=>, key: "parent_answer", value: "<route or decision>"})` on the task session; the owning conversation's workflow module wakes the linked dispatcher at `collect` or `dispatch`.
   - `collect` renders each held answer as `PARENT-ANSWER: task=<ID> session=<P> driver=<id>: <text>` (`{{parent_answers}}`) and refuses `slot_free` and `stalled` (`unrelayed`) while one stands.
   - The question is no longer repeated as `UNANSWERED`.

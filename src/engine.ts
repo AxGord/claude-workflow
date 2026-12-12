@@ -2967,6 +2967,34 @@ export class Engine {
       updated.parent_session_id
     )
       await this._oweAnswerWake(updated.parent_session_id);
+    if (
+      key === "ask_parent" &&
+      typeof value === "string" &&
+      value.trim() &&
+      updated.parent_session_id
+    ) {
+      await this._storage.update(updated.parent_session_id, parent => {
+        if (!parent?.stack.length || parent.suspended_at) return null;
+        const existing = parent.context[MAIN_WAKE_OWED_KEY] as
+          | { allowAgent?: boolean; taskSession?: string; question?: string; message?: string }
+          | undefined;
+        if (existing?.taskSession === sessionId && existing.question === value && openAsk(session))
+          return null;
+        return {
+          ...parent,
+          context: {
+            ...parent.context,
+            [MAIN_WAKE_OWED_KEY]: {
+              id: randomBytes(12).toString("hex"),
+              allowAgent: true,
+              taskSession: sessionId,
+              question: value,
+              message: `${typeof existing?.message === "string" ? `${existing.message}\n\n` : ""}Task ${typeof updated.context.task === "string" ? updated.context.task : updated.session_id} asks: ${value}\nRun status({ session_id: "${updated.session_id}" }) for the question and routes, and status({ session_id: "${parent.session_id}" }) for other task updates.`,
+            },
+          },
+        };
+      });
+    }
     // the dispatcher's `owed_handed` (the ids it handed to the parent) is recorded on the queue lines themselves
     const queueFile = session.context.queue_file;
     if (key === "owed_handed" && typeof value === "string" && typeof queueFile === "string")

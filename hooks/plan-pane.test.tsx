@@ -3056,3 +3056,11 @@ test('lowering the window to zero while a start prompt waits prevents dispatcher
     Object.assign(API_QUEUE, originalQueue)
   }
 })
+
+
+test('exposes an explicit question wake even with a linked agent', () => {
+  const base = { session_id: 'p', claude_session_id: 'owner', agent_id: 'driver', stack: [{ workflow: 'batch', current_state: 'collect' }], context: { main_wake_owed: { id: 'wake', message: 'question' } } }
+  expect(parseSession(JSON.stringify(base))?.row?.mainWake).toBeUndefined()
+  base.context.main_wake_owed = { ...base.context.main_wake_owed, allowAgent: true } as typeof base.context.main_wake_owed
+  expect(parseSession(JSON.stringify(base))?.row?.mainWake).toEqual({ id: 'wake', message: 'question' })
+})

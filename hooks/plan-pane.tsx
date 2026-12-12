@@ -148,7 +148,7 @@ export function parseSession(text: string): Parsed | null {
       ...(answerRoute ? { answerRoute } : {}),
       ...(codexWait ? { codexWait } : {}),
       ...(held !== '' ? { held } : {}),
-      ...(!j.suspended_at && !agent && typeof mainWake?.id === 'string' && typeof mainWake?.message === 'string' && ctx.owner_wake_claimed !== `main:${mainWake.id}` ? { mainWake: { id: mainWake.id, message: mainWake.message } } : {}),
+      ...(!j.suspended_at && (!agent || (mainWake as { allowAgent?: boolean })?.allowAgent === true) && typeof mainWake?.id === 'string' && typeof mainWake?.message === 'string' && ctx.owner_wake_claimed !== `main:${mainWake.id}` ? { mainWake: { id: mainWake.id, message: mainWake.message } } : {}),
       ...(!j.suspended_at && typeof ctx.wake_owed === 'string' && ctx.wake_owed !== '' && ctx.owner_wake_claimed !== `agent:${ctx.wake_owed}` ? { wake: ctx.wake_owed } : {}),
       recent: done.slice(-RECENT),
       next: [],

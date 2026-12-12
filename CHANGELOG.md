@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- engine (ENG-ASK-PARENT-WAKES-MAIN-WITHOUT-DISPATCHER): a task’s nonempty `ask_parent` queues a recoverable main-conversation wake even when a dispatcher link remains, so an exited dispatcher cannot hide the question. Repeated writes while the wake is pending share its ID. Pins: `src/ask-parent-ended-dispatcher-repro.test.ts` and `hooks/plan-pane.test.tsx`.
+
 - A master waiting at `run_project` refuses a separate start of its selected workflow,
   even with `force`, and points to `modify` and `execute` so the master can finish its tail.
   `src/start-under-waiting-master.test.ts` pins the refusal and the unaffected child and root starts.
