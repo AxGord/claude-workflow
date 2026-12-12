@@ -423,7 +423,7 @@ states:
       [ "$n" = 1 ] || out="$out
       $n commits over master, expected one"
       git merge-base --is-ancestor master HEAD || out="$out
-      not rebased onto master $(git rev-parse --short master)"
+      not rebased onto master $(git rev-parse --short master); branch HEAD $(git rev-parse --short HEAD)"
       [ -z "$out" ] || { echo "parent_edited refused, the gate was not run:$out"; exit 3; }
       exit 10
     env:
@@ -1746,6 +1746,8 @@ states:
     on_error: blocked
 
   blocked:
+    # Refusals and other per-visit findings must reach the driver on every return.
+    full_on_revisit: true
     prompt: |-
       {{context.task}} will not land as it stands. A driver hands back NEEDS-PARENT with the error below and does the rest on the
       parent's answer.

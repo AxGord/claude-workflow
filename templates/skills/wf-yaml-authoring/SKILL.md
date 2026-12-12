@@ -448,7 +448,9 @@ The pane header counts parked and parent-run pending tasks separately from pendi
   commit the reviewer will read.
 
   **Gate fixes.** In `engine-task`, take `fix` from `gate_failed` for a failure the slice can fix, passing
-  the gate output, including the retained file path and failing tests, as `set.fix_cause`. Red checks save
+  the gate output, including the retained file path and failing tests, as `set.fix_cause`. Gate failure replies
+  include that output on revisits; `blocked` replies include current precheck findings, with master
+  and branch HEAD SHAs when they diverge. Red checks save
   `backups/slice-logs/<task>/gate-N.txt` beside the queue’s batch directory, capped at 12,000 bytes with
   failing-test sections and error lines ahead of ordinary output. Passing test lines are ordinary output.
   Generic failure and error lines follow recognized diagnostics, ahead of ordinary output.

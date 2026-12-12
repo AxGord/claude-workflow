@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `engine-task` returns current precheck findings on every `blocked` visit, including
+  master and branch HEAD SHAs when master is not an ancestor. The
+  `src/precheck-finding-empty-repro.test.ts` pins the refusal and retained gate output,
+  including a repeated gate failure.
+
 - Bundled `batch-task` and workflows that inherit its stages can run work, fixes, review and
   verification on Codex. Fix rounds use the execute row when the table omits `fix`. The bundled
   `parent_fix` route and heirs retaining it require a fresh brief and send the changed tip through

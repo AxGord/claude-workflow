@@ -232,6 +232,8 @@ as long as setup so a busy host can close the browser.
 
 On `engine-task`, the review prompt starts with the executor step. Three review fix rounds are available;
 only a FIXES on visit 4 blocks for the parent.
+Every return to `blocked` includes current precheck findings, including master and branch HEAD SHAs
+when they diverge; gate failure replies include the retained output.
 Codex workers run static checks and focused tests before committing.
 Pool timing tests start release delays after the waiter enters the queue.
 The macOS efficiency pool test uses a taskpolicy stand-in to check the command
