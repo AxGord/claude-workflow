@@ -12,6 +12,8 @@ export type SessionRow = {
   agent: string
   /** how many times the session has entered its current state */
   visit: number
+  /** Recorded route at a human wait with no linked driver; main must take it. */
+  answerRoute?: string
   /** the condition of the parent's hold on this blocked task (`context.parent_hold`); absent: no hold */
   held?: string
   codexWait?: string

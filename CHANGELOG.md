@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The plan pane flags an answered human wait without a linked driver as waiting on main,
+  with the route to take, including in the default queue-backed Plan tab and a narrow
+  single-task pane. `src/driverless-answer-takes-route.test.ts` pins both views on the next
+  snapshot and clears the flag for linked, suspended, unanswered, stale and moved waits;
+  its narrow-pane pin also covers answered child and other root sessions on separate lines.
+
 - Terminal queue marks check the current session claim under the queue lock. A stale close
   records the skipped mark in the session and leaves the newer run and its dependents alone.
   Blocked task workflows can retry at their first step using their normal preparation.

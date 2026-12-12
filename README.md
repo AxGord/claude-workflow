@@ -147,6 +147,8 @@ A human wait can declare `human.resume: <command>` to restore its preview once p
 before the wait is announced. A failure is shown with the wait and does not move it.
 After an answer, the dispatcher wakes the same linked driver; only a failed SendMessage
 causes a replacement. This keeps the worker’s hand-back with its spawning driver.
+For an answered human wait with no linked driver, the plan pane shows “main: transition”
+and the route to take, including in the default queue-backed Plan tab and narrow single-task view.
 Conversation handovers are retained for 30 days after they were last written or followed.
 If the process changes conversation ID, including on a fork after resume, its active sessions
 and pending continuation follow the new ID; sessions owned by other processes stay with them.

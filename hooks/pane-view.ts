@@ -607,20 +607,23 @@ function singleTaskBody(s: Snapshot, input: PaneInput, room: number): PaneNode {
       r.workflow, tagSeg(r), ' @ ', { t: r.state, p: { weight: 'bold' } },
       dim(` ${sinceText(now - r.since)}${r.visit > 1 ? ` · visit ${r.visit}` : ''}`),
     )
-    if (level >= 1) return [head]
+    const answer = r.answerRoute ? row({ t: `main: transition ${r.answerRoute}`, p: { color: TONE.warn } }) : null
+    if (level >= 1) return answer ? [head, answer] : [head]
     const passed = r.recent.length > 0 ? [r.recent[0]!.from, ...r.recent.map(m => m.to)].filter(x => x !== '') : []
     const crumbs = passed.at(-1) === r.state ? passed.slice(0, -1) : passed
     const shown = crumbs.slice(-CRUMBS)
     const path = crumbs.length === 0 ? '(start)' : `${crumbs.length > shown.length ? '… → ' : ''}${shown.join(' → ')}`
     return [
       head,
+      ...(answer ? [answer] : []),
       row(dim('  done '), path, dim(' → '), { t: r.state, p: { weight: 'bold' } }),
       row(dim('  next '), r.next.length > 0 ? r.next.join('  ') : dim('(unknown: the dashboard is not answering)')),
     ]
   }
 
   // (2) what runs under it: the session's own agent and exec, its child sessions with theirs
-  type Item = { primary: PaneEl; live: PaneEl[]; last: PaneEl[]; isLastOnly: boolean }
+  type Item = { primary: PaneEl; answer?: PaneEl; live: PaneEl[]; last: PaneEl[]; isLastOnly: boolean }
+  const answerLine = (r: SessionRow): PaneEl | undefined => r.answerRoute ? row('  ', { t: `main: transition ${r.answerRoute}`, p: { color: TONE.warn } }) : undefined
   const execLines = (r: SessionRow, pad: string): { live: PaneEl[]; last: PaneEl[] } => {
     if (r.exec) {
       const elapsed = Math.max(0, now - r.exec.since)
@@ -652,6 +655,7 @@ function singleTaskBody(s: Snapshot, input: PaneInput, room: number): PaneNode {
       items.push({
         primary: row(pad, { t: '⚙ ', p: { color: c.isWorking && childrenOf(c.id).length === 0 ? TONE.live : TONE.info } }, c.workflow, tagSeg(c), ' @ ', { t: c.state, p: { weight: 'bold' } },
           dim(` ${sinceText(now - c.since)}`), ...(c.agent !== '' ? agentSeg(c) : [])),
+        answer: answerLine(c),
         ...execLines(c, pad + '    '),
         isLastOnly: false,
       })
@@ -661,7 +665,7 @@ function singleTaskBody(s: Snapshot, input: PaneInput, room: number): PaneNode {
   walk(main, 0)
   // another root session of this Claude session is a row of its own
   for (const o of roots.filter(r => r.id !== main.id)) {
-    items.push({ primary: row('  ', { t: '⚙ ', p: { color: TONE.info } }, o.workflow, tagSeg(o), ' @ ', { t: o.state, p: { weight: 'bold' } }, dim(` ${sinceText(now - o.since)}`)), ...execLines(o, '      '), isLastOnly: false })
+    items.push({ primary: row('  ', { t: '⚙ ', p: { color: TONE.info } }, o.workflow, tagSeg(o), ' @ ', { t: o.state, p: { weight: 'bold' } }, dim(` ${sinceText(now - o.since)}`)), answer: answerLine(o), ...execLines(o, '      '), isLastOnly: false })
     walk(o, 1)
   }
   const runningLines = (level: number): PaneNode[] => {
@@ -673,7 +677,7 @@ function singleTaskBody(s: Snapshot, input: PaneInput, room: number): PaneNode {
     const cap = level === 0 ? RUNNING_CAP : RUNNING_CAP_SHORT
     const heading = liveItems.length > 0 ? text({ color: TONE.ok, weight: 'bold' }, fitCells(`▶ Running under it (${liveItems.length})`, columns)) : text({ dimColor: true, weight: 'bold' }, '▶ Nothing running')
     const out: PaneNode[] = [heading]
-    for (const i of shown.slice(0, cap)) out.push(i.primary, ...i.live, ...(level === 0 ? i.last : []))
+    for (const i of shown.slice(0, cap)) out.push(i.primary, ...(i.answer ? [i.answer] : []), ...i.live, ...(level === 0 ? i.last : []))
     if (shown.length > cap) out.push(row(dim(`  +${shown.length - cap} more`)))
     return out
   }
@@ -802,7 +806,7 @@ export function paneTree(input: PaneInput): PaneNode {
   // a root with children ◆ bold; a working leaf (agent or exec, no
   // child) bright ⚙; any other session plain ⚙
   const sessionPlain = (r: SessionRow, depth: number) =>
-    `${'  '.repeat(depth)}⚙ ${r.workflow}${r.tag !== '' ? `[${r.tag}]` : ''} @ ${r.state} ${age(now - r.since)}${open === r.id ? ' ▾' : ''}`
+    `${'  '.repeat(depth)}⚙ ${r.workflow}${r.tag !== '' ? `[${r.tag}]` : ''} @ ${r.state}${r.answerRoute ? ` · waiting on main: transition ${r.answerRoute}` : ''} ${age(now - r.since)}${open === r.id ? ' ▾' : ''}`
   const sessionLine = (r: SessionRow, depth: number, twoLines: boolean) => {
     const hasChildren = childrenOf(r.id).length > 0
     const isRoot = r.parent === '' || !byId.has(r.parent)
@@ -820,6 +824,7 @@ export function paneTree(input: PaneInput): PaneNode {
       return button('s-' + r.id, press, [
         pad, mark, ' ',
         r.workflow, r.tag !== '' ? text({ color: TONE.info }, `[${r.tag}]`) : null, ' @ ', state,
+        r.answerRoute ? text({ color: TONE.warn }, ` · waiting on main: transition ${r.answerRoute}`) : null,
         tail,
       ])
     }
@@ -828,7 +833,7 @@ export function paneTree(input: PaneInput): PaneNode {
     const wf = fitCells(r.workflow, room1)
     const tag = r.tag !== '' ? fitCells(`[${r.tag}]`, Math.max(0, room1 - cells(wf))) : ''
     return button('s-' + r.id, press, [
-      text({}, pad, mark, ' ', wf, text({ color: TONE.info }, tag), '\n', pad, TAB, '@ ', state, tail),
+      text({}, pad, mark, ' ', wf, text({ color: TONE.info }, tag), '\n', pad, TAB, '@ ', state, r.answerRoute ? text({ color: TONE.warn }, ` · waiting on main: transition ${r.answerRoute}`) : null, tail),
     ])
   }
   // The open session's card: where it came from, where it is, where it can go.
@@ -993,6 +998,10 @@ export function paneTree(input: PaneInput): PaneNode {
     const failTwo = !fitsOneLine(shownFailed.map(l => `    ${BAR_W} ${markOf(l.id)} ${failCost.text(l)} ${l.id} ${stampOf(l.date)} ${reasonOf(l)}`), columns)
     body = col(
       text({}, text({ weight: 'bold' }, q.file.replace(/^.*\//, '')), text({ dimColor: true }, `  pending ${q.pending}${(q.parked?.length ?? 0) > 0 ? ` · parked ${q.parked!.length}` : ''} · done ${q.done}${q.failed > 0 ? ` · failed ${q.failed}` : ''}`)),
+      ...s.sessions.filter(r => r.answerRoute).map(r => col(
+        text({ dimColor: true }, fitCells(`${r.workflow}${r.tag ? ` [${r.tag}]` : ''} @ ${r.state}`, columns)),
+        rowOf(columns, { t: `main: transition ${r.answerRoute}`, p: { color: TONE.warn } }),
+      )),
       runningHeader(runningOverAllowed(q) ? TONE.warn : TONE.ok, `▶ Running ${runningOfWindow(q)}`),
       isOpen('running') && q.running.length === 0 ? text({ dimColor: true }, '  nothing') : null,
       isOpen('running')

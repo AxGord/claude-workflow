@@ -16,6 +16,10 @@ The pane's parts:
 
 Queue read errors appear on the first poll in the plan pane, replacing the queue view. A session deleted during enumeration is skipped; a corrupt session is logged and named in the API error.
 
+An answered human wait with no linked driver shows “main: transition” and the recorded route in the default Plan tab and the single-task
+view. The mark clears when the
+session moves, gains a driver, or is suspended.
+
 - **Plan** — for a session whose root workflow has a work queue (`context.queue_file`). The `▶ Running` row holds `−` and `+` right after its count: a press sets the queue's window (`batch_size`) one step down or up through `wf-queue`. The reserve (`reserve_slots`) has no button; `/wf-window [N]` and `/wf-reserve [N]` set either from the prompt (no model turn; [Queue](queue.md), § The window and the reserve by hand). Its sections, top to bottom:
   - The header row, `pending 299 · parked 16 · done …`, counts parked lines separately from pending. `parked` appears only while lines are parked; pending counts the lines in Next and Waiting, excluding answered waits that Next resumes. Running has its own row.
   - `▶ Running 3 / 3+1`: each line's pipeline state and time in it. Left of the slash every running line, right of it what is allowed: the window, plus the header's `reserve_slots` (`3 / 3` without one). A left number above the right's sum, after a window cut, is warning-coloured. The tab label, the status band and the dashboard's Plan header read the same.

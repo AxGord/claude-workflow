@@ -115,6 +115,8 @@ export function parseSession(text: string): Parsed | null {
   // the queue line a task session runs: slice-pipeline names it `slice`, engine-task and the generic task workflows `task`
   const tag = typeof ctx.slice === 'string' ? ctx.slice : typeof ctx.task === 'string' && /^[A-Za-z0-9][A-Za-z0-9-]*$/.test(ctx.task) ? ctx.task : ''
   const state = String(frame?.current_state ?? '?')
+  const wait = j.human_wait
+  const answerRoute = !j.suspended_at && !agent && wait?.frame === (j.active_frame ?? 0) && wait?.state === state && typeof wait?.answer?.route === 'string' ? wait.answer.route : ''
   const codexWait = state === 'codex_wait' && typeof ctx.codex_limit_wait === 'string' ? ctx.codex_limit_wait : ''
   const done = moves(j.history)
   const run = j.running_exec as { state?: unknown; started_at?: unknown; rc?: unknown } | undefined
@@ -143,6 +145,7 @@ export function parseSession(text: string): Parsed | null {
       isWorking: Boolean(j.running_exec) || typeof agent === 'string',
       agent: typeof agent === 'string' ? agent : '',
       visit: Number(frame?.state_visits?.[state] ?? 0),
+      ...(answerRoute ? { answerRoute } : {}),
       ...(codexWait ? { codexWait } : {}),
       ...(held !== '' ? { held } : {}),
       ...(!j.suspended_at && !agent && typeof mainWake?.id === 'string' && typeof mainWake?.message === 'string' && ctx.owner_wake_claimed !== `main:${mainWake.id}` ? { mainWake: { id: mainWake.id, message: mainWake.message } } : {}),
