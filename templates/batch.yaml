@@ -323,7 +323,11 @@ states:
 
       A replaced dispatcher (main replaced a dead or broken agent by a fresh one; a main-driven session shows `none`):
       {{rebind}}
-      `REBIND:` → the fresh dispatcher tells each `REBIND-TASK` driver its new dispatcher once, then records `dispatcher_rebound`. Not a transition.
+      `REBIND:` → the fresh dispatcher probes the listed drivers and records `dispatcher_rebound` as shown.
+
+      Land reports saved during and after a manual replacement (`landed_reports`):
+      {{landed_reports}}
+      Include these in your next LESSONS or HANDOVER. The engine clears the included lines when you record `lessons_handed`.
 
       Route this session:
       - a task session reached its terminal (`done` / `closed` / `released`), or handed back AWAITING → update `tasks`, then

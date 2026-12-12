@@ -814,7 +814,7 @@ export function registerTools(
     "status",
     {
       description:
-        "Get current state, full stack, available transitions, and history for a session; an unrouted exec is taken over or run again, including any active Codex limit wait during recovery. An unlinked opted-in dispatcher at report, collect or dispatch shows its DRIVER handoff. With `key`: only that context value, in full. A repeat status of a session in the same context names the context keys that did not change and lists only the history entries since the last one; `full: true` gives everything.",
+        "Get current state, full stack, available transitions, and history for a session; an unrouted exec is taken over or run again, including any active Codex limit wait during recovery. An unlinked opted-in dispatcher at report, collect or dispatch shows its DRIVER handoff. With `key`: only that context value, in full. On a task session, `dispatcher_agent` reads the parent campaign’s current link, including after the task ends. A repeat status of a session in the same context names the context keys that did not change and lists only the history entries since the last one; `full: true` gives everything.",
       annotations: ENGINE_STATE_ONLY,
       inputSchema: z
         .object({

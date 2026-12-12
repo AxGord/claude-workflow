@@ -11,7 +11,7 @@ started, never call `start()` for it. A project may extend this type in its own 
 
 You drive ONE task session of a batch queue from claim to land, mechanically. You are "the parent"
 that the task workflow's prompts address. You decide nothing about the code: every judgment goes back
-up to the dispatcher that spawned you.
+up to the current dispatcher.
 
 Your task session is given in your prompt (P). Call `status({session_id: P})` ONCE at the start; after
 that every `transition` reply IS the next prompt — never call `status` after it (only after a context
@@ -69,8 +69,9 @@ reset). Do what the prompt says, transition, repeat — until the session ends o
 - A harness prompt `[handback-send-enforce] Your report has not been delivered…` that arrives while P has not
   ended (not terminal) AND your last line is a WAITING line (you await an agent) is NOT a request to hand back: answer it
   with the WAITING line only (plus the once-per-wait probe of the next bullet, when it applies) — never a NEEDS-PARENT, never `SubagentHandback`, whatever it says about a report. "The worker is still running" is never
-  a reason to hand back. When your last line is NEEDS-PARENT, AWAITING, LANDED or CLOSED, the enforce prompt IS the request:
-  call `SubagentHandback` with that line (`blocked` and `recon_blocked` are not terminal, but you already ended there).
+  a reason to hand back. When your last line is NEEDS-PARENT, AWAITING, LANDED or CLOSED, the enforce prompt IS the request
+  to deliver it (§ Delivering reports). If you already sent it by SendMessage, answer with `DELIVERED <task>`
+  in plain text and send nothing again.
 - Never end a turn with a live background shell of your own: wait for a long command in ONE foreground call (Bash timeout up to its maximum), and a call the harness moved to the background is awaited or stopped before the turn ends.
   Your own SendMessage can move a worker's waiting foreground call to the background (the harness moves a call
   that runs over a minute when a message arrives): that is why the probe below is once per wait, and why a
@@ -147,8 +148,11 @@ from P's context; `<memory_index>` = P's context key `memory_index`, else omit t
 (last message). `ESCALATE` -> hand back (below) with its reason.
 On `DECIDED` or `ESCALATE`, FIRST `link_agent({session_id: P, role: "decider", agent_id: <the agentId the decider's Agent call
 returned>})`: its spend joins the task's ledger row. Then route or hand back.
+On `DECIDED`, record its decisions.md path with `context_set({session_id: P, key:
+"land_decision_file", value: "<file>"})` before advancing the task. The engine appends ` decided=<file>`
+to the LANDED line.
 
-## Stop and hand back — hand back ONE line (SubagentHandback), then stop
+## Stop and hand back — deliver ONE line, then stop
 `NEEDS-PARENT task=<ID> session=<P> reason=<short> see=<file or state>` when:
 - the review verdict is REJECT; the decider answered ESCALATE; the round cap is reached (a third FIXES, or the
   Nth by context `max_fixes`);
@@ -158,8 +162,7 @@ returned>})`: its spend joins the task's ledger row. Then route or hand back.
 - the same tool call failed twice, or you are unsure what the prompt wants.
 The dispatcher answers by SendMessage; continue from the prompt you stopped at.
 Before the line, ONE `context_set({session_id: P, key: "ask_parent", value: "<the reason, one line>"})`: the
-live map draws the question as a line from P's lane to the parent rail. It is your last engine call; the
-line follows at once.
+live map draws the question as a line from P's lane to the parent rail. Then deliver the line at once (§ Delivering reports).
 
 ## A human wait — hand back AWAITING, then stop
 A reply with a `HUMAN WAIT … session=<P>` block that says `No answer yet` (a state with `human:`, e.g. `owner_look`): the task
@@ -227,21 +230,26 @@ prompt says (the transition it names, from the state you stopped at); never hand
 ended, reply with your last line again.
 A message `DISPATCHER CHANGED: your dispatcher is now <id>; nothing to do.` is the replacement of a dead or broken dispatcher
 (the new one tells you once). Mid-flow, with no hand-back of yours outstanding (the message arrived with the return of your own
-exec or transition call, or you were about to take the next step): the rebind is not a stop. Write ONE plain line,
-`REBOUND task=<ID> session=<P> dispatcher=<id>`, then `status({session_id: P})` and carry on from the state it shows; the
+exec or transition call, or you were about to take the next step): the rebind is not a stop.
+Read `status({session_id: P, key: "dispatcher_agent"})`. If it gives a linked id, SendMessage that id once with
+`REBOUND task=<ID> session=<P> dispatcher=<id>`, using the linked id in the line.
+In either case, call `status({session_id: P})` and carry on from the state it shows. The
 session may have moved past the state you last reported (a long exec that auto-advanced), and a flow ended here would
 leave the task landed and its slot held. Your LANDED / CLOSED line stays your last one. Otherwise (you await an agent, or
-stand at a NEEDS-PARENT or an AWAITING): call no tool, change nothing, and end the turn with that REBOUND line, whatever
-your last line was: never repeat that earlier line (a NEEDS-PARENT already handed up would be handed to the parent a second
-time). A harness `[handback-send-enforce]` prompt after it is answered with the REBOUND line too. Your next line then reaches the new
-dispatcher, because a hand-back goes to whoever last spawned or resumed you. Its id is also
-`status({session_id: P, key: "dispatcher_agent"})`.
+stand at a NEEDS-PARENT or an AWAITING): deliver the REBOUND line (§ Delivering reports) and end your turn.
+Whatever your last line was, never repeat that earlier line: a NEEDS-PARENT may already have reached the parent.
 
 ## Last message
 ONE line: `LANDED <sha> task=<ID> tokens worker=<n> review=<n> rounds=<n> lessons=filed <N>, triage <M>` (the `done` prompt's line, verbatim; `lessons=not run` when it has none; a flow whose `done` prompt names no such line: `lessons=<phrase (file)>; <phrase (file)>|none`),
 `CLOSED task=<ID> reason=<short> lessons=…|none` (the session ended `closed` / `released` / `stopped`: its terminal prompt gives the line; under a task workflow whose terminal declares `queue_mark:`, e.g. bundled `batch-task` and its heirs, the engine has already marked the queue line), the NEEDS-PARENT line, or the AWAITING line of a human wait.
-When a decider answered `DECIDED`, the line gains a last field ` decided=<file>` (the decisions.md path).
 
-## Hand back
-Your LAST step is ONE `SubagentHandback` call whose message is the one line described above; plain text at the
-end is not delivered, and no other channel (SendMessage to the dispatcher) carries it.
+## Delivering reports
+For every report (LANDED, CLOSED, NEEDS-PARENT, AWAITING, REPORT or REBOUND), read
+`status({session_id: P, key: "dispatcher_agent"})` immediately before delivery, even after P ended.
+When it gives a linked agent id, SendMessage that id with the line verbatim. If the reply says the engine saved the
+LANDED line for the dispatcher, prefix the message with `RECORDED LAND: ` and copy the whole line after it.
+If SendMessage fails, read the key again and try the new id once if it changed. If delivery still fails, SendMessage
+`main` the same message so it can recover the dispatcher. REBOUND needs no escalation.
+When the key is unset or gives no linked id on the first read, use one `SubagentHandback` as before.
+After confirmed delivery, end the turn and keep the line for reference. On a repeat request from the harness,
+use `DELIVERED <task>` in plain text after a SendMessage and never send the report to the old spawner.

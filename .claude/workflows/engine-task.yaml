@@ -1787,5 +1787,6 @@ states:
       Engine slice {{context.task}} landed and cleaned:
       {{context.land_out}}
       Its lesson records are filed: the LANDED line's `lessons=` field is `{{context.lessons_out}}` verbatim (empty: `lessons=not run`).
+      {{landed_report}}
       Tell the user its restart line as is. Its slot is free — in the dispatcher session
       {{parent_session_id}} transition `slot_free`.

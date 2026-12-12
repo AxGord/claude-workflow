@@ -143,7 +143,7 @@ describe("the texts that carry the two halves of the fix", () => {
       const md = read(f);
       expect(md).toContain("Mid-flow, with no hand-back of yours outstanding");
       expect(md).toContain("the rebind is not a stop");
-      expect(md).toContain("then `status({session_id: P})` and carry on from the state it shows");
+      expect(md).toContain("call `status({session_id: P})` and carry on from the state it shows");
     }
   });
   it("the dispatcher answers the watchdog's wake at collect by reading status", () => {

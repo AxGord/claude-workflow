@@ -318,12 +318,23 @@ describe("the instructions no rotation rests on", () => {
       "A `REBIND:` line in the same reply is answered with `dispatcher_rebound` only",
     );
   });
-  it("both driver files take the rebind message and answer with their last line", () => {
+  it("both driver files send reports to the current dispatcher link before and after the probe", () => {
     for (const f of ["templates/drivers/task-driver.md", "agents/driver.md"]) {
       const md = read(f);
       expect(md).toContain("`DISPATCHER CHANGED: your dispatcher is now <id>; nothing to do.`");
-      expect(md).toContain("`REBOUND task=<ID> session=<P> dispatcher=<id>`");
-      expect(md).toContain("never repeat that earlier line");
+      const probe = md.split("A message `DISPATCHER CHANGED:")[1].split("## Last message")[0];
+      const midFlow = probe.split("Mid-flow,")[1].split("Otherwise")[0];
+      expect(midFlow.replace(/\s+/g, " "), f).toContain(
+        'Read `status({session_id: P, key: "dispatcher_agent"})`. If it gives a linked id, SendMessage that id once with ' +
+          "`REBOUND task=<ID> session=<P> dispatcher=<id>`, using the linked id in the line. " +
+          "In either case, call `status({session_id: P})` and carry on from the state it shows",
+      );
+      expect(probe).toContain("never repeat that earlier line");
+      const delivery = md.split("## Delivering reports")[1];
+      expect(delivery).toContain('status({session_id: P, key: "dispatcher_agent"})');
+      expect(delivery).toContain("SendMessage that id with the line verbatim");
+      expect(delivery).toContain("try the new id once if it changed");
+      expect(delivery).toContain("When the key is unset");
     }
   });
   it("the DRIVER block lists the supported messages", () => {

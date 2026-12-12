@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Task drivers send reports to the currently linked dispatcher. A driver probed mid-flow
+  sends one REBOUND to that link, refreshes its task status, and continues. A manual replacement can
+  recover a late land from the dispatcher's session even if its predecessor never relays
+  the message. Task completion renders a LANDED line using the SHA already on the queue
+  and appends `decided=<file>` when the driver recorded a decision file.
+  `src/rotation-retired-dispatcher-relay.test.ts` pins “makes a late land's lesson summary
+  available after manual replacement without a relay” and “gives the task driver a LANDED
+  line with the SHA already recorded in the queue”, plus “reads the current dispatcher link
+  for a finished driver with an outdated saved link”. `src/dispatcher-context-refresh.test.ts`
+  pins “both driver files send reports to the current dispatcher link before and after the
+  probe”, including delivery and continuation when the probe arrives mid-flow. Restart the
+  MCP server and Claude Code to load the engine and task-driver changes.
+
 - The `SubagentStop` hook prompts subagents to await or stop their own running Claude Code
   background shells before hand-back. It matches structured task IDs on Bash results in the
   agent's transcript, including timeout moves after stdout, and keeps the optional agent-cap

@@ -110,6 +110,8 @@ import {
   takeAwaiting,
   claimQueueLine,
   markQueue,
+  archivePath,
+  landedShaOf,
   deadAfterDueLines,
   owedDueLines,
   planPick,
@@ -176,6 +178,7 @@ const SLOT_OWED_KEY = "slot_owed";
  * The owning conversation's workflow module sends that wake, including wakes for held parent answers.
  */
 export const WAKE_OWED_KEY = "wake_owed";
+const LANDED_REPORTS_KEY = "landed_reports";
 export const MAIN_WAKE_OWED_KEY = "main_wake_owed";
 export const OWNER_WAKE_CLAIM_KEY = "owner_wake_claimed";
 
@@ -1837,26 +1840,47 @@ export class Engine {
    * idle until main sends `refill`. It stays at `collect` while a task holds an unrelayed parent answer (the move is
    * refused then); the dispatcher's own `slot_free` follows as before. A failed or abandoned end keeps its entry.
    */
-  private async _dropEndedTask(ended: SessionState): Promise<void> {
+  private async _dropEndedTask(ended: SessionState, report?: string): Promise<boolean> {
     const parentId = ended.parent_session_id;
-    if (!parentId) return;
+    if (!parentId) return false;
     const entry = new RegExp(`(?:^|\\s)[^\\s=]+=${ended.session_id}(?:\\s+driver=\\S+)?(?=\\s|$)`);
     let dropped = false;
-    await this._storage.update(parentId, cur => {
-      const tasks = cur?.context.tasks;
-      if (!cur || cur.stack.length === 0 || typeof tasks !== "string" || !entry.test(tasks))
-        return null;
-      const rest = tasks.replace(entry, "").trim();
-      try {
-        const next = this._withKey(cur, "tasks", rest, "engine");
-        dropped = true;
-        return next;
-      } catch {
-        // another entry's driver is refused: the ended session's own entry is not worth failing its end
-        return null;
-      }
-    });
+    let recorded = false;
+    // Serialize the report with the dispatcher’s LESSONS acknowledgement and other tool writes.
+    const updateParent = () =>
+      this._storage.update(parentId, cur => {
+        if (!cur?.stack.length) return null;
+        let next = cur;
+        const tasks = cur.context.tasks;
+        if (typeof tasks === "string" && entry.test(tasks)) {
+          try {
+            next = this._withKey(cur, "tasks", tasks.replace(entry, "").trim(), "engine");
+            dropped = true;
+          } catch {
+            // Another entry's driver is refused. Keep it for the dispatcher to resolve.
+          }
+        }
+        if (report && cur.context[REPLACED_KEY] && dispatcherHandoffOf(cur)?.agent_id) {
+          const pending = cur.context[LANDED_REPORTS_KEY];
+          const reports = typeof pending === "string" && pending ? pending.split("\n") : [];
+          if (!reports.includes(report))
+            next = this._withKey(
+              next,
+              LANDED_REPORTS_KEY,
+              [...reports, report].join("\n"),
+              "engine",
+            );
+          const state = cur.stack[cur.active_frame].current_state;
+          if ((state === "collect" || state === "dispatch") && !cur.context[WAKE_OWED_KEY])
+            next = this._withKey(next, WAKE_OWED_KEY, `landed:${ended.session_id}`, "engine");
+          recorded = true;
+        }
+        return next === cur ? null : next;
+      });
+    if (report) await this.serializeSession(parentId, updateParent);
+    else await updateParent();
     if (dropped) await this._pickFreedSlot(parentId);
+    return recorded;
   }
 
   /**
@@ -3204,6 +3228,14 @@ export class Engine {
 
     const now = new Date().toISOString();
     const context = { ...session.context, [key]: value };
+    const reports = context[LANDED_REPORTS_KEY];
+    if (key === "lessons_handed" && typeof value === "string" && typeof reports === "string") {
+      const handed = new Set(value.split("\n"));
+      context[LANDED_REPORTS_KEY] = reports
+        .split("\n")
+        .filter(line => !handed.has(line))
+        .join("\n");
+    }
     // an ack answers the question open when it was written: a new question starts unanswered
     if (key === ASK_KEY && typeof value === "string" && value.trim() !== "")
       delete context[ANSWER_ACK_KEY];
@@ -3773,6 +3805,7 @@ export class Engine {
     Object.defineProperty(vars, "rebind", {
       get: () => this.rebindingLines(session.session_id).join("\n") || "none",
     });
+    vars.landed_reports = session.context[LANDED_REPORTS_KEY] || "none";
     // the owed steps of lines that ended, not yet handed to the parent
     Object.defineProperty(vars, "owed_steps", {
       get: () => this.owedLines(session.session_id).join("\n") || "none",
@@ -4367,8 +4400,17 @@ export class Engine {
     session = this.migrateNestedDispatcher(session);
     const frame = session.stack[session.active_frame];
     const terminalState = this._resolveState(session, frame.workflow, frame.current_state);
+    const report =
+      outcome === "complete" && terminalState?.prompt?.includes("{{landed_report}}")
+        ? this._landedReport(session)
+        : undefined;
     const terminalPrompt = terminalState?.prompt
-      ? render(terminalState.prompt, this._buildTemplateVars(session))
+      ? render(
+          terminalState.prompt,
+          Object.assign(this._buildTemplateVars(session), {
+            landed_report: report ?? "No landed SHA is recorded on this task's queue line.",
+          }),
+        )
       : undefined;
 
     // A root close or stop decision survives cleanup transitions until an in-place retry clears it.
@@ -4389,7 +4431,7 @@ export class Engine {
           },
         ],
       };
-    const result = await this._popStackCore(session, outcome, taskOps);
+    const result = await this._popStackCore(session, outcome, taskOps, report);
     if (!terminalPrompt && !queueNote) return result;
 
     // Parked (pending_pop): the status already shows the terminal state's own
@@ -4405,6 +4447,39 @@ export class Engine {
       // a revisit — bypass the revisit compression in the tool formatter.
       forcePrompt: true,
     };
+  }
+
+  /** Render the queue's recorded land, including for a task already archived during cleanup. */
+  private _landedReport(session: SessionState): string | undefined {
+    const {
+      task,
+      queue_file: file,
+      lessons_out: summary,
+      land_decision_file: decision,
+    } = session.context;
+    if (typeof task !== "string" || typeof file !== "string") return undefined;
+    let sha: string | undefined;
+    try {
+      const line =
+        readQueue(file).lines.find(l => l.id === task) ??
+        readQueue(archivePath(file)).lines.find(l => l.id === task);
+      if (
+        line?.status === "done" &&
+        (!line.meta.claim_session || line.meta.claim_session === session.session_id)
+      )
+        sha = landedShaOf(line);
+    } catch {
+      // A missing or unreadable queue must not prevent a terminal state from completing.
+    }
+    if (!sha) return undefined;
+    const frame = session.stack[session.active_frame];
+    const { tokens_worker: worker, tokens_review: review } = session.context;
+    const tokens = (value: unknown) =>
+      typeof value === "number" || (typeof value === "string" && value.trim()) ? value : 0;
+    const rounds = this._taskAttemptVisits(frame).work ?? 0;
+    const lessons = typeof summary === "string" ? summary.trim() : "";
+    const decided = typeof decision === "string" && decision ? ` decided=${decision}` : "";
+    return `LANDED ${sha} task=${task} tokens worker=${tokens(worker)} review=${tokens(review)} rounds=${rounds} ${lessons || "lessons=not run"}${decided}`;
   }
 
   /**
@@ -4490,6 +4565,7 @@ export class Engine {
     session: SessionState,
     outcome: "complete" | "fail",
     taskOps?: TaskOp[],
+    report?: string,
   ): Promise<StatusResult> {
     const now = new Date().toISOString();
 
@@ -4519,9 +4595,15 @@ export class Engine {
       await this._endHuman(session, outcome);
       await this._finalize(updated);
       await this._cascadeAbandonChildren(session.session_id);
-      if (outcome === "complete") await this._dropEndedTask(updated);
+      const recorded = outcome === "complete" && (await this._dropEndedTask(updated, report));
       this._pruneTerminal();
-      return this._buildStatus(updated, taskOps);
+      const result = this._buildStatus(updated, taskOps);
+      return recorded
+        ? {
+            ...result,
+            prompt: `The engine saved the LANDED line for the dispatcher. Send it as a RECORDED LAND report.\n\n${result.prompt}`,
+          }
+        : result;
     }
 
     // Pop current frame, return to parent
@@ -4575,6 +4657,7 @@ export class Engine {
     if (session.stack[session.active_frame].dispatcher) {
       delete context[REPLACED_KEY];
       delete context[REBOUND_KEY];
+      delete context[LANDED_REPORTS_KEY];
       delete context[WAKE_OWED_KEY];
       delete context[SLOT_OWED_KEY];
     }
@@ -5006,6 +5089,15 @@ export class Engine {
     actionPrompt?: string,
   ): StatusResult {
     session = this.migrateNestedDispatcher(session);
+    const parent =
+      session.parent_session_id && typeof session.context.task === "string"
+        ? this._storage.read(session.parent_session_id)
+        : null;
+    // Read the current link even when replacement races a task's terminal write.
+    const dispatcherAgent = parent && dispatcherHandoffOf(parent)?.agent_id;
+    const context = { ...session.context };
+    if (dispatcherAgent) context[DISPATCHER_AGENT_KEY] = dispatcherAgent;
+    else if (parent) delete context[DISPATCHER_AGENT_KEY];
     if (session.stack.length === 0) {
       const outcome: SessionOutcome = session.outcome ?? "completed";
       const msg = `Workflow ${outcome}.`;
@@ -5020,7 +5112,7 @@ export class Engine {
         availableTransitions: {},
         prompt: msg,
         history: session.history,
-        context: session.context,
+        context,
         taskOps: taskOps ?? [],
         visitCount: 0,
       };
@@ -5035,6 +5127,9 @@ export class Engine {
       (this._isActionState(state)
         ? this._actionNote(session, state!)
         : `[sub_workflow: ${state?.sub_workflow ?? "unknown"}]`);
+    if (state?.terminal && rawPrompt.includes("{{landed_report}}"))
+      vars.landed_report =
+        this._landedReport(session) ?? "No landed SHA is recorded on this task's queue line.";
     let prompt = render(rawPrompt, vars);
     const wait = state?.human ? liveHumanWait(session) : undefined;
     if (wait !== undefined) {
@@ -5082,7 +5177,7 @@ export class Engine {
             [DISPATCHER_CALL_KEY]: dispatcher.call,
             ...(agent ? { [DISPATCHER_AGENT_KEY]: agent } : {}),
           }
-        : session.context,
+        : context,
       taskOps: currentTaskOps,
       visitCount:
         session.global_state_visits?.[`${frame.workflow}:${frame.current_state}`] ??

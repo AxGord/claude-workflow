@@ -500,6 +500,8 @@ All prompts support `{{mustache}}` templates. Context values are available every
 - `{{session_id}}` and `{{parent_session_id}}` (empty at the root);
 - `{{project_root}}` (the main checkout of the session's cwd: a linked worktree gives its main worktree, a cwd outside a repo gives the cwd; fixed when the session starts, so a worktree removed mid-run still renders it; a session started before it existed maps its cwd at each render; also the exec env `WF_PROJECT_ROOT`; only sessions of a restarted server render it);
   - `start` refuses `project_root` as an initial context key, but a later `context_set` of it is accepted: the variable and `WF_PROJECT_ROOT` follow the key from then on.
+- `{{landed_report}}` in a successful terminal prompt renders the task's LANDED line using the SHA on its done queue entry. After manual dispatcher replacement, the engine also saves the line in the parent dispatcher's `landed_reports` context key.
+- `{{landed_reports}}` renders the land reports saved on the dispatcher since its manual replacement and still awaiting acknowledgement.
 - `{{stale_sessions}}` (descendant `STALE:` lines — § Stall detection — plus task notices for holds and long Codex waits, or `none`; computed only when a template names it);
 - `{{loaded_skills}}` (the skills the agent reported at its skill gate through `continue`'s `set: {"skills_loaded": ...}`, else the gate's declared names, or `none` when none is loaded at the current skill epoch: a state that spawns a read-only sub-agent renders them into the spawn prompt, `Skills to load first: {{loaded_skills}}.`, since a sub-agent starts with none).
 

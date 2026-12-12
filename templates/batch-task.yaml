@@ -1075,7 +1075,12 @@ states:
   done:
     terminal: true
     outcome: complete
-    prompt: "Task {{context.task}} landed and cleaned. Its lesson records are filed: the LANDED line's `lessons=` field is `{{context.lessons_out}}` verbatim (empty: `lessons=not run`). A driver: reply with your last line (LANDED …) and stop — the dispatcher's session is not yours. The dispatcher itself (no driver): its slot is free — in {{parent_session_id}} transition `slot_free`."
+    prompt: |-
+      Task {{context.task}} landed and cleaned. Its lesson records are filed: the LANDED line's
+      `lessons=` field is `{{context.lessons_out}}` verbatim (empty: `lessons=not run`).
+      {{landed_report}}
+      A driver: send the LANDED line as shown and stop. If no SHA is recorded, ask the parent to check the land.
+      The dispatcher itself (no driver): its slot is free — in {{parent_session_id}} transition `slot_free`.
 
   closed:
     terminal: true
