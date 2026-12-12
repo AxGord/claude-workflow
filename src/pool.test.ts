@@ -2223,10 +2223,24 @@ describe("wf-run CLI (real processes)", () => {
     async () => {
       const dir = poolDir({ budget: 1, load_threshold: 0 });
       const holder = await new Pool(dir, fakeProbes()).acquire({ threads: 1 });
-      const r = await wfRun(dir, ["--efficiency", "--threads", "4", "--", "sh", "-c", "exit 3"])
-        .done;
-      expect(r.code).toBe(3);
-      if (holder.status === "granted") await holder.lease.release();
+      expect(holder.status).toBe("granted");
+      const bin = tmp("wf-taskpolicy-");
+      fs.writeFileSync(
+        path.join(bin, "taskpolicy"),
+        '#!/bin/sh\nprintf "%s\\n" "$@" "WF_THREADS=${WF_THREADS-unset}"\nexit 3\n',
+        { mode: 0o755 },
+      );
+      try {
+        const r = await wfRun(
+          dir,
+          ["--efficiency", "--threads", "4", "--wait-timeout", "1", "--", "sh", "-c", "exit 3"],
+          { PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}` },
+        ).done;
+        expect(r.code).toBe(3);
+        expect(r.stdout).toBe("-b\nsh\n-c\nexit 3\nWF_THREADS=unset\n");
+      } finally {
+        if (holder.status === "granted") await holder.lease.release();
+      }
     },
   );
 });

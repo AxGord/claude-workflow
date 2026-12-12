@@ -215,6 +215,8 @@ Playwright still finds its normal browser cache.
 On `engine-task`, the review prompt starts with the executor step. Three review fix rounds are available;
 only a FIXES on visit 4 blocks for the parent.
 Codex workers run static checks and focused tests before committing.
+The macOS efficiency pool test uses a taskpolicy stand-in to check the command
+and budget bypass without waiting for a throttled child.
 From `blocked`, the parent can request `parent_fix` with a nonempty `set.parent_fix_brief` in the same transition.
 It runs the configured Codex fix chain with the usual limit waits and retries, then checks and gates the branch.
 Each task has two parent-directed fix rounds. Each accepted fix opens a fresh four-visit parent review budget.
