@@ -87,6 +87,7 @@ An `after:` that names a line which ended `failed` or `dropped` with no `split_i
   - A line with `after: [<split line>]` waits for the slices, not for the split line: it is admitted once every slice is `done`, and a slice that was split in turn counts through its own slices.
   - The archive keeps a failed line an open line waits on, and with it the slices named by its `split_into:`, at every level.
   - A retry of a split line is refused: it would run again beside its slices. So is `dropped`: the line is closed by its slices, and an `after:` on it follows them.
+- `claim_session` is the task session that most recently claimed the line. The engine writes it when binding a running task or retrying one in place. Both declared terminal queue marks and the custom close fallback apply only to the current claim.
 - `ended` (`YYYY-MM-DD`) is the day `queue_mark` moved the line to `done`, `failed` or `dropped`. It is written there, removed by a retry or any move out of those, and read-only for `queue_add` / `queue_edit`.
 - `restored` (`YYYY-MM-DD`) is the day `wf-queue --restore` brought a done / failed / dropped line back from the archive. It is written there, removed with `ended` by any move out of those, and read-only like `ended`. The archive counts the line's age from the later of the two.
 - `added` (an ISO time) is when `queue_add` / `wf-queue --add` wrote the line. It is never rewritten by an edit or a mark, refused as input, and absent on an older line. The replay export hides the line before it.
@@ -196,7 +197,7 @@ Each admitted task is set `running` under the queue's lock (`<file>.lock`, an at
 - `queue_mark({ queue?, file?, id, to, note?, from?, retry?, force? })` — the target status is:
   - `done` and `failed`: they also write the line's `ended:` (today). `done` is running→done, `failed` is running→failed;
   - `running`: pending→running. It is refused, with the reason, when the picker would not admit the line: overlap, `after:`, `exclusive`, `breaking`, `parked`. `force: "<reason>"` marks it anyway and writes the reason into its `notes:`. The window, a pause and `model: —` do not count;
-  - `running` with `retry: true`: failed→running. A failed task runs again, and its `difficulty: N` becomes `N+1`, at most 10 — the answer says `(difficulty 4 → 5)`;
+  - `running` with `retry: true`: failed→running and `difficulty: N` becomes `N+1`, capped at 10. The reply names a reusable blocked session and its `retry` transition when available;
   - `released`: running→pending;
   - `promoted`: backlog→pending (refused for a line with no `difficulty:`);
   - `shelved`: pending→backlog;
@@ -538,7 +539,7 @@ files alone. See [Local settings](#local-settings-and-model-rows).
   - `REVIEW_LIGHT_PATHS` overrides the light regex, `REVIEW_CODE_PATHS` the code one, checked first.
 - Escalation is per session: fix rounds, and a blocked re-entry within one session.
   - A workflow whose `blocked` state routes back to work declares `escalate: { blocked: 1 }` (its first entry already moves the row up for the work that follows).
-  - No hidden state crosses sessions. In the bundled `batch-task`, `blocked` ends the session (failed), and the retry that re-runs the line (`queue_mark` `retry: true`, `wf-queue --running <ID> --retry`) raises its `difficulty:` by one in the line itself (at most 10), so the new session starts a row up — the blocked re-entry's step, visible in the queue.
+  - Retrying a failed line raises its `difficulty:` by one in the queue (at most 10). Bundled `batch-task` can then reuse its blocked session. It reads the new difficulty and starts a fresh attempt with its own escalation visits.
   - A line without `difficulty:` is retried unchanged.
 - The table is the nearest one down the session's stack, so a sub-workflow without one runs under its caller's; a heir inherits its base's table unless it sets its own whole.
 - Each `escalate` key names an existing state. Claude efforts are `low`, `medium`, `high`, `xhigh` and `max`.
@@ -997,7 +998,7 @@ dispatcher:
 - The block also carries main's duties in this mode, once (the engine tells them at the moment they apply, so main need not remember them):
   - answer a task driver by recording `parent_answer` on its task session (`context_set`), a route only from the line's `routes=`; the engine holds it until the dispatcher has relayed it to the driver, then the driver reports to the dispatcher, not to main;
   - `lines added` for the refill, `retry` at `paused` (both named by the answer of a `queue_header` that raises the window); a queue write needs no message (the engine picks it, § Queue write picks);
-  - what a `CLOSED` line means: the slot is free; the engine already failed or released the queue line when the task workflow's terminal declares `queue_mark:` (bundled `batch-task` and its heirs), otherwise the line is still the main conversation's to mark;
+  - what a `CLOSED` line means: the slot is free; with a terminal `queue_mark:`, the engine fails or releases a running line that the ended session still owns. A newer claim stays with its session;
   - a window change as `queue_header` with `until`, and what a repeated `reason=unanswered` question is.
 - `status({ session_id, key: "routes" })` answers the session's transitions at its current state, `a|b|c` (`(none)` at a state with none; a context key named `routes` wins). The dispatcher reads it to put `routes=` on a `NEEDS-PARENT` line.
 - A `transition` or `status` reply carries `UNANSWERED: task=<ID> session=<P> driver=<id> asked=<time> (<n> ago): <question>` for each driver question (`ask_parent`) in the session's sub-tree that no move has answered for over 10 minutes: the dispatcher's next pass shows an answer that never reached its driver, with no polling.
@@ -1041,7 +1042,7 @@ dispatcher:
 - A driver that ended with no last line (a notification that it finished, or "ended without delivering a report") is not gone: a driver waiting on its worker ends this way.
   - The dispatcher waits while `status` shows a STALE line or a linked worker, wakes only the driver, and spawns a fresh one from `driver_call` only after a `SendMessage` to the driver fails with an error.
   - A STALE line that says `SendMessage the driver: wake your agent` (the worker was linked before the stale window, as after an API usage limit killed it) is the exception: the dispatcher tells the driver to `SendMessage` its worker "Continue from your transcript and files".
-- A task session that ended `stopped` or `closed` has failed its own queue line (a terminal state's `queue_mark:`), so nothing stays `running` with no pipeline: its driver's last line is `CLOSED … reason=stopped: … see=state stopped`, the dispatcher frees the slot like any `CLOSED` line and sends `LESSONS` at once so the main conversation sees the stop. `stop` (which ends the whole batch session) is taken only on the main conversation's word.
+- When a task session ends `stopped` or `closed`, the terminal `queue_mark:` fails a running line it still owns. Its driver's last line after a stop is `CLOSED … reason=stopped: … see=state stopped`, the dispatcher frees the slot like any `CLOSED` line and sends `LESSONS` at once so the main conversation sees the stop. `stop` (which ends the whole batch session) is taken only on the main conversation's word.
 - A `NEEDS-PARENT` is handed to the main conversation with ` driver=<agent id> routes=<a|b|c>` appended (the task's driver from `tasks`, the routes from `status` key `routes`). Main records `parent_answer` on the task session. The linked dispatcher wakes and relays the decision to the driver.
 - Its only calls on a task session are `start`, `link_agent` and `status` with `driver_call` or `routes`.
 - It decides nothing and has no `abort`, `delete`, `queue_mark`, `queue_edit` or `queue_add`.
@@ -1068,8 +1069,7 @@ For each LESSONS line, follow the `collect` prompt for a landed task.
 - The turn-end line `DISPATCHING session=<D> running=<n>` is plain text, never sent. A `[handback-send-enforce]` prompt is answered with that line only.
 - Every end of the dispatcher's turn reaches the main conversation as a task-notification, which it ignores. No way to end a background agent's turn silently was found: it is a measured cost of the design, one wake of the main context per turn.
 
-- A blocked bundled task has no route back to `work` (`blocked` offers `close` and `stop`): the main conversation's decision is `close`, and the line stays failed.
-  - The engine's only retry of it is `queue_mark` to `running` with `retry: true` (failed to running, difficulty +1), which starts no session: the pick admits pending lines only, so no route that starts a retried line under a dispatcher is defined.
+- The parent can choose `retry` at `blocked` to re-enter the task's first step. The session reclaims its line and uses the usual worktree preparation. A failed line goes to running with the retry difficulty bump. If already re-marked running, the session uses the queue's current difficulty. A session whose claim was superseded cannot retry that line.
 - A `close` refused by an orphan child session of the worker (its agent gone) is cleared by the main conversation with `abort` on that child; the dispatcher and the drivers have no `abort` and hand back a NEEDS-PARENT naming it.
 - The dispatcher agent is never replaced by the engine: a long-lived one auto-compacts like any agent and keeps running (checked on a recorded dispatcher run: two automatic compactions, then it went on).
   - After a context summary it re-reads `dispatch-driver.md` and `status({session_id: <D>, key: "dispatcher_call"})` before its next transition: the summary may drop the instructions and the spawn prompt's overrides.

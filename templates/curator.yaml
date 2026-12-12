@@ -286,8 +286,10 @@ states:
     ask: parent
     prompt: |-
       A driver: context_set `fail_note` on THIS session (one line, the reason), then hand back NEEDS-PARENT and take NO transition: the parent picks it.
-      The curator run {{context.run_dir}} could not produce a checked plan (a stage ran out of tries). The parent messages you `close` or `stop`.
+      The curator run {{context.run_dir}} could not produce a checked plan (a stage ran out of tries).
+      The parent messages you `retry` (return to `claim`), `close`, or `stop`.
     transitions:
+      retry: claim
       close: closed
       stop: stopped
 

@@ -461,19 +461,20 @@ it("skips a cached mismatch and a model_not_found response in favor of a compati
 });
 
 it("bounds timeout retries per account and then runs the same stage on the next one", async () => {
+  const attemptTimeout = 5;
   const { result, launched, runLog } = await attemptStage("wait", EXIT_77, {
     stage: "repro",
     supported: { timed: null, worker: null },
-    attemptTimeout: 1,
+    attemptTimeout,
     script: `if [ "$(basename "$CODEX_HOME")" = timed ]; then exec sleep 60; fi
     ${WRITE_REPRO_ANSWER}`,
   });
-  expect(launched).toEqual(["timed", "timed", "worker"]);
+  expect(launched, runLog).toEqual(["timed", "timed", "worker"]);
   expect(runLog).toContain(
-    "timed attempt 2/2 failed: Codex exited 124: wf-run: run timed out after 1s",
+    `timed attempt 2/2 failed: Codex exited 124: wf-run: run timed out after ${attemptTimeout}s`,
   );
   expect(result.currentStateName).toBe("repro_stop");
-}, 20_000);
+}, 60_000);
 
 it.each([
   { stage: "repro", reason: "missing reproduction verdict" },

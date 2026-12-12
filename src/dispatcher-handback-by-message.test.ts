@@ -96,6 +96,8 @@ describe("the dispatcher's hand-backs go by SendMessage to main", () => {
 
   it("the retry of a blocked task names the engine's real move, never a mark to pending", async () => {
     const { block, instructions } = await renderedBlock();
+    expect(instructions).toMatch(/offers `retry` to reclaim its line and return the same session/u);
+    expect(block).toMatch(/`retry` route reclaims the line and returns the same session/u);
     expect(instructions).toMatch(/`queue_mark` to `running` with `retry: true`/u);
     expect(instructions).not.toMatch(/back to pending itself/u);
     expect(block).toMatch(/`queue_mark` to running with `retry: true`/u);

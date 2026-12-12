@@ -80,8 +80,8 @@ then needs nothing.
   A `CLOSED` line whose `reason=` starts `stopped` (a task that ended `stopped`) is freed the same way, and its LESSONS
   message goes out at once, whatever `lessons_pending` holds: main learns of the stop (its repo state is in the line)
   without a question to answer. Where the task workflow's terminal declares `queue_mark:` (bundled `batch-task` and
-  its heirs) the engine marked the queue line itself, so no line stays `running`; under another task workflow the line
-  may still be `running`: say so in the LESSONS message. The slot is freed either way.
+  its heirs), the engine marks the running queue line if the ended session still owns it. A newer owner retains its
+  claim. If a line still needs a mark, say so in the LESSONS message.
 - **`slot_free` refused and D stands at `dispatch`**: a queue write of main made the engine take the pick while you handled a `CLOSED`/`LANDED` line, so D left `collect` with the admitted lines and the entry of that task is still in `tasks`. Nothing is lost: run the admitted lines per § `dispatch`, and put the removal of that entry from `tasks` and the line's `lessons_pending` bookkeeping in the `set` of the `dispatched` call (the engine owes the next pick when D re-enters `collect`).
 - **`REPORT task=<ID> session=<P> see=<file>`** (the last line of a curator or research task whose session ended with nothing to route; the
   engine already dropped it from `tasks` and ran the pick): a notice, nothing is asked of main. Hand the line to main verbatim (§ Hand-backs) and call no `slot_free`
@@ -247,13 +247,12 @@ Before a LESSONS or HANDOVER message, these calls, in this order:
 `context_set({session_id: D, key: "lessons_pending", value: ""})`. The message survives in D's context if the
 `SendMessage` is lost; main reads it with `status({session_id: D, key: "lessons_handed"})`.
 
-Two answers of main's that have no route back to work, and who ends what:
-- A bundled `batch-task` worker that ended BLOCKED marks its line failed, and the session's `blocked` state
-  offers `close` and `stop` only. Main's decision for a blocked task is therefore `close` (the line stays
-  failed). The engine's only retry of a failed line is main's `queue_mark` to `running` with `retry: true`
-  (failed to running, difficulty +1); it starts no session, the pick admits pending lines only, and no
-  route that starts a retried line under a dispatcher is defined. Relay `task=<ID>: close` to its driver like any decision. Never ask main for a way back into
-  `work`: there is none.
+Decisions for blocked tasks:
+- Relay main's choice from the task's `routes=` to its driver. A bundled `batch-task` at `blocked`
+  offers `retry` to reclaim its line and return the same session to its first step and normal preparation.
+  Main can also use `queue_mark` to `running` with `retry: true` to update a failed line and raise its
+  difficulty. The reply names a reusable blocked session when available. Relay `close` if main chooses
+  to end the blocked session.
 - A `close` the engine refuses because a child session of the worker (`subagent @ route`, its agent long gone)
   is still active: the orphan is ended by main with `abort` on that child session. You and the drivers have no
   `abort`: hand back `NEEDS-PARENT task=<ID> session=<P> reason=close refused, orphan child session <id> see=state blocked`.

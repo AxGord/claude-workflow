@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- Terminal queue marks check the current session claim under the queue lock. A stale close
+  records the skipped mark in the session and leaves the newer run and its dependents alone.
+  Blocked task workflows can retry at their first step using their normal preparation.
+  `queue_mark` identifies the existing blocked session after re-marking its line.
+  The dispatcher handoff explains both retry paths and tells main to ignore turn-end notifications.
+  The batch collect prompt offers retry and passes `fail_note` on `close` or `stop` so the terminal
+  transition can check queue ownership. Custom batch tasks without a terminal mark fall back to
+  failing their owned running line, including after cleanup steps. Retrying in place clears the
+  close decision.
+  Pins in `src/close-respects-newer-owner.test.ts`: “keeps a retried queue line running when its
+  earlier session closes”, “returns the blocked task session to its first step on retry”,
+  “reclaims a failed line when the blocked session retries directly”, and “routes a blocked task
+  through its guarded terminal transition”. The custom close pins cover failing an owned line,
+  skipping a superseded claim, and preserving an existing mark or explicit release.
+  Cleanup and retry pins: “fails an owned line when a custom close finishes after cleanup”,
+  “leaves a newer claim running when an earlier custom close finishes after cleanup”, and
+  “clears the custom close decision when the blocked session retries”.
+  Restart the engine to load the code and workflow changes.
+
+- The fresh-install smoke check retries its process-group probe and reports the observed group
+  if it cannot verify job control. The signal test waits for the build to spawn its child and
+  captures the shell's exit status and output. The Codex timeout retry test allows five seconds
+  for each attempt so the fallback account can finish under load.
+
 - Dashboard queue reads tolerate sessions deleted during enumeration, and report corrupt session files by name. API errors use JSON and the plan pane shows the error immediately. `src/dashboard-queue-read-race.test.ts` and `hooks/plan-pane.test.tsx` pin the deletion race, corrupt-file response, API errors and pane display. Restart the engine to apply the server change.
 
 - Picks carry the queue header workflow when a line has none, including automatic dispatcher refills; line workflows take precedence and research defaults follow the header. `src/pick-carries-line-columns.test.ts` pins dispatch, task columns, precedence and the queue view. Restart the engine to apply it.

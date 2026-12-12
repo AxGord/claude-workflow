@@ -146,7 +146,7 @@ describe("smoke:fresh", () => {
     async shell => {
       const marker = `31.${Date.now() % 100000}${shell.length}`;
       const started = path.join(tmp(), "started");
-      const f = fixture(`: > ${started}; sleep ${marker}`);
+      const f = fixture(`sleep ${marker} & child=$!; : > "${started}"; wait "$child"`);
       const child = spawn(shell, [SCRIPT, "--source", f.repo], {
         env: env(f),
         stdio: ["ignore", "pipe", "pipe"],
@@ -154,27 +154,42 @@ describe("smoke:fresh", () => {
       let out = "";
       child.stdout.on("data", (d: Buffer) => (out += String(d)));
       child.stderr.on("data", (d: Buffer) => (out += String(d)));
-      let exited = false;
-      const done = new Promise<number | null>(resolve =>
-        child.on("exit", code => {
-          exited = true;
-          resolve(code);
-        }),
+      let spawnError: Error | undefined;
+      child.once("error", error => {
+        spawnError = error;
+      });
+      const done = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(resolve =>
+        child.once("close", (code, signal) => resolve({ code, signal })),
       );
-      // the step announces itself by a file: no `ps` poll that a starved host can miss
-      const t0 = Date.now();
-      while (!fs.existsSync(started) && !exited && Date.now() - t0 < 40_000)
-        await new Promise(r => setTimeout(r, 50));
-      expect(fs.existsSync(started), `no step was running to interrupt:\n${out}`).toBe(true);
-      child.kill("SIGINT");
-      const code = await done;
-      await new Promise(r => setTimeout(r, 300));
-      expect(code, out).toBe(130);
+      try {
+        // The build announces that it has spawned the descendant to be reaped.
+        const deadline = Date.now() + 40_000;
+        while (
+          !fs.existsSync(started) &&
+          !spawnError &&
+          child.exitCode === null &&
+          child.signalCode === null &&
+          Date.now() < deadline
+        )
+          await new Promise(r => setTimeout(r, 50));
+        if (!fs.existsSync(started)) {
+          child.kill("SIGTERM");
+          const { code, signal } = await done;
+          throw new Error(
+            `no step was running to interrupt (${spawnError?.message ?? signal ?? code}):\n${out}`,
+          );
+        }
+        expect(child.kill("SIGINT"), out).toBe(true);
+        const result = await done;
+        expect(result, out).toEqual({ code: 130, signal: null });
+      } finally {
+        if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
+        await done;
+      }
       expect(out).toContain("interrupted");
-      const alive = spawnSync("ps", ["-eo", "command"], { encoding: "utf8" }).stdout.includes(
-        `sleep ${marker}`,
-      );
-      expect(alive, "the build's sleep outlived the run").toBe(false);
+      const listing = spawnSync("ps", ["-eo", "command"], { encoding: "utf8" });
+      expect(listing.status, listing.error?.message ?? listing.stderr).toBe(0);
+      expect(listing.stdout, "the build's sleep outlived the run").not.toContain(`sleep ${marker}`);
       expect(fs.readdirSync(f.tmpdir)).toEqual([]);
     },
     60_000,

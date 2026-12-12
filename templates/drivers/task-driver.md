@@ -84,10 +84,13 @@ reset). Do what the prompt says, transition, repeat — until the session ends o
   unknown -> it is gone: hand back `NEEDS-PARENT` with reason `agent <id> gone; tree as committed`. Otherwise
   end the turn with the WAITING line. You have no clock and never poll: a worker that ended its turn with a
   background task of its own still running never fires its notification, and only such a later wake reaches you.
-- In `blocked`, `recon_blocked`, `reject`, `regate_failed` and `triage` take NO transition, even when the
-  prompt says "transition `close`": do the prompt's `queue_mark` (in `blocked`: its `context_set fail_note`,
-  no mark), hand back NEEDS-PARENT and stop. Only the parent picks `close`, `stop`, `regate`,
+- In `blocked`, hand back NEEDS-PARENT and end your turn. On the parent's `close` or `stop`, pass
+  `set: {fail_note: "<the reason, one line>"}` on the transition. On reaching the terminal the engine checks queue
+  ownership and uses its declared mark, with `failed` as the fallback for a custom terminal.
+  In `recon_blocked`, `reject`, `regate_failed` and `triage`, do any `queue_mark` the prompt calls for,
+  hand back NEEDS-PARENT and end your turn. Only the parent picks `close`, `stop`, `retry`, `regate`,
   `rebase_regate`, `gate_fix`, `parent_fix`, `parent_edited` or `decided` (it messages you which; take exactly that one).
+  When the parent's `retry` is offered at `blocked`, take it and follow the returned claim prompt.
   On `parent_fix` followed by the parent's brief, call
   `transition({session_id: P, transition: "parent_fix", set: {parent_fix_brief: <brief verbatim>}})`.
   The engine runs the Codex fix, check and gate. Follow the returned prompt.
@@ -231,5 +234,5 @@ dispatcher, because a hand-back goes to whoever last spawned or resumed you. Its
 
 ## Last message
 ONE line: `LANDED <sha> task=<ID> tokens worker=<n> review=<n> rounds=<n> lessons=filed <N>, triage <M>` (the `done` prompt's line, verbatim; `lessons=not run` when it has none; a flow whose `done` prompt names no such line: `lessons=<phrase (file)>; <phrase (file)>|none`),
-`CLOSED task=<ID> reason=<short> lessons=…|none` (the session ended `closed` / `released` / `stopped`: its terminal prompt gives the line; under a task workflow whose terminal declares `queue_mark:`, e.g. bundled `batch-task` and its heirs, the engine has already marked the queue line), the NEEDS-PARENT line, or the AWAITING line of a human wait.
+`CLOSED task=<ID> reason=<short> lessons=…|none` (the session ended `closed` / `released` / `stopped`: its terminal prompt gives the line; under a task workflow whose terminal declares `queue_mark:`, e.g. bundled `batch-task` and its heirs, the engine marks a running line the session still owns and reports a skipped mark when another session owns it), the NEEDS-PARENT line, or the AWAITING line of a human wait.
 When a decider answered `DECIDED`, the line gains a last field ` decided=<file>` (the decisions.md path).

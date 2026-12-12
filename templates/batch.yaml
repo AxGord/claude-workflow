@@ -263,9 +263,12 @@ states:
         "routes"})`, the state's own transitions) → read only the named file. A design choice
         or a decision the prompt left open → SendMessage the driver your decision and tell it to continue;
         a rejected or blocked task → SendMessage the driver its exact path: from `review` transition `reject`,
-        from `work` `blocked`, from `land_failed` `close` (each leads to `blocked`); then in `blocked`
-        `queue_mark` to `failed` with note "<your one-line reason>" and transition `close` (`stop` only when
-        you say so). Then decide whether to `queue_add` a follow-up line; anything that needs the user → tell the user, keep the slot. Never take over the task's work.
+        from `work` `blocked`, from `land_failed` `close` (each leads to `blocked`). In `blocked`, offer `retry` when available.
+        If ending the task, tell the driver to transition `close` (or `stop` only when you say so)
+        with `set: {fail_note: "<your one-line reason>"}`. If you drive the task yourself, pass that same set.
+        The engine uses the terminal's `queue_mark`; a custom task with no terminal mark falls back to failed.
+        Either mark applies only to a still-running line the task session owns.
+        Then decide whether to `queue_add` a follow-up line; anything that needs the user → tell the user, keep the slot. Never take over the task's work.
         A `reason=hold condition met: …` line is the engine's: a blocked task the parent held (`parent_answer` `hold until_done: <ID>` /
         `hold until_cmd: <command>`) has its condition met: hand it back once like any NEEDS-PARENT. `reason=hold <age>, condition not met: …;
         still hold?` is the hold's deadline passed: hand it back each visit. While a hold is unmet and inside its deadline the engine lists no stale line for that task.
@@ -326,7 +329,7 @@ states:
       - a task session reached its terminal (`done` / `closed` / `released`), or handed back AWAITING → update `tasks`, then
         `slot_free` (the pick runs again and refills the freed slot). The engine took it when a task session ended completed (it
         dropped the task from `tasks` and ran the pick, or owes it until `dispatched` / the last parent answer is cleared): a `slot_free` is then needed only for a task still in `tasks`.
-      - a task session ended `stopped` (under `batch-task` and its heirs the engine marked its queue line failed) → `stop`. Under a dispatcher agent (`dispatcher:`) the
+      - a task session ended `stopped` (the same ownership check applies to its failure mark) → `stop`. Under a dispatcher agent (`dispatcher:`) the
         agent frees that slot as a CLOSED line instead and tells the parent: this bullet is for a dispatching session driven by hand.
       - an owner's answer was recorded (`answer`): the answered line resumes first. For a linked dispatcher, the engine
         runs or queues the pick and the workflow module delivers the wake. Use the reply's manual wake if delivery is unavailable

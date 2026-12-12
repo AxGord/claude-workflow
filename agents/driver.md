@@ -91,10 +91,12 @@ reset). Do what the prompt says, transition, repeat — until the session ends o
   unknown -> it is gone: hand back `NEEDS-PARENT` with reason `agent <id> gone; tree as committed`. Otherwise
   end the turn with the WAITING line. You have no clock and never poll: a worker that ended its turn with a
   background task of its own still running never fires its notification, and only such a later wake reaches you.
-- In `blocked`, `recon_blocked`, `reject`, `regate_failed` and `triage` take NO transition, even when the
-  prompt says "transition `close`": do the prompt's `queue_mark` (in `blocked`: its `context_set fail_note`,
-  no mark), hand back NEEDS-PARENT and stop. Only the parent picks `close`, `stop`, `regate`,
+- In `blocked`, hand back NEEDS-PARENT and wait for the parent's route. On its `close` or `stop`, pass
+  `set: {fail_note: "<the reason, one line>"}` so the engine can record the reason if the session still owns the line.
+  In `recon_blocked`, `reject`, `regate_failed` and `triage`, do any `queue_mark` the prompt calls for
+  and hand back NEEDS-PARENT. Only the parent picks `close`, `stop`, `retry`, `regate`,
   `rebase_regate`, `gate_fix`, `parent_fix`, `parent_edited` or `decided` (it messages you which; take exactly that one).
+  When the parent's `retry` is offered at `blocked`, take it and follow the returned claim prompt.
   On `parent_fix` followed by the parent's brief, call
   `transition({session_id: P, transition: "parent_fix", set: {parent_fix_brief: <brief verbatim>}})`.
   The engine runs the Codex fix, check and gate. Follow the returned prompt.

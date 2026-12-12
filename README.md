@@ -152,6 +152,11 @@ If the process changes conversation ID, including on a fork after resume, its ac
 and pending continuation follow the new ID; sessions owned by other processes stay with them.
 
 The queue documentation covers `queue_next`, `queue_add_batch`, `wf-queue`, and the refusal of hand edits.
+A blocked task can retry in the same session and follow the usual worktree preparation.
+While a newer session owns a running queue line, closing the earlier session leaves the line
+running and records which session owns it.
+Closing a custom batch task with a failure reason fails its running line if it still owns the claim
+and reaches a terminal without a queue mark, even after cleanup steps. Retrying in place clears that decision.
 With `WF_DISPATCHER` on, an unlinked campaign at `report`, `collect`, or `dispatch` returns the DRIVER
 handoff on start, status, or transition. Spawn the dispatcher, link it, then wake it with
 `continue`. A new or replacement dispatcher reads its ID after that wake and passes it as

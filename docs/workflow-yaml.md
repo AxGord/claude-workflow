@@ -45,11 +45,14 @@ states:
 - Set `claude_fallback: true` on a Claude rerun state to resolve its model and effort from the table’s Claude rows while that state is active. This applies when `codex.on_failure` allows Claude. The next state resolves its own rows normally.
 - Set `recheck_on_resume: true` on a read-only foreground exec whose exit selects a route based on current settings. After a restart the engine waits for the recorded exec to finish and runs the check again before routing.
 - `queue_mark: failed | released` on a terminal state with no transitions (on any other state it is a load error):
-  - when the session enters it, the engine marks the session's own queue line (context `queue_file` and `task`) that is still `running` `failed` / `released`, noted `ended <state>: the pipeline made no mark`;
-  - a line already marked, a missing queue and a missing line leave the end of the session as it is;
-  - bundled `batch-task` declares it on `closed`, `stopped` (`failed`) and `released`, so no task session that ends leaves its line `running`.
+  - The engine marks a still-running line owned by this session (context `queue_file` and `task`). The queue note uses `ended <state>: <reason>` with `fail_note` as the reason when present.
+  - A stale session ends and records the skipped mark in its reply and history. The queue keeps the newer claim.
+  - Bundled `batch-task` uses `failed` at `closed` and `stopped`, and `released` at `released`.
+  - A root `close` or `stop` with a nonempty `fail_note` records a decision to apply the guarded `failed` mark at an unmarked root terminal. The decision survives cleanup steps and an in-place retry clears it.
 - `delivers: <key>` (or `{ key, tokens?, agent? }`) on a prompt state: the context key the agent the state waits on writes its deliverable to; its `context_set` is a delivery the driver acts on without waiting for the agent's end of turn (on a terminal, `sub_workflow`, `exec` or `fetch` state it is a load error): see [Delivery](/action-states#delivery-—-delivers).
 - `human: { question, show?, answer_key?, passes?, moved?, stop?, resume? }` on a prompt state: a human wait (§ below).
+
+A top-level `blocked` state with `retry` pointing to the workflow’s initial state reclaims the same task and queue. It opens fresh visit budgets and follows the original preparation route. A failed line is retried and its difficulty raised on that move. If the owner already re-marked it running, the move uses the queue’s current difficulty.
 
 ### Human wait — `human:`
 

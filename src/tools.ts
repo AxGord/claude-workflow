@@ -956,7 +956,7 @@ export function registerTools(
             .record(z.unknown())
             .optional()
             .describe(
-              "Context keys to write before the transition, in the given order, each as context_set would; all or nothing with the transition. An engine-task parent_fix requires a nonempty parent_fix_brief in this call's set",
+              "Context keys to write before the transition, in the given order, each as context_set would; all or nothing with the transition. An engine-task parent_fix requires a nonempty parent_fix_brief in this call's set. On a root close or stop, a nonempty fail_note records an ownership-checked queue failure to apply at a root terminal without queue_mark, even after cleanup steps. An in-place retry clears that decision.",
             ),
           actor: z.string().optional().describe("Identity of the agent performing this action"),
           force: z.boolean().optional().describe(FORCE_DESCRIPTION),
@@ -1699,7 +1699,7 @@ export function registerTools(
     {
       description:
         "Change one task's status in a YAML task queue under its lock: running pending→running (with `retry: true`: " +
-        "failed→running, a failed task run again; its `difficulty: N` becomes N+1, at most 10, so the new session starts a row up), done running→done, failed running→failed, released running→pending " +
+        "failed→running, a failed task run again; its `difficulty: N` becomes N+1, at most 10. The reply names a reusable blocked task session when one holds the line), done running→done, failed running→failed, released running→pending " +
         "(nothing of the task was made), promoted backlog→pending (refused for a line with no `difficulty:`), shelved pending→backlog, dropped any open status (pending, running, awaiting, backlog) or failed→dropped: a line closed by the parent's decision without running (or any more), not a failure; it needs a `note` (the reason), takes no force and writes `ended:`. Refuses any other current status. " +
         '`running` also refuses a pending line the picker would not admit (overlap, after, exclusive, breaking, parked) and names why; `force: "<reason>"` marks it anyway and notes the reason. ' +
         "`note` is appended to the task's `notes:` as `{from, date, text}` (`from` defaults to `mark`). " +
@@ -1748,7 +1748,9 @@ export function registerTools(
               text:
                 formatMark(r) +
                 (args.to === "running"
-                  ? ""
+                  ? args.retry === true
+                    ? engine.queueRetryNote(file, args.id)
+                    : ""
                   : await pickNote(engine, storage, file, {
                       suggestStart: args.to === "promoted",
                     })),
@@ -1768,7 +1770,7 @@ export function registerTools(
       description:
         "Add a task to a YAML task queue under its lock (the lock queue_next / queue_mark take, so no status " +
         "is lost to a concurrent write): `task` is `{id, status?: pending|backlog, difficulty, kind: bug|feature|research (absent = feature; any other value is refused), priority: urgent|high|normal|low (the pick admits higher first, then file order; any other value is refused), model, effort, executor: claude|codex (codex runs the task workflow's model_table Codex rows, else the engine's default ones, as Codex; absent = the header's `executor:`), repo, workflow, after: [ids], touches: [paths], split_from (the id of the line this one is a slice of; a task of the queue or its archive), owner, sweep, on_end_tell_parent (one line: the step the parent owes when the line ends; the dispatcher hands it back once as `OWED task=<ID> status=<done|failed> sha=<sha>: <text>`), exclusive, breaking, parked, text, notes: [{from, date, text}]}`; `ended` (the day a line reached done or failed) is queue_mark's: a new task cannot set it. " +
-        "The line records where it was written: `base` (HEAD of the line's repo — `repo:` or the queue's project; left out when that is not a git repo) and `text_hash` (short sha256 of text + touches + owner (+ sweep when set)), both set by queue_add / queue_edit only; `ended` (queue_mark's) and `restored` (the archive restore's) are never set on a new line. " +
+        "The line records where it was written: `base` (HEAD of the line's repo — `repo:` or the queue's project; left out when that is not a git repo) and `text_hash` (short sha256 of text + touches + owner (+ sweep when set)), both set by queue_add / queue_edit only; `ended` (queue_mark's), `restored` (the archive restore's), and `claim_session` (the engine's task session claim) are read-only to callers. " +
         "Refused unless it reads as a pick reads it: a new id, known keys only, every id in `after:` a task of the queue " +
         "(none a failed or dropped line with no `split_into`: it could never be admitted; no cycle), a one-word `workflow:`, a `repo:` that resolves, a `difficulty:` of 1..10 (REQUIRED on a pending line: `difficulty: <1-10> is required on a pending line`; backlog, `parked` and `model: —` lines need none), a `kind:` of bug|feature|research (a research line without a line or header `workflow:` runs `research-task` when its repo or the queue's project has one; the answer says `runs workflow <name>` and warns on a research line with a non-research workflow). The project's hygiene rules (its curator config's `hygiene` job: `require`, `rules`, `forbid_words`) apply too: a rule whose pattern admits exactly one value (`^research-task$`) FILLS a missing key and the answer says `filled by the project's hygiene rules: …`; any other violation refuses the write and names the rule. Goes after `after_id`, before `before_id`, " +
         "else last. A queue addressed by `queue` or by default that does not exist yet is CREATED (`batch_size: 1`, `tasks: []`) and the answer says so (a full `file` path that does not exist is an error, never created). A write that makes a line admissible while a slot is free is picked by the engine for a dispatcher agent's session; the workflow module in the owning Claude Code conversation delivers the recorded wake even with the plan pane closed. If delivery is unavailable or unconfirmed, the reply gives the manual wake. At report this uses the declared `refill: pick` route; an automatic pick failure directs an available retry to the owning conversation. An agentless session at report, collect or dispatch owes main a wake with the next action. The plan pane claims it inside the delivery callback, confirms when the owner’s turn starts, and retries on refresh if reload canceled the callback. The session’s next move clears it.",

@@ -182,9 +182,8 @@ states:
       {{stderr}}
       The branch `eng/…` exists and is checked out in another live worktree (a branch whose directory is gone is re-attached by
       project_prepare itself): decide (delete it only if it holds
-      nothing unmerged) and `retry`. Otherwise `queue_mark({file: "{{context.queue_file}}", id: "{{context.task}}",
-      to: "released"})` (back to `[ ]`, nothing was made) → `release`, or `to: "failed"` with the reason as `note`
-      → `close`.
+      nothing unmerged) and `retry`. Otherwise take `release` (back to `[ ]`, nothing was made) or `close`
+      with `set: {fail_note: "<the reason, one line>"}`. The terminal state marks the line if this session owns it.
     transitions:
       retry: project_prepare
       release: released
@@ -1757,10 +1756,10 @@ states:
       The engine runs the configured Codex fix chain, then checks and gates the branch before reviewing its exact tip.
       Each accepted fix opens a fresh four-visit parent review budget.
       Two parent fix rounds are available. An exhausted request returns here with the reason.
-      On `close` or `stop`: `queue_mark({file: "{{context.queue_file}}", id: "{{context.task}}", to:
-      "failed", note: "<the reason, one line>"})`; include any width diagnostics from the gate output verbatim:
+      On the parent's `retry`, return to `claim` and prepare the worktree as on a fresh start.
+      On `close` or `stop`, pass `set: {fail_note: "<the reason, one line>"}`; include any width diagnostics from the gate output verbatim:
       quote each `<file>:<line> is <N> chars (max <M>)` in that one-line note. Keep the worktree {{context.wt}} and the branch for the
-      user; then transition it (`stop` when the next lines depend on it).
+      user. The terminal state marks the line if this session owns it.
       On the parent's message that the work is committed and green and it has amended the branch itself (the one
       missing edit, e.g. a CLAUDE.md row): no queue_mark, transition `parent_edited` (a precheck of the branch, then the gate; review unless the exact tip has an approved verdict, then the land).
       When the parent's answer asks a Claude worker for work (rebase onto master, amend, stage a file): SendMessage the worker, wait for its
@@ -1773,6 +1772,7 @@ states:
       `regate` is taken at most twice; a third returns here.
     transitions:
       parent_fix: parent_fix
+      retry: claim
       close: closed
       stop: stopped
       parent_edited: parent_edited_check

@@ -126,6 +126,7 @@ export const TASK_KEYS = [
   "human_gate",
   "human_passed",
   "human_wait",
+  "claim_session",
   "exclusive",
   "breaking",
   "parked",
@@ -137,13 +138,14 @@ export const TASK_KEYS = [
   "text",
   "notes",
 ] as const;
-/** Known state the engine writes (`ended` by the mark, `restored` by a restore, `owed_handed` by the engine once the owed step is handed to the parent, `dead_after_handed` once a dead `after:` is, `added` by add, `base` / `text_hash` by add and edit, `human_wait` / `human_passed` by a human wait state, `split_into` by the batch add's split mark): never set by a caller. */
+/** State written by the engine, including `claim_session` when binding a queue task to its session. */
 const STATE_KEYS: ReadonlySet<string> = new Set([
   "split_into",
   "owed_handed",
   "dead_after_handed",
   "human_passed",
   "human_wait",
+  "claim_session",
   "ended",
   "restored",
   "added",
@@ -363,6 +365,7 @@ function parseTask(raw: unknown, index: number, file: string): QueueLine {
     "dead_after_handed",
     "human_gate",
     "human_passed",
+    "claim_session",
     "after",
     "touches",
     "split_from",
@@ -1680,11 +1683,13 @@ function writing<T>(
   file: string,
   change: (e: Editable) => T,
   check?: (next: Queue, answer: T) => void,
+  skipWrite?: (answer: T) => boolean,
 ): Promise<T> {
   return withQueueLock(file, () =>
     replanning(file, () => {
       const e = editable(file);
       const answer = change(e);
+      if (skipWrite?.(answer)) return answer;
       const text = e.doc.toString(YAML_OUT);
       const next = parseQueue(text, e.queue.file, e.queue.archived);
       check?.(next, answer);
@@ -2086,6 +2091,7 @@ export interface MarkResult {
   readonly unknownKeys?: readonly string[];
   /** `ifRunning`: the line was not `running`, so nothing was written (`from` = `to` = what it is). */
   readonly skipped?: true;
+  readonly otherSession?: string;
   /** The temporary window (`queue_header` `until`) this mark ended: the header is back to what it was before. */
   readonly windowRestored?: WindowRestored;
   /** The open lines whose `after:` names the line this mark ended `failed` or `dropped` (no `split_into`): they can never be admitted. */
@@ -2222,6 +2228,28 @@ function admitRefusal(queue: Queue, id: string): string | null {
   return plan.reasons.find(r => r.id === id)?.why ?? null;
 }
 
+/** Bind a running line to the session that is starting it. Keep the claim across failure and retry. */
+export async function claimQueueLine(file: string, id: string, session: string): Promise<void> {
+  try {
+    if (!readQueue(file).lines.some(line => line.id === id && line.status === "running")) return;
+  } catch {
+    // Workflows can carry queue context even when no readable queue is available.
+    return;
+  }
+  await writing(
+    file,
+    e => {
+      const line = e.queue.lines.find(l => l.id === id);
+      if (line?.status !== "running" || line.meta.claim_session === session)
+        return { changed: false };
+      setOrdered(e, taskNode(e, line), "claim_session", session);
+      return { changed: true };
+    },
+    undefined,
+    result => !result.changed,
+  );
+}
+
 /**
  * One task's status under the lock, only from the status `to` expects; `note` goes to its `notes:`.
  * `retry` (with `running` only) restarts a failed task: failed → running, and raises its
@@ -2241,6 +2269,8 @@ export async function markQueue(
     readonly force?: string;
     /** `failed` / `released` only: a line that is not `running` is left as it is, no refusal. */
     readonly ifRunning?: boolean;
+    /** A terminal mark or in-place retry by a task session. Resolve old lines while holding the lock. */
+    readonly session?: { readonly id: string; readonly legacyOwner: () => string | undefined };
   } = {},
 ): Promise<MarkResult> {
   if (!ID_RE.test(id)) throw new QueueError(`refused task id "${id}"`);
@@ -2253,14 +2283,33 @@ export async function markQueue(
     opts.retry === true ? { from: ["failed"], to: "running" } : MARK_TARGETS[to];
   if (to === "dropped" && !note?.trim())
     throw new QueueError(`${id}: dropped needs a note: the reason the line is closed by decision`);
-  return writing(file, e => {
+  const change = (e: Editable): MarkResult => {
     const line = lineOf(e.queue, id);
+    if (opts.session) {
+      const owner = line.meta.claim_session || opts.session.legacyOwner();
+      if (owner !== undefined && owner !== opts.session.id) {
+        if (opts.ifRunning) return { id, from: line.status, to: line.status, otherSession: owner };
+        throw new QueueError(`${id} belongs to session ${owner}: retry there`);
+      }
+    }
     if (opts.ifRunning === true && line.status !== "running")
       return { id, from: line.status, to: line.status, skipped: true };
     if (opts.retry === true && line.meta.split_into !== undefined)
       throw new QueueError(
         `${id} was split into ${splitIntoOf(line).join(", ")}: a retry would run it again beside its slices`,
       );
+    if (opts.retry && opts.session && line.status === "running") {
+      setOrdered(e, taskNode(e, line), "claim_session", opts.session.id);
+      const difficulty = difficultyOf(line);
+      return {
+        id,
+        from: "running",
+        to: "running",
+        ...(typeof difficulty === "number"
+          ? { difficulty: { from: difficulty, to: difficulty } }
+          : {}),
+      };
+    }
     if (to === "dropped" && line.meta.split_into !== undefined)
       throw new QueueError(
         `${id} was split into ${splitIntoOf(line).join(", ")}: it is closed by its slices, and an after: on it follows them; drop a slice instead`,
@@ -2296,6 +2345,7 @@ export async function markQueue(
       );
     const node = taskNode(e, line);
     node.set("status", status);
+    if (opts.retry && opts.session) setOrdered(e, node, "claim_session", opts.session.id);
     // a retry (or any mark out of failed / dropped) revives the line: a later death is a new episode the parent is told again
     if (isDeadAfter(line) && status !== "failed" && status !== "dropped")
       for (const w of dependentsOf(e.queue, id)) taskNode(e, w).delete("dead_after_handed");
@@ -2329,7 +2379,13 @@ export async function markQueue(
       ...(line.unknownKeys.length > 0 ? { unknownKeys: line.unknownKeys } : {}),
       ...(windowRestored ? { windowRestored } : {}),
     };
-  });
+  };
+  return writing(
+    file,
+    change,
+    undefined,
+    result => result.skipped === true || result.otherSession !== undefined,
+  );
 }
 
 /** The header key a temporary window keeps what it replaced in. */
@@ -2523,11 +2579,14 @@ export async function markAwaiting(
   if (!ID_RE.test(id)) throw new QueueError(`refused task id "${id}"`);
   await writing(file, e => {
     const line = lineOf(e.queue, id);
+    if (line.meta.claim_session && line.meta.claim_session !== wait.session)
+      throw new QueueError(`${id} belongs to session ${line.meta.claim_session}`);
     const again = line.status === "awaiting" && line.humanWait?.session === wait.session;
     if (line.status !== "running" && !again)
       throw new QueueError(`${id} is ${line.status}, expected running`);
     const node = taskNode(e, line);
     node.set("status", "awaiting");
+    setOrdered(e, node, "claim_session", wait.session);
     node.delete("human_passed");
     const { show, ...rest } = wait;
     const record = { ...rest, ...(show.length > 0 ? { show: [...show] } : {}) };
@@ -2742,6 +2801,8 @@ function refuseNewTask(task: NewTask): { readonly id: string; readonly status: s
   for (const k of ["human_wait", "human_passed"])
     if (task[k] !== undefined)
       throw new QueueError(`${id}: ${k} is written by the engine's human wait, not set`);
+  if (task.claim_session !== undefined)
+    throw new QueueError(`${id}: claim_session is written by the engine, not set`);
   if (task.split_into !== undefined)
     throw new QueueError(
       `${id}: split_into is written by the split mark of queue_add_batch, not set`,
@@ -3134,6 +3195,8 @@ export async function editQueueLine(
       throw new QueueError(`${id}: ${k} is written by queue_add / queue_edit, not set`);
     else if (k === "human_wait" || k === "human_passed")
       throw new QueueError(`${id}: ${k} is written by the engine's human wait, not set`);
+    else if (k === "claim_session")
+      throw new QueueError(`${id}: claim_session is written by the engine, not set`);
     else if (!EDIT_KEYS.has(k))
       throw new QueueError(`unknown field "${k}" (keys: ${[...EDIT_KEYS].join(", ")})`);
   const note = appendNote?.trim() || undefined;

@@ -107,6 +107,7 @@ import {
   markOwedHanded,
   type TakeAwaiting,
   takeAwaiting,
+  claimQueueLine,
   markQueue,
   deadAfterDueLines,
   owedDueLines,
@@ -750,6 +751,7 @@ export class Engine {
         context: { ...withCalls.context, ...dispatcherAgent },
       };
 
+      await this._claimTask(session);
       await this._storage.write(sessionId, session);
 
       return { session, dispatcherCall };
@@ -999,6 +1001,22 @@ export class Engine {
     const move = this._prepareTransition(session, transitionName, actor, keys, wakeOnDispatch);
     // The answered line takes a slot where the pick would admit it, or the move is refused before anything is written.
     if (move.leaving !== undefined) await this._claimSlot(move.updated);
+    if (move.retryTask) {
+      const { queue_file: file, task } = session.context;
+      if (typeof file === "string" && typeof task === "string") {
+        const result = await markQueue(file, task, "running", undefined, {
+          retry: true,
+          session: this._queueSession(session, file, task),
+        });
+        if (result.difficulty !== undefined)
+          move.updated = this._withKey(
+            move.updated,
+            "difficulty",
+            String(result.difficulty.to),
+            "engine",
+          );
+      }
+    } else await this._claimTask(move.updated, session);
     await this._storage.write(sessionId, move.updated);
     return this._finishTransition(move);
   }
@@ -1029,6 +1047,13 @@ export class Engine {
       const available = Object.keys(transitions).join(", ");
       throw new Error(`Transition "${transitionName}" not available. Available: ${available}`);
     }
+    const retryTask =
+      session.active_frame === 0 &&
+      frame.current_state === "blocked" &&
+      transitionName === "retry" &&
+      requested === wf.initial;
+    if (retryTask && keys.length > 0)
+      throw new Error('Transition "retry" reclaims the same task and queue; take it without set');
 
     // a human wait is left only by the answer recorded for it, and that answer's route
     const leaving = state.human ? this._humanLeave(session, state, transitionName) : undefined;
@@ -1109,12 +1134,34 @@ export class Engine {
         throw new Error('Use context_set with parent_answer "retry" to end a Codex limit wait.');
       session = this._withKey(session, key, value, actor);
     }
+    const failNote = session.context.fail_note;
+    if (retryTask) {
+      const context = { ...session.context };
+      for (const key of ["fail_note", "review_text", "reviewed_sha", "review_class", "fix_cause"])
+        delete context[key];
+      session = { ...session, context, fail_queue_on_terminal: undefined };
+    } else if (
+      session.active_frame === 0 &&
+      (transitionName === "close" || transitionName === "stop") &&
+      typeof failNote === "string" &&
+      failNote.trim()
+    ) {
+      session = { ...session, fail_queue_on_terminal: true };
+    }
 
     const now = new Date().toISOString();
 
     // an answer starts the owner's round: the other states' max_visits count from here
-    const roundFrame: StackFrame =
-      leaving !== undefined ? { ...frame, round_base: { ...frame.state_visits } } : frame;
+    const roundFrame: StackFrame = retryTask
+      ? {
+          ...frame,
+          total_transitions: 0,
+          visit_base: frame.state_visits,
+          task_retry_base: frame.state_visits,
+        }
+      : leaving !== undefined
+        ? { ...frame, round_base: { ...frame.state_visits } }
+        : frame;
     const {
       name: targetStateName,
       state: targetState,
@@ -1126,7 +1173,7 @@ export class Engine {
     // Check max_transitions
     const maxTransitions = wf.max_transitions ?? DEFAULT_MAX_TRANSITIONS;
     if (
-      frame.total_transitions >= maxTransitions &&
+      roundFrame.total_transitions >= maxTransitions &&
       !isClosingMove(wf, skipped.length ? targetStateName : requested)
     ) {
       throw new Error(
@@ -1139,7 +1186,7 @@ export class Engine {
       ...roundFrame,
       current_state: targetStateName,
       ...this._visitsOnEntry(roundFrame, targetState, targetStateName, targetVisits),
-      total_transitions: frame.total_transitions + 1,
+      total_transitions: roundFrame.total_transitions + 1,
     };
 
     const historyEntry: HistoryEntry = {
@@ -1181,7 +1228,7 @@ export class Engine {
       global_state_visits: { ...prevGlobal, [globalKey]: (prevGlobal[globalKey] ?? 0) + 1 },
     });
 
-    return { updated, state, targetState, leaving };
+    return { updated, state, targetState, leaving, retryTask };
   }
 
   private async _finishTransition(
@@ -2896,6 +2943,7 @@ export class Engine {
     const updated = this._withDelivered(keyed, key, value);
     const delivery = updated.delivery !== keyed.delivery ? updated.delivery : undefined;
 
+    await this._claimTask(updated, session);
     await this._storage.write(sessionId, updated);
     if (
       key === "parent_answer" &&
@@ -3123,7 +3171,7 @@ export class Engine {
         return {
           table: wait && optedIn ? projectCodexDefaults(cwd, table, wait).table : table,
           codexMode,
-          visits: frame.state_visits,
+          visits: this._taskAttemptVisits(frame),
           ...("notice" in defaults && defaults.notice !== undefined
             ? { notice: defaults.notice }
             : {}),
@@ -3583,7 +3631,7 @@ export class Engine {
       session_id: session.session_id,
       parent_session_id: session.parent_session_id ?? "",
       context: session.context,
-      visits: frame.state_visits,
+      visits: this._taskAttemptVisits(frame),
       root_workflow: session.stack[0].workflow,
       // the main checkout of the session's cwd, as `start` resolved it; a session
       // stored before the key existed maps its cwd now (a removed worktree then falls back)
@@ -3645,6 +3693,17 @@ export class Engine {
       if (ar.wait_ms !== undefined) vars.wait_ms = ar.wait_ms;
     }
     return vars;
+  }
+
+  private _taskAttemptVisits(frame: StackFrame): Record<string, number> {
+    const base = frame.task_retry_base;
+    if (!base) return frame.state_visits;
+    return Object.fromEntries(
+      Object.entries(frame.state_visits).map(([state, visits]) => [
+        state,
+        visits - (base[state] ?? 0),
+      ]),
+    );
   }
 
   /**
@@ -4243,9 +4302,26 @@ export class Engine {
       ? render(terminalState.prompt, this._buildTemplateVars(session))
       : undefined;
 
-    await this._markQueueLine(session, terminalState?.queue_mark, frame.current_state);
+    // A root close or stop decision survives cleanup transitions until an in-place retry clears it.
+    const mark =
+      terminalState?.queue_mark ??
+      (session.active_frame === 0 && session.fail_queue_on_terminal ? "failed" : undefined);
+    const queueNote = await this._markQueueLine(session, mark, frame.current_state);
+    if (queueNote)
+      session = {
+        ...session,
+        history: [
+          ...session.history,
+          {
+            frame: session.active_frame,
+            event: "queue_mark_skipped",
+            detail: queueNote,
+            at: session.updated_at,
+          },
+        ],
+      };
     const result = await this._popStackCore(session, outcome, taskOps);
-    if (!terminalPrompt) return result;
+    if (!terminalPrompt && !queueNote) return result;
 
     // Parked (pending_pop): the status already shows the terminal state's own
     // prompt — prepending would duplicate it. The retry re-enters this wrapper.
@@ -4253,7 +4329,9 @@ export class Engine {
 
     return {
       ...result,
-      prompt: `${terminalPrompt}${TERMINAL_PROMPT_DIVIDER}${result.prompt}`,
+      prompt: [terminalPrompt, queueNote, result.prompt]
+        .filter(Boolean)
+        .join(TERMINAL_PROMPT_DIVIDER),
       // The terminal prompt is new information even when the parent state is
       // a revisit — bypass the revisit compression in the tool formatter.
       forcePrompt: true,
@@ -4261,7 +4339,7 @@ export class Engine {
   }
 
   /**
-   * A terminal state with `queue_mark:`: the session's own queue line, when it is still `running`, goes to
+   * A terminal mark (declared by the state or supplied by the close fallback): a still-running line owned by this session goes to
    * `failed` / `released` (a mark that leaves `running` also ends a temporary window set until it). Never
    * throws: a missing queue or line must not keep the session from ending.
    */
@@ -4269,17 +4347,73 @@ export class Engine {
     session: SessionState,
     mark: "failed" | "released" | undefined,
     ended: string,
-  ): Promise<void> {
+  ): Promise<string | undefined> {
     const file = session.context.queue_file;
     const task = session.context.task;
     if (mark === undefined || typeof file !== "string" || typeof task !== "string") return;
     try {
-      await markQueue(file, task, mark, `ended ${ended}: the pipeline made no mark`, {
+      const reason = session.context.fail_note;
+      const note =
+        typeof reason === "string" && reason.trim() ? reason.trim() : "the pipeline made no mark";
+      const result = await markQueue(file, task, mark, `ended ${ended}: ${note}`, {
         ifRunning: true,
         from: "engine",
+        session: this._queueSession(session, file, task),
       });
+      if (result.otherSession)
+        return `Skipped the terminal queue mark for ${task}: session ${result.otherSession} owns the line.`;
     } catch {
       // no queue file, no such line, a held lock: the end of the session stands
+    }
+  }
+
+  /** Find the most recent session for a queue and task saved before queue claims were recorded. */
+  private _legacyQueueOwner(file: string, task: string): string | undefined {
+    const canonical = fs.realpathSync(file);
+    let owner: SessionState | undefined;
+    for (const candidate of this._storage.readAll()) {
+      const other = candidate.context.queue_file;
+      if (candidate.context.task !== task || typeof other !== "string") continue;
+      if (owner && candidate.started_at <= owner.started_at) continue;
+      try {
+        if (fs.realpathSync(other) === canonical) owner = candidate;
+      } catch {
+        // A session of a removed queue cannot own this line.
+      }
+    }
+    return owner?.session_id;
+  }
+
+  private _queueSession(session: SessionState, file: string, task: string) {
+    return { id: session.session_id, legacyOwner: () => this._legacyQueueOwner(file, task) };
+  }
+
+  private async _claimTask(session: SessionState, previous?: SessionState): Promise<void> {
+    const { queue_file: file, task } = session.context;
+    if (
+      typeof file === "string" &&
+      typeof task === "string" &&
+      (file !== previous?.context.queue_file || task !== previous?.context.task)
+    )
+      await claimQueueLine(file, task, session.session_id);
+  }
+
+  /** Explain how to reuse the current task session after queue_mark retries its line. */
+  public queueRetryNote(file: string, task: string): string {
+    try {
+      const line = readQueue(file).lines.find(l => l.id === task);
+      if (line?.status !== "running") return "";
+      const id = line.meta.claim_session || this._legacyQueueOwner(file, task);
+      const session = id && this._storage.read(id);
+      if (!session || session.active_frame !== 0 || session.stack[0].current_state !== "blocked")
+        return "";
+      const frame = session.stack[0];
+      const retry = this._resolveState(session, frame.workflow, "blocked")?.transitions?.retry;
+      if (retry !== this._getWorkflow(session.session_id, frame.workflow).initial) return "";
+      return `\nSession ${session.session_id} is at blocked. Reuse it with transition({session_id: "${session.session_id}", transition: "retry"}).`;
+    } catch {
+      // The queue mark succeeded even if its session cannot be inspected.
+      return "";
     }
   }
 
@@ -4886,7 +5020,12 @@ export class Engine {
         frame.state_visits[frame.current_state] ??
         0,
       // a human wait's block (the answer, or what to do without one) is new on every visit
-      forcePrompt: actionPrompt !== undefined || wait !== undefined,
+      forcePrompt:
+        actionPrompt !== undefined ||
+        wait !== undefined ||
+        (frame.task_retry_base !== undefined &&
+          frame.state_visits[frame.current_state] ===
+            (frame.task_retry_base[frame.current_state] ?? 0) + 1),
       capWarning: this._capWarning(session, frame),
       codexStages: codexStagesLine(session.context),
       revisitPrompt:

@@ -121,10 +121,17 @@ trap 'echo "smoke:fresh: interrupted; the isolation check was not run" >&2; exit
 set -m || { echo "smoke:fresh: job control (set -m) is not available in this shell" >&2; exit 2; }
 sleep 30 &
 _probe=$!
-_pg=$(ps -o pgid= -p "$_probe" 2>/dev/null | tr -d ' ')
+CHILD=$_probe
+# Give the background job time to establish its group before treating an empty or stale observation as fatal.
+for _try in 1 2 3; do
+  _pg=$(ps -o pgid= -p "$_probe" | tr -d ' ')
+  [ "$_pg" != "$_probe" ] || break
+  sleep 0.1
+done
 kill "$_probe" 2>/dev/null
 wait "$_probe" 2>/dev/null
-[ "$_pg" = "$_probe" ] || { echo "smoke:fresh: a background step does not lead its own process group (job control is off): cannot kill a step's children" >&2; exit 2; }
+CHILD=
+[ "$_pg" = "$_probe" ] || { echo "smoke:fresh: cannot verify job control (probe pid $_probe, pgid ${_pg:-unavailable}): cannot kill a step's children" >&2; exit 2; }
 
 pass() { PASSED=$((PASSED + 1)); printf 'PASS  %s: %s\n' "$1" "$2"; }
 skip() { printf 'SKIP  %s: %s\n' "$1" "$2"; }

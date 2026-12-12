@@ -660,6 +660,8 @@ export interface StackFrame {
   readonly round_base?: Record<string, number>;
   /** Lifetime visit count at each explicit budget reset. */
   readonly visit_base?: Record<string, number>;
+  /** Lifetime visit counts at the start of the current task attempt. */
+  readonly task_retry_base?: Record<string, number>;
 }
 
 export interface HistoryEntry {
@@ -775,6 +777,8 @@ export interface SessionState {
   readonly history: HistoryEntry[];
   readonly overrides: Record<string, WorkflowOverrides>;
   readonly context: Record<string, unknown>;
+  /** A root close or stop with a failure reason requests a failed mark at an unmarked root terminal. */
+  readonly fail_queue_on_terminal?: true;
   readonly outcome?: SessionOutcome;
   readonly soft_terminal?: boolean;
   readonly last_action_result?: ActionResult;
