@@ -23,7 +23,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await browser?.close();
   site?.close();
-});
+}, 180_000);
 
 describe.skipIf(!HAVE_BROWSER)("the curator scene's three step cards", () => {
   it.each(["light", "dark"] as const)(

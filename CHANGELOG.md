@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Site browser tests allow teardown the same time as setup, avoiding the default
+  hook timeout when a loaded host takes longer to close Chromium.
+
 - tests (ENG-POOL-TEST-EFFICIENCY-TIMEOUT): `src/pool.test.ts` checks the
   efficiency command and budget bypass with a taskpolicy stand-in, avoiding a
   load-sensitive wait for a throttled child. The host gate runs this macOS process test.

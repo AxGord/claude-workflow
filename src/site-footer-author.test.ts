@@ -40,7 +40,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await browser?.close();
   site?.close();
-});
+}, 180_000);
 
 describe.skipIf(!HAVE_BROWSER)("the built site's footer", () => {
   it.each(CASES)(

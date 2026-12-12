@@ -26,7 +26,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await browser?.close();
   site?.close();
-});
+}, 180_000);
 
 async function scrollTo(page: Page, y: number): Promise<void> {
   await page.evaluate(top => window.scrollTo(0, top), y);

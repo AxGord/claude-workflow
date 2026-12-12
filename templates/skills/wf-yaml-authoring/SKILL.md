@@ -539,4 +539,4 @@ state X requires auditing ALL transitions INTO X for bypasses.
 - **Long-running commands** (dev servers, log tailers, watchers — anything that doesn't exit) — always use `background: true`. A foreground exec resolves when its `sh -c` exits (output goes to files, not pipes): a command that never exits blocks until its `timeout`; a grandchild it leaves running keeps running in the exec's process group, untracked — and is killed by the next abort of the session. On `timeout` the group gets SIGTERM, then SIGKILL after 5 s, and the step resolves only once the group is gone
 - **Foreground build + background deploy** pattern: use foreground `build` (catches errors) then background `test/run` (streams logs), then poll readiness via `fetch` with retry
 
-Engine contributors: Vitest isolates home, Claude config and checkout settings; test-created fixtures retain their settings and Playwright keeps its browser cache.
+Engine contributors: Vitest isolates home, Claude config and checkout settings; test-created fixtures retain their settings and Playwright keeps its browser cache. Site browser tests allow teardown as long as setup so a busy host can close the browser.

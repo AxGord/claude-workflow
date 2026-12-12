@@ -69,7 +69,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await browser?.close();
   site?.close();
-});
+}, 180_000);
 
 const SWITCH = ".VPNavBar .VPSwitchAppearance";
 /** Animations of the view transition's pseudo-elements still running (the page's own endless ones are not counted). */

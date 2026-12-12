@@ -33,7 +33,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await browser?.close();
   site?.close();
-});
+}, 180_000);
 
 type Box = [number, number, number, number];
 interface Sample {

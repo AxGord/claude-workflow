@@ -25,7 +25,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await browser?.close();
   site?.close();
-});
+}, 180_000);
 
 describe.skipIf(!HAVE_BROWSER)("state names of the replay map in a real browser", () => {
   for (const width of [1280, 390])

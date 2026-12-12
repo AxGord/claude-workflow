@@ -29,7 +29,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await browser?.close();
   site?.close();
-});
+}, 180_000);
 
 describe.skipIf(!HAVE_BROWSER)("the built site's footer link on its deployed origin", () => {
   it("a click on the author link navigates to the author's home page", async () => {

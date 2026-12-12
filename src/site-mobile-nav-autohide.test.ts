@@ -30,7 +30,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await browser?.close();
   site?.close();
-});
+}, 180_000);
 
 /** Scrolls to `y`, then waits out the frame that reads it and the bars' transform transition. */
 async function scrollTo(page: Page, y: number): Promise<void> {

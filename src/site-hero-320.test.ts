@@ -25,7 +25,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await browser?.close();
   site?.close();
-});
+}, 180_000);
 
 describe.skipIf(!HAVE_BROWSER)("the bar's title at 320 px, scroll top", () => {
   for (const reduced of [false, true]) {

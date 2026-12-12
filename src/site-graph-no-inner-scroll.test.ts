@@ -68,7 +68,7 @@ createApp(WG, { workflow: "master" }).mount("#app");`;
 afterAll(async () => {
   await browser?.close();
   await server?.close();
-});
+}, 60_000);
 
 interface Measure {
   overflowX: string;

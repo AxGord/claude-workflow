@@ -109,7 +109,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await browser?.close();
   site?.close();
-});
+}, 180_000);
 
 const SCENE = ".ucf-box";
 const look = (page: Page, node: string): Promise<string> =>

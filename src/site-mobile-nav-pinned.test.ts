@@ -25,7 +25,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await browser?.close();
   site?.close();
-});
+}, 180_000);
 
 describe.skipIf(!HAVE_BROWSER)("the landing's bar stays pinned below 960 px", () => {
   it.each(WIDTHS.flatMap(w => [`${w}`, `${w} dark`]))(

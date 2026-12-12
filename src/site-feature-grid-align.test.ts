@@ -23,7 +23,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await browser?.close();
   site?.close();
-});
+}, 180_000);
 
 describe.skipIf(!HAVE_BROWSER)("the feature grid's edges", () => {
   it.each([375, 640, 768, 960, 1215, 1280, 1440, 1920])(

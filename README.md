@@ -210,7 +210,8 @@ Run the full leased check before committing. README prose is checked with
 linked worktree so they exercise the width check in both CI and local checkouts.
 The hook checks staged content, skips a deleted README, and the host gate preserves width diagnostics.
 Vitest isolates home, Claude and checkout settings; test-created fixtures keep their settings.
-Playwright still finds its normal browser cache.
+Playwright still finds its normal browser cache. Site browser tests allow teardown
+as long as setup so a busy host can close the browser.
 
 On `engine-task`, the review prompt starts with the executor step. Three review fix rounds are available;
 only a FIXES on visit 4 blocks for the parent.

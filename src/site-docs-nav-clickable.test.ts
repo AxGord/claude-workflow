@@ -27,7 +27,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await browser?.close();
   site?.close();
-});
+}, 180_000);
 
 describe.skipIf(!HAVE_BROWSER)("the nav's Docs item on desktop", () => {
   it("a click on Docs navigates to /getting-started", async () => {
