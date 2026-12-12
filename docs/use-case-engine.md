@@ -7,11 +7,11 @@ pageClass: use-case
 
 # Use case: the engine builds itself
 
-This plugin is developed with itself. A change to the engine is a line in a queue, run by a dispatcher that is running on the engine it is about to change. The path of a line (the pick, the worker, the gate, the review rounds, the land) is the one on the [anyparse page](/use-case-anyparse). This page covers only what is particular to an engine line.
+This plugin builds itself: a dispatcher runs engine changes as queue lines on the engine they change. The [anyparse page](/use-case-anyparse) follows a line through the pick, worker, gate, reviews and land. This page covers what is particular to engine lines.
 
 ## A change reaches running sessions without breaking them
 
-The engine's lines run `engine-task`, a tracked file of this repository (`.claude/workflows/engine-task.yaml`, extending `batch-task`). Its worker never edits the checkout the plugin is loaded from: it works in its own worktree on a branch `eng/<id>`, and `npm run check` is its gate.
+Engine lines run `engine-task` (`.claude/workflows/engine-task.yaml`, extending `batch-task`). The worker uses its own worktree on branch `eng/<id>`, leaving the loaded checkout untouched; `npm run check` is its gate.
 
 Only the land touches the loaded checkout. It fast-forwards master to the tree the gate passed and runs `npm run build`. A red build takes the merge back and rebuilds master.
 
@@ -19,12 +19,14 @@ What a session sees of the new code depends on which process runs it:
 
 | What changed | When a running session sees it |
 |---|---|
-| A script the engine runs per call (`wf-queue`, the pick) | At once after the build, on its next call |
-| A workflow file of a project | Only in sessions started after the change: a running session keeps the definition it started with |
-| The MCP tools, `hooks.json`, the bundled templates | After a Claude Code restart |
-| An agent type | After a Claude Code restart |
+| Hook scripts and their built hook or CLI modules, scripts, modules outside the server import closure | At once on the next call after the build |
+| Plan pane source | Reloads in open sessions; pane changes have been observed without a restart |
+| Driver templates | On the next agent spawn, when the driver is read by path |
+| Skills | After the land syncs them to the live skill directory |
+| A workflow file of a project | In sessions started after the change; running sessions keep their definition |
+| Server-reachable modules, agent types, hook configuration, plugin configuration, runtime dependencies, bundled workflow YAML | After a Claude Code restart; bundled YAML also reloads on a full workflow reload |
 
-The land prints `RESTART Claude` when anything under `src/`, `hooks/`, `templates/` or the plugin manifest changed, else `no restart needed`. It checks paths, not rows: the source of an exec'd script is under `src/`, so it errs toward a restart. A restart suspends the sessions and `claude --resume` continues them, sub-agents included ([FAQ](/faq#claude-code-restarted-is-my-session-lost)). The checkout is loaded as in [Manual (for development)](/getting-started#manual-for-development).
+The land prints `RESTART Claude` and up to five files when the server's import closure or another restart-bound file changes. It computes the closure for both revisions; tests, fixtures and skill history do not count. Otherwise it prints `no restart needed` and how changes take effect. A restart suspends sessions and `claude --resume` continues them, sub-agents included ([FAQ](/faq#claude-code-restarted-is-my-session-lost)). The checkout is loaded as in [Manual (for development)](/getting-started#manual-for-development).
 
 ## One queue, two repositories
 

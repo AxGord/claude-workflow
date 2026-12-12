@@ -21,6 +21,9 @@ before Claude Code's built-in Workflow tool became available (v2.1.146, 20 May 2
 "dynamic workflows" (v2.1.154, 28 May 2026). The two work differently and their files coexist; see
 [How this differs from Claude Code's built-in Workflow][vs].
 
+Engine self-hosted lands report whether changed files require a Claude restart; see the
+[engine use case](https://axgord.github.io/claude-workflow/use-case-engine).
+
 ## Why
 
 - **Agents lose their step.** A long task drifts, a context is compacted, Claude Code restarts. The engine

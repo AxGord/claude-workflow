@@ -837,12 +837,7 @@ states:
       rm -f "$log"
       sh "$main/scripts/sync-live-skills.sh" "$from" "$merged"
       rm -f "$mark"
-      changed=$(git diff --name-only "$from" "$merged" -- src hooks templates .claude-plugin .mcp.json | head -5)
-      if [ -n "$changed" ]; then
-        echo "RESTART Claude: the server, hooks or bundled workflows changed ($(echo $changed))"
-      else
-        echo "no restart needed (server, hooks and bundled workflows unchanged)"
-      fi
+      node build/restart-scope-cli.js "$from" "$merged" || { echo "restart scope failed"; exit 1; }
       echo "landed $BRANCH: $(git rev-parse --short HEAD)"
     env:
       TASK: "{{context.task}}"
