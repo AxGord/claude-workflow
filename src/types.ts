@@ -436,6 +436,8 @@ export const HumanWaitSchema = z
     moved: z.string().optional(),
     // a command run once in the session's cwd when the session ends: it stops what the wait holds (a preview server, a port)
     stop: z.string().min(1).optional(),
+    // Run once on pickup before announcing the wait.
+    resume: z.string().min(1).optional(),
   })
   .strict();
 
@@ -820,6 +822,7 @@ export interface SessionState {
   readonly pool_starved?: { readonly since: string; readonly note: string };
   /** Set while the session stands at a human wait state. */
   readonly human_wait?: HumanWait;
+  readonly human_resume_warning?: string;
   /** The `stop` commands of the human waits the session entered, run once when it ends. */
   readonly human_holds?: readonly HumanHold[];
 }

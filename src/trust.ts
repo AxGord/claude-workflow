@@ -54,24 +54,30 @@ export function hashContent(raw: string | Uint8Array): string {
 }
 
 /**
- * A state that makes the engine run something: an exec or fetch, or a human wait with a `stop:` command (run when
- * the session ends). Each needs the same consent.
+ * A state that makes the engine run something: an exec or fetch, or a human wait with a `stop:` or `resume:` command. Each needs the same consent.
  */
-export function runsCommand(s: { type?: string; human?: { stop?: string } } | undefined): boolean {
-  return s?.type === "exec" || s?.type === "fetch" || s?.human?.stop !== undefined;
+export function runsCommand(
+  s: { type?: string; human?: { stop?: string; resume?: string } } | undefined,
+): boolean {
+  return (
+    s?.type === "exec" ||
+    s?.type === "fetch" ||
+    s?.human?.stop !== undefined ||
+    s?.human?.resume !== undefined
+  );
 }
 
 /** Why a tool call may not bring an exec/fetch state: that is a command or request run with no one's approval. */
 export function actionStateRefusal(what: string): string {
   return (
-    `${what}: exec/fetch states are not accepted from modify or create, nor a human wait's stop command (the command would run with ` +
+    `${what}: exec/fetch states are not accepted from modify or create, nor a human wait's stop command or resume command (the command would run with ` +
     `nothing the user approved). Write the state in a workflow YAML file under .claude/workflows/ of a project the user trusted (accepted in Claude Code, or \`${wfTrustCommand()} <project>\` run by the USER in a terminal).`
   );
 }
 
 /** The names of the states a workflow file declares itself (not inherited ones) that run something (`runsCommand`). */
 export function actionStateNames(
-  states: Record<string, { type?: string; human?: { stop?: string } }> | undefined,
+  states: Record<string, { type?: string; human?: { stop?: string; resume?: string } }> | undefined,
 ): string[] {
   return Object.entries(states ?? {})
     .filter(([, s]) => runsCommand(s))

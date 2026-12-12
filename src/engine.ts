@@ -1300,6 +1300,7 @@ export class Engine {
         : [...holds, hold];
     const updated: SessionState = {
       ...session,
+      human_resume_warning: undefined,
       human_wait: {
         frame: session.active_frame,
         state: frame.current_state,
@@ -2501,6 +2502,39 @@ export class Engine {
    * `options.force`: take the session and its active sub-tree even when the recorded owner looks
    * alive, and write a history event naming the old owner.
    */
+  /** Run a standing human wait's pickup command while its session lock is held. */
+  public resumeHuman(session: SessionState): SessionState {
+    if (!liveHumanWait(session)) return session;
+    try {
+      const frame = session.stack[session.active_frame];
+      const command = this._resolveState(session, frame.workflow, frame.current_state)?.human
+        ?.resume;
+      if (command === undefined) return { ...session, human_resume_warning: undefined };
+      const result = spawnSync(
+        "sh",
+        ["-c", render(command, this._buildTemplateVars(session, false))],
+        {
+          cwd: Engine._cwdOf(session) ?? process.cwd(),
+          encoding: "utf8",
+          timeout: 30_000,
+          stdio: ["ignore", "pipe", "pipe"],
+        },
+      );
+      const detail =
+        (result.stderr ?? "").trim().split("\n").at(-1) ||
+        result.error?.message ||
+        result.signal ||
+        "";
+      const warning =
+        result.status === 0
+          ? undefined
+          : `resume hook failed (exit ${result.status ?? "?"}): ${detail}`;
+      return { ...session, human_resume_warning: warning };
+    } catch (error) {
+      return { ...session, human_resume_warning: `resume hook failed (exit ?): ${String(error)}` };
+    }
+  }
+
   public async resume(sessionId: string, options?: { force?: boolean }): Promise<ResumeResult> {
     const session = this._storage.read(sessionId);
     if (!session) throw new Error(`Session "${sessionId}" not found`);
@@ -2527,6 +2561,9 @@ export class Engine {
       now,
       "root",
       s => this.migrateNestedDispatcher(s),
+      undefined,
+      undefined,
+      s => this.resumeHuman(s),
     );
     const resumed = this._storage.read(sessionId)!;
     // the old server's snapshot died with it: the session continues on the workflows loaded now
@@ -4664,7 +4701,7 @@ export class Engine {
   }
 
   /**
-   * A session's overlay (`modify`) never brings an exec/fetch state or a human wait's `stop`, nor changes what one runs, whatever
+   * A session's overlay (`modify`) never brings an exec/fetch state or a human wait's `stop` or `resume`, nor changes what one runs, whatever
    * its stored file says: the command would run with no one's approval. A state the workflow itself
    * defines as an action state (`base`) keeps what it runs; its routing may still be overlaid.
    */
@@ -4678,6 +4715,7 @@ export class Engine {
       JSON.stringify([
         d?.type,
         d?.human?.stop,
+        d?.human?.resume,
         d?.command,
         d?.cwd,
         d?.env,

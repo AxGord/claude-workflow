@@ -71,6 +71,7 @@ export async function takeOver(
   migrateNestedDispatcher?: MigrateNestedDispatcher,
   canTakeRoot?: (current: SessionState) => boolean,
   pickupFrom?: string,
+  resumeHuman?: (session: SessionState) => SessionState,
 ): Promise<string[]> {
   const written: string[] = [];
   const ownerStart = processStart(owner.pid);
@@ -106,8 +107,9 @@ export async function takeOver(
         return id === rootId && pickupFrom !== undefined ? cur : null;
       const kept = { ...session.context };
       delete kept[OWNER_START_KEY];
+      const picked = wake && resumeHuman ? resumeHuman(session) : session;
       return {
-        ...session,
+        ...picked,
         context: {
           ...kept,
           claude_code_pid: owner.pid,
@@ -187,6 +189,7 @@ export async function pickUpConversation(
   at: string,
   ownerId = resumedConversation,
   migrateNestedDispatcher?: MigrateNestedDispatcher,
+  resumeHuman?: (session: SessionState) => SessionState,
 ): Promise<SessionState[]> {
   const { sessions: all, conversations } = await storage.pickupSnapshot(resumedConversation);
   const canPickUp = (s: SessionState): boolean => {
@@ -216,6 +219,7 @@ export async function pickUpConversation(
         migrateNestedDispatcher,
         canPickUp,
         resumedConversation,
+        resumeHuman,
       );
       if (written.length === 0) continue;
       const picked = await storage.update(root.session_id, cur => {

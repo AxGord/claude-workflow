@@ -76,6 +76,7 @@ export async function pickupReport(
   migrateNestedDispatcher?: MigrateNestedDispatcher,
   ownerId = resumedConversation,
   recordWake?: (roots: readonly SessionState[]) => Promise<void>,
+  resumeHuman?: (session: SessionState) => SessionState,
 ): Promise<string> {
   try {
     const roots = await pickUpConversation(
@@ -85,6 +86,7 @@ export async function pickupReport(
       at,
       ownerId,
       migrateNestedDispatcher,
+      resumeHuman,
     );
     await recordWake?.(roots);
     return formatPickupReport(storage, roots, pid, ownerId, routeOf);
@@ -114,6 +116,7 @@ function formatPickupReport(
   ];
   for (const root of roots) {
     lines.push(`  picked up: ${root.session_id} @ ${where(root)}${stackOf(root)}`);
+    if (root.human_resume_warning) lines.push(`    ${root.human_resume_warning}`);
     const note = stepNote(root);
     if (note)
       lines.push(
@@ -123,6 +126,9 @@ function formatPickupReport(
     const subs = descendants(root.session_id, children).filter(
       s => !s.suspended_at && s.context.claude_code_pid === pid && s.claude_session_id === ownerId,
     );
+    for (const sub of subs)
+      if (sub.human_resume_warning)
+        lines.push(`    ${sub.session_id}: ${sub.human_resume_warning}`);
     // under a dispatcher agent only the task sessions of its `tasks` key (and what runs below them) are its to wake
     const { lines: dispatcher, mine } = dispatcherSplit(root, subs, byId, "    ");
     if (dispatcher.length > 0) lines.push(...dispatcher);
@@ -380,6 +386,7 @@ export async function cliReport(argv: readonly string[]): Promise<string> {
       s => engine.migrateNestedDispatcher(s),
       owner,
       owner ? roots => postPickupWake(pickupWakeFile(stateDir, owner, pid), roots) : undefined,
+      s => engine.resumeHuman(s),
     );
   }
   if (command === "active" && rest.length === 1) return activeReport(storage, pid);

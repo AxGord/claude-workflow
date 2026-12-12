@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Human waits can run `human.resume` once on pickup before announcement; failures are shown without moving the wait. Pins: `src/human-resume.test.ts` (once per pickup, failure, and no hook).
+
 - The plan pane keeps Next populated when the window is paused or all pending work is blocked.
   It previews admission without window or reserve limits, and falls back to the first five blocked
   picks with their reasons when none is admissible. `src/pane-next-empty-regression.test.ts` pins

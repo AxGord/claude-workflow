@@ -49,7 +49,7 @@ states:
   - a line already marked, a missing queue and a missing line leave the end of the session as it is;
   - bundled `batch-task` declares it on `closed`, `stopped` (`failed`) and `released`, so no task session that ends leaves its line `running`.
 - `delivers: <key>` (or `{ key, tokens?, agent? }`) on a prompt state: the context key the agent the state waits on writes its deliverable to; its `context_set` is a delivery the driver acts on without waiting for the agent's end of turn (on a terminal, `sub_workflow`, `exec` or `fetch` state it is a load error): see [Delivery](/action-states#delivery-—-delivers).
-- `human: { question, show?, answer_key?, passes?, moved?, stop? }` on a prompt state: a human wait (§ below).
+- `human: { question, show?, answer_key?, passes?, moved?, stop?, resume? }` on a prompt state: a human wait (§ below).
 
 ### Human wait — `human:`
 
@@ -65,6 +65,7 @@ owner_look:
     answer_key: owner_words   # the answer's text goes here (default human_answer)
     passes: [go]              # the answers that pass the line's human_gate: (default: all)
     moved: rebase             # optional: a passing answer enters this state first when HEAD moved
+    resume: "./preview ensure"  # optional: run on pickup before announcing the wait
     stop: 'kill "$(cat .preview.pid)"'    # optional: run once when the session ends
   transitions:
     go: land
@@ -83,7 +84,8 @@ Rounds and holds:
 - The state's own `max_visits` counts every owner round. Every other state's `max_visits` counts from the last answer, so a `fix` round leaves the worker's and the reviewer's caps whole. `{{visits.x}}` still counts all visits.
 - `stop` is what the wait holds while its slot is free (a preview server, a port). The session owns it, and the pool does not count it. The command runs once, in the session's cwd, when the session ends: done, closed, aborted, expired.
 - A waiting session is not STALE while no answer is recorded, nor while its answered line waits for a slot. Once the pick resumes it, the prompt state's clock runs again from the answer.
-- A `stop:` command needs the same consent as an exec state: an untrusted project file with one is not loaded, and `create` / `modify` refuse it.
+- `resume` runs once per pickup of a standing wait, before it is announced. It uses the session cwd and context templates like `stop`. A failure leaves the wait in place and shows its exit code and last stderr line.
+- A `stop:` or `resume:` command needs the same consent as an exec state: an untrusted project file with one is not loaded, and `create` / `modify` refuse it.
 - Load errors: a `human:` on an exec, fetch, terminal, sub-workflow or skill gate; no transitions; a `passes` entry that is no transition; a `moved` that is no state; `human` with `delivers`.
 
 ## Three-Tier Loading

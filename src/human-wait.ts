@@ -59,6 +59,7 @@ export function humanWaitBlock(
   const lines = [
     `HUMAN WAIT${task ? ` task=${task}` : ""} session=${id} since ${wait.since}: ${wait.question}`,
     ...wait.show.map(s => `  show: ${s}`),
+    ...(session.human_resume_warning ? [session.human_resume_warning] : []),
     `  answers: ${wait.routes.join(" | ")}`,
   ];
   const a = wait.answer;

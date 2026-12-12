@@ -7,6 +7,14 @@ description: exec, fetch, the thread pool, fan-out and template variables
 
 ## Action States
 
+### Human waits on pickup
+
+A prompt state can declare `human.resume: <command>` beside `human.stop`. When a
+standing wait is picked up after a restart or takeover, the command runs once in
+the session's cwd, with context interpolation, before the wait is announced.
+A nonzero exit leaves the wait in place and shows the exit code and last stderr
+line. Like `stop`, this command requires exec consent. See [Human wait](workflow-yaml.md#human-wait-human).
+
 ### Restart: suspend and resume
 
 When Claude Code exits (SessionEnd), its active sessions and their active descendants are **suspended**: stack, context and children stay, no ledger line is written. The SessionStart hook records which conversation each process runs (`$STATE_DIR/claude-session-<pid>`); the server stamps it on every session it starts, and SessionEnd stamps the ending one.

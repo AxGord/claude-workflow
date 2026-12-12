@@ -605,7 +605,8 @@ function planAwaitRow(l) {
     ? `<a href="${escapeHtml(x)}" target="_blank" rel="noopener">${escapeHtml(x)}</a>`
     : `<span class="mono">${escapeHtml(x)}</span>`).join(' · ');
   const state = w.answered ? `answered <b>${escapeHtml(w.route || '?')}</b> · resumes first` : `waiting ${timeIn(w.since)}`;
-  const extra = `${escapeHtml(w.question)}${shown ? '<br>' + shown : ''}<br>${state} · <a href="/session/${encodeURIComponent(w.session)}">${escapeHtml(w.state)}</a>`;
+  const warning = sess && sess.human_resume_warning ? `<br>${escapeHtml(sess.human_resume_warning)}` : "";
+  const extra = `${escapeHtml(w.question)}${warning}${shown ? '<br>' + shown : ''}<br>${state} · <a href="/session/${encodeURIComponent(w.session)}">${escapeHtml(w.state)}</a>`;
   const form = routes.length === 0 ? '' : `<div class="answer-form" data-answer-session="${escapeHtml(w.session)}">`
     + `<textarea rows="2" placeholder="your words for the task (optional)"></textarea>`
     + routes.map(r => `<button type="button" class="tl-btn" data-answer-route="${escapeHtml(r)}">${escapeHtml(r)}</button>`).join('')
