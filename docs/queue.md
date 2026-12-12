@@ -172,9 +172,9 @@ A pick fills the window (`batch_size` minus the running tasks) in `priority:` or
     - `overlap: paths` (the default) keeps every entry a path prefix.
     - Any other value refuses the pick (exit 2) while marks, edits and `queue_header` still work;
 - name a `repo:` that resolves (absolute path; a name = the `base:` repo of that basename, else the directory of that name beside the queue's project; none = the queue's project);
-- name, in `workflow:` if any, one word: the task's own task workflow (default: the dispatcher's `task_workflow`). It is started with the task's repo as `cwd`, so it may live in that repo's `.claude/workflows/` — one queue can mix tasks of several repos, each run by its repo's procedure;
-  - a `kind: research` line with none runs `research-task` when `.claude/workflows/research-task.yaml` (or `.yml`) exists in its repo or in the queue's project;
-  - `queue_add` / `queue_edit` say `runs workflow <name>` for it, and warn when a research line names a workflow with no `research` in its name, or when neither has a `research-task`;
+- name, in `workflow:` if any, one word: the task's own task workflow (then the header's `workflow:`, then the dispatcher's `task_workflow`). It is started with the task's repo as `cwd`, so it may live in that repo's `.claude/workflows/` — one queue can mix tasks of several repos, each run by its repo's procedure;
+  - a `kind: research` line with no line or header workflow runs `research-task` when `.claude/workflows/research-task.yaml` (or `.yml`) exists in its repo or in the queue's project;
+  - `queue_add` / `queue_edit` say `runs workflow <name>` for it, and warn when its resolved workflow has no `research` in its name, or when neither repo nor queue project has a `research-task` and no workflow was set;
 - carry, in `difficulty:` if any, a whole number 1..10 (`-` = none): what the task workflow's `model_table` turns into the agents' model and effort (below);
 - carry, in `executor:` if any, `claude` or `codex` (absent = the header's `executor:`, else `claude`): `codex` opts the task in to its table's Codex rows, else the engine's default ones (below). The pick passes it on (`executor=codex` at the end of the exec form's row, `| executor: codex` in `queue_next`), and the dispatcher starts the task with it as `context.executor`;
 - carry, in `kind:` if any, `bug`, `feature` or `research` (`-` or absent = `feature`): the task's type. The pick reports it (`queue_next`'s admitted line, the exec form's last column) and, for `research`, chooses the workflow (above); a task workflow reads it as `kind` the way it reads `difficulty`.
@@ -294,7 +294,9 @@ An MCP queue write or human-wait answer that opens admission runs or queues a pi
 
 **From an exec**
 
-- `"$WF_PLUGIN_ROOT/scripts/wf-queue" [<file>|--queue NAME] [--dry-run] [--explain|--explain-all]` (also the `wf-queue` bin) prints `ID<TAB>model<TAB>effort<TAB>repo<TAB>workflow<TAB>difficulty<TAB>kind` per admitted task, and the summary on stderr. `-` = no workflow (the dispatcher's `task_workflow`) / no `difficulty:`; `workflow` is the line's own, or `research-task` for a research line of a repo that has it; `kind` is `feature` when the line has none. A row admitted into a reserve slot ends with a `reserve` column (after `resume=<session>` and its optional `driver=<id>` on a resumed line).
+- `"$WF_PLUGIN_ROOT/scripts/wf-queue" [<file>|--queue NAME] [--dry-run] [--explain|--explain-all]` (also the `wf-queue` bin) prints `ID<TAB>model<TAB>effort<TAB>repo<TAB>workflow<TAB>difficulty<TAB>kind` per admitted task, and the summary on stderr.
+- `-` = no workflow (the dispatcher's `task_workflow`) / no `difficulty:`; `workflow` is the line's own, else the header's, else `research-task` for a research line of a repo that has it; `kind` is `feature` when the line has none.
+- A row admitted into a reserve slot ends with a `reserve` column (after `resume=<session>` and its optional `driver=<id>` on a resumed line).
 - Exit codes:
   - 0: admitted;
   - 10: none, but running tasks run;

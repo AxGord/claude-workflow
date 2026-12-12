@@ -120,7 +120,8 @@ states:
            of that name, else the directory beside this project); default
            this project.
          - `workflow:` — the task's own task workflow (e.g. the heir of
-           `batch-task` its repo defines); default this run's `task_workflow`.
+           `batch-task` its repo defines); else the queue header's `workflow:`,
+           else the research default when available, else this run's `task_workflow`.
          - `parked: true` — the task is skipped until unparked; `status: backlog`
            — kept for later, never picked (`queue_mark` `promoted` makes it pending).
          Each task runs in its OWN worktree (`<repo>/../.wt/<repo-name>/<ID>`,
@@ -200,7 +201,7 @@ states:
     # Keep the dispatch recipe on every visit. An unlinked opted-in dispatcher shows the DRIVER handoff.
     full_on_revisit: true
     prompt: |-
-      The pick admitted (and set running in {{context.queue_file}}) one line per free slot, `ID model effort repo workflow difficulty kind` (`kind` is `feature` when the line has none):
+      The pick admitted (and set running in {{context.queue_file}}) one line per free slot; workflow is resolved from the line, then the queue header, then the research default. The columns are `ID model effort repo workflow difficulty kind` (`kind` is `feature` when the line has none):
       {{stdout}}
       {{stderr}}
 

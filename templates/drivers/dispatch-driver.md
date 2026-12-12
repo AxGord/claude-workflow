@@ -31,7 +31,7 @@ it needs to bring the session to `dispatch`.
    (its TRIAL OVERRIDES); the context keys (`tasks`, `lessons_pending`, …) are the truth, § Context reset.
 
 ## `dispatch` — one task session per admitted line
-Follow the prompt's steps for each admitted line, with these rules:
+Follow the prompt's steps for each admitted line. The pick's workflow column resolves the line, then the queue header, then the research default; use its other columns as printed. With these rules:
 - `start` as the prompt writes it, adding `actor: "<your linked agent id>"` and `reply: "id"`. Always pass
   `parent_session_id: D`. Its answer is
   `SESSION: <P> @ <state>` and a DRIVER block. The new session's prompt is its driver's, never yours.

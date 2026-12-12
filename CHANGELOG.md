@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Picks carry the queue header workflow when a line has none, including automatic dispatcher refills; line workflows take precedence and research defaults follow the header. `src/pick-carries-line-columns.test.ts` pins dispatch, task columns, precedence and the queue view. Restart the engine to apply it.
+
 - Engine lands name up to five restart-bound files using the server import closure; tests, pane changes and scripts no longer cause needless restart notices. Pins: `src/restart-scope.test.ts` and `src/land-restart-line-precise.test.ts`.
 
 - The plan pane limits Next to five picks, showing admissible work first and filling spare places with blocked work; remaining work goes in Waiting. Regression coverage: `pane-next-five-rest-repro.test.ts`, `pane-next-fills-with-unblocked.test.ts`, `pane-tree-transitive-after.test.ts`, `pane-next-shows-awaiting-blocker.test.ts`, and `hooks/plan-pane.test.tsx`.

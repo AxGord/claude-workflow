@@ -159,7 +159,8 @@ handoff on start, status, or transition. Spawn the dispatcher, link it, then wak
 live task session. After an upgrade, restart pickup restores a saved nested campaign's dispatcher link.
 The link ends when the campaign returns to its parent workflow.
 An MCP queue add, batch add, edit, or mark that opens admission runs or queues a pick
-for a linked dispatcher. A recorded human-wait answer uses the same pick, and a
+for a linked dispatcher. Pick rows carry the task columns, including workflow from the line,
+then the queue header, then the research default when available. A recorded human-wait answer uses the same pick, and a
 `parent_answer` queues a wake so the dispatcher can relay the decision.
 The owning Claude Code workflow module delivers the wake even with the plan pane closed.
 Automatic delivery needs a recorded conversation ID and a workflow module that supports

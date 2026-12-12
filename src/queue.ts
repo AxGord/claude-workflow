@@ -20,7 +20,7 @@
 // `touches:` to its FILE entries (a regular file under the task's repo, or a path that does not
 // exist whose last segment holds a `.`): a directory or glob entry is a hint that conflicts with
 // nothing. A bad `overlap:` refuses the pick only; marks and edits still work. `workflow:` names the
-// task's own task workflow (the dispatcher's default otherwise; a `kind: research` line without one runs the repo's `research-task` when it has one); `difficulty:` (1..10) is what a
+// task's own workflow, else the header's, else a research default or the dispatcher's default; `difficulty:` (1..10) is what a
 // task workflow's `model_table` maps to model/effort; `kind:` (`bug|feature|research`, absent = feature) is the
 // task's type, reported by the pick; `executor: codex` (the line's, else the header's) runs its table's Codex rows (else the engine's default Codex rows) as Codex. `backlog` tasks are never picked. A write that leaves a pending
 // line (not parked, not `model: —`) with no `difficulty:` is refused; lines already without one stay.
@@ -243,7 +243,7 @@ export interface AdmittedTask {
   readonly effort: string;
   /** Absolute path of the repo the task works in. */
   readonly repo: string;
-  /** The task's `workflow:` — its task workflow; absent = the dispatcher's own (`task_workflow`). */
+  /** The line's workflow, else the header's, else the research default; absent = the dispatcher's `task_workflow`. */
   readonly workflow?: string;
   /** The task's `difficulty:` (1..10): the task workflow's `model_table` maps it to model/effort. */
   readonly difficulty?: number;
@@ -622,12 +622,14 @@ function hasResearchWorkflow(queue: Queue, repo: string): boolean {
 }
 
 /**
- * The workflow a pick starts for `line` in `repo`: its own `workflow:`; else, for `kind: research`, the
- * repo's (or the queue project's) `research-task` when it has one; else undefined (the dispatcher's `task_workflow`).
+ * The line's workflow, then the header's workflow, then the available research default;
+ * undefined leaves the choice to the dispatcher's `task_workflow`.
  */
 function effectiveWorkflow(queue: Queue, line: QueueLine, repo: string): string | undefined {
   const own = workflowOf(line) ?? undefined;
   if (own !== undefined) return own;
+  const header = queue.header.workflow?.trim();
+  if (header && ID_RE.test(header)) return header;
   return kindOf(line) === "research" && hasResearchWorkflow(queue, repo)
     ? RESEARCH_WORKFLOW
     : undefined;
@@ -646,12 +648,13 @@ function runsNote(queue: Queue, line: QueueLine): string[] {
 function kindWorkflowWarnings(queue: Queue, line: QueueLine): string[] {
   if (kindOf(line) !== "research") return [];
   const own = workflowOf(line);
-  if (typeof own === "string" && !own.includes("research"))
-    return [
-      `${line.id} is kind: research but runs workflow ${own}: the pane draws ${kindMark({ kind: "research" })} and the line runs ${own}; a research line without workflow: runs ${RESEARCH_WORKFLOW}`,
-    ];
   const repo = resolveRepo(queue, line);
-  if (own === undefined && repo !== null && !hasResearchWorkflow(queue, repo))
+  const effective = repo === null ? undefined : effectiveWorkflow(queue, line, repo);
+  if (effective !== undefined && !effective.includes("research"))
+    return [
+      `${line.id} is kind: research but runs workflow ${effective}: the pane draws ${kindMark({ kind: "research" })} and the line runs ${effective}; without a line or header workflow, an available ${RESEARCH_WORKFLOW} is used`,
+    ];
+  if (own === undefined && repo !== null && effective === undefined)
     return [
       `${line.id} is kind: research but neither ${repo} nor the queue's project has .claude/workflows/${RESEARCH_WORKFLOW}.yaml: it runs the project's default task workflow`,
     ];
@@ -1302,7 +1305,7 @@ export interface QueueLineView {
   readonly kind: Kind;
   /** The kind's glyph (`kindMark`), the one the dashboard's views and the plan pane draw after the difficulty bar. */
   readonly mark: string;
-  /** The workflow a pick starts for the line: its own `workflow:`, or `research-task` for a research line of a project that has it. Absent = the dispatcher's default. */
+  /** The line's workflow, else the header's, else the available research default; absent = the dispatcher's default. */
   readonly workflow?: string;
   readonly model?: string;
   readonly after?: string;
@@ -3668,7 +3671,7 @@ export function formatPickSummary(r: PickResult, explain: boolean | "all"): stri
 
 /**
  * `ID\tmodel\teffort\trepo\tworkflow\tdifficulty\tkind` — one admitted line as the exec form prints it
- * (`-` = no `workflow:` / `difficulty:`; `kind` is `feature` when the line has none); a resumed wait adds a
+ * (`-` = no resolved workflow / `difficulty:`; `kind` is `feature` when the line has none); a resumed wait adds a
  * column `resume=<session>` and, when linked, `driver=<id>`: its session goes on; a reserve slot adds `reserve`.
  */
 export function formatTask(a: AdmittedTask, driver?: string): string {
