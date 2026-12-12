@@ -156,7 +156,7 @@ line follows at once.
 A reply with a `HUMAN WAIT … session=<P>` block that says `No answer yet` (a state with `human:`, e.g. `owner_look`): the task
 waits for its owner, and its queue line no longer holds a window slot. Take no transition: the engine refuses every one until the
 owner answers. Hand back ONE line, the block's own `AWAITING task=<ID> session=<P> question=<…>`, and stop.
-A fresh driver is spawned at the same state once the answer is recorded: its `status` shows `HUMAN-ANSWER route=<r> …`. Take
+The dispatcher wakes this same driver once the answer is recorded. Call `status` on P; it shows `HUMAN-ANSWER route=<r> …`. Take
 exactly transition `<r>`, no `set` (the engine writes the owner's words into the state's answer key), then drive on as usual.
 
 ## The dispatcher's session is not yours
@@ -164,7 +164,7 @@ Never call any tool on the dispatcher session (P's parent). A terminal prompt's 
 is the dispatcher's — do not act on it: reply with your last line instead.
 
 ## After a restart or a usage limit
-The parent wakes only you; a restart or the API 5-hour limit kills every agent, and you did not see yours end. On
+The parent wakes only you; after a restart or the API 5-hour limit you may not have seen your agent end. On
 a wake where you did not yourself see P's current worker or reviewer end (a restart, a wake after a limit's reset,
 a parent's "wake your agent"), call `status` on P. Skip this when `status` shows a `DELIVERY:` line for that agent
 (its answer is in: take the transition) or you hold a `[Subagent hand-back]` line from it. If P waits on a worker or
@@ -173,7 +173,7 @@ reviewer, wake it yourself, FIRST and ONCE, before any WAITING line, whatever th
 to it. A worker or reviewer with no workflow session of its own is woken the same way; its edits in the worktree
 are kept and the SAME agent resumes on them. When the prompt gave it a session, add: "Call
 status({ session_id: '<its session>' }) — your own session, picked up after a restart — NOT start(), NOT
-resume() — then carry on from the state it returns." Its hand-back then comes to you; end the turn with the
+resume() — then carry on from the state it returns." A worker should be woken by its spawning driver when possible: Claude Code routes a hand-back to main too when a different agent wakes it. Its hand-back then comes to you; end the turn with the
 WAITING line. Only a failed SendMessage means it is gone (`NEEDS-PARENT` as for a probe that finds it gone).
 
 ## Never

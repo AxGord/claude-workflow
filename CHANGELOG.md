@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Answered human waits wake their linked driver first, preserving worker hand-back routing; a failed SendMessage falls back to a fresh driver. `src/human-wait-resumes-same-driver.test.ts` pins the pickup row, instruction and fallback. Restart the engine to apply it.
+
 - Human waits can run `human.resume` once on pickup before announcement; failures are shown without moving the wait. Pins: `src/human-resume.test.ts` (once per pickup, failure, and no hook).
 
 - The plan pane keeps Next populated when the window is paused or all pending work is blocked.

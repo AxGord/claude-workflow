@@ -44,8 +44,9 @@ Follow the prompt's steps for each admitted line, with these rules:
   the workflow declares no `driver:` names no `driver_call` (the session has none): main drives that task;
   keep it in `tasks` as `ID=P driver=main` and spawn nothing.
 - A row with an eighth column `resume=<P>` is an answered human wait: its session P goes on at the state it stopped at. Start
-  nothing: spawn its driver from `status({session_id: P, key: "driver_call"})` exactly, then
-  `link_agent({session_id: P, agent_id: <the id the Agent call returned>, role: "driver"})`; P goes into `tasks` like a started one.
+  nothing: SendMessage the linked driver named by `driver=<id>` to call status on P and continue. Only if SendMessage fails,
+  spawn from `status({session_id: P, key: "driver_call"})` and link the new driver. If no driver is named, check P status:
+  spawn from `driver_call` if declared, otherwise main drives P. Put P and its driver in `tasks`.
 - A `CURATOR-…` line (workflow column `curator`) is admitted by the engine when the project's curator jobs are due:
   start it and spawn its driver like any line. Its last line is a `REPORT` (§ `collect`): the slot is freed by you.
 - A `start` answer WITHOUT a DRIVER block (a task workflow with no `driver:`) → you never drive a task
@@ -269,7 +270,7 @@ After the wake, answer it with the plain-text line
 HANDOVER: it went by `SendMessage` and is delivered.
 
 ## After a restart
-A restart kills every agent; main wakes only you. `status({session_id: D})`, then
+After a restart main wakes only you; a linked driver may still be resumable. `status({session_id: D})`, then
 `status({session_id: D, key: "tasks"})`. For each `ID=P driver=<A>` wake that driver yourself, FIRST:
 SendMessage A "Continue: call status({ session_id: '<P>' }) — your own session, picked up after a restart —
 NOT start(), NOT resume() — then carry on from the state it returns." (the named-child form of

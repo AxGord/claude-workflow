@@ -177,9 +177,7 @@ describe("an answered line resumes before Next", () => {
     expect(plan.admitted[0]?.resume).toBe(sid);
     const next = formatQueueNext({ ...plan, dryRun: false }, false);
     expect(next).toContain(`RESUMED (running) A`);
-    expect(next).toContain(
-      `resume: ${sid} — an answered human wait: start nothing; spawn its driver from status`,
-    );
+    expect(next).toContain(`resume: ${sid} — an answered human wait: start nothing; check status`);
     expect(formatTask(plan.admitted[0])).toMatch(new RegExp(`\\tresume=${sid}$`, "u"));
     const picked = await pickQueue(queue);
     expect(picked.admitted.map(a => a.id)).toEqual(["A"]);

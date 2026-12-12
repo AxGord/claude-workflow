@@ -3669,11 +3669,14 @@ export function formatPickSummary(r: PickResult, explain: boolean | "all"): stri
 /**
  * `ID\tmodel\teffort\trepo\tworkflow\tdifficulty\tkind` — one admitted line as the exec form prints it
  * (`-` = no `workflow:` / `difficulty:`; `kind` is `feature` when the line has none); a resumed wait adds a
- * column `resume=<session>`: its session goes on, no new one is started; a line admitted into a reserve slot ends with the column `reserve`.
+ * column `resume=<session>` and, when linked, `driver=<id>`: its session goes on; a reserve slot adds `reserve`.
  */
-export function formatTask(a: AdmittedTask): string {
+export function formatTask(a: AdmittedTask, driver?: string): string {
   const row = [a.id, a.model, a.effort, a.repo, a.workflow ?? "-", a.difficulty ?? "-", a.kind];
-  if (a.resume !== undefined) row.push(`resume=${a.resume}`);
+  if (a.resume !== undefined) {
+    row.push(`resume=${a.resume}`);
+    if (driver !== undefined) row.push(`driver=${driver}`);
+  }
   if (a.reserve === true) row.push("reserve");
   if (a.executor !== undefined) row.push(`executor=${a.executor}`);
   return row.join("\t");

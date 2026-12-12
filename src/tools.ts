@@ -538,7 +538,11 @@ function formatAdopted(status: StatusResult, how: "exec" | "rerun" | undefined):
 const ENGINE_STATE_ONLY = { readOnlyHint: true } as const;
 
 /** queue_next's answer: the summary, then one block per admitted line with its free text. */
-export function formatQueueNext(r: PickResult, explain: boolean | "all"): string {
+export function formatQueueNext(
+  r: PickResult,
+  explain: boolean | "all",
+  storage?: Pick<Storage, "read">,
+): string {
   const lines = [formatPickSummary(r, explain)];
   for (const a of r.admitted)
     lines.push(
@@ -552,7 +556,7 @@ export function formatQueueNext(r: PickResult, explain: boolean | "all"): string
         (a.sweep !== undefined ? ` | sweep: ${a.sweep}` : "") +
         (a.reserve === true ? " | reserve" : "") +
         (a.resume !== undefined
-          ? ` | resume: ${a.resume} — an answered human wait: start nothing; spawn its driver from status({session_id: "${a.resume}", key: "driver_call"}) (no driver: drive ${a.resume} from its status)`
+          ? ` | resume: ${a.resume} — an answered human wait: start nothing; ${storage?.read(a.resume)?.agent_id ? `SendMessage linked driver ${storage.read(a.resume)?.agent_id} to call status on ${a.resume} and continue; only if SendMessage fails, spawn from status({session_id: "${a.resume}", key: "driver_call"})` : `check status of ${a.resume} for its linked driver and SendMessage it; if none is linked, spawn from driver_call if declared, otherwise drive ${a.resume} from its status`}`
           : ""),
       a.text,
     );
@@ -1647,7 +1651,7 @@ export function registerTools(
         "one repo only, where no `touches:` = overlaps every task; `exclusive: true` = overlaps every task of its own repo (another repo is unaffected), and while it waits only for running lines of its repo, no later line of that repo is admitted (`held for exclusive <ID>`; header `exclusive_hold: no` turns that off); `breaking: true` = admitted only into an empty window, nothing else admitted while it runs; " +
         "header `overlap: files` = only file entries conflict, a directory or glob is a hint); sets each admitted task running under the queue's lock, so two calls never admit one task. `backlog` tasks are never admitted. Returns id, " +
         "model, effort, repo (absolute), workflow (when set: the line's own, else `research-task` for a research line whose repo or queue project has it), difficulty (1..10, when set: " +
-        "the task workflow's model_table maps it to model/effort), kind (bug|feature|research; feature when the task has none), sweep (when set: the line's command, data for the project's workflow, no pick rule reads it), executor (when the line or the header names one: `codex` = the task's context `executor`, which runs its model_table Codex rows, else the engine's default Codex rows, as Codex) and text per admitted task. `batch_size: 0` pauses ordinary lines; answered waits and urgent lines may use reserve slots. Both window and reserve at 0 pause all admission. " +
+        "the task workflow's model_table maps it to model/effort), kind (bug|feature|research; feature when the task has none), sweep (when set: the line's command, data for the project's workflow, no pick rule reads it), executor (when the line or the header names one: `codex` = the task's context `executor`, which runs its model_table Codex rows, else the engine's default Codex rows, as Codex) and text per admitted task. `batch_size: 0` pauses ordinary lines; answered waits and urgent lines may use reserve slots. Both window and reserve at 0 pause all admission. An answered wait names its linked driver to SendMessage first; only a failed SendMessage warrants a fresh driver. " +
         "With the header's `reserve_slots: N` an answered human wait or an `urgent` pending line is also admitted into up to N slots above a full window (marked `reserve`); every other line waits. " +
         "When the project's curator config (`.claude/curator.yaml`, or the header's `curator:`) has a job due and a slot is free, the pick first adds a `CURATOR-<date>-<n>` line (workflow `curator`, priority high unless the config's `priority:` says otherwise, `touches: []`) and admits it like any line. " +
         "The exec form is `$WF_PLUGIN_ROOT/scripts/wf-queue`.",
@@ -1672,7 +1676,11 @@ export function registerTools(
           content: [
             {
               type: "text",
-              text: formatQueueNext(r, args.explain === "all" ? "all" : args.explain === true),
+              text: formatQueueNext(
+                r,
+                args.explain === "all" ? "all" : args.explain === true,
+                storage,
+              ),
             },
           ],
         };

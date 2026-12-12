@@ -294,7 +294,7 @@ An MCP queue write or human-wait answer that opens admission runs or queues a pi
 
 **From an exec**
 
-- `"$WF_PLUGIN_ROOT/scripts/wf-queue" [<file>|--queue NAME] [--dry-run] [--explain|--explain-all]` (also the `wf-queue` bin) prints `ID<TAB>model<TAB>effort<TAB>repo<TAB>workflow<TAB>difficulty<TAB>kind` per admitted task, and the summary on stderr. `-` = no workflow (the dispatcher's `task_workflow`) / no `difficulty:`; `workflow` is the line's own, or `research-task` for a research line of a repo that has it; `kind` is `feature` when the line has none. A row admitted into a reserve slot ends with a `reserve` column (after `resume=<session>` on a resumed line).
+- `"$WF_PLUGIN_ROOT/scripts/wf-queue" [<file>|--queue NAME] [--dry-run] [--explain|--explain-all]` (also the `wf-queue` bin) prints `ID<TAB>model<TAB>effort<TAB>repo<TAB>workflow<TAB>difficulty<TAB>kind` per admitted task, and the summary on stderr. `-` = no workflow (the dispatcher's `task_workflow`) / no `difficulty:`; `workflow` is the line's own, or `research-task` for a research line of a repo that has it; `kind` is `feature` when the line has none. A row admitted into a reserve slot ends with a `reserve` column (after `resume=<session>` and its optional `driver=<id>` on a resumed line).
 - Exit codes:
   - 0: admitted;
   - 10: none, but running tasks run;
@@ -334,11 +334,11 @@ A task that needs its owner's look (a preview to compare, a decision only the us
 **The answer and the resume**
 
 - `answer({session_id, route, text?})` (or the dashboard's form) records the owner's answer on the session and `answered:` / `route:` on the line's `human_wait:`. The engine runs or queues a pick for a linked dispatcher and the owning conversation's workflow module sends the wake. A main-driven session receives its `refill` instruction in the reply.
-- The next pick admits answered lines first, before any pending line, by priority, then the longest wait. Each is a row with an eighth column `resume=<session>` (`queue_next`: `resume: <session>`): the line goes `running` and its `human_wait:` goes.
+- The next pick admits answered lines first, before any pending line, by priority, then the longest wait. Each is a row with an eighth column `resume=<session>` and, when linked, `driver=<id>` (`queue_next`: `resume: <session>`): the line goes `running` and its `human_wait:` goes.
 - With the window full the answer waits for a free slot, unless the header sets `reserve_slots` (§ Reserve slots below).
 - A driver that takes the route before any pick is held to the same rule: while the window and the reserve are full the move is refused, nothing is written and the line stays `awaiting`. It succeeds once a slot frees.
 - A session that leaves its wait takes the urgent task offset (+20) of its pool priority, so its gate does not queue behind ordinary tasks.
-- The dispatcher starts nothing for that row (`queue_next` prints it `RESUMED (running)`): it spawns the session's driver from `driver_call`. The driver stands at the wait, sees `HUMAN-ANSWER route=<r>`, and takes `<r>`.
+- The dispatcher starts nothing for that row (`queue_next` prints it `RESUMED (running)`): it SendMessages the linked driver named on the row. Only if that message fails does it spawn from `driver_call`. If no driver is linked, it checks status and spawns a declared driver or drives the session itself. The driver stands at the wait, sees `HUMAN-ANSWER route=<r>`, and takes `<r>`.
 
 **The gate**
 

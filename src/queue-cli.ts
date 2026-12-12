@@ -2,7 +2,7 @@
 // wf-queue: the exec form of queue_next / queue_mark (src/queue.ts), for a workflow's exec states.
 // The queue: `<queue.yaml>` (a full path), or `--queue NAME` (.claude/batch/NAME.yaml of the cwd's project),
 // or nothing (.claude/batch/queue.yaml); `wf-queue [<queue.yaml>|--queue NAME] --path` prints the resolved file.
-//   wf-queue <q> [--dry-run] [--explain|--explain-all]   pick: stdout one `ID\tmodel\teffort\trepo\tworkflow\tdifficulty\tkind` per admitted task (then `resume=<session>`, `reserve`, `executor=<claude|codex>` when they apply)
+//   wf-queue <q> [--dry-run] [--explain|--explain-all]   pick: stdout one `ID\tmodel\teffort\trepo\tworkflow\tdifficulty\tkind` per admitted task (then `resume=<session>`, `driver=<id>`, `reserve`, `executor=<claude|codex>` when they apply)
 //                                                 (set running), the summary on stderr; --explain folds
 //                                                 "window full" tasks into one, --explain-all lists all
 //   wf-queue <q> --done|--failed|--release|--running|--promote|--shelve <ID> [--note TEXT] [--from WHO]
@@ -526,7 +526,11 @@ async function main(args: string[]): Promise<number> {
   const unknown = args.find(a => a !== "--dry-run" && a !== "--explain" && a !== "--explain-all");
   if (unknown !== undefined) throw new QueueError(`unknown argument ${unknown}\n${USAGE}`);
   const r = await pickQueue(file, { dryRun: args.includes("--dry-run") });
-  for (const a of r.admitted) process.stdout.write(`${formatTask(a)}\n`);
+  const sessions = windowStorage(stateDir());
+  for (const a of r.admitted)
+    process.stdout.write(
+      `${formatTask(a, a.resume ? sessions?.read(a.resume)?.agent_id : undefined)}\n`,
+    );
   process.stderr.write(
     `${formatPickSummary(r, args.includes("--explain-all") ? "all" : args.includes("--explain"))}\n`,
   );
