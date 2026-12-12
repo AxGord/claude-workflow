@@ -4,9 +4,10 @@
 //
 // "Live" is what the hook sees by itself, with no engine record: an agent is counted from the moment
 // its Agent call passed PreToolUse (a reservation: parallel calls of one message each see the others)
-// until its SubagentStop. SubagentStart turns the oldest unclaimed reservation of the session into the
-// agent's own entry. Background agents count the same way. A session's agents, nested ones included,
-// carry the session's own `session_id` in every hook payload, so the count is per tree.
+// until its SubagentStop passes the shell gate. SubagentStart turns the oldest unclaimed
+// reservation of the session into the agent's own entry. Background agents count the same way.
+// A session's agents, nested ones included, carry the session's own `session_id` in every hook
+// payload, so the count is per tree.
 //
 // Nothing may leak. An agent that dies with no stop event stops counting once it has been silent for
 // `AGENT_TTL_MS` (silence = the later of its start and the last write of its own transcript); a

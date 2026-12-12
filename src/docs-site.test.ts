@@ -119,6 +119,7 @@ describe("docs site: the VitePress setup", () => {
       "use-case-anyparse",
       "use-case-engine",
       "workflow-yaml",
+      "hooks",
       "action-states",
       "queue",
       "dashboard",

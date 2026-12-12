@@ -140,6 +140,10 @@ top-tier rates, so file bodies must not flow through it:
 
 - **Is a background agent alive / stalled?** (watchdog kills, transcript mtime, symlinked output paths, macOS `date -r`, whole-fleet death) → Read references/agent-liveness.md before concluding anything.
 - **A background agent that ends its turn with live background work of its own never notifies its parent** — before its final line it stops or awaits every background task it started, and each wait loop ends on failure or a timeout, not on the success marker alone. A sub-agent has no `run_in_background` on its own spawns: it waits for a long command in a chain of foreground calls on a done-marker (details: references/agent-liveness.md).
+- With the Claude Workflow plugin loaded, its `SubagentStop` hook asks the agent to await or
+  `TaskStop` its own running background shells before handing back. This includes Bash calls
+  Claude Code moves to the background at their timeout, even when they already printed output.
+  The hook passes on a stop-hook retry and only checks ownership in that agent's transcript.
 
 ## ALWAYS Delegate to Subagent
 

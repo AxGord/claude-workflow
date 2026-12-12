@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// PreToolUse(Agent|Task), SubagentStart and SubagentStop hook entry (`hooks/agent-cap-gate.sh` →
+// PreToolUse(Agent|Task), SubagentStart and passing SubagentStop entry (`hooks/agent-cap-gate.sh` →
 // build/agent-cap-hook.js): reads the payload on stdin and prints a `deny` when a spawn would pass the
 // project's `agents.max_live`, or nothing. It only decides, never rewrites the call. Any error is one
 // stderr line and the call passes.

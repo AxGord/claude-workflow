@@ -386,10 +386,9 @@ describe("agent cap: the declarations", () => {
   const gate = (event: string) =>
     hooks.hooks[event]?.filter(e => e.hooks.some(h => h.command.includes("agent-cap-gate.sh")));
 
-  it("hooks.json wires the gate to the Agent spawn, SubagentStart and SubagentStop", () => {
+  it("hooks.json wires the cap gate directly to the Agent spawn and SubagentStart", () => {
     expect(gate("PreToolUse")?.map(e => e.matcher)).toEqual(["Agent|Task"]);
     expect(gate("SubagentStart")).toHaveLength(1);
-    expect(gate("SubagentStop")).toHaveLength(1);
   });
 
   it("Getting started and Queue say the cap counts the dispatcher and the drivers", () => {

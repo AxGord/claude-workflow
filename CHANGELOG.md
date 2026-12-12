@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- The `SubagentStop` hook prompts subagents to await or stop their own running Claude Code
+  background shells before hand-back. It matches structured task IDs on Bash results in the
+  agent's transcript, including timeout moves after stdout, and keeps the optional agent-cap
+  slot until the stop passes. Older transcripts can match a leading background notice.
+  `src/subagent-stop-gate.test.ts` pins “blocks only the running shell IDs launched by this
+  agent, including Bash timeouts”, “blocks a timed-out Bash shell when stdout precedes the
+  background notice”, “passes a foreign shell even when its ID appears in this
+  agent's transcript”, “passes an owned shell that ended and a running task of another type”,
+  “passes an active stop-hook retry even with an owned running shell”, “passes when the agent
+  transcript is unreadable”, “registers an executable SubagentStop hook without a separate
+  cap release” and “releases the agent-cap slot only after a passing stop”.
+  Restart Claude Code to load the hook.
+
 - Queue hand-back records now return false without rewriting the file when already recorded
   or inapplicable. `src/queue-owed-repro.test.ts` pins repeated owed and dead-dependency
   hand-backs, including their unchanged file identity.

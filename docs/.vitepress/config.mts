@@ -106,6 +106,7 @@ export default defineConfig({
             { text: "Use case: anyparse", link: "/use-case-anyparse" },
             { text: "Use case: the engine", link: "/use-case-engine" },
             { text: "Workflow YAML", link: "/workflow-yaml" },
+            { text: "Hooks", link: "/hooks" },
             { text: "Action states", link: "/action-states" },
             { text: "Thread pool", link: "/pool" },
             { text: "Task queue and dispatch", link: "/queue" },
@@ -136,6 +137,7 @@ export default defineConfig({
         text: "Reference",
         items: [
           { text: "Workflow YAML", link: "/workflow-yaml" },
+          { text: "Hooks", link: "/hooks" },
           { text: "Action states", link: "/action-states" },
           { text: "Thread pool", link: "/pool" },
           { text: "Task queue and dispatch", link: "/queue" },

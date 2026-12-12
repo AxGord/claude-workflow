@@ -12,21 +12,31 @@ import {
 // Runs whenever a browser is installed (no opt-in variable): a skipped test would read as green on the unfixed tree.
 const HAVE_BROWSER = browserInstalled();
 
-/** The sidebar's pages: what the Docs list holds. */
-const PAGES = 12;
-
 let site: BuiltSite | undefined;
 let browser: Browser;
+let sidebarPageCount: number;
 
 beforeAll(async () => {
   if (!HAVE_BROWSER) return;
   site = await serveBuiltSite("wf-docs-nav");
   browser = await chromium.launch({ executablePath: browserPath() });
+  const page = await browser.newPage();
+  try {
+    await page.goto(`${site.url}getting-started`);
+    const sidebarLinks = page.locator(".VPSidebar .VPSidebarItem a[href]");
+    await sidebarLinks.first().waitFor({ state: "attached" });
+    sidebarPageCount = await sidebarLinks.count();
+  } finally {
+    await page.close();
+  }
 }, 180_000);
 
 afterAll(async () => {
-  await browser?.close();
-  site?.close();
+  try {
+    await browser?.close();
+  } finally {
+    site?.close();
+  }
 }, 180_000);
 
 describe.skipIf(!HAVE_BROWSER)("the nav's Docs item on desktop", () => {
@@ -61,7 +71,7 @@ describe.skipIf(!HAVE_BROWSER)("the nav's Docs item on desktop", () => {
       await docs.hover();
       const menu = page.locator(".VPNavBar .VPNavBarMenu .VPMenu a");
       await menu.first().waitFor({ state: "visible" });
-      expect(await menu.count(), "pages in the list").toBe(PAGES);
+      expect(await menu.count(), "pages in the list").toBe(sidebarPageCount);
       expect(
         await page.locator(".VPNavBar .VPNavBarMenu .DocsNav.active").count(),
         "active on the landing",
@@ -80,9 +90,9 @@ describe.skipIf(!HAVE_BROWSER)("the nav's Docs item on desktop", () => {
       await page.click(".VPNavBarHamburger");
       const items = page.locator(".DocsNavScreen a");
       await items.first().waitFor({ state: "visible" });
-      expect(await items.count(), "Docs link plus the pages").toBe(PAGES + 1);
+      expect(await items.count(), "Docs link plus the pages").toBe(sidebarPageCount + 1);
       expect(await page.locator(".DocsNavScreen a:visible").count(), "visible links").toBe(
-        PAGES + 1,
+        sidebarPageCount + 1,
       );
       expect(await page.locator(".VPNavScreenMenuGroup").count(), "no collapsible group").toBe(0);
       await items.first().click();
@@ -107,7 +117,7 @@ describe.skipIf(!HAVE_BROWSER)("the nav's Docs item on desktop", () => {
       expect(
         await page.locator(".DocsNav .docs-menu a:visible").count(),
         "visible links after one tap",
-      ).toBe(PAGES);
+      ).toBe(sidebarPageCount);
     } finally {
       await context.close();
     }
@@ -125,7 +135,7 @@ describe.skipIf(!HAVE_BROWSER)("the nav's Docs item on desktop", () => {
       expect(
         await page.locator(".DocsNav .docs-menu a:visible").count(),
         "visible links after hover then click",
-      ).toBe(PAGES);
+      ).toBe(sidebarPageCount);
     } finally {
       await page.close();
     }
@@ -143,7 +153,7 @@ describe.skipIf(!HAVE_BROWSER)("the nav's Docs item on desktop", () => {
       expect(
         await page.locator(".DocsNav .docs-menu a:visible").count(),
         "visible links after focus then Enter",
-      ).toBe(PAGES);
+      ).toBe(sidebarPageCount);
       await page.keyboard.press("Escape");
       await page.waitForTimeout(500);
       expect(

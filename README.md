@@ -24,6 +24,9 @@ before Claude Code's built-in Workflow tool became available (v2.1.146, 20 May 2
 Engine self-hosted lands report whether changed files require a Claude restart; see the
 [engine use case](https://axgord.github.io/claude-workflow/use-case-engine).
 
+The [subagent stop hook][hooks] prompts agents to await or stop their own running background shells before hand-back.
+It also catches Bash commands that print output before Claude Code moves them to the background at timeout.
+
 ## Why
 
 - **Agents lose their step.** A long task drifts, a context is compacted, Claude Code restarts. The engine
@@ -143,6 +146,7 @@ The full documentation is the site **https://axgord.github.io/claude-workflow/**
 | [Use case: anyparse](https://axgord.github.io/claude-workflow/use-case-anyparse) | A real project on the engine: a queue line's way by its difficulty, with the project's own numbers |
 | [Use case: the engine](https://axgord.github.io/claude-workflow/use-case-engine) | The engine built with itself: how a change reaches running sessions, one queue for two repositories, a field report as a line, the engine's own numbers |
 | [Workflow YAML](https://axgord.github.io/claude-workflow/workflow-yaml) | The file format, three-tier loading, `extends:` |
+| [Hooks](https://axgord.github.io/claude-workflow/hooks) | Subagent stop and background shell ownership |
 | [Action states](https://axgord.github.io/claude-workflow/action-states) | `exec`, `fetch`, routing, fan-out, guards, restart |
 | [Thread pool](https://axgord.github.io/claude-workflow/pool) | Why parallel agents queue: leases, budget, priority, `wf-run` |
 | [Task queue and dispatch](https://axgord.github.io/claude-workflow/queue) | Queue tools and dispatch |
@@ -299,6 +303,7 @@ MIT
 [pool]: https://axgord.github.io/claude-workflow/pool
 [queue]: https://axgord.github.io/claude-workflow/queue
 [agents]: https://axgord.github.io/claude-workflow/queue#agent-types
+[hooks]: https://axgord.github.io/claude-workflow/hooks
 [concepts]: https://axgord.github.io/claude-workflow/concepts
 [restart]: https://axgord.github.io/claude-workflow/action-states#restart-suspend-and-resume
 [dashboard]: https://axgord.github.io/claude-workflow/dashboard
