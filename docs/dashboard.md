@@ -20,12 +20,9 @@ The pane's parts:
   - `⏸ Awaiting you (n)`, only while lines wait for their owner (status `awaiting`, § Human waits of [Queue](queue.md#human-waits)), the oldest wait first. Per line: its id, how long it has waited, the question, and each link or file to show. A line the owner already answered (`answered`) is no longer awaited from them: it leaves this section and its count, and Next lists it. These lines hold no slot: they are not in Running.
     - Each row folds on its own: its header line carries `▾` / `▸`, and folded the row is that one line (bar, kind, id, state), with no question or link.
     - A row starts open. A row the person folded keeps that across refreshes; its fold key (`await-<id>`) leaves when the line stops waiting for them, the answer included.
-  - `⏭ Next` lists the tasks the picker would admit, in its order: answered waits first, by priority and then longest wait, then admissible pending tasks by priority and queue order. A task kept out only by the window or reserve is admissible. If no pending task is admissible, the first five pending tasks appear with their wait reasons. Parent-run
-    tasks (`model: —`) sit in Parked.
-    - The first five rows are open and the rest fold under `+N more` in Next, never in Waiting.
-    - Tasks kept out by `after:`, an overlap, an owner, an exclusive hold, git-ignored touches or a hold stay in Waiting unless Next shows them as the fallback.
-    - GET `/api/queue` supplies the ordered `next` preview with one short picker refusal per blocked row.
-      The preview ignores window and reserve capacity, including when paused, so other blockers remain visible. Next shows admissible rows first; when none are admissible it shows the first five blocked rows.
+  - `⏭ Next` holds up to five picks: answered waits first, then admissible pending tasks, then blocked tasks with their reasons, each in picker order. A task kept out only by the window, pause or reserve is admissible. Parent-run tasks (`model: —`) sit in Parked.
+    - Every remaining pending task goes to Waiting. A short pane may fold some of the five picks under `+N more`.
+    - GET `/api/queue` supplies the ordered `next` preview with one short picker refusal per blocked row. The preview ignores window and reserve capacity, including when paused.
     - Dependency labels include `after <ID> (awaiting you)`, `after <ID> (running)`, and
       `after <ID> (pending)`. A touches conflict shows `overlap <ID>: <path>`. A paused row shows `paused`.
     - A short pane folds more rows under `+N more`. An empty preview shows `nothing ready`.
@@ -134,7 +131,7 @@ The pane's parts:
 
   A queue session keeps the tabs below.
 - **Waiting** — every pending task (not parked) that Next does not show, then a folded `Parked` group, with the picker's own reason, from the dashboard's `/api/queue`.
-  - Next plus Waiting is every pending line that is not parked (plus the answered waits Next resumes), and no line is in both: a line Next shows is not here. An admissible line is never here, however many are ahead of it: Next folds them. When none is admissible, Next shows the first five blocked lines and Waiting holds the rest.
+  - Next plus Waiting is every pending line that is not parked (plus the answered waits Next resumes), and no line is in both: a line Next shows is not here. A ready line beyond the five picks appears here with reason `ready`; blocked lines retain their reasons.
   - Waiting groups dependencies in a tree. A root is a line kept out by something outside Waiting (a running line, an overlap, an owner, an exclusive hold, a manual `after:`) and shows its reason. A line kept out only by ONE pending line (after removing transitive blockers) that is itself here hangs under it (`└ `, no reason of its own).
   - A root whose blockers shrank under the reduction shows the reduced set, `after: B (pending), C (pending) (+1 implied)`.
   - A parked line (`parked: true`) is in neither Next nor the counted list: the tab ends in a folded `▸ Parked N` group, a click opens it, and each row shows the line and the first line of its last note (the reason a park wrote, the `⏸` dropped). `Waiting n` does not count it; the header's `parked N` does.

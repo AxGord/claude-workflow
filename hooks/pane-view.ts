@@ -246,10 +246,10 @@ function foldedUnder(id: string, under: ReadonlyMap<string, readonly { id: strin
 /** A Waiting line: what the pane's `queue.waiting` holds. */
 export type WaitingLine = QueueView['waiting'][number]
 
-/** What the Plan and Waiting tabs draw: Next's groups (every pick, answered waits first), Waiting's groups, each tab's count in lines. */
+/** What the Plan and Waiting tabs draw: up to five Next picks, Waiting's groups, and each tab's count in lines. */
 export type PlanLayout = { next: TreeGroup<QueueLine>[]; nextCount: number; nextPending: number; waiting: TreeGroup<WaitingLine>[]; waitingCount: number }
 
-/** How many picks Next draws open: the first five in the picker's order, whatever the window is; the rest fold under `+N more`. */
+/** Maximum Next picks, including answered waits; a short pane can fold some of these under `+N more`. */
 export const NEXT_PICKS = 5
 
 /** `urgent` first, then `high`, `normal`, `low`: the picker's priority rank, for the answered waits that come back first. */
@@ -283,33 +283,30 @@ function resumePicks(awaiting: readonly AwaitingLine[]): TreeGroup<QueueLine>[] 
 }
 
 /**
- * Next is every line the picker would admit ignoring the window and reserve, in its order, with answered waits first;
- * if none is admissible, it shows the first `NEXT_PICKS` pending lines with their wait tails;
- * `NEXT_PICKS` of them are open and the rest fold under `+N more` in Next, never in Waiting. Older snapshots and replay
- * supply ready and unblocked groups, of which Next holds the first `NEXT_PICKS`. The pane height only affects how many of the selected rows are open.
- * Every other pending, unparked line (kept out by `after:`, overlap, owner, exclusive or a hold) is in Waiting, once, in the picker's order (`admitIds`),
- * as a tree by the same rule: a line kept out only by one pending line that is itself in Waiting hangs under it, any other waits as a root
- * with its reason. Older snapshots can add omitted ready lines with `ready` as their reason. Next + Waiting is every pending line that is not parked, plus the answered waits Next resumes;
- * `nextPending` leaves those out, so `nextPending + waitingCount` is `pending`.
+ * Next holds up to five picks: answered waits, then admissible pending lines, then blocked lines with their reasons,
+ * each in picker order. A short pane can fold selected picks. Older snapshots supply ready and
+ * unblocked groups. Every other pending, unparked line is in Waiting in picker order, as a tree;
+ * ready lines have reason `ready`. Answered waits are excluded from `nextPending`, so
+ * `nextPending + waitingCount` equals `pending`.
  */
 export function planLayout(q: QueueView): PlanLayout {
   const top = [...q.ready, ...q.unblocked]
   // The preview lists every unparked pending line in picker order with its refusal, ignoring window capacity.
   // a snapshot with no `next` (an older engine, a replay) only knows ready and unblocked groups: five of them
   const admissible = (q.next ?? []).filter(l => l.wait === undefined || l.wait === 'window full' || l.wait === 'paused' || l.wait === 'not admitted: reserve is for answered/urgent lines')
-  const pendingPicks = admissible.length > 0 ? admissible : (q.next ?? []).slice(0, NEXT_PICKS)
+  const admissibleIds = new Set(admissible.map(l => l.id))
   const next = q.next === undefined
     ? [...resumePicks(q.awaiting ?? []), ...nextGroups(top, q.blocked ?? [])].slice(0, NEXT_PICKS)
-    : [...resumePicks(q.awaiting ?? []), ...nextGroups(pendingPicks, [])]
+    : [...resumePicks(q.awaiting ?? []), ...nextGroups([...admissible, ...q.next.filter(l => !admissibleIds.has(l.id))], [])].slice(0, NEXT_PICKS)
   const inNext = new Set(next.flatMap(g => g.ids))
   const known = new Set(q.waiting.map(w => w.id))
   // a ready line the picker's `next` refuses is not in `waiting` (an older snapshot has none of them); it keeps its refusal
   const behind: WaitingLine[] = (q.next ?? top)
     .filter(l => !inNext.has(l.id) && !known.has(l.id))
-    .map(l => ({ id: l.id, why: l.wait ?? 'ready', difficulty: l.difficulty, priority: l.priority ?? '' }))
+    .map(l => ({ id: l.id, why: admissibleIds.has(l.id) ? 'ready' : (l.wait ?? 'ready'), difficulty: l.difficulty, priority: l.priority ?? '' }))
   const place = new Map((q.admitIds ?? []).map((id, i) => [id, i]))
   const rank = (id: string) => place.get(id) ?? Number.MAX_SAFE_INTEGER
-  const lines = [...q.waiting.filter(w => !inNext.has(w.id)), ...behind].sort((a, b) => rank(a.id) - rank(b.id))
+  const lines = [...q.waiting.filter(w => !inNext.has(w.id)).map(w => admissibleIds.has(w.id) ? { ...w, why: 'ready' } : w), ...behind].sort((a, b) => rank(a.id) - rank(b.id))
   const ids = new Set(lines.map(l => l.id))
   const blockerOf = new Map((q.blocked ?? []).map(b => [b.id, b.blocker]))
   const hung = lines.flatMap(l => {

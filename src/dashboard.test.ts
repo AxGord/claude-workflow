@@ -87,6 +87,9 @@ describe("the plan pane's recorded /api/queue answer", () => {
         "  - {id: NEXT-1, status: pending, difficulty: 3, repo: /tmp, touches: [n], text: n}",
         "  - {id: NEXT-2, status: pending, difficulty: 2, kind: research, priority: high, repo: /tmp, touches: [n2], text: n2}",
         "  - {id: WAIT-1, status: pending, difficulty: 5, repo: /tmp, after: [NEXT-1], touches: [w], text: w}",
+        ...[3, 4, 5].map(
+          n => `  - {id: NEXT-${n}, status: pending, repo: /tmp, touches: [n${n}], text: n}`,
+        ),
         "  - {id: PARK-1, status: pending, repo: /tmp, parked: true, touches: [p], text: p}",
         "  - id: DONE-1",
         "    status: done",

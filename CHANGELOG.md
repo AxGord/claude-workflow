@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The plan pane limits Next to five picks, showing admissible work first and filling spare places with blocked work; remaining work goes in Waiting. Regression coverage: `pane-next-five-rest-repro.test.ts`, `pane-next-fills-with-unblocked.test.ts`, `pane-tree-transitive-after.test.ts`, `pane-next-shows-awaiting-blocker.test.ts`, and `hooks/plan-pane.test.tsx`.
+
 - Corrected plan pane queue comments to describe folded admissible picks and Waiting order.
 
 - Answered human waits wake their linked driver first, preserving worker hand-back routing; a failed SendMessage falls back to a fresh driver. `src/human-wait-resumes-same-driver.test.ts` pins the pickup row, instruction and fallback. Restart the engine to apply it.

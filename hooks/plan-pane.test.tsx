@@ -9,7 +9,8 @@ import { API_QUEUE as RECORDED_QUEUE } from './fixtures/api-queue'
 import { START_REPLY, TRANSITION_REPLY } from './fixtures/engine-replies'
 
 // Synthetic queues edit lines directly and exercise compatibility with older engine replies.
-const { next: _recordedNext, ...API_QUEUE } = RECORDED_QUEUE
+const { next: _recordedNext, ...recordedWithoutNext } = RECORDED_QUEUE
+const API_QUEUE = { ...recordedWithoutNext, lines: recordedWithoutNext.lines.filter(l => !['NEXT-3', 'NEXT-4', 'NEXT-5'].includes(l.id)) }
 
 const STATE_DIR = '/state'
 const QUEUE = '/proj/.claude/batch/queue.yaml'
@@ -233,10 +234,11 @@ test('the Plan tab is drawn from the engine\'s /api/queue answer', async ($, on)
     expect(await ui.find({ type: 'Text', text: /RUN-1/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /NEXT-1/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /NEXT-2/ })).toBeDefined()
-    // WAIT-1 is kept out by `after: NEXT-1`: the picker would not admit it, so it is Waiting's, not Next's
+    for (const id of ['NEXT-3', 'NEXT-4', 'NEXT-5']) expect(await ui.find({ type: 'Text', text: new RegExp(id) })).toBeDefined()
+    // Five admissible lines fill Next, so the dependent line remains in Waiting.
     expect(await ui.find({ type: 'Text', text: /WAIT-1/ })).toBeUndefined()
     expect((await ui.find({ type: 'Text', text: /Waiting/ }))?.text).toContain('Waiting 1')
-    expect(await ui.find({ type: 'Text', text: /Next \(2\)/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /Next \(5\)/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /PARK-1/ })).toBeUndefined()
     await ui.unmount()
   }
@@ -1439,7 +1441,7 @@ const nextSection = async ($: any, on: any, lines: object[], columns = 100) => {
   }
 }
 
-test('ENG-PANE-NEXT-ADMISSIBLE-FIRST: Next lists the lines the picker admits, in its order, even behind blocked ones in the file; five open, the rest `+N more` in Next, none in Waiting', async ($, on) => {
+test('ENG-PANE-NEXT-ADMISSIBLE-FIRST: Next lists the lines the picker admits, in its order, even behind blocked ones in the file; five in Next, the rest in Waiting', async ($, on) => {
   const lines = treeQueue([
     { id: 'RUN', status: 'running' },
     ...Array.from({ length: 3 }, (_, i) => ({ id: `BLK-${i + 1}`, after: ['RUN'], reason: 'after: RUN (running)', wait: 'after: RUN (running)' })),
@@ -1451,8 +1453,8 @@ test('ENG-PANE-NEXT-ADMISSIBLE-FIRST: Next lists the lines the picker admits, in
   ]
   const view = queueView('/q.yaml', { batchSize: 1, next, lines: lines as never })
   const layout = planLayout(view)
-  expect(idsOf(layout.next)).toEqual(['FREE-1', 'FREE-2', 'FREE-3', 'FREE-4', 'FREE-5', 'FREE-6', 'FREE-7'])
-  expect(idsOf(layout.waiting)).toEqual(['BLK-1', 'BLK-2', 'BLK-3'])
+  expect(idsOf(layout.next)).toEqual(['FREE-1', 'FREE-2', 'FREE-3', 'FREE-4', 'FREE-5'])
+  expect(idsOf(layout.waiting)).toEqual(['BLK-1', 'BLK-2', 'BLK-3', 'FREE-6', 'FREE-7'])
   expect(layout.nextCount + layout.waitingCount).toBe(view.pending)
   engine(on, true)
   const saved = API_QUEUE.lines.splice(0, API_QUEUE.lines.length)
@@ -1460,13 +1462,26 @@ test('ENG-PANE-NEXT-ADMISSIBLE-FIRST: Next lists the lines the picker admits, in
   Object.assign(API_QUEUE, { next })
   try {
     const all = await paneTexts($, 100, [])
-    expect(all.some(t => /Next \(7\)/.test(t))).toBe(true)
+    expect(all.some(t => /Next \(5\)/.test(t))).toBe(true)
     expect(all.filter(t => /FREE-\d/.test(t)).length).toBe(5)
-    expect(all.some(t => /\+2 more/.test(t))).toBe(true)
+    expect(all.some(t => /\+2 more/.test(t))).toBe(false)
     expect(all.some(t => /BLK-/.test(t))).toBe(false)
   } finally {
     delete (API_QUEUE as { next?: unknown }).next
     API_QUEUE.lines.splice(0, API_QUEUE.lines.length, ...saved)
+  }
+})
+
+test('179 admissible lines render five in Next without folding the other 174 there', async ($, on) => {
+  const lines = treeQueue(Array.from({ length: 179 }, (_, i) => ({ id: `ITEM-${i + 1}`, ready: true as const })))
+  const next = lines.map(l => ({ id: l.id }))
+  Object.assign(API_QUEUE, { next })
+  try {
+    const rows = await nextSection($, on, lines)
+    expect(rows[0]).toMatch(/Next \(5\)/)
+    expect(rows.some(t => /\+174 more/.test(t))).toBe(false)
+  } finally {
+    delete (API_QUEUE as { next?: unknown }).next
   }
 })
 

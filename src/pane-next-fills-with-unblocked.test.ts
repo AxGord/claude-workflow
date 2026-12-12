@@ -17,7 +17,7 @@ const { nodeText, paneTree } = (await import("../hooks/pane-view.ts")) as {
   paneTree: (input: unknown) => unknown;
 };
 
-it("lists in Next only the tasks the picker admits (one here) and keeps every blocked task in Waiting with its reason", () => {
+it("fills Next after the admissible task with blocked tasks and their reasons", () => {
   const markdown = [
     "# Plan",
     "batch_size: 3",
@@ -53,12 +53,13 @@ it("lists in Next only the tasks the picker admits (one here) and keeps every bl
 
   const rendered = render("plan");
   expect(rendered).toContain("pending 6 · done");
-  expect(rendered).toContain("▾ ⏭ Next (1)");
+  expect(rendered).toContain("▾ ⏭ Next (5)");
   expect(rendered).toContain("SYNC");
-  expect(rendered).not.toMatch(/SCENE-[A-D]|FOLLOWUP/);
+  expect(rendered).toMatch(/SCENE-A.*overlap SCENE.*SCENE-D/s);
+  expect(rendered).not.toContain("FOLLOWUP");
   const waiting = render("waiting");
-  expect(waiting).toContain("Waiting 5");
-  expect(waiting).toMatch(/SCENE-A.*overlaps SCENE.*SCENE-D/s);
+  expect(waiting).toContain("Waiting 1");
+  expect(waiting).not.toMatch(/SCENE-[A-D]/);
   expect(waiting).toMatch(/FOLLOWUP.*after: LEVERS \(running\)/s);
   expect(waiting).not.toContain("SYNC");
 });

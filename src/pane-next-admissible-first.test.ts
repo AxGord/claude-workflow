@@ -1,5 +1,5 @@
 // ENG-PANE-NEXT-ADMISSIBLE-FIRST: the pane's Next lists the lines the picker would admit, in its order; a line blocked
-// only by `window full` is admissible, a line kept out by `after:` is Waiting. Built from a real queue file through
+// only by `window full` is admissible, a line kept out by `after:` follows admissible lines. Built from a real queue file through
 // the engine's own describeQueue, the pane's queueView and planLayout.
 import fs from "node:fs";
 import os from "node:os";
@@ -18,7 +18,7 @@ const line = (id: string, status: string, extra = ""): string =>
 
 interface Layout {
   next: { ids: string[] }[];
-  waiting: { ids: string[] }[];
+  waiting: { ids: string[]; entries: { line: { id: string; why: string } }[] }[];
   nextCount: number;
   waitingCount: number;
 }
@@ -52,32 +52,24 @@ async function layoutOf(
 const idsOf = (gs: { ids: string[] }[]): string[] => gs.flatMap(g => g.ids);
 
 describe("ENG-PANE-NEXT-ADMISSIBLE-FIRST", () => {
-  it("six lines blocked by after: ahead of two admissible ones in file order: Next lists the two admissible first, Waiting holds the six", async () => {
+  it("six lines blocked by after: ahead of two admissible ones in file order: Next fills after the two admissible lines", async () => {
     const { layout } = await layoutOf(6, 2);
-    expect(idsOf(layout.next)).toEqual(["FREE-1", "FREE-2"]);
-    expect(idsOf(layout.waiting)).toEqual([
-      "BLOCKED-1",
-      "BLOCKED-2",
-      "BLOCKED-3",
-      "BLOCKED-4",
-      "BLOCKED-5",
-      "BLOCKED-6",
-    ]);
+    expect(idsOf(layout.next)).toEqual(["FREE-1", "FREE-2", "BLOCKED-1", "BLOCKED-2", "BLOCKED-3"]);
+    expect(idsOf(layout.waiting)).toEqual(["BLOCKED-4", "BLOCKED-5", "BLOCKED-6"]);
   });
 
-  it("seven admissible lines: five open in Next, +2 folded in Next, none in Waiting", async () => {
+  it("seven admissible lines: five in Next and two in Waiting", async () => {
     const { layout, pending } = await layoutOf(0, 7);
-    expect(idsOf(layout.next)).toEqual([
-      "FREE-1",
-      "FREE-2",
-      "FREE-3",
-      "FREE-4",
-      "FREE-5",
-      "FREE-6",
-      "FREE-7",
+    expect(idsOf(layout.next)).toEqual(["FREE-1", "FREE-2", "FREE-3", "FREE-4", "FREE-5"]);
+    expect(idsOf(layout.waiting)).toEqual(["FREE-6", "FREE-7"]);
+    expect(
+      layout.waiting.map(group => [group.entries[0]?.line.id, group.entries[0]?.line.why]),
+    ).toEqual([
+      ["FREE-6", "ready"],
+      ["FREE-7", "ready"],
     ]);
-    expect(layout.nextCount).toBe(7);
-    expect(layout.waitingCount).toBe(0);
+    expect(layout.nextCount).toBe(5);
+    expect(layout.waitingCount).toBe(2);
     expect(layout.nextCount + layout.waitingCount).toBe(pending);
   });
 });

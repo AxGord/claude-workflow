@@ -39,18 +39,21 @@ describe("plan pane Next with no immediately admissible work", () => {
       task(`P${i}`, i === 0 ? { priority: "urgent" } : {}),
     );
     const { api, view, layout } = await pane(0, tasks, 1);
-    expect(ids(layout.next)).toEqual(api.next.map(l => l.id));
+    expect(ids(layout.next)).toEqual(api.next.slice(0, 5).map(l => l.id));
     expect(layout.nextPending + layout.waitingCount).toBe(view.pending);
   });
 
-  it("shows the first five blocked picks with their wait tails when all pending work is blocked", async () => {
+  it("fills Next with blocked picks and keeps their reasons", async () => {
     const tasks = [
       task("RUN", { status: "running" }),
       ...Array.from({ length: 8 }, (_, i) => task(`B${i}`, { after: ["RUN"] })),
     ];
-    const { api, view, layout } = await pane(2, tasks);
-    expect(ids(layout.next)).toEqual(api.next.slice(0, 5).map(l => l.id));
-    expect(layout.next.flatMap(g => g.entries).every(e => e.line.wait)).toBe(true);
+    const { view, layout } = await pane(2, tasks);
+    expect(ids(layout.next)).toEqual(tasks.slice(1, 6).map(t => t.id));
+    expect(layout.next.every(group => group.entries[0]?.line.wait === "after RUN (running)")).toBe(
+      true,
+    );
+    expect(ids(layout.waiting)).toEqual(tasks.slice(6).map(t => t.id));
     expect(layout.nextPending + layout.waitingCount).toBe(view.pending);
     expect(new Set([...ids(layout.next), ...ids(layout.waiting)]).size).toBe(view.pending);
   });
@@ -63,8 +66,8 @@ describe("plan pane Next with no immediately admissible work", () => {
     ];
     const { api, layout } = await pane(0, tasks, 1);
     expect(api.next).toEqual([{ id: "BLOCKED", wait: "after RUN (running)" }, { id: "FREE" }]);
-    expect(ids(layout.next)).toEqual(["FREE"]);
-    expect(ids(layout.waiting)).toEqual(["BLOCKED"]);
+    expect(ids(layout.next)).toEqual(["FREE", "BLOCKED"]);
+    expect(ids(layout.waiting)).toEqual([]);
   });
 
   it("puts admissible work ahead of earlier blocked work", async () => {
@@ -75,7 +78,7 @@ describe("plan pane Next with no immediately admissible work", () => {
       task("FREE2"),
     ];
     const { view, layout } = await pane(2, tasks);
-    expect(ids(layout.next)).toEqual(["FREE1", "FREE2"]);
+    expect(ids(layout.next)).toEqual(["FREE1", "FREE2", "B0", "B1", "B2"]);
     expect(layout.nextPending + layout.waitingCount).toBe(view.pending);
   });
 });

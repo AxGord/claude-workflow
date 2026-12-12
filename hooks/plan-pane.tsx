@@ -260,7 +260,7 @@ export function queueView(file: string, api: { batchSize: number; windowWakePend
     ready: pending.filter(l => l.reason === 'ready').sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0)).map(strip),
     unblocked: pending.filter(l => unblockOrder.has(l.id)).sort((a, b) => (unblockOrder.get(a.id) ?? 0) - (unblockOrder.get(b.id) ?? 0)).map(strip),
     blocked,
-    // the picker's own visiting order (`admitOrder`: priority, then file order): the top row is the line that goes next once its wait clears
+    // Blocked pending lines in picker order; planLayout adds ready lines beyond the five Next picks.
     waiting: pending
       .filter(l => l.reason !== 'ready' && !l.isParked)
       .sort((a, b) => (admitOrder.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (admitOrder.get(b.id) ?? Number.MAX_SAFE_INTEGER))
@@ -270,7 +270,7 @@ export function queueView(file: string, api: { batchSize: number; windowWakePend
       .filter(l => l.isParked)
       .sort((a, b) => (admitOrder.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (admitOrder.get(b.id) ?? Number.MAX_SAFE_INTEGER))
       .map(l => ({ id: l.id, why: (notesOf.get(l.id) ?? '').replace(/^⏸\s*/, ''), difficulty: l.difficulty, priority: l.priority ?? '' })),
-    // every pending, unparked line (ready ones too) in the same order: orders the lines the pane merges into Waiting
+    // Every pending, unparked line in picker order, including ready lines that may remain in Waiting.
     admitIds: pending
       .filter(l => !l.isParked)
       .sort((a, b) => (admitOrder.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (admitOrder.get(b.id) ?? Number.MAX_SAFE_INTEGER))

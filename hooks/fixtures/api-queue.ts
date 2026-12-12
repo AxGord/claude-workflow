@@ -12,6 +12,15 @@ export const API_QUEUE = {
     {
       "id": "WAIT-1",
       "wait": "after NEXT-1 (pending)"
+    },
+    {
+      "id": "NEXT-3"
+    },
+    {
+      "id": "NEXT-4"
+    },
+    {
+      "id": "NEXT-5"
     }
   ],
   "lines": [
@@ -81,6 +90,51 @@ export const API_QUEUE = {
       "admitOrder": 2
     },
     {
+      "id": "NEXT-3",
+      "afterIds": [],
+      "status": "pending",
+      "kind": "feature",
+      "mark": "◆",
+      "touches": "n3",
+      "exclusive": false,
+      "paused": false,
+      "notes": 0,
+      "text": "n",
+      "reason": "ready",
+      "pickOrder": 2,
+      "admitOrder": 3
+    },
+    {
+      "id": "NEXT-4",
+      "afterIds": [],
+      "status": "pending",
+      "kind": "feature",
+      "mark": "◆",
+      "touches": "n4",
+      "exclusive": false,
+      "paused": false,
+      "notes": 0,
+      "text": "n",
+      "reason": "ready",
+      "pickOrder": 3,
+      "admitOrder": 4
+    },
+    {
+      "id": "NEXT-5",
+      "afterIds": [],
+      "status": "pending",
+      "kind": "feature",
+      "mark": "◆",
+      "touches": "n5",
+      "exclusive": false,
+      "paused": false,
+      "notes": 0,
+      "text": "n",
+      "reason": "ready",
+      "pickOrder": 4,
+      "admitOrder": 5
+    },
+    {
       "id": "PARK-1",
       "afterIds": [],
       "status": "pending",
@@ -93,7 +147,7 @@ export const API_QUEUE = {
       "text": "p",
       "reason": "parked",
       "wait": "parked",
-      "admitOrder": 3
+      "admitOrder": 6
     },
     {
       "id": "DONE-1",

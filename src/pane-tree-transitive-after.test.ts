@@ -14,7 +14,7 @@ async function waitingText(): Promise<string> {
     "batch_size: 3",
     "## Tasks",
     // the ready lines are Next's; the chain below waits behind REACH-MAP
-    ...["F-1", "F-2", "F-3", "F-4", "F-5"].map(id => line(id)),
+    ...["F-1", "F-2", "F-3", "F-4"].map(id => line(id)),
     line("MUT-REACH-MAP"),
     line("MUT-SURVIVOR-LEDGER", " | after: MUT-REACH-MAP"),
     line("MUT-AUTO-GATE", " | after: MUT-REACH-MAP, MUT-SURVIVOR-LEDGER"),
