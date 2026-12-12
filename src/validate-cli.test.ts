@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import YAML from "yaml";
 import { Loader } from "./loader.js";
 import { TrustStore } from "./trust.js";
-import { runValidate } from "./validate-cli.js";
+import { runValidate, runValidateExec } from "./validate-cli.js";
 import { cleanupDir } from "./test-helpers.js";
 
 // ENG-WF-VALIDATE-CLI: `wf-validate` answers, outside a session, whether a project's workflow files
@@ -224,6 +224,168 @@ describe("wf-validate: what the loader refuses at load, not at a transition", ()
     const text = r.lines.join("\n");
     expect(text).toContain('state "a" transition "next" → unknown state "nowhere"');
     expect(text).toContain('state "a" on_exhausted → unknown state "gone"');
+  });
+});
+
+describe("wf-validate --routes", () => {
+  it("finds reads on nonzero cases, default, on_error and timeout routes in resolved YAML", () => {
+    const p = project({
+      "base.yaml": {
+        name: "base",
+        initial: "pick",
+        states: {
+          pick: {
+            type: "exec",
+            command: "touch must-not-run",
+            context_set: { value: "{{stdout}}" },
+            cases: { 0: "good", 7: "caseReader" },
+            default: "fallback",
+            on_timeout: "timeoutReader",
+          },
+          fallback: { prompt: "Choose", transitions: { next: "defaultReader" } },
+          caseReader: { terminal: true },
+          defaultReader: { terminal: true },
+          timeoutReader: { terminal: true },
+          good: { terminal: true, prompt: "{{context.value}}" },
+        },
+      },
+      "heir.yaml": {
+        name: "heir",
+        extends: "base",
+        states: {
+          caseReader: { terminal: true, prompt: "{{context.value}}" },
+          defaultReader: { terminal: true, prompt: "Read context.value" },
+          timeoutReader: { terminal: true, prompt: "{{context.value}}" },
+          second: {
+            type: "exec",
+            command: "touch must-not-run",
+            context_set: { other: "{{stdout}}" },
+            on_success: "good",
+            on_error: "errorReader",
+          },
+          errorReader: { terminal: true, prompt: "{{context.other}}" },
+        },
+      },
+    });
+    expect(runValidate([], p.env, p.cwd)).toEqual({ lines: ["ok base", "ok heir"], code: 0 });
+    const result = runValidate(["--routes"], p.env, p.cwd);
+    expect(result.code).toBe(1);
+    expect(result.lines).toEqual([
+      "ok base",
+      ...[
+        'pick sets "value" only on exit 0, but its failure route via caseReader reads it in caseReader [heir/pick/value/caseReader]',
+        'pick sets "value" only on exit 0, but its failure route via timeoutReader reads it in timeoutReader [heir/pick/value/timeoutReader]',
+        'pick sets "value" only on exit 0, but its failure route via fallback reads it in defaultReader [heir/pick/value/defaultReader]',
+        'second sets "other" only on exit 0, but its failure route via errorReader reads it in errorReader [heir/second/other/errorReader]',
+      ].map(message => `fail ${path.join(p.dir, "heir.yaml")}: ${message}`),
+    ]);
+    expect(fs.existsSync(path.join(p.cwd, "must-not-run"))).toBe(false);
+  });
+
+  it("stops at a rewrite or retry and matches exact context keys", () => {
+    const p = project({
+      "bounded.yaml": {
+        name: "bounded",
+        initial: "origin",
+        states: {
+          origin: {
+            type: "exec",
+            command: 'printf "%s" "{{context.key}}"',
+            context_set: { key: "{{stdout}}" },
+            on_success: "read",
+            on_error: "branch",
+          },
+          branch: {
+            prompt: "{{context.key_suffix}}",
+            transitions: { retry: "origin", loop: "branch", replace: "replace" },
+          },
+          replace: {
+            type: "exec",
+            command: "true",
+            context_set: { key: "fresh" },
+            on_success: "read",
+            on_error: "done",
+          },
+          read: { terminal: true, prompt: "{{context.key}}" },
+          done: { terminal: true },
+        },
+      },
+    });
+    expect(runValidate(["--routes"], p.env, p.cwd)).toEqual({ lines: ["ok bounded"], code: 0 });
+  });
+
+  it("allows an exact finding and rejects an unused allowance", () => {
+    const workflow = {
+      ...GOOD,
+      states: {
+        build: { ...GOOD.states.build, context_set: { key: "{{stdout}}" } },
+        fin: { terminal: true, prompt: "{{context.key}}" },
+      },
+    };
+    const p = project({ "good.yaml": workflow });
+    const id = "good/build/key/fin";
+    expect(runValidate(["--allow-route", id], p.env, p.cwd).code).toBe(2);
+    expect(runValidate(["--routes", "--allow-route", id], p.env, p.cwd)).toEqual({
+      lines: ["ok good"],
+      code: 0,
+    });
+    fs.writeFileSync(path.join(p.dir, "good.yaml"), YAML.stringify(GOOD));
+    expect(runValidate(["--routes", "--allow-route", id], p.env, p.cwd)).toEqual({
+      lines: ["ok good", `fail --allow-route ${id}: no matching finding`],
+      code: 1,
+    });
+  });
+});
+
+describe("wf-validate --exec-state", () => {
+  it("runs a fake wf-codex through the fixture's absolute plugin root", async () => {
+    const p = project({
+      "good.yaml": {
+        ...GOOD,
+        states: {
+          ...GOOD.states,
+          build: {
+            ...GOOD.states.build,
+            on_error: "failed",
+            env: { BRIEF: "{{context.brief}}" },
+            command: [
+              // If the root override breaks, stop before invoking the installed helper.
+              '[ "$WF_PLUGIN_ROOT" = "$EXPECTED_PLUGIN_ROOT" ] || exit 91',
+              "set -- --account fixture",
+              'out=$("$WF_PLUGIN_ROOT/scripts/wf-codex" "$@" --prompt "$BRIEF") || exit "$?"',
+              'printf "%s\\n" "$out"',
+            ].join("\n"),
+          },
+          failed: { terminal: true },
+        },
+      },
+    });
+    const pluginRoot = path.join(p.cwd, "fake plugin");
+    const scripts = path.join(pluginRoot, "scripts");
+    fs.mkdirSync(scripts, { recursive: true });
+    fs.writeFileSync(
+      path.join(scripts, "wf-codex"),
+      '#!/bin/sh\nprintf "fake: <%s> <%s> <%s> <%s>\\n" "$@"\n',
+      { mode: 0o700 },
+    );
+    fs.writeFileSync(
+      path.join(p.cwd, "fixture.json"),
+      JSON.stringify({
+        env: { WF_PLUGIN_ROOT: pluginRoot, EXPECTED_PLUGIN_ROOT: pluginRoot },
+        vars: { context: { brief: "use the fixture" } },
+      }),
+    );
+
+    const args = [path.join(p.dir, "good.yaml"), "build", "--fixture", "fixture.json"];
+    const reply = await runValidateExec(args, p.env, p.cwd);
+    expect(reply.code, reply.lines.join("\n")).toBe(0);
+    expect(JSON.parse(reply.lines[0])).toMatchObject({
+      target: "fin",
+      result: {
+        exit_code: 0,
+        stdout: "fake: <--account> <fixture> <--prompt> <use the fixture>\n",
+      },
+    });
   });
 });
 

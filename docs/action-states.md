@@ -423,6 +423,36 @@ outcome (it wins over `on_error` and `cases`) — a gate that timed out on a loa
 code defect and should not enter the fix loop. Foreground exec only; beside `cases: { "124": … }` it
 is a load error (two routes for one outcome).
 
+### Testing one exec state
+
+Run `wf-validate --exec-state workflow.yaml build --fixture fixtures/build.json` to execute
+one named foreground exec with the engine's shell wrapper, template rendering and timeout.
+Choose a workflow and fixture whose commands you intend to run. The harness resolves
+inheritance, uses scratch defaults for the state directory and pool, and runs without a session.
+Use a single foreground exec. Background and fan-out states are outside the harness.
+
+```json
+{
+  "cwd": "project-fixture",
+  "bin": "fake-bin",
+  "env": { "TEST_EXIT": "7", "WF_PLUGIN_ROOT": "/path/to/fake-plugin" },
+  "vars": { "context": { "branch": "topic" } }
+}
+```
+
+The harness resolves `cwd` and `bin` relative to the fixture JSON. `cwd` defaults to that
+directory. Put executable stand-ins in `bin`, which is prepended to PATH after `env` is applied.
+Pass values for additional session variables in `vars`.
+
+For a command like `"$WF_PLUGIN_ROOT/scripts/wf-codex"`, set `env.WF_PLUGIN_ROOT` to an absolute
+directory containing the executable `scripts/wf-codex` stand-in. The installed plugin root is
+the default. The exec's rendered `env:` takes precedence over fixture values.
+
+The JSON reply gives `result`, the declared `target` before session entry guards, and the
+`context_set` values rendered on success (an empty object on failure). The CLI exits 0 once it
+has a result, including a nonzero command exit. For a scenario, assert the target and pass the
+returned context writes into the next exec's fixture. Only the selected state's command runs.
+
 ### Fan-out — one command, many shards
 
 ```yaml

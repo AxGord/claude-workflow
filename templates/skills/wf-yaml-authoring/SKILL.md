@@ -24,7 +24,19 @@ A project file (`.claude/workflows/*.yaml`) that declares an `exec` or `fetch` s
 
 ### Checking that workflow files load: `wf-validate`
 
-After writing or editing a workflow file, run `"$WF_PLUGIN_ROOT/scripts/wf-validate" [--project <dir>] [<file.yaml | dir>...]` (default: `.claude/workflows` of the cwd; the plugin's `scripts/wf-validate`, also a `wf-validate` bin). It loads each file with the server's loader and prints `ok <name>` or `fail <file>: <reason>` per file. Add `--project <dir>` to check the settings for a session started there. Warnings leave the exit status at 0. Exit 1 means a file failed, and exit 2 means a bad argument. A missing directory prints a note and exits 0. The validator reads workflow files and checks exec/fetch states without running them or asking for trust.
+After writing or editing a workflow file, run `"$WF_PLUGIN_ROOT/scripts/wf-validate" [--project <dir>] [<file.yaml | dir>...]` (default: `.claude/workflows` of the cwd; the plugin's `scripts/wf-validate`, also a `wf-validate` bin). It loads each file with the server's loader and prints `ok <name>` or `fail <file>: <reason>` per file. Add `--project <dir>` to check the settings for a session started there. Warnings leave the exit status at 0. Exit 1 means a check failed, and exit 2 means a bad argument. A missing directory prints a note and exits 0. File and route validation read workflow files without running their commands or asking for trust.
+
+Add `--routes` to fail when a path from a nonzero exec exit reads a key that exec writes only on
+success. Use `--allow-route <id>` for each intentional read, with the finding's bracketed ID.
+The walk stops at a retry or a replacement writer. It cannot infer values from earlier successes,
+initial context, agent writes or child workflow returns.
+
+Use `wf-validate --exec-state <file.yaml> <state> --fixture <file.json>` to run a single foreground
+exec under the engine's wrapper. In fixture JSON, `vars.context` supplies context values and
+`bin` adds fake executables to PATH. For `"$WF_PLUGIN_ROOT/scripts/wf-codex"` and similar calls,
+set `env.WF_PLUGIN_ROOT` to the absolute directory holding the fake `scripts/` tree. The JSON
+reply includes the command result, declared target and success-only context writes. Assert the
+result's exit code even when the CLI exits 0.
 
 ### Leftover processes of a worktree: `wf-orphans`
 

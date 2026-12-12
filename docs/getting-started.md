@@ -93,7 +93,21 @@ for c in wf-skills wf-queue wf-curator wf-routing-census wf-run wf-trust wf-vali
 
 `npm install -g claude-mcp-workflow` puts them on the `PATH` instead.
 
-**`wf-validate [--project <dir>] [<file.yaml | dir>...]`** checks that workflow files still load, with no session and no server running. Use it as a pre-commit or gate step for projects that track their workflow files.
+### `wf-validate`
+
+**`wf-validate [--project <dir>] [<file.yaml | dir>...]`** checks that workflow files still load,
+with no session and no server running. The default target is `.claude/workflows`. Use it as a
+pre-commit or gate step for projects that track their workflow files.
+
+Add **`--routes`** to check resolved workflows for paths from a nonzero exec exit to a reader of
+a key that exec writes only on exit 0. Findings exit 1. Repeat `--allow-route <id>` for intentional
+reads, using the bracketed IDs in the report. An allowance with no matching finding fails the
+check. See [Route checking](./workflow-yaml.md#route-checking) for the limits of the walk.
+
+**`wf-validate --exec-state <file.yaml> <state> --fixture <file.json>`** explicitly runs one
+foreground exec with fixture inputs and reports JSON. Set `env.WF_PLUGIN_ROOT` in the fixture
+to substitute scripts invoked through the plugin root. Projects can assert the output, next
+declared state and context writes. See [Testing one exec state](./action-states.md#testing-one-exec-state).
 
 **`wf-validate --convert-model-table <file>...`** migrates old model rows and Codex bands to
 difficulty ranges. It rewrites workflow YAML and JSON in place, including a JSON workflow named

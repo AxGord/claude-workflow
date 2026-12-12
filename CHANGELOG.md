@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `wf-validate --routes` checks resolved workflow files for failure routes that read keys an exec
+  writes only on exit 0. `--exec-state` runs one foreground exec with fixture inputs and reports
+  its result, route and context writes using the engine's wrapper and action semantics.
+  `src/validate-cli.test.ts` pins failure edges, inheritance, retries, replacement writes, exact keys
+  and allowances. Fixture `env.WF_PLUGIN_ROOT` supplies stand-ins for absolute plugin helper
+  calls, pinned by `runs a fake wf-codex through the fixture's absolute plugin root` in
+  `src/validate-cli.test.ts`. `src/exec-harness.test.ts` pins a two-step fixture, wrapper cleanup,
+  the TERM timeout route and refusal of a background exec.
+
 - Anchor the release in three `src/pool.test.ts` timing tests to queue entry, so their wait bounds remain meaningful under load.
 
 - Fix hxq gate tests under a TMPDIR containing `.hx` by giving their fixtures an independent `/tmp` root. `src/hxq-gate-tmpdir-repro.test.ts` pins the no-node test under that environment. The hook fast path scans the entire payload, including cwd.

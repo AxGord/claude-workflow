@@ -1,6 +1,7 @@
 #!/bin/sh
 # wf-validate through the plugin: "$WF_PLUGIN_ROOT/scripts/wf-validate" … from an exec,
 # or a symlink to this file on PATH (the link is resolved to find build/).
+# --routes checks failure paths; --exec-state runs one foreground fixture.
 self=$0
 while [ -L "$self" ]; do
   link=$(readlink "$self")

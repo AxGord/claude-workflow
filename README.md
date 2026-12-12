@@ -115,6 +115,12 @@ Ask the agent to run it. It calls `start` with `workflow: "ship"` and gets the p
 call returns the next prompt. The `test` state runs by itself and routes on the exit code: a failure goes back to `do`.
 Open `http://localhost:3100` to watch the session and its graph.
 
+Run `wf-validate --routes .claude/workflows` to catch failure routes that read keys an exec
+writes only on success. Use `wf-validate --exec-state <file.yaml> <state> --fixture <file.json>`
+to run one foreground exec with fixture values and fake scripts. Set `env.WF_PLUGIN_ROOT` in the
+fixture to substitute helpers called through `$WF_PLUGIN_ROOT/scripts/`.
+[Validator guide](https://axgord.github.io/claude-workflow/getting-started#wf-validate)
+
 Workflow model tables declare each stage’s difficulty ranges. An optional stage can leave gaps.
 A state whose stages all lack a range follows its `on_skip` route. At session start, project settings
 can replace the ranges of a declared stage. Use `wf-validate --project <dir> <file.yaml>` to check a

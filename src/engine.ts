@@ -63,7 +63,8 @@ import { Estimates } from "./estimate.js";
 import type { Loader } from "./loader.js";
 import type { ExecContext } from "./executor.js";
 import type { ExecPhase } from "./progress.js";
-import { EXIT_CODE_TIMEOUT, Executor } from "./executor.js";
+import { Executor } from "./executor.js";
+import { actionContextSet, actionRoute, withResult } from "./action-outcome.js";
 import { OWNER_START_KEY, killProcessGroup, ownerAlive, processStart } from "./process.js";
 import { otherServerAlive, ownerConversation, ownerPid, thisServer } from "./owner-pid.js";
 import { ledgerEntry, rootSessionIdOf, type LedgerEntry, type LedgerSpend } from "./ledger.js";
@@ -195,15 +196,6 @@ export interface QueueWriteOutcome {
 }
 
 const PARENT_ANSWER_GUARDED: ReadonlySet<string> = new Set(["slot_free", "stalled"]);
-
-/** Template vars with an action's result laid over them; the lazy getters (`stale_sessions`) carried along. */
-function withResult(vars: Record<string, unknown>, result: ActionResult): Record<string, unknown> {
-  const merged: Record<string, unknown> = { ...vars, ...result };
-  for (const [key, d] of Object.entries(Object.getOwnPropertyDescriptors(vars)))
-    if (!d.enumerable && key !== "stdout_lines") Object.defineProperty(merged, key, d);
-  Object.defineProperty(merged, "stdout_lines", { get: () => result.stdout?.split(/\r?\n/) });
-  return merged;
-}
 
 function stripOptionalPrefix(s: string): string {
   return s.replace(/^\?/, "");
@@ -4079,35 +4071,9 @@ export class Engine {
     if (retryRequested)
       result = { type: "exec", success: true, exit_code: 0, stdout: "", stderr: "" };
     if (!result) throw new Error(`Action state "${stateName}" finished without a result`);
-    let routedName: string | undefined;
-    let detail: string;
-
-    if (retryRequested) {
-      routedName = state.on_success;
-      detail = "parent requested Codex retry";
-    } else if (
-      state.on_timeout !== undefined &&
-      result.type === "exec" &&
-      result.exit_code === EXIT_CODE_TIMEOUT
-    ) {
-      // a run cut by its timeout is not a failure of the work: its own route
-      routedName = state.on_timeout;
-      detail = `exit ${EXIT_CODE_TIMEOUT} (timeout)`;
-    } else if (state.cases) {
-      const key =
-        result.type === "exec" ? String(result.exit_code ?? 1) : String(result.status ?? 0);
-      routedName = state.cases[key] ?? state.default;
-      detail =
-        result.type === "exec" ? `exit ${result.exit_code}` : `HTTP ${result.status ?? "err"}`;
-    } else {
-      routedName = result.success ? state.on_success : state.on_error;
-      detail =
-        result.type === "exec"
-          ? `exit ${result.exit_code ?? "?"}`
-          : result.success
-            ? `HTTP ${result.status}`
-            : (result.error ?? "error");
-    }
+    const { target: routedName, detail } = retryRequested
+      ? { target: state.on_success, detail: "parent requested Codex retry" }
+      : actionRoute(state, result);
 
     // Apart from the transition cap, an unroutable result is not kept for resume.
     const unroutable = async (err: Error): Promise<never> => {
@@ -4138,15 +4104,9 @@ export class Engine {
 
     // Auto context_set from action state definition (rendered with action result vars).
     // Based on the re-read copy: a context_set that landed during the exec survives.
-    let ctx = current.context;
-    const setKeys = new Set(result.success ? Object.keys(state.context_set ?? {}) : []);
-    if (result.success && state.context_set) {
-      const renderVars = withResult(vars, result);
-      const entries = Object.entries(state.context_set).map(
-        ([k, v]) => [k, render(v, renderVars)] as const,
-      );
-      ctx = { ...ctx, ...Object.fromEntries(entries) };
-    }
+    const changed = actionContextSet(state, vars, result);
+    const setKeys = new Set(Object.keys(changed));
+    const ctx = setKeys.size ? { ...current.context, ...changed } : current.context;
 
     let entered: EnteredTarget;
     try {

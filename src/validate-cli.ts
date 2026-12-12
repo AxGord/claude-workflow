@@ -3,8 +3,9 @@
 // project that tracks `.claude/workflows`, outside any session: it builds the SAME Loader the server
 // builds and reports its YAML validation. --project also checks the named project's settings.
 // The conversion mode rewrites workflow tables and replaces settings JSON with YAML.
-// Neither mode runs workflows.
-//   wf-validate [--project <dir>] [<file.yaml | dir>...]
+// --routes checks failure paths for reads of success-only context. Only the explicit --exec-state
+// fixture mode executes a command. It runs one foreground exec outside a session.
+//   wf-validate [--routes [--allow-route <id>]...] [--project <dir>] [<file.yaml | dir>...]
 // One line per file: `ok <name>`, or `fail <file>: <the loader's reason>`; `warn <name>: ...` lines for
 // what the server only warns about at start (a sub_workflow or skill that is not there, a station
 // without a prompt) never change the exit status. A directory that does not exist is a note, not a failure.
@@ -14,6 +15,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { ExecFixtureSchema, runExecState } from "./exec-harness.js";
 import { Loader } from "./loader.js";
 import { convertModelTable, convertProjectSettings } from "./model-table-convert.js";
 import { isProjectSettingsFile, legacySettingsTarget } from "./model-table-source.js";
@@ -27,9 +29,14 @@ import { stationWarnings } from "./stations.js";
 import { projectOfWorkflowsDir, TrustStore } from "./trust.js";
 import type { WorkflowDefinition } from "./types.js";
 import { workflowDirs } from "./workflow-dirs.js";
+import { execRouteFindings } from "./workflow-routes.js";
 
 export const VALIDATE_USAGE =
-  "usage: wf-validate [--project <dir>] [<file.yaml | dir>...]  (default: .claude/workflows)\n" +
+  "usage: wf-validate [--routes [--allow-route <id>]...] [--project <dir>] [<file.yaml | dir>...]\n" +
+  "         Default: .claude/workflows. --routes checks reads of context_set keys on exec failure paths.\n" +
+  "       wf-validate --exec-state <file.yaml> <state> --fixture <file.json>\n" +
+  "         Runs one foreground exec fixture and prints its result, route and context writes as JSON.\n" +
+  "         Set env.WF_PLUGIN_ROOT in the fixture to use a replacement plugin root.\n" +
   "       wf-validate --convert-model-table <file>...\n" +
   "         Converts workflows in place and replaces project settings JSON with YAML.";
 
@@ -59,14 +66,13 @@ function quiet<T>(build: () => T): T {
   }
 }
 
-/** The loader's verdict on the yaml files of `dir` (only `only`, when given), one line each. */
-function validateDir(
+/** Resolve the same tiers as the server, with describe-only trust and temporary directory creation. */
+function withValidationLoader<T>(
   dir: string,
-  only: string | undefined,
   env: NodeJS.ProcessEnv,
   cwd: string,
-  projectCwd?: string,
-): { lines: string[]; ok: boolean } {
+  use: (loader: Loader, hasSettings: boolean) => T,
+): T {
   const dirs = workflowDirs(env, cwd);
   const isBundled = real(dir) === real(dirs.bundled);
   const isGlobal = !isBundled && real(dir) === real(dirs.global);
@@ -90,6 +96,37 @@ function validateDir(
       () =>
         new Loader(isBundled ? dir : dirs.bundled, global, projectDir, TrustStore.describeOnly()),
     );
+    return use(loader, hasSettings);
+  } finally {
+    if (scratch) fs.rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+function loadedFile(loader: Loader, file: string, reason: string | undefined): WorkflowDefinition {
+  if (reason !== undefined) throw new Error(reason);
+  const wf = loader.getFile(file);
+  if (!wf)
+    throw new Error(
+      "not loaded (another file of this directory declares the same name and replaced it)",
+    );
+  return wf;
+}
+
+interface RouteCheck {
+  readonly allow: ReadonlySet<string>;
+  readonly used: Set<string>;
+}
+
+/** The loader's verdict on the yaml files of `dir` (only `only`, when given), one line each. */
+function validateDir(
+  dir: string,
+  only: string | undefined,
+  env: NodeJS.ProcessEnv,
+  cwd: string,
+  projectCwd: string | undefined,
+  routes: RouteCheck | undefined,
+): { lines: string[]; ok: boolean } {
+  return withValidationLoader(dir, env, cwd, (loader, hasSettings) => {
     const broken = new Map(loader.broken().map(b => [b.file, b.reason]));
     const lines: string[] = [];
     const checked = new Map<string, WorkflowDefinition>();
@@ -105,19 +142,23 @@ function validateDir(
       .sort();
     for (const file of files) {
       try {
-        const reason = broken.get(file);
-        if (reason !== undefined) throw new Error(reason);
-        const wf = loader.getFile(file);
-        if (!wf)
-          throw new Error(
-            "not loaded (another file of this directory declares the same name and replaced it)",
-          );
+        const wf = loadedFile(loader, file, broken.get(file));
         if (projectCwd !== undefined) {
           if (wf.model_table) projectModelTable(projectCwd, wf.name, wf.model_table, wf.states);
           else assertNoProjectModelStages(projectCwd, wf.name);
         }
         checked.set(wf.name, wf);
-        lines.push(`ok ${wf.name}`);
+        const findings = routes
+          ? execRouteFindings(wf).filter(({ id }) => {
+              if (!routes.allow.has(id)) return true;
+              routes.used.add(id);
+              return false;
+            })
+          : [];
+        if (findings.length) {
+          ok = false;
+          for (const { message } of findings) lines.push(`fail ${file}: ${message}`);
+        } else lines.push(`ok ${wf.name}`);
       } catch (err) {
         ok = false;
         lines.push(`fail ${file}: ${(err as Error).message}`);
@@ -132,9 +173,7 @@ function validateDir(
     ])
       lines.push(`warn ${w}`);
     return { lines, ok };
-  } finally {
-    if (scratch) fs.rmSync(scratch, { recursive: true, force: true });
-  }
+  });
 }
 
 /** Publish the complete YAML before removing JSON. A retry can finish an interrupted conversion. */
@@ -235,12 +274,22 @@ export function runValidate(
   try {
     parsed = parseArgs({
       args: [...args],
-      options: { project: { type: "string" } },
+      options: {
+        project: { type: "string" },
+        routes: { type: "boolean" },
+        "allow-route": { type: "string", multiple: true },
+      },
       allowPositionals: true,
     });
   } catch (err) {
     return { lines: [(err as Error).message, VALIDATE_USAGE], code: 2 };
   }
+  const allowed = parsed.values["allow-route"] ?? [];
+  if (allowed.length && !parsed.values.routes)
+    return { lines: ["--allow-route requires --routes", VALIDATE_USAGE], code: 2 };
+  const routes = parsed.values.routes
+    ? { allow: new Set(allowed), used: new Set<string>() }
+    : undefined;
   const projectCwd =
     parsed.values.project === undefined ? undefined : path.resolve(cwd, parsed.values.project);
   if (projectCwd && !fs.statSync(projectCwd, { throwIfNoEntry: false })?.isDirectory())
@@ -274,8 +323,8 @@ export function runValidate(
     }
     try {
       const r = stat.isDirectory()
-        ? validateDir(target, undefined, env, cwd, projectCwd)
-        : validateDir(path.dirname(target), target, env, cwd, projectCwd);
+        ? validateDir(target, undefined, env, cwd, projectCwd, routes)
+        : validateDir(path.dirname(target), target, env, cwd, projectCwd, routes);
       lines.push(...r.lines);
       ok &&= r.ok;
     } catch (err) {
@@ -283,14 +332,65 @@ export function runValidate(
       lines.push(`fail ${target}: ${(err as Error).message}`);
     }
   }
+  for (const id of routes?.allow ?? []) {
+    if (routes?.used.has(id)) continue;
+    ok = false;
+    lines.push(`fail --allow-route ${id}: no matching finding`);
+  }
   return { lines, code: ok ? 0 : 1 };
+}
+
+/** Explicit execution entry point. A command's nonzero exit is fixture data in the JSON reply. */
+export async function runValidateExec(
+  args: readonly string[],
+  env: NodeJS.ProcessEnv = process.env,
+  cwd = process.cwd(),
+): Promise<ValidateResult> {
+  let parsed;
+  try {
+    parsed = parseArgs({
+      args: [...args],
+      options: { fixture: { type: "string" } },
+      allowPositionals: true,
+    });
+  } catch (err) {
+    return { lines: [(err as Error).message, VALIDATE_USAGE], code: 2 };
+  }
+  const [fileArg, stateName] = parsed.positionals;
+  if (parsed.positionals.length !== 2 || !parsed.values.fixture || !YAML_FILE.test(fileArg))
+    return { lines: [VALIDATE_USAGE], code: 2 };
+  const file = path.resolve(cwd, fileArg);
+  const fixtureFile = path.resolve(cwd, parsed.values.fixture);
+  try {
+    if (!fs.statSync(file, { throwIfNoEntry: false })?.isFile())
+      throw new Error("expected an existing workflow YAML file");
+    const wf = withValidationLoader(path.dirname(file), env, cwd, loader =>
+      loadedFile(loader, file, loader.broken().find(b => b.file === file)?.reason),
+    );
+    if (!Object.hasOwn(wf.states, stateName)) throw new Error(`unknown state "${stateName}"`);
+    const fixture = ExecFixtureSchema.parse(JSON.parse(fs.readFileSync(fixtureFile, "utf8")));
+    const base = path.dirname(fixtureFile);
+    const outcome = await runExecState(wf.states[stateName], {
+      ...fixture,
+      cwd: path.resolve(base, fixture.cwd ?? "."),
+      bin: fixture.bin === undefined ? undefined : path.resolve(base, fixture.bin),
+      vars: { root_workflow: wf.name, ...fixture.vars },
+    });
+    return { lines: [JSON.stringify(outcome)], code: 0 };
+  } catch (err) {
+    return { lines: [`fail ${file}#${stateName}: ${(err as Error).message}`], code: 1 };
+  }
 }
 
 if (
   process.argv[1] !== undefined &&
   fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)
 ) {
-  const r = runValidate(process.argv.slice(2));
-  (r.code === 2 ? process.stderr : process.stdout).write(`${r.lines.join("\n")}\n`);
+  const args = process.argv.slice(2);
+  const exec = args[0] === "--exec-state" && !args.includes("--help") && !args.includes("-h");
+  const r = exec ? await runValidateExec(args.slice(1)) : runValidate(args);
+  (r.code === 2 || (exec && r.code !== 0) ? process.stderr : process.stdout).write(
+    `${r.lines.join("\n")}\n`,
+  );
   process.exitCode = r.code;
 }

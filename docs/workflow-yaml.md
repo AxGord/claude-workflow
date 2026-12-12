@@ -91,6 +91,19 @@ Rounds and holds:
 - A `stop:` or `resume:` command needs the same consent as an exec state: an untrusted project file with one is not loaded, and `create` / `modify` refuse it.
 - Load errors: a `human:` on an exec, fetch, terminal, sub-workflow or skill gate; no transitions; a `passes` entry that is no transition; a `moved` that is no state; `human` with `delivers`.
 
+## Route checking
+
+`wf-validate --routes` checks the resolved state graph without running commands. For each
+exec's `context_set` key, it walks failure routes through nonzero `cases`, `default`,
+`on_error` or `on_timeout`. It reports readers by their `context.<key>` references in state
+values. Each finding names the writer, failure target and reader.
+
+The walk stops on a retry of the original writer or at a state that declares another write
+to the key, after checking that state's own reads. It takes every declared prompt transition
+and cannot predict command exits or agent choices. Child workflow returns, initial context,
+values left by earlier successes, agent writes and indirect reads through variables such as
+`{{stdout}}` are outside the check. It assumes a replacement writer supplies the key.
+
 ## Three-Tier Loading
 
 Workflows load from three sources in ascending priority — later tiers override earlier ones:

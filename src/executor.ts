@@ -12,6 +12,7 @@ import {
   type PriorityLevel,
 } from "./types.js";
 import { render } from "./template.js";
+import { EXIT_CODE_TIMEOUT } from "./action-outcome.js";
 import { bootTimeMs, isGroupAlive, killProcessGroup, sameBoot } from "./process.js";
 import { OWNER_PID_ENV, ownerPid } from "./owner-pid.js";
 import {
@@ -36,8 +37,6 @@ const DEFAULT_MAX_OUTPUT = 10 * 1024; // 10KB truncation limit
 const DEFAULT_EXEC_TIMEOUT = 30_000;
 const DEFAULT_FETCH_TIMEOUT = 5_000;
 const SIGKILL_GRACE_MS = 5_000;
-/** The exit code of an exec killed by its `timeout` (`on_timeout` routes it). */
-export const EXIT_CODE_TIMEOUT = 124;
 const EXIT_CODE_ABORTED = 130;
 const LEASE_LABEL_MAX = 80;
 const ABORTED_WAIT = "aborted while waiting for a pool lease";
@@ -79,6 +78,10 @@ export interface ExecContext {
   readonly parentSessionId?: string;
   readonly rootSessionId: string;
   readonly cwd?: string;
+  /** The inherited environment of an isolated fixture. The engine inherits process.env. */
+  readonly env?: NodeJS.ProcessEnv;
+  /** Fixture override for the injected WF_PLUGIN_ROOT. */
+  readonly pluginRoot?: string;
   /** The session's priority level: a lease's priority is its value plus the step's `priority`. */
   readonly level?: PriorityLevel;
   /** The queue line's offset inside the level (`task_offset` of the session). */
@@ -643,6 +646,7 @@ export class Executor {
           AGENT_CONTEXT: Executor._agentContext(ctx),
         }
       : undefined;
+    const inherited = ctx?.env ?? process.env;
     const {
       WF_THREADS: _threads,
       WF_PRIORITY: _priority,
@@ -650,13 +654,13 @@ export class Executor {
       WF_SHARD: _shard,
       WF_ITEM: _item,
       ...base
-    } = process.env;
+    } = inherited;
     delete base.AGENT_CONTEXT;
     delete base.WF_PROJECT_ROOT;
     return {
       ...base,
-      WF_PLUGIN_ROOT: PLUGIN_ROOT,
-      [OWNER_PID_ENV]: String(ownerPid()),
+      WF_PLUGIN_ROOT: ctx?.pluginRoot ?? PLUGIN_ROOT,
+      [OWNER_PID_ENV]: String(ownerPid(inherited)),
       ...(typeof vars.project_root === "string" ? { WF_PROJECT_ROOT: vars.project_root } : {}),
       ...ids,
       ...leased,
