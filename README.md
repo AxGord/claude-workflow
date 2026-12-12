@@ -219,6 +219,7 @@ as long as setup so a busy host can close the browser.
 On `engine-task`, the review prompt starts with the executor step. Three review fix rounds are available;
 only a FIXES on visit 4 blocks for the parent.
 Codex workers run static checks and focused tests before committing.
+Pool timing tests start release delays after the waiter enters the queue.
 The macOS efficiency pool test uses a taskpolicy stand-in to check the command
 and budget bypass without waiting for a throttled child.
 From `blocked`, the parent can request `parent_fix` with a nonempty `set.parent_fix_brief` in the same transition.

@@ -718,6 +718,7 @@ describe("Pool", () => {
     expect(readPool(dir).waiting).toEqual([]);
 
     const c = pool.acquire({ threads: 6 }, { pollMs: 20 });
+    while (readPool(dir).waiting.length === 0) await new Promise(r => setTimeout(r, 5));
     await new Promise(r => setTimeout(r, 100));
     if (a.status === "granted") await a.lease.release();
     const got = await c;
@@ -928,9 +929,11 @@ describe("Executor resource:", () => {
     const pool = new Pool(dir, fakeProbes());
     const executor = new Executor(pool);
     const holder = await pool.acquire({ threads: 6 });
-    setTimeout(() => {
-      if (holder.status === "granted") void holder.lease.release();
-    }, 150);
+    const released = (async () => {
+      while (readPool(dir).waiting.length === 0) await new Promise(r => setTimeout(r, 5));
+      await new Promise(r => setTimeout(r, 150));
+      if (holder.status === "granted") await holder.lease.release();
+    })();
     const leasedDuringRun = path.join(dir, "seen");
     const t0 = performance.now();
     const r = await executor.execute(
@@ -943,6 +946,7 @@ describe("Executor resource:", () => {
       { sessionId: "s1", rootSessionId: "s1" },
     );
     const elapsed = performance.now() - t0;
+    await released;
     // before anything reads `seen`: a failed cp must show its stderr here, not as a later ENOENT
     expect(r.exit_code, `leased command failed, stderr: ${r.stderr}`).toBe(0);
     expect(r.stderr, "leased command wrote to stderr").toBe("");
@@ -1292,17 +1296,21 @@ describe("Pool: flexible leases and re-ranking", () => {
   });
 
   it("a flexible waiter that queued behind a lock waits its wait_full window from the lock's release", async () => {
-    const pool = new Pool(poolDir(), fakeProbes());
+    const dir = poolDir();
+    const pool = new Pool(dir, fakeProbes());
     const busy = await pool.acquire({ threads: 6 });
     const lock = await pool.acquire({ threads: 0, locks: ["L"] });
-    setTimeout(() => {
-      if (lock.status === "granted") void lock.lease.release();
-    }, 400);
+    const released = (async () => {
+      while (readPool(dir).waiting.length === 0) await new Promise(r => setTimeout(r, 5));
+      await new Promise(r => setTimeout(r, 400));
+      if (lock.status === "granted") await lock.lease.release();
+    })();
     const late = await pool.acquire(
       { threads: 8, minThreads: 2, waitFullMs: 300, locks: ["L"] },
       // a short poll: the pool.json watch can lose an event under a loaded machine, and the wait must still end near the window
       { pollMs: 500 },
     );
+    await released;
     expect(late.status === "granted" && late.lease.threads).toBe(4);
     // the lock was held 400 ms and the window outlasts it: min is not taken at the release
     expect(late.waitMs).toBeGreaterThanOrEqual(690);
