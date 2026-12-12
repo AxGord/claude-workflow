@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fix hxq gate tests under a TMPDIR containing `.hx` by giving their fixtures an independent `/tmp` root. `src/hxq-gate-tmpdir-repro.test.ts` pins the no-node test under that environment. The hook fast path scans the entire payload, including cwd.
+
 - Remove answered task questions from pending main wakes, preserve other questions, recheck immediately before submission and prevent repeat submission while the conversation process lives. Pinned by `ask-parent-wake-outlives-answer.test.ts` and `ask-parent-ended-dispatcher-repro.test.ts`.
 
 - Site browser tests allow teardown the same time as setup, avoiding the default

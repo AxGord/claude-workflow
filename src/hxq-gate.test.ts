@@ -2,7 +2,6 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { build } from "esbuild";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import {
   decideHxqGate,
@@ -17,7 +16,8 @@ import { parseShell } from "./hxq-shell.js";
 // grep or a text viewer, by the main session or a sub-agent; the denial names the hxq command.
 const SRC = import.meta.dirname;
 const HOOKS = path.resolve(SRC, "..", "hooks");
-const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "wf-hxq-gate-")));
+// Payload cwd must not inherit TMPDIR: the hook scans the whole JSON for .hx.
+const base = fs.realpathSync(fs.mkdtempSync("/tmp/wf-hxq-gate-"));
 afterAll(() => fs.rmSync(base, { recursive: true, force: true }));
 
 const P = path.join(base, "proj");

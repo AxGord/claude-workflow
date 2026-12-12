@@ -3,7 +3,7 @@
 # grep / sed / cat / head / tail over a parseable .hx (and a grep over a project JSON document) and name
 # the hxq command that answers it; tell a starting sub-agent that .hx is read through hxq. It only
 # decides, never rewrites the call. Fast path, no node: no `hxq` on PATH, or a payload that is not a
-# SubagentStart, a Grep call, or a command naming a .hx or a grep-family word → exit at once.
+# SubagentStart, a Grep call, or .hx or a grep-family word anywhere in the JSON payload → exit at once.
 # Never breaks the call: no node / no build / a failing gate → the call passes as it is with one line on stderr.
 command -v hxq >/dev/null 2>&1 || exit 0
 p=$(cat)

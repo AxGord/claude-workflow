@@ -423,6 +423,8 @@ The PreToolUse hook `hooks/hxq-gate.sh` covers the main session and every sub-ag
 
 `git diff|show|log|blame` is never gated. A reader after an hxq stage that names a `.hx` (`hxq show F.hx | head`) is only nudged toward `--limit N`. In the command line, `# HXQ_OK:prose` excuses a grep string search (never a viewer); plain `# HXQ_OK` passes only when `hxq ast <file> --depth 0` cannot parse every named `.hx`, never for a glob or a directory.
 
+The no-node fast path scans the entire hook payload, including cwd, for `.hx` and search words. A match runs the gate even when it appears outside the command.
+
 At SubagentStart the hook also tells the new agent that `.hx` is read through hxq and to load Skill `hxq` first. The hook decides only; without node or a build the call passes with one stderr line. A new hook needs a Claude Code restart.
 
 ## Heavy commands share one thread pool

@@ -37,6 +37,8 @@ A `--select` that matches nothing says WHY: an unknown kind (with did-you-mean o
 
 **The hook denies grep/sed/cat on a parseable .hx (per statement segment, pipes included) and names the hxq replacement; `| head` after hxq is nudged toward `--limit N`.** The workflow plugin ships it (`hooks/hxq-gate.sh`), on whenever the project's menu marks hx `hxq OK`, for the main session and every sub-agent, the Grep tool included; a grep over project JSON is refused too (`apq get`), keyed on the files it would read, so `--include='*.md'` / `-g '*.md'` and a `-logs` dir pass. A recursive search that cannot reach a `.hx` passes: name the other files. `# HXQ_OK:prose` is the only unconditional bypass, for a real string/comment search; plain `# HXQ_OK` only passes when every target genuinely skip-parses.
 
+The hook’s no-node fast path scans the whole payload, including cwd, for `.hx` and search words; a match outside the command can also start the gate.
+
 **Bypass tokens (last resort):**
 - `# HXQ_OK` — machine-verified; only takes effect when EVERY targeted `.hx` is genuinely skip-parse / missing. Bare `# HXQ_OK` on a parseable file = denied.
 - `# HXQ_OK:prose` — unconditional bypass for **string/comment-literal search in parseable files**. Use only when `lit` truly can't reach the target (raw bytes, non-captured leaves).
