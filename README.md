@@ -26,6 +26,7 @@ Engine self-hosted lands report whether changed files require a Claude restart; 
 
 The [subagent stop hook][hooks] prompts agents to await or stop their own running background shells before hand-back.
 It also catches Bash commands that print output before Claude Code moves them to the background at timeout.
+The bundled hxq skills use test runner output or the shard aggregate for suite counts and omit removed hxq commands.
 
 ## Why
 

@@ -85,7 +85,7 @@ The hook’s no-node fast path scans the whole payload, including cwd, for `.hx`
 | **A file's or type's MAP — headers + line windows, no bodies** (read this before any body) | `show <file> --outline` / `show <file> --outline --select 'ClassDecl:<T>'` — one row per decl/member: `<from>-<to>  <selector>  <header>`; a member's outline is its signature |
 | **Read ONE node's raw source BY NAME / position** | `show <file> --select 'FnMember:<name>'` / `--at <l>:<c>` (`source` is the same command under its old name). A node over the read budget prints its first lines and names the rest on stderr (`--full` for all, `--range L1:L2` for the tail). A file >120 lines with no `--range/--select/--at` is REFUSED with a selector menu; `--all` for the whole file |
 | Decls carrying `@:tag(arg)` (exact arg, NOT substring) | `meta '@:tag(arg)' <dir>` |
-Rows for `blast`, `callees`, `reach`, `clusters`, `lint-score`, `cases`, `resolve-define`, `diff`, `recon --probe` (rarely used): `references/commands.md`.
+Rows for `blast`, `callees`, `reach`, `clusters`, `cases`, `resolve-define`, `diff`, `recon --probe` (rarely used): `references/commands.md`.
 
 **A 0-hit `callers` is not proof of absence — and it SAYS so.** Note the graph resolves receivers by NAME, not by a typer: an un-annotated local, a `using` extension, a `Null<T>`/`Dynamic` return, a `new T().m()` receiver all leave the site unresolved and therefore silent. Before turning a thin `callers` result into "only tests call this" / "dead code", cross-check with `hxq mentions <name> <dir>`, and for a member that may be inherited or overridden also query the SUPERTYPE's declaration (`hxq refs <name> <dir> --decls` lists every declaration of the name — an `abstract` one has no body, so it terminates a chain even though it IS the call target).
 
@@ -95,7 +95,7 @@ Rows for `blast`, `callees`, `reach`, `clusters`, `lint-score`, `cases`, `resolv
 
 **A DOTTED PATH is ONE leaf, so a simple-name query never sees it — `mentions` included.** `import unit.FooTest;` projects as a single `ImportDecl` carrying the whole `unit.FooTest` string, so `hxq mentions FooTest <file>` reports the `new FooTest()` call and NOT the import that makes it resolve — "no import found" is the query's blind spot, not the file's state. The same leaf shape used to hide a qualified sub-module type reference `Mod.SubType` from `uses` — FIXED 2026-09-06: a simple `<type-name>` now also answers a qualified spelling of the same LAST SEGMENT (`Mod.T`, `pkg.Mod.T`) in `uses` and in the `uses` section of `mentions`/`blast`, each hit printing the path it found; a dotted query stays an exact compare, and the widening is opt-in at the API so `rename` still splices last segments through its own arithmetic. `refs`/`lit` are unchanged, so the IMPORT half of this rule stands. Ask for the path you expect to see: `hxq lit 'unit.FooTest' <file>` (or `lit 'Mod.SubType'`). Reach for this the moment a registration/import audit comes back empty — the wrong conclusion there is a build error one command later.
 
-Self-development rows (sweep, test-summary, ast --writer-probe, recon --writer-equals, strip, recon drills): references/parser-dev.md — never needed for everyday querying.
+Self-development rows (sweep, ast --writer-probe, recon --writer-equals, strip, recon drills): references/parser-dev.md — never needed for everyday querying.
 
 ## Common confusions — index (full text: `references/confusions.md`)
 

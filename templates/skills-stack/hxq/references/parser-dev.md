@@ -41,10 +41,8 @@ hxq sweep --diff                              # auto-default: bin/.prev-sweep.js
 hxq sweep --prev /tmp/baseline.json
 hxq sweep --save /tmp/baseline.json           # explicit baseline (survives next sweep)
 
-# Test-summary: parse utest stdout into counts
-node bin/test.js > /tmp/test.out
-hxq test-summary                              # default /tmp/test.out
-node bin/test.js | hxq test-summary -
+# Suite counts: read the tests executed: and results: lines from node bin/test.js,
+# or use the aggregate from node bin/dev.js shard.
 
 # Recon — skip-parse drill harness
 ANYPARSE_HXFORMAT_FORK=/… hxq recon --top 20            # corpus sweep + cluster histogram

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Bundled hxq skills no longer teach removed commands; suite counts come from the test
+  runner or shard aggregate. `src/skills-stack-hxq-test-summary.test.ts` pins the installed
+  skills and their suite-count guidance. Land syncs the changed skills to live copies.
+
 - Task drivers send reports to the currently linked dispatcher. A driver probed mid-flow
   sends one REBOUND to that link, refreshes its task status, and continues. A manual replacement can
   recover a late land from the dispatcher's session even if its predecessor never relays

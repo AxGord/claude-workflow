@@ -182,7 +182,6 @@ Create-side + whole-file counterparts of the node-level writer-emit ops. **Raw `
 - MOVING a member within its type has no dedicated op — it is `remove-member` + a re-insert, and the whole chain needs `HXQ_AUTO_REBUILD=0`.
 - `rename` refuses a new name that an EARLIER op in the same chain already introduced — order, not `HXQ_AUTO_REBUILD`, is the fix.
 - `rename --scope` refuses with a FALSE type ambiguity when the cursor file and the scope are written in DIFFERENT path forms.
-- `test-summary -` TRUNCATES a large piped stream — `node bin/test.js | hxq test-summary -` read only ~1583 of 5023 tests and still printed `0 failures` (a partial slice looks…
 - A new lint/fix rule green on its unit suite + scratch probes is NOT done yet — run it over a large real tree and READ every site it would change.
 - `move` (type to another file/package), the contract measured by S64/S65 (2026-09-03):
 - Removing a temporary `Sys.stderr` probe: use `remove-element --match`, not a verbatim `patch` revert.
