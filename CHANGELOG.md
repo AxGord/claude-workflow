@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Dashboard queue reads tolerate sessions deleted during enumeration, and report corrupt session files by name. API errors use JSON and the plan pane shows the error immediately. `src/dashboard-queue-read-race.test.ts` and `hooks/plan-pane.test.tsx` pin the deletion race, corrupt-file response, API errors and pane display. Restart the engine to apply the server change.
+
 - Picks carry the queue header workflow when a line has none, including automatic dispatcher refills; line workflows take precedence and research defaults follow the header. `src/pick-carries-line-columns.test.ts` pins dispatch, task columns, precedence and the queue view. Restart the engine to apply it.
 
 - Engine lands name up to five restart-bound files using the server import closure; tests, pane changes and scripts no longer cause needless restart notices. Pins: `src/restart-scope.test.ts` and `src/land-restart-line-precise.test.ts`.

@@ -305,7 +305,8 @@ async function loadQueue($: any, file: string, now: number): Promise<{ queue: Qu
   const res = await $.http.fetch(`${DASHBOARD}/api/queue?file=${encodeURIComponent(file)}`).catch((e: unknown) => String(e))
   if (typeof res === 'string') return { queue: null, error: 'queue: ' + res }
   try {
-    const body = JSON.parse(res.text)
+    let body: any
+    try { body = JSON.parse(res.text) } catch { return { queue: null, error: 'queue: engine answered ' + res.status + ': ' + res.text } }
     if (!res.ok) return { queue: null, error: 'queue: ' + String(body?.error ?? res.status) }
     return { queue: queueView(file, body, now), error: '', ...(typeof body?.landBranch === 'string' ? { landBranch: body.landBranch } : {}), taskIds: [...(Array.isArray(body?.lines) ? body.lines.map((l: any) => String(l?.id)) : []), ...(Array.isArray(body?.archivedIds) ? body.archivedIds.map(String) : [])], openIds: Array.isArray(body?.lines) ? body.lines.filter((l: any) => l?.status !== 'done').map((l: any) => String(l?.id)) : [], shas: landShasOf(body) }
   } catch (e) {

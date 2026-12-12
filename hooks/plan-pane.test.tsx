@@ -39,6 +39,7 @@ const panes: string[] = []
 const fetched: string[] = []
 /** What GET /api/pool answers: a status, or undefined for a refused connection. */
 let queueDown = false
+let queueReply: { status: number; text: string } | undefined
 /** `ui.open` fails (the pane cannot be seated). */
 let openFails = false
 let poolReply: { status: number; text: string } | undefined = { status: 200, text: JSON.stringify(API_POOL) }
@@ -115,6 +116,7 @@ function engine(on: any, withQueue: boolean | 'recorded', landed?: { git: string
   sessionCli = undefined
   wfRun = undefined
   wfQueueGate = undefined
+  queueReply = undefined
   sessionText = SESSION
   childText = undefined
   clockShift = 0
@@ -201,6 +203,7 @@ function engine(on: any, withQueue: boolean | 'recorded', landed?: { git: string
       if (!poolReply) throw new Error('ECONNREFUSED')
       return { value: { status: poolReply.status, ok: poolReply.status === 200, headers: {}, text: poolReply.text } }
     }
+    if (e.url.includes('/api/queue?file=') && queueReply) return { value: { ...queueReply, ok: queueReply.status === 200, headers: {} } }
     return e.url.includes('/api/queue?file=')
       ? { value: { status: 200, ok: true, headers: {}, text: JSON.stringify(withQueue === 'recorded' ? RECORDED_QUEUE : API_QUEUE) } }
       : { value: { status: 404, ok: false, headers: {}, text: '{}' } }
@@ -1917,6 +1920,21 @@ test('at a narrow pane no line reaches past the width and both flags survive the
   expect(lease).toContain('…')
   expect(all.find(t => t.includes('(asked 1-2)'))?.endsWith(' UNDERUSE ~0')).toBe(true)
   expect(all.find(t => t.includes('1. 4 threads'))?.endsWith(' STARVED')).toBe(true)
+  await ui.unmount()
+})
+
+test('a queue error replaces the last view and shows the server message', async ($, on) => {
+  const clock = engine(on, true, undefined, true)!
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  await $.command.run({ command: 'wf-plan', args: '' })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  queueReply = { status: 500, text: JSON.stringify({ error: 'Cannot read session broken' }) }
+  await clock.advance(15000)
+  expect(await ui.find({ type: 'Text', text: /queue: Cannot read session broken/ })).toBeDefined()
+  expect(await ui.find({ key: 'tab-pool' })).toBeUndefined()
+  queueReply = { status: 502, text: '<html>gateway failed</html>' }
+  await clock.advance(15000)
+  expect(await ui.find({ type: 'Text', text: /queue: engine answered 502/ })).toBeDefined()
   await ui.unmount()
 })
 

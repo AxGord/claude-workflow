@@ -42,7 +42,7 @@ Engine self-hosted lands report whether changed files require a Claude restart; 
 - **Subagents** — driver, experimental dispatcher (off unless `WF_DISPATCHER`), recon, reviewer ([Agent types][agents])
 - **22 bundled workflows**, **31 bundled skills** (15 by default, 16 on request) ([Concepts][concepts])
 - **Survives a restart** — resumes sessions; roots posted during delivery get a later turn ([Restart][restart])
-- **Live dashboard** — Next shows up to five picks, admissible first; the rest wait ([Dashboard][dashboard])
+- **Live dashboard** — Next ranks picks; queue errors appear immediately ([Dashboard][dashboard])
 
 ## Install
 

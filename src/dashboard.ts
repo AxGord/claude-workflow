@@ -295,6 +295,21 @@ export function buildApp(
     res.status(404).json({ error: "Unknown API endpoint" });
   });
 
+  // Express errors, including malformed JSON request bodies, must stay JSON for API clients.
+  app.use(
+    "/api",
+    (err: unknown, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+      if (res.headersSent) {
+        next(err);
+        return;
+      }
+      const status = (err as { status?: unknown })?.status;
+      res
+        .status(typeof status === "number" && status >= 400 && status < 600 ? status : 500)
+        .json({ error: err instanceof Error ? err.message : String(err) });
+    },
+  );
+
   // The tab icon is the site's favicon, drawn by the same function that writes docs/public/favicon.svg.
   app.get("/favicon.svg", async (_req, res) => {
     try {

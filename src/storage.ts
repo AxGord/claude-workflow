@@ -341,7 +341,16 @@ export class Storage {
 
   public readAll(): SessionState[] {
     return this.list()
-      .map(id => this.read(id))
+      .map(id => {
+        try {
+          return this.read(id);
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+          const message = `Cannot read session ${id}: ${err instanceof Error ? err.message : String(err)}`;
+          console.error(message);
+          throw new Error(message, { cause: err });
+        }
+      })
       .filter((s): s is SessionState => s !== null);
   }
 
