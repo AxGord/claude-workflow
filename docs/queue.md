@@ -65,7 +65,7 @@ human_gate, human_passed, human_wait, exclusive, breaking, parked, ended, restor
 - `on_end_tell_parent` is a step the parent owes when the line ends (one non-empty line, set by `queue_add` / `queue_edit`, durable in the file): `on_end_tell_parent: after this lands, tell the sibling project`.
   - Dispatcher mode: when the line reaches done or failed (a `dropped` line is the parent's own call and owes nothing), the engine shows `OWED-DUE: task=<ID> status=<done|failed> sha=<landed sha|none>: <text>` in the `collect` prompt and on the next `transition` / `status` reply.
   - The dispatcher hands the parent one `OWED task=… status=… sha=…: <text>` message and then sets its context key `owed_handed` to the id; the engine writes `owed_handed: <date>` on the queue line (engine-written, refused as input).
-  - The record is on the line, so a later dispatcher session on the same queue does not hand it again. Send-then-record makes it at least once: a crash between the two hands it again. A line without the field yields none.
+  - Recording an already handed step is a no-op and does not rewrite the queue. The record is on the line, so a later dispatcher session on the same queue does not hand it again. Send-then-record makes it at least once: a crash between the two hands it again. A line without the field yields none.
   - `GET /api/queue` carries it as `onEndTellParent`; the pick ignores it. Without a dispatcher agent, the `collect` prompt tells the main conversation to do the step.
 
 **A dead `after:`**
@@ -77,6 +77,7 @@ An `after:` that names a line which ended `failed` or `dropped` with no `split_i
 - Dispatcher mode: the `collect` prompt and the next `transition` / `status` reply show `DEAD-AFTER-DUE: task=<ID> after=<dead ids>: <fix>`.
   - The dispatcher hands the parent one `DEAD-AFTER task=… after=…: <fix>` message, then sets its context key `dead_after_handed` to the id.
   - The engine writes `dead_after_handed: <dead ids>` on the queue line (engine-written, refused as input), so the line is told once.
+  - Recording the same dead dependencies again is a no-op and does not rewrite the queue.
   - It is told again when its `after:` names another dead line, or when the named line is retried and fails again (a retry clears the record).
 - `sweep` is the command a line runs over a whole tree (a lint rule's `--fix` over many files): one non-empty line, e.g. `sweep: hxq lint --rule r --fix src test`.
   - It is data for the project's workflow: the engine gives it no meaning, so it implies no `exclusive` and the pick ignores it. `queue_next` prints it as `| sweep: <command>` on the admitted line; `GET /api/queue` carries it as `sweep`.

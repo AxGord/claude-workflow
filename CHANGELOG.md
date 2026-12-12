@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Queue hand-back records now return false without rewriting the file when already recorded
+  or inapplicable. `src/queue-owed-repro.test.ts` pins repeated owed and dead-dependency
+  hand-backs, including their unchanged file identity.
+
 - `engine-task` returns current precheck findings on every `blocked` visit, including
   master and branch HEAD SHAs when master is not an ancestor. The
   `src/precheck-finding-empty-repro.test.ts` pins the refusal and retained gate output,

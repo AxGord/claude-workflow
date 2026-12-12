@@ -1685,16 +1685,18 @@ function writing<T>(
   check?: (next: Queue, answer: T) => void,
   skipWrite?: (answer: T) => boolean,
 ): Promise<T> {
-  return withQueueLock(file, () =>
-    replanning(file, () => {
-      const e = editable(file);
-      const answer = change(e);
-      if (skipWrite?.(answer)) return answer;
-      const text = e.doc.toString(YAML_OUT);
-      const next = parseQueue(text, e.queue.file, e.queue.archived);
-      check?.(next, answer);
-      return writeText(e.queue, text) ? answer : false;
-    }),
+  return withQueueLock(
+    file,
+    () =>
+      replanning(file, () => {
+        const e = editable(file);
+        const answer = change(e);
+        if (skipWrite?.(answer)) return { answer };
+        const text = e.doc.toString(YAML_OUT);
+        const next = parseQueue(text, e.queue.file, e.queue.archived);
+        check?.(next, answer);
+        return writeText(e.queue, text) ? { answer } : false;
+      }).answer,
   );
 }
 
@@ -2682,25 +2684,35 @@ export async function failAwaiting(
 /** Records on the line, under the queue lock, that its owed step was handed to the parent (`owed_handed: <today>`); a line without the field, or already recorded, is left as it is. */
 export async function markOwedHanded(file: string, id: string): Promise<boolean> {
   if (!ID_RE.test(id)) throw new QueueError(`refused task id "${id}"`);
-  return writing(file, e => {
-    const line = lineOf(e.queue, id);
-    if (owedTextOf(line) === null || line.meta.owed_handed !== undefined) return false;
-    setOrdered(e, taskNode(e, line), "owed_handed", today());
-    return true;
-  });
+  return writing(
+    file,
+    e => {
+      const line = lineOf(e.queue, id);
+      if (owedTextOf(line) === null || line.meta.owed_handed !== undefined) return false;
+      setOrdered(e, taskNode(e, line), "owed_handed", today());
+      return true;
+    },
+    undefined,
+    answer => !answer,
+  );
 }
 
 /** Records on the line, under the queue lock, that its dead `after:` was handed to the parent (`dead_after_handed: <the dead ids>`); a line with no dead after, or already recorded, is left as it is. */
 export async function markDeadAfterHanded(file: string, id: string): Promise<boolean> {
   if (!ID_RE.test(id)) throw new QueueError(`refused task id "${id}"`);
-  return writing(file, e => {
-    const line = lineOf(e.queue, id);
-    const byId = new Map(e.queue.lines.map(l => [l.id, l]));
-    const dead = afterIdsOf(line.meta.after, byId).filter(i => isDeadAfter(byId.get(i)));
-    if (dead.length === 0 || line.meta.dead_after_handed === dead.join(",")) return false;
-    setOrdered(e, taskNode(e, line), "dead_after_handed", dead.join(","));
-    return true;
-  });
+  return writing(
+    file,
+    e => {
+      const line = lineOf(e.queue, id);
+      const byId = new Map(e.queue.lines.map(l => [l.id, l]));
+      const dead = afterIdsOf(line.meta.after, byId).filter(i => isDeadAfter(byId.get(i)));
+      if (dead.length === 0 || line.meta.dead_after_handed === dead.join(",")) return false;
+      setOrdered(e, taskNode(e, line), "dead_after_handed", dead.join(","));
+      return true;
+    },
+    undefined,
+    answer => !answer,
+  );
 }
 
 /** Splits a list given as one string on its top-level commas (a `(…)` keeps its commas). */
