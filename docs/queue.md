@@ -272,6 +272,8 @@ An MCP queue write or human-wait answer that opens admission runs or queues a pi
 
 - For a dispatcher at `report`, `collect` or `dispatch` without a linked agent, the engine records `main_wake_owed` with the action for the main conversation that owns the session.
   - The pane claims the wake ID under the session lock and records the sender’s PID and process start time. It holds the claim until the prompt starts a turn. A refused or dropped prompt releases the claim. The pane logs and retries a failed release or confirmation on refresh.
+  - Answering or acknowledging a task question removes it from the pending main wake. Other unanswered questions remain, and preparation reads their current text. A conversation process submits a wake ID at most once while it lives.
+  - An answer recorded after the last preparation read can still reach main once because that read and prompt submission are separate host operations.
   - Delivery to main is at least once. If the sender exits before acknowledgment, the next pane can reclaim the wake and submit the prompt with the same ID. Main reads the dispatcher’s current state before acting. The write’s reply also gives the next transition or status call.
   - With the dispatcher opt-in on, the message includes the DRIVER block and any refill needed before spawning. With the opt-in off, main takes the available refill and follows the dispatch prompt.
   - A pane window raise also records a wake for a linked agent at `collect` or `dispatch`. If the host says that agent is gone, the pane uses the same claim to ask main to replace it using `dispatcher_call`.

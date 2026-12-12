@@ -17,6 +17,7 @@ export function changeWakeClaim(
   action: WakeAction,
   key: string,
   token?: string,
+  ownerPid?: number,
 ): { claim: WakeClaim | string | undefined; reply: string } | undefined {
   const claim = saved && typeof saved === "object" ? (saved as WakeClaim) : undefined;
   if (action === "claim") {
@@ -37,5 +38,9 @@ export function changeWakeClaim(
     return claim.state === "sent-unconfirmed" ? { claim: key, reply: "ok" } : undefined;
   // The pane prepares from the running delivery callback, before submitting.
   // If the sender dies before acknowledgment, the next pane retries the same wake.
-  return { claim: { ...claim, state: "sent-unconfirmed" }, reply: "ok" };
+  const pid = ownerPid && ownerAlive({ claude_code_pid: ownerPid }) ? ownerPid : claim.pid;
+  return {
+    claim: { ...claim, pid, start: processStart(pid), state: "sent-unconfirmed" },
+    reply: "ok",
+  };
 }

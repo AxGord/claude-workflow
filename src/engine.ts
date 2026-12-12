@@ -2961,12 +2961,46 @@ export class Engine {
     await this._claimTask(updated, session);
     await this._storage.write(sessionId, updated);
     if (
-      key === "parent_answer" &&
+      (key === "parent_answer" || key === "parent_answer_ack") &&
       typeof value === "string" &&
       value.trim() &&
       updated.parent_session_id
-    )
-      await this._oweAnswerWake(updated.parent_session_id);
+    ) {
+      await this._storage.update(updated.parent_session_id, parent => {
+        if (!parent) return null;
+        const wake = parent.context[MAIN_WAKE_OWED_KEY] as
+          | {
+              id: string;
+              taskSession?: string;
+              question?: string;
+              message?: string;
+              baseMessage?: string;
+              questions?: Array<{ taskSession: string; message: string }>;
+            }
+          | undefined;
+        const saved =
+          wake?.questions ??
+          (wake?.taskSession && wake.message
+            ? [{ taskSession: wake.taskSession, message: wake.message }]
+            : []);
+        if (!saved.some(q => q.taskSession === sessionId)) return null;
+        const questions = saved.filter(q => q.taskSession !== sessionId);
+        const context = { ...parent.context };
+        delete context[OWNER_WAKE_CLAIM_KEY];
+        if (questions.length || wake?.baseMessage)
+          context[MAIN_WAKE_OWED_KEY] = {
+            ...wake,
+            id: randomBytes(12).toString("hex"),
+            questions,
+            message: [wake?.baseMessage, ...questions.map(q => q.message)]
+              .filter(Boolean)
+              .join("\n\n"),
+          };
+        else delete context[MAIN_WAKE_OWED_KEY];
+        return { ...parent, context };
+      });
+      if (key === "parent_answer") await this._oweAnswerWake(updated.parent_session_id);
+    }
     if (
       key === "ask_parent" &&
       typeof value === "string" &&
@@ -2976,10 +3010,38 @@ export class Engine {
       await this._storage.update(updated.parent_session_id, parent => {
         if (!parent?.stack.length || parent.suspended_at) return null;
         const existing = parent.context[MAIN_WAKE_OWED_KEY] as
-          | { allowAgent?: boolean; taskSession?: string; question?: string; message?: string }
+          | {
+              questions?: Array<{ taskSession: string; question: string; message: string }>;
+              message?: string;
+              baseMessage?: string;
+              taskSession?: string;
+              question?: string;
+            }
           | undefined;
-        if (existing?.taskSession === sessionId && existing.question === value && openAsk(session))
+        const questions =
+          existing?.questions ??
+          (existing?.taskSession && existing.question && existing.message
+            ? [
+                {
+                  taskSession: existing.taskSession,
+                  question: existing.question,
+                  message: existing.message,
+                },
+              ]
+            : []);
+        if (
+          questions.some(q => q.taskSession === sessionId && q.question === value) &&
+          openAsk(session)
+        )
           return null;
+        const baseMessage =
+          existing?.baseMessage ??
+          (!existing?.questions && !existing?.taskSession ? existing?.message : undefined);
+        const message = `Task ${typeof updated.context.task === "string" ? updated.context.task : updated.session_id} asks: ${value}\nRun status({ session_id: "${updated.session_id}" }) for the question and routes, and status({ session_id: "${parent.session_id}" }) for other task updates.`;
+        const next = [
+          ...questions.filter(q => q.taskSession !== sessionId),
+          { taskSession: sessionId, question: value, message },
+        ];
         return {
           ...parent,
           context: {
@@ -2987,9 +3049,9 @@ export class Engine {
             [MAIN_WAKE_OWED_KEY]: {
               id: randomBytes(12).toString("hex"),
               allowAgent: true,
-              taskSession: sessionId,
-              question: value,
-              message: `${typeof existing?.message === "string" ? `${existing.message}\n\n` : ""}Task ${typeof updated.context.task === "string" ? updated.context.task : updated.session_id} asks: ${value}\nRun status({ session_id: "${updated.session_id}" }) for the question and routes, and status({ session_id: "${parent.session_id}" }) for other task updates.`,
+              questions: next,
+              baseMessage,
+              message: [baseMessage, ...next.map(q => q.message)].filter(Boolean).join("\n\n"),
             },
           },
         };

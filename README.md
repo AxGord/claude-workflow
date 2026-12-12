@@ -192,7 +192,10 @@ instructions in a new turn when the owning conversation becomes idle. With no di
 session, the pane rechecks the wake, admission and dispatcher presence when the owner’s
 turn starts. Only a current wake supplies start instructions. The window change reports
 `wake pending` while delivery is outstanding. Refresh retries a wake if reload cancels
-its timer before delivery begins. Delivery to main is at least once. After a sender exits,
+its timer before delivery begins. Answering or acknowledging a task question removes it
+from the pending main wake; other questions remain. Preparation rechecks the current
+unanswered questions immediately before submission. A conversation process submits a
+wake ID at most once while it lives. Delivery to main is at least once. After a sender exits,
 a pane in the same conversation can resend an unacknowledged wake with the same ID.
 If an older pane left a start request without a conversation ID, run
 `/wf-window recover` in the conversation that should start the dispatcher.

@@ -423,10 +423,10 @@ test('pane window write delivers the routed wake once', async ($, on) => {
     expect(writes).toBe(${dispatcher ? 1 : 0})
     if (${JSON.stringify(!dispatcher)}) expect(startActions.filter(([id]) => id === SID)).toEqual([[SID, 'claim'], [SID, 'prepare'], [SID, 'authorize'], [SID, 'confirm']])
     if (${JSON.stringify(Boolean(claimKey))}) {
-      expect(claims.slice(0, ${dead ? 6 : 3})).toEqual(${
+      expect(claims.slice(0, ${dead ? 7 : linked ? 3 : 4})).toEqual(${
         dead
-          ? `[${JSON.stringify(claimKey)}, 'prepare', 'release', ${JSON.stringify(claimKey)}, 'prepare', 'confirm']`
-          : `[${JSON.stringify(claimKey)}, 'prepare', 'confirm']`
+          ? `[${JSON.stringify(claimKey)}, 'prepare', 'release', ${JSON.stringify(claimKey)}, 'prepare', 'prepare', 'confirm']`
+          : `[${JSON.stringify(claimKey)}, 'prepare', ${linked ? "" : "'prepare', "}'confirm']`
       })
       expect(logs.join('\\n')).toContain('confirm-owner-wake: Error: session lock unavailable')
     }
@@ -498,7 +498,12 @@ test('pane window write delivers the routed wake once', async ($, on) => {
         }
         if (claimKey) {
           expect(ownerWake("release", token)).toBe("ok\n");
-          // The old pane sent after prepare, then exited while confirm was unavailable.
+          // Model a dead conversation as well as a pane lost before confirmation.
+          const beforeRecovery = JSON.parse(fs.readFileSync(sessionFile, "utf8")) as {
+            context: { claude_code_pid?: number };
+          };
+          delete beforeRecovery.context.claude_code_pid;
+          fs.writeFileSync(sessionFile, JSON.stringify(beforeRecovery));
           const interrupted = fromFreshPane(
             "session-cli.js",
             ["claim-owner-wake", ...ownerArgs],
@@ -557,6 +562,7 @@ test('a fresh pane resends an unacknowledged owner wake', async ($, on) => {
     ...(dead ? ["claim-owner-wake", "prepare-owner-wake", "release-owner-wake"] : []),
     "claim-owner-wake",
     "prepare-owner-wake",
+    ...(!linked || dead ? ["prepare-owner-wake"] : []),
     "confirm-owner-wake",
   ])})
   expect(sentAtConfirm).toEqual(${JSON.stringify(wakes)})

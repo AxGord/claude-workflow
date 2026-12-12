@@ -197,7 +197,9 @@ async function ownerWake(
     if (!current?.stack.length || current.claude_session_id !== owner || current.suspended_at)
       return null;
     const context = { ...current.context };
-    const main = context[MAIN_WAKE_OWED_KEY] as { id?: string; allowAgent?: boolean } | undefined;
+    const main = context[MAIN_WAKE_OWED_KEY] as
+      | { id?: string; allowAgent?: boolean; message?: string; questions?: unknown[] }
+      | undefined;
     const agentWake = context[WAKE_OWED_KEY];
     const campaign = current.stack[current.active_frame]?.dispatcher;
     const agent = campaign ? campaign.agent_id : current.agent_id;
@@ -206,9 +208,20 @@ async function ownerWake(
       !(typeof agentWake === "string" && agentWake && agent && key === `agent:${agentWake}`)
     )
       return null;
-    const change = changeWakeClaim(context[OWNER_WAKE_CLAIM_KEY], action, key, token);
+    const change = changeWakeClaim(
+      context[OWNER_WAKE_CLAIM_KEY],
+      action,
+      key,
+      token,
+      key.startsWith("main:") && typeof context.claude_code_pid === "number"
+        ? context.claude_code_pid
+        : undefined,
+    );
     if (!change) return null;
-    reply = change.reply;
+    reply =
+      action === "prepare" && main?.questions && key === `main:${main.id}`
+        ? `${change.reply}\n${main.message ?? ""}`
+        : change.reply;
     if (change.claim === undefined) delete context[OWNER_WAKE_CLAIM_KEY];
     else context[OWNER_WAKE_CLAIM_KEY] = change.claim;
     return { ...current, context };

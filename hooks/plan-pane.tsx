@@ -1132,11 +1132,11 @@ async function finishWake($: any, command: WakeCommand, token: string, delivered
   return await finalizeWake($, pending) && delivered
 }
 
-async function sendClaimedWake($: any, command: WakeCommand, send: (token: string) => Promise<boolean | undefined>): Promise<boolean> {
+async function sendClaimedWake($: any, command: WakeCommand, send: (token: string, message?: string) => Promise<boolean | undefined>): Promise<boolean> {
   const token = await runWakeCommand($, command('claim'))
   if (!token) return false
-  const prepared = (await runWakeCommand($, command('prepare', token))) === 'ok'
-  const delivered = prepared && await send(token).catch(() => false)
+  const prepared = await runWakeCommand($, command('prepare', token))
+  const delivered = (prepared === 'ok' || prepared?.startsWith('ok\n')) && await send(token, prepared.slice(3) || undefined).catch(() => false)
   // A dispatcher-start turn validates and finishes its own wake after reaching idle.
   return delivered === undefined ? false : finishWake($, command, token, delivered)
 }
@@ -1170,11 +1170,17 @@ async function submitWake($: any, text: string, wakeId: string): Promise<boolean
   }
 }
 
-function sendMainWake($: any, command: WakeCommand, text: string, wakeId: string, onSettled?: (delivered: boolean) => void): Promise<boolean> {
+export function sendMainWake($: any, command: WakeCommand, text: string, wakeId: string, onSettled?: (delivered: boolean) => void): Promise<boolean> {
   return scheduleWake($, async () => {
     let delivered = false
     try {
-      delivered = await sendClaimedWake($, command, () => submitWake($, `${text}\n\nWake ID: ${wakeId}`, wakeId))
+      delivered = await sendClaimedWake($, command, async token => {
+        // An answer recorded after this read can still reach main once: the read
+        // and prompt.submit are separate host operations.
+        const latest = await runWakeCommand($, command('prepare', token))
+        if (latest !== 'ok' && !latest?.startsWith('ok\n')) return false
+        return submitWake($, `${latest.slice(3) || text}\n\nWake ID: ${wakeId}`, wakeId)
+      })
     } finally {
       onSettled?.(delivered)
     }

@@ -2862,14 +2862,14 @@ test('a failed release is logged and retried before the next owner send', async 
   await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
   await $.command.run({ command: 'wf-plan', args: '' })
   await clock.settle()
-  expect(actions).toEqual(['claim-owner-wake', 'prepare-owner-wake', 'release-owner-wake'])
+  expect(actions).toEqual(['claim-owner-wake', 'prepare-owner-wake', 'prepare-owner-wake', 'release-owner-wake'])
   expect(sent).toEqual([])
   await $.command.run({ command: 'wf-plan', args: '' })
   await $.command.run({ command: 'wf-plan', args: '' })
   await clock.settle()
   expect(logs.join('\n')).toContain('release-owner-wake: Error: session lock unavailable')
-  expect(actions, logs.join('\n')).toEqual(['claim-owner-wake', 'prepare-owner-wake', 'release-owner-wake',
-    'release-owner-wake', 'claim-owner-wake', 'prepare-owner-wake', 'confirm-owner-wake'])
+  expect(actions, logs.join('\n')).toEqual(['claim-owner-wake', 'prepare-owner-wake', 'prepare-owner-wake', 'release-owner-wake',
+    'release-owner-wake', 'claim-owner-wake', 'prepare-owner-wake', 'prepare-owner-wake', 'confirm-owner-wake'])
   expect(sent).toMatchObject([{ to: SID, text: 'spawn the dispatcher\n\nWake ID: retry' }])
 })
 
@@ -3001,10 +3001,10 @@ test('refresh recovers an owner wake after reload cancels its scheduled delivery
   await started.promise
   await clock.advance(15_000)
   expect(submissions).toBe(1)
-  expect(actions).toEqual(['claim-owner-wake', 'prepare-owner-wake'])
+  expect(actions).toEqual(['claim-owner-wake', 'prepare-owner-wake', 'prepare-owner-wake'])
   active.resolve()
   await clock.settle()
-  expect(actions).toEqual(['claim-owner-wake', 'prepare-owner-wake', 'confirm-owner-wake'])
+  expect(actions).toEqual(['claim-owner-wake', 'prepare-owner-wake', 'prepare-owner-wake', 'confirm-owner-wake'])
   expect(sent).toMatchObject([{ to: SID, text: 'refill the dispatcher\n\nWake ID: reloaded-owner' }])
 })
 
