@@ -289,7 +289,7 @@ function resumePicks(awaiting: readonly AwaitingLine[]): TreeGroup<QueueLine>[] 
  * supply ready and unblocked groups, of which Next holds the first `NEXT_PICKS`. The pane height only affects how many of the selected rows are open.
  * Every other pending, unparked line (kept out by `after:`, overlap, owner, exclusive or a hold) is in Waiting, once, in the picker's order (`admitIds`),
  * as a tree by the same rule: a line kept out only by one pending line that is itself in Waiting hangs under it, any other waits as a root
- * with its reason (a line the reserve-only window leaves out says `ready`). Next + Waiting is every pending line that is not parked, plus the answered waits Next resumes;
+ * with its reason. Older snapshots can add omitted ready lines with `ready` as their reason. Next + Waiting is every pending line that is not parked, plus the answered waits Next resumes;
  * `nextPending` leaves those out, so `nextPending + waitingCount` is `pending`.
  */
 export function planLayout(q: QueueView): PlanLayout {

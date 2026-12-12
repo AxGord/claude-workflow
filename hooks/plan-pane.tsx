@@ -270,7 +270,7 @@ export function queueView(file: string, api: { batchSize: number; windowWakePend
       .filter(l => l.isParked)
       .sort((a, b) => (admitOrder.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (admitOrder.get(b.id) ?? Number.MAX_SAFE_INTEGER))
       .map(l => ({ id: l.id, why: (notesOf.get(l.id) ?? '').replace(/^⏸\s*/, ''), difficulty: l.difficulty, priority: l.priority ?? '' })),
-    // every pending, unparked line (ready ones too) by the same order: where the pane places a ready line that Next, cut at the window, leaves out
+    // every pending, unparked line (ready ones too) in the same order: orders the lines the pane merges into Waiting
     admitIds: pending
       .filter(l => !l.isParked)
       .sort((a, b) => (admitOrder.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (admitOrder.get(b.id) ?? Number.MAX_SAFE_INTEGER))

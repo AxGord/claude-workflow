@@ -341,7 +341,7 @@ A queue is a YAML file the engine admits from: top-level keys are the header —
 
 The plan pane's Next lists the tasks the picker would admit, in its order: answered waits first, then
 admissible pending tasks by priority and queue order (a task kept out only by the window or reserve is one);
-five rows are open and the rest fold under `+N more`. GET `/api/queue` supplies `next` with one short
+five rows are open and the rest fold under `+N more` in Next, not Waiting. GET `/api/queue` supplies `next` with one short
 picker refusal per blocked row, such as `after <ID> (awaiting you)`, `overlap <ID>: <path>`, or `paused`:
 the preview ignores window and reserve capacity, even when paused. If no pending task is admissible, Next shows the first five blocked tasks with their reasons; Waiting holds the rest. Tasks with git-ignored touches stay in Waiting.
 The pane header counts parked and parent-run pending tasks separately from pending; its Waiting tab shows the Parked group.
