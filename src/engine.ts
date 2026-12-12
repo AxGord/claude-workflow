@@ -1124,9 +1124,13 @@ export class Engine {
     }
 
     if (
-      frame.workflow === "engine-task" &&
       frame.current_state === "blocked" &&
-      transitionName === "parent_fix"
+      transitionName === "parent_fix" &&
+      (frame.workflow === "engine-task" ||
+        (requested === "parent_fix" &&
+          this._loader.usesBundledBatchParentFix(
+            this._resolveState(session, frame.workflow, requested),
+          )))
     ) {
       const brief = keys.find(([key]) => key === "parent_fix_brief")?.[1];
       if (typeof brief !== "string" || brief.trim() === "") {

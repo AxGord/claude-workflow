@@ -113,7 +113,7 @@ describe("driver (pure)", () => {
 describe("batch-task links (template text)", () => {
   const def = () => new Loader(TEMPLATES, tmp(), null).get("batch-task")!;
   const flat = (state: "work" | "review") =>
-    render(def().states[state].prompt!, { visits: { [state]: 1 }, context: {} }).replace(
+    render(def().states[state].prompt!, { cycle_visits: { [state]: 1 }, context: {} }).replace(
       /\s+/g,
       " ",
     );
@@ -124,7 +124,7 @@ describe("batch-task links (template text)", () => {
       "`link_agent({session_id: W, agent_id: <its id>})` (the engine records it as this visit's agent); context_set `worker_agent` = its id.",
     );
     expect(work).toContain(
-      "the values this prompt rendered are the first visit's: read each one it uses from P's context now (`status` with `key`) — `model_fix` / `effort_fix` (a fix round's worker; empty — no difficulty, or a table without a `fix` stage — = `model` / `effort`) against `worker_model` (stored as `model/effort`), and `worker_agent`, `worker_session`:",
+      "Read `model_fix` / `effort_fix` (a fix round's worker; empty — no difficulty, or a table without a `fix` stage — = `model` / `effort`) against `worker_model` (stored as `model/effort`), and `worker_agent`, `worker_session`:",
     );
     expect(work).toContain(
       "SendMessage `worker_agent` with the cause: its one line plus \"read <its file> whole\" (never the file's text pasted); then `link_agent({session_id: <worker_session>, agent_id: <worker_agent>})` again — it marks the worker as this visit's;",
@@ -216,9 +216,8 @@ describe("batch-task links (template text)", () => {
     expect(md).toContain(
       "Gone → at `work`, check the tree: its commit on `batch/<ID>` and a clean worktree",
     );
-    expect(md).not.toContain("At `review`");
     expect(md).toContain(
-      "at `review` none is ever current: always spawn a fresh reviewer, whatever review.md holds",
+      "At `review`, follow the executor instructions first. The Claude reviewer has no session or link, so spawn a fresh one for a Claude row, whatever review.md holds.",
     );
     expect(md).toContain(
       "3. Otherwise spawn a fresh agent with the prompt's text on the SAME session the current agent is linked to",

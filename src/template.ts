@@ -1,4 +1,4 @@
-const TEMPLATE_RE = /\{\{([a-zA-Z0-9_.]+)\}\}/g;
+const TEMPLATE_RE = /\{\{\??([a-zA-Z0-9_.]+)\}\}/g;
 
 function resolve(obj: unknown, path: string): unknown {
   let cur: unknown = obj;

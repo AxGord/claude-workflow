@@ -75,12 +75,14 @@ export function stageOfKey(key: string, prefix: "model" | "effort"): string | un
   return STAGE_NAME.test(name) && !RESERVED_STAGES.has(name) ? name : undefined;
 }
 
-/** The stage names a state's text reads as `context.model_<x>` / `context.effort_<x>`. */
-export function stagesRead(state: unknown): string[] {
+/** A state's model/effort stage references, with optional reads included for run attribution. */
+export function stagesRead(state: unknown, requiredOnly = false): string[] {
+  const text = JSON.stringify(state ?? null);
+  const reads = requiredOnly
+    ? text.replace(/\{\{\?context\.(?:model|effort)_[a-z][a-z_]*\}\}/g, "")
+    : text;
   const names = new Set<string>();
-  for (const m of JSON.stringify(state ?? null).matchAll(
-    /context\.(?:model|effort)_([a-z0-9_]+)/g,
-  )) {
+  for (const m of reads.matchAll(/context\.(?:model|effort)_([a-z0-9_]+)/g)) {
     if (m[1] !== "step" && m[1] !== "reached") names.add(m[1]);
   }
   return [...names];
@@ -218,7 +220,7 @@ function undeclaredStages(
   t: ModelTable,
   states: Readonly<Record<string, StateDefinition>>,
 ): string[] {
-  const read = new Set(Object.values(states).flatMap(stagesRead));
+  const read = new Set(Object.values(states).flatMap(state => stagesRead(state, true)));
   return [...read].filter(name => !Object.hasOwn(t.stages, name));
 }
 

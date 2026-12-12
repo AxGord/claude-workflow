@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { ZodError } from "zod";
 import { resetDeliveredPrompts } from "./tools.js";
-import type { WorkflowDefinition, WorkflowFile } from "./types.js";
+import type { StateDefinition, WorkflowDefinition, WorkflowFile } from "./types.js";
 import {
   ResolvedWorkflowSchema,
   WorkflowFileSchema,
@@ -119,6 +119,11 @@ export function describeSchemaError(file: string, err: ZodError): string {
 }
 
 export class Loader {
+  // Shared by project loaders. Session snapshots keep these objects across reloads.
+  private static readonly _batchParentFixInputs = new WeakSet<
+    NonNullable<StateDefinition["context_set"]>
+  >();
+
   private readonly _bundledDir: string | null;
   private readonly _globalDir: string;
   private readonly _projectDir: string | null;
@@ -164,6 +169,15 @@ export class Loader {
   public getAll(): Map<string, WorkflowDefinition> {
     this._syncTrust();
     return new Map(this._workflows);
+  }
+
+  /** Does this action retain the bundled batch-task write that consumes a fresh brief? */
+  public usesBundledBatchParentFix(state: StateDefinition | undefined): boolean {
+    return (
+      state?.type === "exec" &&
+      state.context_set !== undefined &&
+      Loader._batchParentFixInputs.has(state.context_set)
+    );
   }
 
   public names(): string[] {
@@ -237,7 +251,7 @@ export class Loader {
     for (const [tier, entries] of this._tiers.entries()) {
       const entry = [...entries.values()].find(e => e.file === file);
       if (!entry) continue;
-      const wf = Loader._resolveWorkflow(this._tiers, entry.def.name, tier);
+      const wf = Loader._resolveWorkflow(this._tiers, entry.def.name, tier, this._bundled.tier);
       const errors = this._validate(wf);
       if (errors.length > 0) throw new Error(errors.join("; "));
       return wf;
@@ -378,7 +392,7 @@ export class Loader {
         found = Loader._find(tiers, name, found.tier - 1)
       ) {
         try {
-          const merged = Loader._resolveWorkflow(tiers, name, found.tier);
+          const merged = Loader._resolveWorkflow(tiers, name, found.tier, this._bundled.tier);
           const errors = this._validate(merged);
           if (errors.length === 0) {
             for (const w of stationWarnings(merged)) console.error(w);
@@ -419,10 +433,21 @@ export class Loader {
     this._broken = failures;
   }
 
-  private static _resolveWorkflow(tiers: readonly Tier[], name: string, tier: number) {
-    return ResolvedWorkflowSchema.parse(
-      Loader._expandRules(Loader._resolve(tiers, name, tier, [])),
-    );
+  private static _resolveWorkflow(
+    tiers: readonly Tier[],
+    name: string,
+    tier: number,
+    bundled?: Tier,
+  ) {
+    const merged = Loader._resolve(tiers, name, tier, []);
+    const resolved = ResolvedWorkflowSchema.parse(Loader._expandRules(merged));
+    // The merged definition shares the original action until an heir replaces it.
+    // Keep that provenance on the parsed action's context writes.
+    const bundledAction = bundled?.get("batch-task")?.def.states?.parent_fix;
+    const fixInput = resolved.states.parent_fix?.context_set;
+    if (bundledAction && merged.states?.parent_fix === bundledAction && fixInput)
+      Loader._batchParentFixInputs.add(fixInput);
+    return resolved;
   }
 
   /** The highest tier at or below `maxTier` that defines `name`. */
@@ -449,7 +474,7 @@ export class Loader {
     name: string,
     maxTier: number,
     chain: readonly string[],
-  ): object {
+  ): Omit<WorkflowFile, "extends"> {
     const found = Loader._find(tiers, name, maxTier);
     if (!found) {
       const from =
@@ -468,7 +493,7 @@ export class Loader {
       baseName,
       baseName === name ? found.tier - 1 : tiers.length - 1,
       [...chain, link],
-    ) as WorkflowFile;
+    );
     return {
       name: own.name,
       description: own.description ?? base.description,

@@ -22,7 +22,7 @@ describe("worker ancestry through a non-node hop", () => {
       const probe = path.join(dir, "probe.cjs");
       fs.writeFileSync(probe, PROBE_SOURCE);
       const inner = path.join(dir, "inner.js");
-      fs.writeFileSync(inner, "");
+      fs.writeFileSync(inner, 'console.log("inner result");');
       const worker = path.join(dir, "workers", "forks.js");
       // `; exit $?` keeps the shell alive as a non-node process, as dash does under npm exec on Linux;
       // the node path and the script travel as the shell's arguments, so a path with a space stays one word
@@ -35,6 +35,7 @@ describe("worker ancestry through a non-node hop", () => {
         timeout: 30_000,
       });
       expect(r.status).toBe(0);
+      expect(r.stdout.trim()).toBe("inner result");
       const recs = fs
         .readFileSync(log, "utf8")
         .split("\n")

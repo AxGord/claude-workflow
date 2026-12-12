@@ -6,8 +6,9 @@ import { describe, expect, it } from "vitest";
 import { spawnChild } from "./test-helpers.js";
 
 // ENG-TEST-CHILD-SPAWN-TIMEOUT-CLEANUP: the tests that spawn a child vitest must remove the temp
-// directories they make, and give the child a timeout that fails with its own output. This runs src/test-child-vitest.test.ts (which itself runs
-// src/test-git-no-sign.test.ts) with TMPDIR pointing at a fresh directory and reads what is left.
+// directories they make and give the child a timeout that fails with its own output. This runs
+// src/test-child-vitest.test.ts (which itself runs src/test-git-no-sign.test.ts) with TMPDIR pointing
+// at a fresh directory and reads what is left.
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 describe("tests that spawn a child vitest clean up after themselves", () => {
@@ -27,7 +28,8 @@ describe("tests that spawn a child vitest clean up after themselves", () => {
         {
           cwd: ROOT,
           env: { ...process.env, TMPDIR: tmp },
-          timeout: 240_000,
+          // Allow the child's 600 s setup guard plus Vitest startup and teardown.
+          timeout: 660_000,
         },
       );
       expect(r.status, r.stdout + r.stderr).toBe(0);
@@ -36,7 +38,7 @@ describe("tests that spawn a child vitest clean up after themselves", () => {
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
-  }, 280_000);
+  }, 720_000);
 
   it("spawnChild fails a hung child at its timeout, with the child's own output", () => {
     const hang = 'process.stderr.write("child says hello\\n"); setTimeout(() => {}, 60000)';

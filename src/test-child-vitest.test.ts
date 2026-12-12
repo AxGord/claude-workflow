@@ -59,6 +59,7 @@ beforeAll(() => {
       timeout: 540_000,
     },
   );
+  expect(child.stdout).toContain('probe {"noise": true}');
   expect(fs.existsSync(out), `child exited ${child.status}\n${child.stdout}\n${child.stderr}`).toBe(
     true,
   );

@@ -212,6 +212,14 @@ Set `lessons_every` through `queue_header` or `wf-queue`. It also covers task sy
 the model table, drivers, agent types, the curator (`wf-curator`; hygiene at `queue_add`), and the routing census
 (`wf-routing-census`).
 
+An `executor: codex` queue task can use the bundled `batch-task` paths for work,
+fix rounds, review and verification. A workflow that extends `batch-task` inherits those
+paths and uses the execute row for fixes when its table omits `fix`. The bundled `parent_fix`
+route from `blocked` takes a fresh `parent_fix_brief` to run a Codex fix, check and build
+the branch, and review the exact synced tip. Heirs that keep the bundled repair action
+also pass the brief in the transition. Custom repair actions can consume a stored brief.
+See [Codex stages](docs/queue.md#codex-paths-in-batch-task) for the routes.
+
 ## Contributing
 
 Run the full leased check before committing. README prose is checked with

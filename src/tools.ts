@@ -956,7 +956,7 @@ export function registerTools(
             .record(z.unknown())
             .optional()
             .describe(
-              "Context keys to write before the transition, in the given order, each as context_set would; all or nothing with the transition. An engine-task parent_fix requires a nonempty parent_fix_brief in this call's set. On a root close or stop, a nonempty fail_note records an ownership-checked queue failure to apply at a root terminal without queue_mark, even after cleanup steps. An in-place retry clears that decision.",
+              "Context keys to write before the transition, in the given order, each as context_set would; all or nothing with the transition. The parent_fix transition from blocked requires a nonempty parent_fix_brief in this call's set for engine-task and workflows taking the bundled batch-task repair action. On a root close or stop, a nonempty fail_note records an ownership-checked queue failure to apply at a root terminal without queue_mark, even after cleanup steps. An in-place retry clears that decision.",
             ),
           actor: z.string().optional().describe("Identity of the agent performing this action"),
           force: z.boolean().optional().describe(FORCE_DESCRIPTION),

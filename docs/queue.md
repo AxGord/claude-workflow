@@ -403,11 +403,11 @@ The child is `batch-task`:
 
 1. `claim`;
 2. `project_prepare` (worktree);
-3. `work` (one worker agent, its session linked);
+3. `work` (a linked Claude worker session or a Codex run on the execute or fix row);
 4. `work_check` (exec: one clean commit on the branch, no rebase left in progress; the shell-less `workflow:driver` runs no git itself);
 5. `sync` (exec under the land lock: the branch rebased onto the repo's branch, § Sync and the land), then `sync_rebuild` (exec: the header's `sync_build:`);
 6. `review_scope` (exec: the diff's class);
-7. `review` (one `workflow:reviewer` agent, read-only, no session of its own; FIXES → `work`);
+7. `review` (a read-only Claude or Codex reviewer, with verification on later rounds; FIXES → `work`);
 8. `project_land` (the land + `land_test` under the repo's land lock). Its exit 4 prints the repo state, and a timeout goes to `land_timeout`; `stop` goes through `stop_state`, an exec that records `repo_state`;
 9. `mark_done`;
 10. `cleanup` (the worktree, then the branch: an ancestor of HEAD, or found by its `Slice: <ID>` trailer on HEAD's history; neither → kept).
@@ -569,6 +569,23 @@ model_table:
 - Taken as Codex, the stage's keys are `model_<stage>` = `codex:<id>`, `effort_<stage>`, `account_<stage>` (the first configured account) and `accounts_<stage>` (all account names, comma-joined). Execute also has the bare keys. Configured bands also give `codex_account_chain_<stage>` and `codex_account_chain` as JSON launch entries. Fallbacks clear the account keys.
 - In `claude` mode, a nonempty `executor_fallback` puts every Codex row of the task on its fallback. The `model` history line names the reason.
 
+#### Codex paths in `batch-task`
+
+The bundled `work` prompt routes a selected `codex:` model through `codex` to `work_codex`
+or through `codex_fix` to `fix_codex`. A fix uses the `fix` row when present and the execute
+row otherwise. `codex_fix` takes the cause in `set.fix_cause`. A Codex FIXES verdict files the
+fix list and returns to `work`. A stopped sync rebase also offers `codex_fix` from `sync_conflict`.
+
+The bundled `review` prompt offers `codex` to `review_codex` for the first review and
+`codex_verify` to `review_verify_codex` for verification. Both review the exact tip recorded
+by `sync`. MERGE proceeds to the owner gate or land. FIXES on the third review blocks.
+A failed stage follows the configured Codex failure policy.
+
+An `extends: batch-task` workflow inherits these states and routes. A replacement for
+`work`, `review`, `sync_conflict` or `blocked` must carry the corresponding prompt and
+routes if it needs the Codex path. A replacement work check or sync chain must pass
+the synced commit as `reviewed_sha` before review.
+
 #### An account chain
 
 A Codex row's `account`, and `codex.default_account`, may be an ordered list: `["codex-w1", "codex-main"]`. A single name stays valid. Every name must be one `codex.accounts` maps; the error names the missing one.
@@ -590,6 +607,15 @@ The route uses the configured Codex fix chain, including its limit waits, retrie
 After the worktree check and a green gate, the exact tip goes through the parent-directed review path.
 Each accepted fix starts a fresh four-visit parent review budget.
 Each task gets two parent fix rounds. Further requests return to `blocked` with the reason.
+
+In `batch-task`, use the same `parent_fix` transition and `set.parent_fix_brief` from
+`blocked`. The selected fix or execute row must be on Codex. The branch must change and
+pass `work_check`, `sync` and the queue's `sync_build` if configured. Review starts fresh
+on the synced tip. Each task gets two parent fixes, each with a fresh three-visit review budget.
+
+Heirs that keep the bundled route also require a brief on each call. The bundled
+`parent_fix` action copies the brief to `fix_cause` and clears `parent_fix_brief`.
+Custom repair actions can consume a brief stored before the transition.
 
 #### When every account is limited
 
@@ -857,7 +883,7 @@ driver:
   - the prompt filled with the session id, `context.task`, `context.queue_file` — the session's own, else its parent's — and the instructions' path;
   - then the `link_agent` to make.
 - A missing instructions file is named there as a WARNING; a bare name that is no shipped driver fails the load. A heir inherits `driver:` unless it sets its own whole.
-- `start({ …, context: { task, queue_file, difficulty } })` starts the session with those context keys (`difficulty` goes through the `model_table`, outside 1..10 refused; `cwd` / `claude_code_pid` / `claude_code_pid_start` / `project` / `project_root` are the engine's: refused), so the dispatcher spends no calls on the claim's bookkeeping.
+- `start({ …, context: { task, queue_file, difficulty } })` starts the session with those context keys. The dispatcher includes `executor` when admission supplies it. The model table uses `difficulty` from 1 to 10. The engine reserves `cwd`, `claude_code_pid`, `claude_code_pid_start`, `project` and `project_root`.
 - `start({ …, reply: "id" })` answers `SESSION: <id> @ <state>` and nothing else (a `driver:` workflow's DRIVER block still follows).
   - The state's prompt and the workflow rules are left out, for a parent that starts a child only to hand its id on; the child's own agent reads the prompt with `status`.
   - Without `reply` the answer is the full prompt as before. Only the value `id` exists.

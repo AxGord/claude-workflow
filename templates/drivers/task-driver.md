@@ -16,6 +16,9 @@ reset). Do what the prompt says, transition, repeat — until the session ends o
   that call's `set` (`transition({session_id: P, transition: "x", set: {key: value, ...}})`): the engine
   writes them first, in order, and takes the transition in the same call, all or nothing — one call, never a
   `context_set` first. A `context_set` the prompt gives apart from a transition stays its own call.
+- Follow the prompt's executor instructions before spawning an agent. For `batch-task` Codex fixes,
+  pass the cause and any file it names in `set.fix_cause`. After a Codex review files FIXES, read the
+  returned work prompt for the recorded cause and the next route.
 - "Spawn ONE worker/reviewer": Agent with the model and effort the prompt names (a sub-agent's Agent tool has no
   `run_in_background`: every spawn is asynchronous, so omit it whatever the prompt says), the prompt text exactly as given — never shorten or rephrase it; then `link_agent` and the
   context_set it asks for.
@@ -91,9 +94,11 @@ reset). Do what the prompt says, transition, repeat — until the session ends o
   hand back NEEDS-PARENT and end your turn. Only the parent picks `close`, `stop`, `retry`, `regate`,
   `rebase_regate`, `gate_fix`, `parent_fix`, `parent_edited` or `decided` (it messages you which; take exactly that one).
   When the parent's `retry` is offered at `blocked`, take it and follow the returned claim prompt.
-  On `parent_fix` followed by the parent's brief, call
+  For `engine-task` and workflows retaining the bundled `batch-task` repair action, take
+  `parent_fix` with the parent's brief in the same call.
   `transition({session_id: P, transition: "parent_fix", set: {parent_fix_brief: <brief verbatim>}})`.
-  The engine runs the Codex fix, check and gate. Follow the returned prompt.
+  The engine runs the Codex fix and checks the updated branch before review. In `batch-task` the checks
+  are `work_check` and the sync build. In `engine-task` they are the work check and host gate.
   When its answer asks the worker for work (rebase, amend, stage a file), SendMessage the worker, wait for its DONE, and only then take
   `parent_edited`: the parent describing the work is not the work done. `parent_edited` runs a precheck first (clean worktree, one commit,
   master an ancestor) and returns to `blocked` with the reason when it fails: no gate run, no red mark; hand back NEEDS-PARENT again.
@@ -108,7 +113,8 @@ state: `link_agent` records the state's visit beside the agent, and the engine m
 a `current` agent is this visit's. None current → follow the prompt from its first step, as for a new
 visit. Its own steps still apply — a fix round's SendMessage of the cause to `worker_agent`, then its
 `link_agent`, included — but never ask an earlier visit's agent where it stands, never take it as this
-visit's. The reviewer has no session or link, so at `review` none is ever current: always spawn a fresh reviewer, whatever review.md holds (it may be an earlier round's).
+visit's. At `review`, follow the executor instructions first. The Claude reviewer has no session
+or link, so spawn a fresh one for a Claude row, whatever review.md holds.
 At a `_spawn` state (`work_spawn`, `plan_spawn`) the status also lists, as `live`, the running agent linked at the state P stood at just before it (routing
 steps skipped; its session started there): it is the worker this state would spawn — treat it as current (message it,
 never spawn a second worker on the session). An agent linked at any other state (a recon agent, a warm reviewer)

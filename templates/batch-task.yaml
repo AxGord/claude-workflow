@@ -1,7 +1,8 @@
 name: batch-task
-description: "One task of a `batch` queue — a child session a cheap DRIVER agent runs for the batch dispatcher (`driver:`): claim (the line's difficulty → model/effort by model_table) → project_prepare [exec: a worktree beside the repo] → work (one worker agent) → work_check [exec: one clean commit on the branch] → sync [exec under the repo's land lock: the branch rebased onto the repo's branch (the header's merge_driver); a conflict → sync_conflict, the worker resolves the stopped rebase] → sync_rebuild [exec: the header's sync_build, until it is green on the tip] → review_scope [exec: the diff's class → the reviewer's model] → review (one reviewer agent; FIXES → work) → look_route [exec: a line with `human_gate:` not yet passed → owner_look, a human wait that frees the window slot until the owner answers go / fix / close] → project_land [exec under the repo's land lock: the header's land_mode, linear (default: rebased again when the branch moved, one commit with a `Slice: <ID>` trailer, a fast-forward) or merge (--no-ff); then the queue's land_test] → mark_done [exec: `[x]` + the record_file line] → lessons_file [exec: the agents' lesson records → queue lines / triage rows, never fails the land] → cleanup [exec] → done. A project overrides project_prepare / project_land through `extends: batch-task`."
+description: "One task of a `batch` queue — a child session a cheap DRIVER agent runs for the batch dispatcher (`driver:`): claim (the line's difficulty → model/effort by model_table) → project_prepare [exec: a worktree beside the repo] → work (Claude worker or Codex execute/fix) → work_check [exec: one clean commit on the branch] → sync [exec under the repo's land lock: the branch rebased onto the repo's branch (the header's merge_driver); a conflict → sync_conflict, the worker resolves the stopped rebase] → sync_rebuild [exec: the header's sync_build, until it is green on the tip] → review_scope [exec: the diff's class → the reviewer's model] → review (Claude reviewer or Codex review/verification; FIXES → work) → look_route [exec: a line with `human_gate:` not yet passed → owner_look, a human wait that frees the window slot until the owner answers go / fix / close] → project_land [exec under the repo's land lock: the header's land_mode, linear (default: rebased again when the branch moved, one commit with a `Slice: <ID>` trailer, a fast-forward) or merge (--no-ff); then the queue's land_test] → mark_done [exec: `[x]` + the record_file line] → lessons_file [exec: the agents' lesson records → queue lines / triage rows, never fails the land] → cleanup [exec] → done. The parent can take parent_fix from blocked with a brief. A project overrides project_prepare / project_land through `extends: batch-task`."
 initial: claim
-max_transitions: 60
+# Allow the Codex exec chains and two parent-directed recovery rounds.
+max_transitions: 160
 
 # The line's `difficulty:` (1..10) → the model and effort of EVERY stage: context_set `difficulty` and
 # the engine writes `model_<stage>` / `effort_<stage>` for each stage below, and `model` / `effort`
@@ -58,6 +59,8 @@ driver:
 # Extension points (a heir replaces a state whole and keeps its routes):
 #   project_prepare — stdout = the worktree path alone (→ context.wt); on_success: work, on_error: prepare_failed
 #   project_land    — land the task's branch and verify; "0" → mark_done, "7" → sync_conflict, else land_failed, on_timeout: land_timeout (a heir keeps these routes)
+#   work / review   — keep the executor-first instructions and the codex, codex_fix / codex, codex_verify routes
+#   blocked         — keep parent_fix and its required parent_fix_brief for parent-directed Codex fixes
 # A heir whose work_check routes around `sync` sets `reviewed_sha` (the commit the reviewer reads) itself: `sync` records it here.
 # The session's cwd is the task's repo (the dispatcher starts it there).
 states:
@@ -120,9 +123,17 @@ states:
   work:
     max_visits: 3
     on_exhausted: blocked
+    full_on_revisit: true
     prompt: |-
       {{stderr}}
-      Worktree {{context.wt}} (branch `batch/{{context.task}}`). Visit {{visits.work}} of 3.
+      Worktree {{context.wt}} (branch `batch/{{context.task}}`). Visit {{cycle_visits.work}} of 3.
+      Executor first: on visit 1 with no fix cause use `model` ({{context.model}}). If it starts with
+      `codex:`, take `codex`. On a fix round, read `model_fix` from this session with `status` and `key`
+      (empty → `model`). If the selected model starts with `codex:`, take `codex_fix` with
+      `set: {fix_cause: "<the complete cause, including any report path>"}`.
+      For a review FIXES, include `review_text` and the path it names. For an owner fix, include
+      `owner_words`. A cause already recorded by the workflow is shown here: {{context.fix_cause}}
+      Any cause supplied by the preceding prompt takes precedence. The exec runs the worker and checks the tree.
       First visit — start the worker's session yourself, then hand it to the agent:
       1. `start({workflow: "subagent", parent_session_id: "{{session_id}}", cwd: "{{context.wt}}"})` → W;
          context_set `worker_session` = W.
@@ -146,14 +157,13 @@ states:
 
       3. `link_agent({session_id: W, agent_id: <its id>})` (the engine records it as this visit's agent);
          context_set `worker_agent` = its id.
-      A later visit (a fix round, the cause from the review, the sync, the land or the owner's `fix` answer) arrives as "Revisit #N", and the
-      values this prompt rendered are the first visit's: read each one it uses from P's context now
-      (`status` with `key`) — `model_fix` / `effort_fix` (a fix round's worker; empty — no difficulty, or a
+      A later visit takes the cause from the review, the sync, the land or the owner's `fix` answer.
+      Read `model_fix` / `effort_fix` (a fix round's worker; empty — no difficulty, or a
       table without a `fix` stage — = `model` / `effort`) against `worker_model` (stored as `model/effort`), and `worker_agent`, `worker_session`:
-      - the same `model/effort` → SendMessage `worker_agent` with the cause: its one line plus "read <its file>
+      - the same `model/effort` and a linked worker → SendMessage `worker_agent` with the cause: its one line plus "read <its file>
         whole" (never the file's text pasted); then `link_agent({session_id: <worker_session>, agent_id:
         <worker_agent>})` again — it marks the worker as this visit's;
-      - different model or effort (the fix stage's row, or an escalation, names another) → steps 1–3 again with `model_fix` /
+      - no worker, or different model or effort → steps 1–3 again with `model_fix` /
         `effort_fix` (empty = `model` / `effort`) in place of `model` / `effort`: a fresh worker on the new model, its
         prompt above plus "a fix round of a previous worker's branch: <the cause's line> — read <its file> whole".
       Then END your turn on this task. On the worker's notification: ONE `transition` `check` with
@@ -166,6 +176,8 @@ states:
     transitions:
       check: work_check
       blocked: blocked
+      codex: work_codex
+      codex_fix: fix_codex
 
   work_check:
     type: exec
@@ -182,6 +194,10 @@ states:
       done
       n=$(git log --oneline "HEAD..$branch" 2>/dev/null | wc -l | tr -d ' ')
       dirty=$(git -C "$WT" status --porcelain)
+      if [ -n "$PARENT_FIX_BASE" ] && [ "$(git rev-parse "$branch")" = "$PARENT_FIX_BASE" ]; then
+        echo "not ready: the parent-directed fix left $branch at the original tip $PARENT_FIX_BASE"
+        exit 3
+      fi
       # A fix round is open when a review text exists and its verdict is not MERGE: the worker's branch still at the
       # reviewed commit means the fix list never reached it. The refusal prints the last 8000 bytes of the review (the
       # verdict and its list close the text), because work_unready forwards only this stdout.
@@ -202,7 +218,10 @@ states:
       WT: "{{context.wt}}"
       TEXT: "{{context.review_text}}"
       REVIEWED: "{{context.reviewed_sha}}"
+      PARENT_FIX_BASE: "{{context.parent_fix_base}}"
     timeout: 60000
+    context_set:
+      parent_fix_base: ""
     on_success: sync
     on_error: work_unverified
 
@@ -279,7 +298,9 @@ states:
     prompt: |-
       {{stdout}}
       The rebase of `batch/{{context.task}}` onto the repo's branch stopped on a conflict in {{context.wt}}: the rebase is
-      left STOPPED there, not aborted. Read `worker_agent` from this session's context (`status` with key) and SendMessage
+      left STOPPED there, not aborted. Read `model_fix` from this session with `status` and `key` (empty → `model`).
+      If the selected model starts with `codex:`, take `codex_fix` with the instructions below verbatim in
+      `set.fix_cause`. Otherwise read `worker_agent` and SendMessage
       it (gone → a fresh worker: steps 1–3 of `work`, with this as its cause) with exactly:
 
             The rebase of your branch batch/{{context.task}} onto the repo's branch stopped on a conflict in {{context.wt}}
@@ -294,6 +315,7 @@ states:
     transitions:
       resolved: work_check
       blocked: blocked
+      codex_fix: fix_codex
 
   sync_failed:
     prompt: |-
@@ -326,9 +348,13 @@ states:
   review:
     max_visits: 3
     on_exhausted: blocked
-    prompt: |-
+    full_on_revisit: true
+    prompt: &review_prompt |-
       {{stderr}}
-      Review {{visits.review}} of 3 of {{context.task}} (branch `batch/{{context.task}}`, worktree {{context.wt}}).
+      Review {{cycle_visits.review}} of 3 of {{context.task}} (branch `batch/{{context.task}}`, worktree {{context.wt}}).
+      Executor first: use `review_model` on visit 1 and `model_review_verify` on later visits, with the
+      fallbacks below. If the selected model starts with `codex:`, take `codex` for `review_model` or
+      `codex_verify` for `model_review_verify`. The exec files the answer and returns the next step.
       1. Spawn ONE reviewer: Agent, `subagent_type: "workflow:reviewer"` (the read-only type: no workflow tools,
          so it has no session of its own), model {{context.review_model}}, effort {{context.review_effort}} (both
          empty → {{context.model}}, {{context.effort}}); from review 2 on (a verification of the fixes)
@@ -336,7 +362,7 @@ states:
          keep the above); prompt:
 
            You review task {{context.task}} of {{context.queue_file}}, read-only: its line is the brief, the
-           change is `git -C {{context.cwd}} diff HEAD...batch/{{context.task}}`; the change's working tree is
+           change is `git -C {{context.cwd}} diff HEAD...{{context.reviewed_sha}}`; the change's working tree is
            {{context.wt}}: read the sources there. You have no workflow session: call no workflow tool. Your review is a
            FILE: write, with the Write tool, /tmp/wf-batch-logs/{{context.task}}/review.md (the verdict, the reasons; for FIXES the full fix list;
            a section `## Notes (non-blocking)` with the follow-ups you saw, `none` when empty; when review.md already exists (an earlier round), carry its `## Notes (non-blocking)` items into the new file; the Write tool creates the dir). Your LAST step is ONE SubagentHandback call with ONE line: `VERDICT MERGE|FIXES|REJECT <one-line summary>
@@ -355,6 +381,372 @@ states:
       land: look_route
       fix: work
       reject: blocked
+      codex: review_codex
+      codex_verify: review_verify_codex
+
+  work_codex:
+    type: exec
+    station: false
+    command: "true"
+    context_set:
+      codex_stage: execute
+      codex_model: "{{context.model}}"
+      codex_effort: "{{context.effort}}"
+      codex_account: "{{context.accounts}}"
+      codex_chain: "{{context.codex_account_chain}}"
+      fix_cause: ""
+    on_success: batch_codex_worker_brief
+    on_error: blocked
+
+  fix_codex:
+    type: exec
+    station: false
+    # Keep model, effort and launch accounts together when the execute row supplies the fix.
+    command: |-
+      if [ -n "$FIX_MODEL" ]; then
+        printf '%s\n' "$FIX_MODEL" "$FIX_EFFORT" "$FIX_ACCOUNTS" "$FIX_CHAIN"
+      else
+        printf '%s\n' "$MODEL" "$EFFORT" "$ACCOUNTS" "$CHAIN"
+      fi
+    env:
+      FIX_MODEL: "{{?context.model_fix}}"
+      FIX_EFFORT: "{{?context.effort_fix}}"
+      FIX_ACCOUNTS: "{{context.accounts_fix}}"
+      FIX_CHAIN: "{{context.codex_account_chain_fix}}"
+      MODEL: "{{context.model}}"
+      EFFORT: "{{context.effort}}"
+      ACCOUNTS: "{{context.accounts}}"
+      CHAIN: "{{context.codex_account_chain}}"
+    context_set:
+      codex_stage: fix
+      codex_model: "{{stdout_lines.0}}"
+      codex_effort: "{{stdout_lines.1}}"
+      codex_account: "{{stdout_lines.2}}"
+      codex_chain: "{{stdout_lines.3}}"
+    on_success: batch_codex_worker_brief
+    on_error: blocked
+
+  batch_codex_worker_brief:
+    type: exec
+    station: false
+    command: "true"
+    context_set:
+      codex_brief: |-
+        You are the worker of task {{context.task}}. Read its full entry in {{context.queue_file}} and the
+        project's instructions. Work only in {{context.wt}} on batch/{{context.task}}. Read the queue without
+        editing it. Leave one clean commit on the branch. On a fix round, amend the existing commit after
+        reading the complete cause and any file it names. Check the on-disk state first so you do not repeat
+        work that is already applied. Do not edit the main checkout {{context.cwd}} or push.
+        Run the project's checks in the foreground and finish them before returning. Write your report to
+        {{context.wt}}.log/report.md (handoff.md if blocked). Include the change, checks, and sections
+        "Follow-up not done", "Tool defect found", and "Open". On a fix round carry forward any still-open items.
+        Your final message starts with DONE <sha> or BLOCKED <reason> and names your report. Put lesson records,
+        if any, on one line beginning LESSONS: followed by the queue's one-line JSON.
+        Fix cause (empty on the first round): {{context.fix_cause}}
+    on_success: batch_codex_mode
+    on_error: blocked
+
+  review_codex:
+    type: exec
+    station: false
+    command: "true"
+    context_set:
+      codex_stage: review
+      codex_model: "{{context.review_model}}"
+      codex_effort: "{{context.review_effort}}"
+      codex_account: "{{context.accounts_review}}"
+      codex_chain: "{{context.codex_account_chain_review}}"
+    on_success: batch_codex_review_brief
+    on_error: blocked
+
+  review_verify_codex:
+    type: exec
+    station: false
+    command: "true"
+    context_set:
+      codex_stage: review_verify
+      codex_model: "{{context.model_review_verify}}"
+      codex_effort: "{{context.effort_review_verify}}"
+      codex_account: "{{context.accounts_review_verify}}"
+      codex_chain: "{{context.codex_account_chain_review_verify}}"
+    on_success: batch_codex_review_brief
+    on_error: blocked
+
+  batch_codex_review_brief:
+    type: exec
+    station: false
+    command: |-
+      case "$TASK" in ''|*[!A-Za-z0-9._-]*) exit 2;; esac
+      if [ -z "$TIP" ] || [ "$(git rev-parse "batch/$TASK")" != "$TIP" ] ||
+         [ "$(git -C "$WT" rev-parse HEAD)" != "$TIP" ]; then
+        echo "The worktree and branch must still be at the synced review tip: $TIP" >&2
+        exit 1
+      fi
+    env:
+      TASK: "{{context.task}}"
+      TIP: "{{context.reviewed_sha}}"
+      WT: "{{context.wt}}"
+    context_set:
+      codex_brief: |-
+        Review task {{context.task}} read-only. Read its brief in {{context.queue_file}}. Review the exact synced
+        commit {{context.reviewed_sha}}, using git -C {{context.cwd}} diff HEAD...{{context.reviewed_sha}} and
+        the source in {{context.wt}}. Call no workflow tool and make no edits or commits.
+        Previous verdict (empty on the first review): {{context.review_text}}
+        If this is a verification round, read the previous review file before reviewing the fixes and check
+        for unresolved items and regressions in the changes. Carry forward any open non-blocking notes.
+        Return MERGE on its own line, or FIXES: on its own line followed by the full numbered fix list.
+        Put any lesson records on one line beginning LESSONS: followed by the queue's one-line JSON.
+    on_success: batch_codex_mode
+    on_error: blocked
+
+  batch_codex_mode:
+    type: exec
+    station: false
+    recheck_on_resume: true
+    command: |-
+      case "$M" in codex:?*) ;; *) echo "No Codex model selected for the $S stage" >&2; exit 1;; esac
+      mode=$("$WF_PLUGIN_ROOT/scripts/wf-codex" --failure-mode --cwd "$PROJECT") || exit 1
+      case "$mode" in claude) exit 0;; wait) exit 10;; *) exit 1;; esac
+    env:
+      PROJECT: "{{project_root}}"
+      M: "{{context.codex_model}}"
+      S: "{{context.codex_stage}}"
+    cases: { "0": batch_codex_run, "10": batch_codex_run_wait }
+    default: blocked
+
+  batch_codex_run:
+    type: exec
+    station: false
+    command: &batch_codex_launch |-
+      mkdir -p "$WT".log || exit 1
+      last="$WT.log/codex-$S.last.md"
+      result="$RUNS.result.json"
+      rm -f "$last" "$result"
+      set --
+      case "$S" in
+        review|review_verify) set -- --agent-type workflow:reviewer --expect-verdict review;;
+        execute|fix) BRIEF="$BRIEF
+      You run non-interactively as a Codex worker. Do not call workflow tools.";;
+      esac
+      if [ -n "$CHAIN" ]; then set -- --chain "$CHAIN" "$@"; else set -- --account "$A" --model "$M" --effort "$E" "$@"; fi
+      out=$("$WF_PLUGIN_ROOT/scripts/wf-codex" "$@" --cwd "$WT" --add-dir "$WT.log" --prompt "$BRIEF" --result "$result" --last-message "$last" 2>"$RUNS.err")
+      rc=$?
+      cat "$RUNS.err" >&2
+      # Emit context on a successful wrapper exit, even when the CLI failed.
+      if [ "$rc" = 0 ] && [ ! -s "$last" ]; then rc=77; fi
+      case "$out" in ''|*[!0-9]*) out=0;; esac
+      node -e '
+        const [file, stage, status, stdout] = process.argv.slice(1);
+        const fs = require("node:fs");
+        const runs = file.slice(0, -".result.json".length);
+        const result = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
+        const ran = result.account ? result.model + "@" + result.account : "unlaunched";
+        const tokens = result.tokens?.total ?? Number(stdout);
+        const report = result.limit_answers ?? [];
+        const reset = result.all_accounts_limited && report.every(a => a.resets_at) ? (result.limit?.resets_at ?? "") : "";
+        const retry = !result.all_accounts_limited ? "some entries did not report a limit" : reset ? "retry " + reset : "no reset reported";
+        const wait = status === "76" ? "codex limit wait: " + stage + " — " + report.map(a => a.account + " " + (a.resets_at ?? "reset not reported")).join(", ") + "; " + retry : "";
+        fs.appendFileSync(runs, stage + " " + ran + " tokens=" + tokens + " exit=" + status + "\n");
+        const total = [...fs.readFileSync(runs, "utf8").matchAll(/ tokens=(\d+) exit=/g)].reduce((sum, m) => sum + Number(m[1]), 0);
+        console.log([status, total, result.account ?? "", result.model ?? "", reset, wait].join("\n"));
+      ' "$result" "$S" "$rc" "$out"
+    env: &batch_codex_env
+      A: "{{context.codex_account}}"
+      CHAIN: "{{context.codex_chain}}"
+      M: "{{context.codex_model}}"
+      E: "{{context.codex_effort}}"
+      S: "{{context.codex_stage}}"
+      WT: "{{context.wt}}"
+      BRIEF: "{{context.codex_brief}}"
+      RUNS: "{{context.wt}}.log/codex-runs-{{session_id}}.txt"
+    timeout: 10800000
+    context_set: &batch_codex_result
+      codex_status: "{{stdout_lines.0}}"
+      tokens_codex: "{{stdout_lines.1}}"
+      codex_ran_stage: "{{context.codex_stage}}"
+      codex_ran_account: "{{stdout_lines.2}}"
+      codex_ran_model: "{{stdout_lines.3}}"
+      codex_retry_at: "{{stdout_lines.4}}"
+      codex_limit_wait: "{{stdout_lines.5}}"
+    on_success: batch_codex_result
+    on_error: batch_codex_failure
+    on_timeout: batch_codex_failure
+
+  batch_codex_run_wait:
+    type: exec
+    station: false
+    command: *batch_codex_launch
+    env: *batch_codex_env
+    # wf-codex bounds the wait and run of each account attempt in wait mode.
+    timeout: 2147483647
+    context_set: *batch_codex_result
+    on_success: batch_codex_result
+    on_error: batch_codex_failure
+    on_timeout: batch_codex_failure
+
+  batch_codex_result:
+    type: exec
+    station: false
+    command: |-
+      case "$RC" in
+        76) exit 76;;
+        0) case "$S" in review|review_verify) exit 10;; esac;;
+        *) echo "Codex $S ended with exit $RC. See $LOG." >&2; exit 1;;
+      esac
+    env:
+      S: "{{context.codex_stage}}"
+      RC: "{{context.codex_status}}"
+      LOG: "{{context.wt}}.log/codex-runs-{{session_id}}.txt"
+    cases: { "0": batch_codex_work_end, "10": batch_codex_review_end, "76": batch_codex_limit_mode }
+    default: batch_codex_failure
+
+  batch_codex_limit_mode:
+    type: exec
+    station: false
+    recheck_on_resume: true
+    command: |-
+      mode=$("$WF_PLUGIN_ROOT/scripts/wf-codex" --failure-mode --cwd "$PROJECT") || exit 1
+      case "$mode" in wait) exit 10;; claude) exit 0;; *) exit 1;; esac
+    env:
+      PROJECT: "{{project_root}}"
+    cases: { "0": batch_codex_failure, "10": codex_wait }
+    default: blocked
+
+  codex_wait:
+    type: exec
+    station: false
+    command: |-
+      printf '%s\n' "$LIMIT_WAIT"
+      case "$LIMIT_WAIT" in *'some entries did not report a limit') exit 1;; esac
+      if [ -z "$LIMIT_WAIT" ]; then exit 0; fi
+      if [ -n "$RESET" ]; then exec "$WF_PLUGIN_ROOT/scripts/wf-codex" --wait-reset "$RESET"; fi
+      if [ -n "$CHAIN" ]; then set -- --chain "$CHAIN"; else set -- --account "$A" --model "$M" --effort "$E"; fi
+      while :; do
+        next=$(node -p 'new Date(Date.now() + 1800000).toISOString()') || exit 1
+        "$WF_PLUGIN_ROOT/scripts/wf-codex" --wait-reset "$next" || exit 1
+        "$WF_PLUGIN_ROOT/scripts/wf-codex" "$@" --cwd "$WT" --prompt 'Reply OK.' >/dev/null
+        rc=$?
+        [ "$rc" = 0 ] && exit 0
+        [ "$rc" = 76 ] || exit "$rc"
+      done
+    env:
+      A: "{{context.codex_account}}"
+      CHAIN: "{{context.codex_chain}}"
+      M: "{{context.codex_model}}"
+      E: "{{context.codex_effort}}"
+      WT: "{{context.wt}}"
+      RESET: "{{context.codex_retry_at}}"
+      LIMIT_WAIT: "{{context.codex_limit_wait}}"
+    timeout: 2147483647
+    context_set:
+      codex_retry_at: ""
+      codex_limit_wait: ""
+    on_success: batch_codex_mode
+    on_error: blocked
+    on_timeout: codex_wait
+
+  batch_codex_failure:
+    type: exec
+    station: false
+    recheck_on_resume: true
+    command: |-
+      printf '%s\n' "$LIMIT_WAIT" "$OUT" "$ERR" >&2
+      if [ -f "$LOG.err" ]; then tail -c 4096 "$LOG.err" >&2; fi
+      mode=$("$WF_PLUGIN_ROOT/scripts/wf-codex" --failure-mode --cwd "$PROJECT") || exit 1
+      [ "$mode" = claude ] || { echo "Codex $S blocked. See $LOG." >&2; exit 1; }
+      case "$S" in execute|fix) exit 10;; review|review_verify) exit 11;; *) exit 1;; esac
+    env:
+      S: "{{context.codex_stage}}"
+      PROJECT: "{{project_root}}"
+      LOG: "{{context.wt}}.log/codex-runs-{{session_id}}.txt"
+      LIMIT_WAIT: "{{context.codex_limit_wait}}"
+      OUT: "{{stdout}}"
+      ERR: "{{stderr}}"
+    cases: { "10": batch_codex_work_claude, "11": batch_codex_review_claude }
+    default: blocked
+
+  batch_codex_work_claude:
+    station: false
+    claude_fallback: true
+    full_on_revisit: true
+    prompt: |-
+      Codex {{context.codex_stage}} could not complete. Start a subagent session W in {{context.wt}} under
+      this session. Spawn a Claude worker on the execute row ({{context.model}}, {{context.effort}}) for
+      execute. For a fix, read `model_fix` and `effort_fix` from this session with `status` and `key`
+      (empty → execute row).
+      Link it to W. Record `worker_agent`, `worker_session` and `worker_model` as in `work`.
+      Give the worker this prompt with the id of W:
+
+         Drive session W to its terminal.
+         {{context.codex_brief}}
+         {{rules.worker_waits}}
+
+      On DONE → `check`, passing any LESSONS JSON in `set.lessons`. On BLOCKED → `blocked`.
+    transitions: { check: work_check, blocked: blocked }
+
+  batch_codex_review_claude:
+    station: false
+    claude_fallback: true
+    full_on_revisit: true
+    prompt: *review_prompt
+    transitions: { land: look_route, fix: work, reject: blocked }
+
+  batch_codex_work_end:
+    type: exec
+    station: false
+    command: |-
+      if grep -q '^BLOCKED\([[:space:]]\|$\)' "$LAST"; then
+        cat "$LAST"
+        exit 1
+      fi
+      sed -n 's/^LESSONS: *//p' "$LAST" | tail -1
+    env:
+      LAST: "{{context.wt}}.log/codex-{{context.codex_stage}}.last.md"
+    context_set:
+      lessons: "{{stdout}}"
+    on_success: work_check
+    on_error: blocked
+
+  batch_codex_review_end:
+    type: exec
+    station: false
+    command: |-
+      if [ -z "$TIP" ] || [ "$(git rev-parse "batch/$TASK")" != "$TIP" ] ||
+         [ "$(git -C "$WT" rev-parse HEAD)" != "$TIP" ]; then
+        echo "The reviewed tip $TIP changed during review" >&2
+        exit 12
+      fi
+      last="$WT.log/codex-$S.last.md"
+      verdict=$(sed -nE 's/^(VERDICT +)?(MERGE|FIXES)(:.*|[[:space:]].*)?$/\2/p' "$last" | sort -u)
+      case "$verdict" in MERGE|FIXES) ;; *) echo "Codex review has no clear verdict" >&2; exit 1;; esac
+      review="/tmp/wf-batch-logs/$TASK/review.md"
+      mkdir -p "$(dirname "$review")" && cp "$last" "$review" || exit 12
+      printf 'VERDICT %s review=%s (tip %s)\n' "$verdict" "$review" "$TIP"
+      sed -n 's/^LESSONS: *//p' "$last" | tail -1
+    env:
+      TASK: "{{context.task}}"
+      TIP: "{{context.reviewed_sha}}"
+      WT: "{{context.wt}}"
+      S: "{{context.codex_stage}}"
+    context_set:
+      review_text: "{{stdout_lines.0}}"
+      fix_cause: "{{stdout_lines.0}}"
+      review_lessons: "{{stdout_lines.1}}"
+    cases: { "0": batch_codex_review_route, "12": blocked }
+    default: batch_codex_failure
+
+  batch_codex_review_route:
+    type: exec
+    station: false
+    command: |-
+      case "$TEXT" in "VERDICT MERGE "*) exit 0;; esac
+      if [ "$ROUND" -ge 3 ]; then echo "Review round cap: $TEXT"; exit 1; fi
+      exit 10
+    env:
+      TEXT: "{{context.review_text}}"
+      ROUND: "{{cycle_visits.review}}"
+    cases: { "0": look_route, "10": work }
+    default: blocked
 
   look_route:
     station: false
@@ -638,13 +1030,44 @@ states:
     transitions:
       done: done
 
+  parent_fix:
+    type: exec
+    station: false
+    max_visits: 2
+    on_exhausted: parent_fix_exhausted
+    resets_visits: [work, review]
+    command: 'git rev-parse --verify "refs/heads/batch/$TASK"'
+    env:
+      TASK: "{{context.task}}"
+    context_set:
+      parent_fix_base: "{{stdout_lines.0}}"
+      fix_cause: "{{context.parent_fix_brief}}"
+      parent_fix_brief: ""
+    on_success: fix_codex
+    on_error: blocked
+
+  parent_fix_exhausted:
+    type: exec
+    station: false
+    command: 'echo "parent_fix refused: its two fix visits are exhausted; parent action is required"'
+    context_set:
+      parent_fix_brief: ""
+    on_success: blocked
+    on_error: blocked
+
   blocked:
     prompt: |-
       {{context.task}} will not land as it stands. Keep the worktree {{context.wt}} and its branch.
+      {{stdout}}
+      {{stderr}}
+      On the parent's `parent_fix` decision, pass their nonempty brief verbatim in
+      `set.parent_fix_brief`. The Codex fix uses the fix row when present and the execute row otherwise.
+      A changed, clean tip goes through the work check and sync build before a fresh review of its exact commit.
       On the parent's `retry`, re-claim this line and return to `claim`; preparation follows the normal
       worktree policy. On `close` or `stop`, pass `set: {fail_note: "<the reason, one line>"}`.
       The terminal state marks the line if this session owns it.
     transitions:
+      parent_fix: parent_fix
       retry: claim
       close: closed
       stop: stop_state

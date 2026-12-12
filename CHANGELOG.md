@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- Bundled `batch-task` and workflows that inherit its stages can run work, fixes, review and
+  verification on Codex. Fix rounds use the execute row when the table omits `fix`. The bundled
+  `parent_fix` route and heirs retaining it require a fresh brief and send the changed tip through
+  the work check, sync build and a fresh review. Custom repair actions can consume a stored brief.
+  Fake-`wf-codex` pins in
+  `src/batch-task-codex.test.ts` cover “runs an opted-in batch-task through Codex work,
+  review FIXES, fix and verification”, the same path through heirs with and without `fix`, and
+  “requires a fresh parent brief in %s and sends a changed tip through check, build and exact review”.
+  Compatibility pins “keeps the execute row available to a Claude heir without a fix stage”,
+  “records the first Claude worker link and row as execute” and “lets %s consume a stored
+  brief in its own repair action” cover the inherited and custom routes.
+
+- The nested Vitest cleanup check gives its child time to finish its own setup and report failures
+  under host load. `src/test-child-spawn-cleanup.test.ts` still checks both scratch directories
+  and the timeout diagnostics for a hung child.
+
 - `wf-validate --routes` checks resolved workflow files for failure routes that read keys an exec
   writes only on exit 0. `--exec-state` runs one foreground exec with fixture inputs and reports
   its result, route and context writes using the engine's wrapper and action semantics.

@@ -21,7 +21,7 @@ export const isWorker = (r: Pick<ProbeRec, "argv1">): boolean =>
 export const isUnderOuterWorker = (r: Pick<ProbeRec, "pid" | "outer">): boolean =>
   r.outer !== null && r.outer !== r.pid;
 
-/** source of the preload: logs every node process to WF_PROBE_FILE and prints a stray `{` line */
+/** Record Node descendants, but add stdout noise only to Vitest's CLI. */
 export const PROBE_SOURCE = [
   'const fs = require("node:fs");',
   'const wt = require("node:worker_threads");',
@@ -40,5 +40,5 @@ export const PROBE_SOURCE = [
   "    return emit.call(this, event, ...args);",
   "  };",
   "}",
-  "if (wt.isMainThread) process.stdout.write('probe {\"noise\": true}\\n');",
+  "if (wt.isMainThread && /(?:^|[/\\\\])vitest(?:\\.mjs)?$/.test(a1)) process.stdout.write('probe {\"noise\": true}\\n');",
 ].join("\n");

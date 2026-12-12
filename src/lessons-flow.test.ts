@@ -40,11 +40,12 @@ describe.each(["batch-task", "engine-task"])("%s hands the lesson records over",
     const s = states();
     const prompts = Object.values(s).map(st => flat(st.prompt));
     const worker = prompts.filter(p => p.includes('"kind":"<kind>"'));
-    const reviewer = Object.values(s)
-      .map(st => st.prompt)
-      .filter(p => flat(p).includes("the worker's form, kinds and `dest` words"));
+    const reviewers = Object.entries(s)
+      .filter(([, st]) => flat(st.prompt).includes("the worker's form, kinds and `dest` words"))
+      .map(([state]) => state);
+    const reviewStates = name === "engine-task" ? ["parent_review", "review"] : ["review"];
     expect(worker.length).toBe(1);
-    expect(new Set(reviewer)).toEqual(new Set([s.review.prompt]));
+    expect(reviewers.sort()).toEqual(["batch_codex_review_claude", ...reviewStates]);
     for (const w of ["tool", "workflow", "skill", "instructions", "docs", "decision", "memory"])
       expect(worker[0]).toMatch(new RegExp(`\\b${w} \\(`));
     expect(worker[0]).toContain('"dest":"<dest>"');

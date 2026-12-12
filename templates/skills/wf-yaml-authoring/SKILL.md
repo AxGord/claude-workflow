@@ -393,6 +393,8 @@ The pane header counts parked and parent-run pending tasks separately from pendi
   into gaps in every stage it reads at once. The engine follows the route without entering the state
   or counting a visit. The missing stages' model, effort and account keys stay empty. No difficulty
   means the state runs. For planning only at 7+, use `plan: { 7-10: opus xhigh }` and a skip route.
+- **Optional stage reads** use `{{?context.model_<stage>}}` and `{{?context.effort_<stage>}}`.
+  They render empty for an absent row. Use them where the state supplies its own fallback.
 - **Codex choices** use `{ model: codex:<id>, effort, account, fallback: <model> <effort> }`.
   An account name or ordered list names entries in `codex.accounts`. Codex effort also accepts
   `ultra`. An opted-in task uses Codex, with the Claude choice as fallback. Read `model_<stage>`,
@@ -428,6 +430,22 @@ The pane header counts parked and parent-run pending tasks separately from pendi
   Claude row for that state alone.
 
   Pass the JSON from `codex_account_chain_<stage>` (execute also has `codex_account_chain`) to `wf-codex --chain "$CHAIN"` when present. Otherwise use the name list with `--account`, `--model` and `--effort`. On `engine-task`, fix rounds and rebase conflicts use the `fix` row for both routing and launch. After each launch, the workflow sets `codex_ran_stage`, `codex_ran_account` and `codex_ran_model` and writes the actual pair to `codex-runs-<session>.txt`.
+
+  **Bundled `batch-task` paths.** `work` routes a selected `codex:` model with `codex`
+  to `work_codex` or with `codex_fix` to `fix_codex` with `set.fix_cause`. A fix uses
+  the execute row when the model table omits `fix`.
+  `review` uses `codex` to `review_codex` on its first visit and `codex_verify` to
+  `review_verify_codex` for the verification row. FIXES returns to `work` with the filed list.
+  `sync_conflict` also offers `codex_fix`. The bundled route from `blocked` takes `parent_fix`
+  with a fresh nonempty `set.parent_fix_brief`. Heirs that keep the bundled repair action
+  also pass the brief in the transition. Custom repair actions can consume a stored brief.
+  The bundled fix must change the branch and pass the work check and sync build before a
+  fresh review of its exact synced tip.
+
+  A workflow extending `batch-task` inherits these paths. When replacing `work`,
+  `review`, `sync_conflict` or `blocked`, carry the corresponding instructions and routes
+  in the replacement. If you replace the sync chain, keep `reviewed_sha` set to the
+  commit the reviewer will read.
 
   **Gate fixes.** In `engine-task`, take `fix` from `gate_failed` for a failure the slice can fix, passing
   the gate output, including the retained file path and failing tests, as `set.fix_cause`. Red checks save

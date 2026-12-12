@@ -22,7 +22,7 @@ const BRIEFS: Brief[] = [
   {
     file: "templates/batch-task.yaml",
     from: "You review task",
-    to: "context_set `reviewed_sha`",
+    to: "2. END your turn on this task (the reviewer",
     readOnly: true,
   },
   {
@@ -64,10 +64,12 @@ describe("an agent waits in the foreground and never ends a turn with live work"
   for (const { file, from, to, readOnly } of BRIEFS) {
     const text = flat(file);
     const start = text.indexOf(from);
-    const brief = text.slice(start, text.indexOf(to, start));
+    const end = text.indexOf(to, start);
+    const brief = text.slice(start, end);
 
     it(`${file}: the "${from}" brief waits in the foreground, no Monitor, never ends with live work`, () => {
       expect(start).toBeGreaterThan(-1);
+      expect(end).toBeGreaterThan(start);
       expect(brief).toMatch(
         /in the FOREGROUND with the longest Bash timeout \(600000\), never with `run_in_background`/,
       );

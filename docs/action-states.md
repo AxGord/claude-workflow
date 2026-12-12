@@ -581,6 +581,10 @@ has a difficulty gap. The engine follows the route before entering the state or 
 including on initial entry and return from a sub-workflow. A skipped state consumes no visit and
 adds a history line. See [Model tables](/queue#difficulty-→-model-and-effort-model-table).
 
+Use `{{?context.model_<stage>}}` and `{{?context.effort_<stage>}}` for an optional row.
+They render as empty strings when the row is absent and skip the declaration and `on_skip`
+checks for those references. Use them where the state supplies a fallback for an empty row.
+
 At load, every workflow tier checks required skip routes against the ranges in its resolved YAML
 alone. At session start, the engine checks the starting project's overrides and verifies that the
 resulting ranges have the required skip routes.
