@@ -253,6 +253,8 @@ const norm = (t: string): string => t.toLowerCase().replace(/\s+/g, " ").trim().
  * touches), a research line whose workflow is no research workflow, a running line no live session runs, a
  * duplicate text, a project rule (`rules: [{match: {key: regex}, require: [key] | {key: regex}}]`), a forbidden word.
  * A rule whose missing key has one admissible value carries a `fill`.
+ * The job's `research_workflow: <name>` names the task workflow a project runs its research lines through: a
+ * research line with no workflow passes when `.claude/workflows/<name>.yaml|yml` exists, and so does a line naming it.
  */
 export function hygieneFindings(
   queue: Queue,
@@ -262,9 +264,20 @@ export function hygieneFindings(
   fillsApplied = false,
 ): HygieneFinding[] {
   const out: HygieneFinding[] = [];
-  const research = ["yaml", "yml"].some(x =>
-    fs.existsSync(path.join(project, ".claude", "workflows", `research-task.${x}`)),
-  );
+  const workflowExists = (name: string): boolean =>
+    ["yaml", "yml"].some(x =>
+      fs.existsSync(path.join(project, ".claude", "workflows", `${name}.${x}`)),
+    );
+  const research = workflowExists("research-task");
+  // `research_workflow: <name>`: the project runs its research lines through that task workflow (its own hygiene
+  // rules hold the deliverable). A line with no workflow of its own passes when the file exists; a line naming it
+  // is no "not a research workflow". Unset: the checks below are the name test and research-task.
+  const alt =
+    typeof job.options.research_workflow === "string" &&
+    /^[A-Za-z0-9][\w.-]*$/.test(job.options.research_workflow)
+      ? job.options.research_workflow
+      : undefined;
+  const altExists = alt !== undefined && workflowExists(alt);
   const texts = new Map<string, string>();
   // a finding carries `fill` only when the apply step will fill it (`edits: direct`, a pending or backlog line, a settable key)
   let fillable: readonly HygieneFill[] = [];
@@ -289,14 +302,18 @@ export function hygieneFindings(
     for (const v of requireViolations(subject, job.options)) found(l.id, v);
     if (open && l.meta.kind === "research") {
       const wf = l.meta.workflow;
-      if (wf !== undefined ? !wf.includes("research") : !research)
+      const bad =
+        wf !== undefined ? !wf.includes("research") && wf !== alt : !research && !altExists;
+      if (bad)
         out.push({
           id: l.id,
           check: "research",
           detail:
             wf !== undefined
               ? `workflow ${wf} is not a research workflow`
-              : "no research-task in the project",
+              : alt !== undefined
+                ? `no research-task, and no ${alt} (the hygiene job's research_workflow), in the project`
+                : "no research-task in the project",
         });
     }
     if (l.status === "running" && !liveTasks.has(l.id))

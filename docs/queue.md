@@ -176,6 +176,7 @@ A pick fills the window (`batch_size` minus the running tasks) in `priority:` or
 - name a `repo:` that resolves (absolute path; a name = the `base:` repo of that basename, else the directory of that name beside the queue's project; none = the queue's project);
 - name, in `workflow:` if any, one word: the task's own task workflow (then the header's `workflow:`, then the dispatcher's `task_workflow`). It is started with the task's repo as `cwd`, so it may live in that repo's `.claude/workflows/` — one queue can mix tasks of several repos, each run by its repo's procedure;
   - a `kind: research` line with no line or header workflow runs `research-task` when `.claude/workflows/research-task.yaml` (or `.yml`) exists in its repo or in the queue's project;
+  - the curator's hygiene `research` check flags such a line when there is no `research-task`; a project that runs research lines through its own task workflow sets the hygiene job's `research_workflow: <name>`, and the check then passes a line with no workflow when `.claude/workflows/<name>.yaml` (or `.yml`) exists, and a line whose own `workflow:` is that name (see the curator below);
   - `queue_add` / `queue_edit` say `runs workflow <name>` for it, and warn when its resolved workflow has no `research` in its name, or when neither repo nor queue project has a `research-task` and no workflow was set;
 - carry, in `difficulty:` if any, a whole number 1..10 (`-` = none): what the task workflow's `model_table` turns into the agents' model and effort (below);
 - carry, in `executor:` if any, `claude` or `codex` (absent = the header's `executor:`, else `claude`): `codex` opts the task in to its table's Codex rows, else the engine's default ones (below). The pick passes it on (`executor=codex` at the end of the exec form's row, `| executor: codex` in `queue_next`), and the dispatcher starts the task with it as `context.executor`;
@@ -1237,7 +1238,7 @@ high_yield: 5           # findings of one run that halve a job's interval
 difficulty: 5           # the admitted line's difficulty (the workflow's model_table maps it)
 priority: high          # the admitted line's priority: urgent|high|normal|low (default high)
 jobs:                   # a job runs only when it is listed; `enabled: false` turns one off
-  hygiene: { every: 10, require: [workflow, touches], rules: [{ match: { id: "^ENG-" }, require: { workflow: "^engine-task$" } }], forbid_words: [] }
+  hygiene: { every: 10, require: [workflow, touches], rules: [{ match: { id: "^ENG-" }, require: { workflow: "^engine-task$" } }], forbid_words: [], research_workflow: my-task }
   memory: { every: 20, dirs: [~/.claude/projects/<project>/memory], index: MEMORY.md, index_budget_bytes: 4096, new_files: 5 }   # index: a name, a `*` pattern or a list
   calibration: { every: 5, workflows: [.claude/workflows] }
   lessons: { every: 10 }
@@ -1246,6 +1247,8 @@ jobs:                   # a job runs only when it is listed; `enabled: false` tu
 ```
 
 A job's options other than these are its own: a `notes:` text is guidance the judge reads.
+
+The `hygiene` job's `research_workflow: <name>` is for a project that runs its `kind: research` lines through a task workflow of its own. Unset, the `research` check flags an open research line with no `research-task` workflow file in the project, or whose own `workflow:` has no `research` in its name. Set, a line with no workflow passes when `.claude/workflows/<name>.yaml` (or `.yml`) exists, and a line whose `workflow:` equals `<name>` passes; a missing file is still flagged.
 
 ### When a job is due
 

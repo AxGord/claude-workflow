@@ -127,6 +127,54 @@ describe("curator hygiene job", () => {
   });
 });
 
+describe("curator hygiene job: research_workflow", () => {
+  const research = (project: string, option: string): string[] => {
+    const queue = parseQueue(
+      [
+        "batch_size: 2",
+        "tasks:",
+        "  - {id: NOWF, status: pending, difficulty: 3, kind: research, touches: [a], text: one}",
+        "  - {id: OWN, status: pending, difficulty: 3, kind: research, workflow: golf-task, touches: [b], text: two}",
+        "  - {id: OTHER, status: pending, difficulty: 3, kind: research, workflow: coding, touches: [c], text: three}",
+        "  - {id: DONE, status: done, difficulty: 3, kind: research, touches: [d], text: four}",
+      ].join("\n"),
+      path.join(project, "q.yaml"),
+    );
+    const job = parseCuratorConfig(
+      `jobs:\n  hygiene:\n    require: [touches]\n${option}`,
+      "c.yaml",
+      project,
+    ).jobs[0];
+    return hygieneFindings(queue, job, project, new Set())
+      .filter(f => f.check === "research")
+      .map(f => f.id);
+  };
+  const workflowFile = (project: string, name: string): void => {
+    fs.mkdirSync(path.join(project, ".claude", "workflows"), { recursive: true });
+    fs.writeFileSync(path.join(project, ".claude", "workflows", name), "name: x\n");
+  };
+
+  it("passes a research line with no workflow, and a line naming the option's workflow, when that workflow exists", () => {
+    const project = tmp();
+    workflowFile(project, "golf-task.yml");
+    expect(research(project, "    research_workflow: golf-task\n")).toEqual(["OTHER"]);
+  });
+
+  it("still flags a line with no workflow when the option's workflow file is missing", () => {
+    const project = tmp();
+    // the line naming the workflow is accepted by name; the one with no workflow needs the file
+    expect(research(project, "    research_workflow: golf-task\n")).toEqual(["NOWF", "OTHER"]);
+  });
+
+  it("behaves as before when the option is unset", () => {
+    const project = tmp();
+    workflowFile(project, "golf-task.yaml");
+    expect(research(project, "")).toEqual(["NOWF", "OWN", "OTHER"]);
+    workflowFile(project, "research-task.yaml");
+    expect(research(project, "")).toEqual(["OWN", "OTHER"]);
+  });
+});
+
 describe("curator memory job", () => {
   it("lists orphans, dangling links, a file in two indexes, a file without a description and the index budget", () => {
     const mem = tmp();

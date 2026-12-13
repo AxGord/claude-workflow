@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Curator (ENG-CURATOR-RESEARCH-WORKFLOW-OPTION): the hygiene `research` check flagged every open
+  `kind: research` line with no `research-task` workflow in the project, even where research lines run
+  through the project's own task workflow (the same false alarm on every run). The hygiene job takes
+  `research_workflow: <name>`: a research line with no workflow of its own then passes when
+  `.claude/workflows/<name>.yaml` (or `.yml`) exists, and a line whose `workflow:` equals `<name>` is no
+  longer "not a research workflow". Unset, the check is unchanged; a missing file is still flagged.
+  Documented in `docs/queue.md` (research-task paragraph and the curator section), the curator
+  judge's hygiene line and the bundled `wf-yaml-authoring` skill (sync it to the live copy).
+  Pins in `src/curator-counts.test.ts` ("curator hygiene job: research_workflow"): option set with the
+  file present, option set with the file missing, option unset. Live: `wf-curator` after `npm run build`.
+
 - Task drivers hand reports back once to their dispatcher spawner, avoiding nesting growth;
   reports to a replacement use SendMessage. Each spawn identifies its dispatcher, including
   re-spawns. `src/dispatcher-context-refresh.test.ts` pins “both driver files route reports
