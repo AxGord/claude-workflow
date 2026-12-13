@@ -2,11 +2,18 @@
 
 ## Unreleased
 
+- Task drivers hand reports back once to their dispatcher spawner, avoiding nesting growth;
+  reports to a replacement use SendMessage. Each spawn identifies its dispatcher, including
+  re-spawns. `src/dispatcher-context-refresh.test.ts` pins “both driver files route reports
+  once according to the actual spawner” and “the dispatcher identifies itself on every driver
+  spawn and re-spawn”. Restart Claude Code to load the agent instructions; sync the bundled
+  skill to its live copy.
+
 - Bundled hxq skills no longer teach removed commands; suite counts come from the test
   runner or shard aggregate. `src/skills-stack-hxq-test-summary.test.ts` pins the installed
   skills and their suite-count guidance. Land syncs the changed skills to live copies.
 
-- Task drivers send reports to the currently linked dispatcher. A driver probed mid-flow
+- Task drivers route reports to the currently linked dispatcher. A driver probed mid-flow
   sends one REBOUND to that link, refreshes its task status, and continues. A manual replacement can
   recover a late land from the dispatcher's session even if its predecessor never relays
   the message. Task completion renders a LANDED line using the SHA already on the queue
@@ -15,8 +22,7 @@
   available after manual replacement without a relay” and “gives the task driver a LANDED
   line with the SHA already recorded in the queue”, plus “reads the current dispatcher link
   for a finished driver with an outdated saved link”. `src/dispatcher-context-refresh.test.ts`
-  pins “both driver files send reports to the current dispatcher link before and after the
-  probe”, including delivery and continuation when the probe arrives mid-flow. Restart the
+  pins “both driver files route reports once according to the actual spawner”, including delivery and continuation when the probe arrives mid-flow. Restart the
   MCP server and Claude Code to load the engine and task-driver changes.
 
 - The `SubagentStop` hook prompts subagents to await or stop their own running Claude Code

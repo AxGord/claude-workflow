@@ -181,9 +181,10 @@ handoff on start, status, or transition. Spawn the dispatcher, link it, then wak
 `actor` on task starts. Concurrent starts of the same line under the campaign create one
 live task session. After an upgrade, restart pickup restores a saved nested campaign's dispatcher link.
 The link ends when the campaign returns to its parent workflow.
-Task drivers look up the linked dispatcher before sending a report. After a manual
-replacement, reports go directly to the new agent. A driver already mid-flow sends
-one REBOUND to the current dispatcher, refreshes its task status, and continues. The
+Task drivers look up the linked dispatcher before sending a report. They hand back once
+to their dispatcher spawner; after a manual replacement, reports go directly to the new
+agent. A driver already mid-flow sends one REBOUND to the current dispatcher, refreshes
+its task status, and continues. The
 task's done prompt includes the SHA recorded in the queue, and the engine saves land
 reports for the replacement's next LESSONS batch even if the driver cannot reach it.
 An MCP queue add, batch add, edit, or mark that opens admission runs or queues a pick

@@ -318,24 +318,32 @@ describe("the instructions no rotation rests on", () => {
       "A `REBIND:` line in the same reply is answered with `dispatcher_rebound` only",
     );
   });
-  it("both driver files send reports to the current dispatcher link before and after the probe", () => {
+  it("both driver files route reports once according to the actual spawner", () => {
     for (const f of ["templates/drivers/task-driver.md", "agents/driver.md"]) {
       const md = read(f);
       expect(md).toContain("`DISPATCHER CHANGED: your dispatcher is now <id>; nothing to do.`");
       const probe = md.split("A message `DISPATCHER CHANGED:")[1].split("## Last message")[0];
       const midFlow = probe.split("Mid-flow,")[1].split("Otherwise")[0];
-      expect(midFlow.replace(/\s+/g, " "), f).toContain(
-        'Read `status({session_id: P, key: "dispatcher_agent"})`. If it gives a linked id, SendMessage that id once with ' +
-          "`REBOUND task=<ID> session=<P> dispatcher=<id>`, using the linked id in the line. " +
-          "In either case, call `status({session_id: P})` and carry on from the state it shows",
-      );
+      expect(midFlow).toContain("differs from `SPAWNER_DISPATCHER`");
+      expect(midFlow).toContain("deliver the REBOUND by one `SubagentHandback`");
+      expect(midFlow).toContain("call `status({session_id: P})`");
       expect(probe).toContain("never repeat that earlier line");
       const delivery = md.split("## Delivering reports")[1];
       expect(delivery).toContain('status({session_id: P, key: "dispatcher_agent"})');
-      expect(delivery).toContain("SendMessage that id with the line verbatim");
-      expect(delivery).toContain("try the new id once if it changed");
-      expect(delivery).toContain("When the key is unset");
+      expect(delivery).toContain("linked id equals `SPAWNER_DISPATCHER`");
+      expect(delivery).toContain("ONE `SubagentHandback`, never SendMessage");
+      expect(delivery).toContain(
+        "linked id differs from `SPAWNER_DISPATCHER`, SendMessage that id",
+      );
+      expect(delivery).toContain("apply these same rules to the new id once");
+      expect(delivery).toContain("never deliver the same report again by either method");
+      expect(delivery).toContain("`SPAWNER_DISPATCHER` is absent or lost");
     }
+  });
+  it("the dispatcher identifies itself on every driver spawn and re-spawn", () => {
+    expect(rules).toContain("For every driver spawn or re-spawn");
+    expect(rules).toContain("SPAWNER_DISPATCHER=<your linked agent id>");
+    expect(rules).toContain("including on a re-spawn of an older task");
   });
   it("the DRIVER block lists the supported messages", () => {
     const driver = read("src/driver.ts");

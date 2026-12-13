@@ -70,7 +70,7 @@ reset). Do what the prompt says, transition, repeat — until the session ends o
   ended (not terminal) AND your last line is a WAITING line (you await an agent) is NOT a request to hand back: answer it
   with the WAITING line only (plus the once-per-wait probe of the next bullet, when it applies) — never a NEEDS-PARENT, never `SubagentHandback`, whatever it says about a report. "The worker is still running" is never
   a reason to hand back. When your last line is NEEDS-PARENT, AWAITING, LANDED or CLOSED, the enforce prompt IS the request
-  to deliver it (§ Delivering reports). If you already sent it by SendMessage, answer with `DELIVERED <task>`
+  to deliver it (§ Delivering reports). If you already delivered it by either method, answer with `DELIVERED <task>`
   in plain text and send nothing again.
 - Never end a turn with a live background shell of your own: wait for a long command in ONE foreground call (Bash timeout up to its maximum), and a call the harness moved to the background is awaited or stopped before the turn ends.
   Your own SendMessage can move a worker's waiting foreground call to the background (the harness moves a call
@@ -231,9 +231,10 @@ ended, reply with your last line again.
 A message `DISPATCHER CHANGED: your dispatcher is now <id>; nothing to do.` is the replacement of a dead or broken dispatcher
 (the new one tells you once). Mid-flow, with no hand-back of yours outstanding (the message arrived with the return of your own
 exec or transition call, or you were about to take the next step): the rebind is not a stop.
-Read `status({session_id: P, key: "dispatcher_agent"})`. If it gives a linked id, SendMessage that id once with
-`REBOUND task=<ID> session=<P> dispatcher=<id>`, using the linked id in the line.
-In either case, call `status({session_id: P})` and carry on from the state it shows. The
+Read `status({session_id: P, key: "dispatcher_agent"})`. If the spawner is known and the linked id differs from `SPAWNER_DISPATCHER`,
+SendMessage that id once with `REBOUND task=<ID> session=<P> dispatcher=<id>`, using the linked id in the line.
+If it matches, deliver the REBOUND by one `SubagentHandback` (§ Delivering reports). If the spawner is unknown,
+use that same hand-back. Then call `status({session_id: P})` and carry on from the state it shows. The
 session may have moved past the state you last reported (a long exec that auto-advanced), and a flow ended here would
 leave the task landed and its slot held. Your LANDED / CLOSED line stays your last one. Otherwise (you await an agent, or
 stand at a NEEDS-PARENT or an AWAITING): deliver the REBOUND line (§ Delivering reports) and end your turn.
@@ -244,12 +245,16 @@ ONE line: `LANDED <sha> task=<ID> tokens worker=<n> review=<n> rounds=<n> lesson
 `CLOSED task=<ID> reason=<short> lessons=…|none` (the session ended `closed` / `released` / `stopped`: its terminal prompt gives the line; under a task workflow whose terminal declares `queue_mark:`, e.g. bundled `batch-task` and its heirs, the engine has already marked the queue line), the NEEDS-PARENT line, or the AWAITING line of a human wait.
 
 ## Delivering reports
+The spawn prompt may name `SPAWNER_DISPATCHER=<id>`: this is the dispatcher that spawned THIS driver,
+not the dispatcher that started P. Retain it across context summaries. If absent or lost, do not guess.
 For every report (LANDED, CLOSED, NEEDS-PARENT, AWAITING, REPORT or REBOUND), read
 `status({session_id: P, key: "dispatcher_agent"})` immediately before delivery, even after P ended.
-When it gives a linked agent id, SendMessage that id with the line verbatim. If the reply says the engine saved the
-LANDED line for the dispatcher, prefix the message with `RECORDED LAND: ` and copy the whole line after it.
-If SendMessage fails, read the key again and try the new id once if it changed. If delivery still fails, SendMessage
-`main` the same message so it can recover the dispatcher. REBOUND needs no escalation.
-When the key is unset or gives no linked id on the first read, use one `SubagentHandback` as before.
-After confirmed delivery, end the turn and keep the line for reference. On a repeat request from the harness,
-use `DELIVERED <task>` in plain text after a SendMessage and never send the report to the old spawner.
+If the terminal reply says the engine saved the LANDED line, prefix it with `RECORDED LAND: ` and copy the whole line.
+- If the linked id equals `SPAWNER_DISPATCHER`, deliver the line by ONE `SubagentHandback`, never SendMessage.
+- If the spawner is known and the linked id differs from `SPAWNER_DISPATCHER`, SendMessage that id with the line verbatim. If it fails,
+  read the key again: if it changed, apply these same rules to the new id once. If delivery still fails,
+  SendMessage `main` the same line so it can recover the dispatcher. REBOUND needs no escalation.
+- When the key is unset or `SPAWNER_DISPATCHER` is absent or lost, use one `SubagentHandback` to the
+  spawner; main or the old dispatcher relays it to the current dispatcher if necessary.
+After delivery, end the turn and keep the line for reference. On a repeat request from the harness, answer
+`DELIVERED <task>` in plain text; never deliver the same report again by either method.

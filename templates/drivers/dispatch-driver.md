@@ -35,12 +35,14 @@ Follow the prompt's steps for each admitted line. The pick's workflow column res
 - `start` as the prompt writes it, adding `actor: "<your linked agent id>"` and `reply: "id"`. Always pass
   `parent_session_id: D`. Its answer is
   `SESSION: <P> @ <state>` and a DRIVER block. The new session's prompt is its driver's, never yours.
-- Spawn the DRIVER block's Agent call exactly: its model, effort, `subagent_type`, description and prompt, the
-  prompt verbatim. A sub-agent's Agent tool has no `run_in_background`: omit it. Then
+- For every driver spawn or re-spawn in these instructions, use the DRIVER block's Agent call: its model, effort,
+  `subagent_type`, description and prompt verbatim, appending `SPAWNER_DISPATCHER=<your linked agent id>`
+  to the prompt. This identifies this driver's actual spawner, including on a re-spawn of an older task.
+  A sub-agent's Agent tool has no `run_in_background`: omit it. Then
   `link_agent({session_id: P, agent_id: <the id the Agent call returned>, role: "driver"})`.
 - `start` refused with `task "<ID>" already runs under … as session <P>` → that task was started before
   (a restart, a context reset): start nothing. The message names its agent; `no agent linked` → spawn its
-  driver from `status({session_id: P, key: "driver_call"})` exactly, then `link_agent` (`role: "driver"`). A refusal that says
+  driver from `status({session_id: P, key: "driver_call"})` with the spawner suffix above, then `link_agent` (`role: "driver"`). A refusal that says
   the workflow declares no `driver:` names no `driver_call` (the session has none): main drives that task;
   keep it in `tasks` as `ID=P driver=main` and spawn nothing.
 - A row with an eighth column `resume=<P>` is an answered human wait: its session P goes on at the state it stopped at. Start
@@ -58,7 +60,7 @@ Follow the prompt's steps for each admitted line. The pick's workflow column res
 - At collect, check the lesson threshold (§ Hand-backs), then end the turn (§ Turn end).
 
 ## `collect` — what wakes you, and what you do
-Act on a driver's SendMessage report or legacy `[Subagent hand-back]` at once. Its later notification needs nothing.
+Act on a driver's SendMessage report or `[Subagent hand-back]` at once. Its later notification needs nothing.
 - **`RECORDED LAND: LANDED …`**: read D's status. At `dispatch`, start the admitted lines first. At
   `collect`, check the lesson threshold (§ Hand-backs). The engine already saved the line in `landed_reports`
   and handles the freed slot. A repeat of the message is just another wake.
@@ -175,7 +177,7 @@ Act on a driver's SendMessage report or legacy `[Subagent hand-back]` at once. I
   resumable). Otherwise SendMessage it ONCE "Dispatcher ping: call status
   on your session <P> and continue; if it has ended, repeat your last line." The SendMessage fails with an error
   (no answer, or "ended without delivering a report", is not an error) → it is gone: spawn a fresh driver from `status({session_id: P, key: "driver_call"})`
-  exactly, `link_agent` it (`role: "driver"`), `context_set({session_id: D, key: "tasks", value: …})`. Before it, read the context key `drivers_respawned` (a space-separated list of
+  with the spawner suffix above, `link_agent` it (`role: "driver"`), `context_set({session_id: D, key: "tasks", value: …})`. Before it, read the context key `drivers_respawned` (a space-separated list of
   task ids; absent = empty): the task is in it → hand back `NEEDS-PARENT task=<ID> session=<P> reason=driver gone twice
   see=state collect` and spawn nothing; otherwise spawn, then add the task id to the key (`context_set`, the old value plus ` <ID>`).
 - **A `DELIVERY:` line** (`status` / `transition` of D, or a STALE line that says the agent already delivered): the
