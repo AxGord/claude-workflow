@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Use the latest successful Codex account windows to time credits-depleted probes and escalate a refusal after a weekly reset as a possible billing stop, including when an earlier five-hour reset fails. `codex-wait-no-reset-credits-repro.test.ts` pins both workflows.
+
+- Show the next Codex probe or retry time in the wait notice (`codex-wait-no-reset-credits-repro.test.ts`).
+
+- Codex credits-depleted waits without a usable reading probe after five hours rather than
+  30 minutes; the limit code is retained in the wait notice. The regression
+  `src/codex-wait-no-reset-credits-repro.test.ts` pins the first probe delay.
+  Limit answers without a reason still route through the wait;
+  `src/engine-task-codex.test.ts` and `src/batch-task-codex.test.ts` cover them.
+  Sync the bundled `wf-yaml-authoring` skill to its live copy.
+
 - The self-hosted land restart decision test now creates its own git history, so CI depth-one
   checkouts can classify pane-only and server changes. `src/land-restart-line-precise.test.ts`
   pins both decisions; `src/ci-repo-history-repro.test.ts` runs it in a shallow checkout.

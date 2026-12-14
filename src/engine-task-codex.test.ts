@@ -311,8 +311,14 @@ describe("engine-task's Codex path: codex_run", () => {
       const waitEnv = { ...env, RESET: retryAt, LIMIT_WAIT: line };
       const waited = sh("codex_wait", waitEnv);
       expect(waited.status).toBe(allLimited ? 0 : 1);
-      if (allLimited) expect(waited.out).toContain(`${line}\ncalled with `);
-      else expect(waited.out).toBe(`${line}\n`);
+      const [notice, ...rest] = waited.out.trimEnd().split("\n");
+      expect(notice).toMatch(
+        new RegExp(
+          `^${line.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}; next probe or retry \\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$`,
+        ),
+      );
+      if (allLimited) expect(rest.join("\n")).toMatch(/^called with /);
+      else expect(rest).toEqual([]);
       expect(sh("codex_limited", waitEnv).out.trim()).toBe(
         `Codex usage limits: execute — ${answers}`,
       );

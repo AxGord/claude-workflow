@@ -532,6 +532,7 @@ states:
       out=$("$WF_PLUGIN_ROOT/scripts/wf-codex" "$@" --cwd "$WT" --add-dir "$WT.log" --prompt "$BRIEF" --result "$result" --last-message "$last" 2>"$RUNS.err")
       rc=$?
       cat "$RUNS.err" >&2
+      sed -n '/^wf-codex: codex:/p' "$RUNS.err" >> "$RUNS" || exit 1
       # Emit context on a successful wrapper exit, even when the CLI failed.
       if [ "$rc" = 0 ] && [ ! -s "$last" ]; then rc=77; fi
       case "$out" in ''|*[!0-9]*) out=0;; esac
@@ -545,7 +546,7 @@ states:
         const report = result.limit_answers ?? [];
         const reset = result.all_accounts_limited && report.every(a => a.resets_at) ? (result.limit?.resets_at ?? "") : "";
         const retry = !result.all_accounts_limited ? "some entries did not report a limit" : reset ? "retry " + reset : "no reset reported";
-        const wait = status === "76" ? "codex limit wait: " + stage + " — " + report.map(a => a.account + " " + (a.resets_at ?? "reset not reported")).join(", ") + "; " + retry : "";
+        const wait = status === "76" ? "codex limit wait: " + stage + " — " + report.map(a => a.account + " " + (a.resets_at ?? "reset not reported") + (a.reason?.includes("workspace_member_credits_depleted") ? ": workspace_member_credits_depleted" : "")).join(", ") + "; " + retry : "";
         fs.appendFileSync(runs, stage + " " + ran + " tokens=" + tokens + " exit=" + status + "\n");
         const total = [...fs.readFileSync(runs, "utf8").matchAll(/ tokens=(\d+) exit=/g)].reduce((sum, m) => sum + Number(m[1]), 0);
         console.log([status, total, result.account ?? "", result.model ?? "", reset, wait].join("\n"));
@@ -616,13 +617,54 @@ states:
     type: exec
     station: false
     command: |-
-      printf '%s\n' "$LIMIT_WAIT"
+      case "$LIMIT_WAIT" in
+        *workspace_member_credits_depleted*)
+          plan=$(node "$WF_PLUGIN_ROOT/scripts/codex-wait-plan.mjs" "$RUNS" "$LIMIT_WAIT") || exit 1
+          weekly_plan=$(node "$WF_PLUGIN_ROOT/scripts/codex-wait-plan.mjs" "$RUNS" "$LIMIT_WAIT" weekly) || exit 1
+          set -- $weekly_plan
+          weekly=${1:-}
+          set -- $plan
+          target=${1:-}
+          kind=${2:-}
+          if [ -n "$RESET" ]; then
+            earlier=$(node -p 'const r = Date.parse(process.argv[1]), t = Date.parse(process.argv[2]); Number.isFinite(r) && r > Date.now() && (!Number.isFinite(t) || r < t) ? "yes" : ""' "$RESET" "$target") || exit 1
+            if [ -n "$earlier" ]; then target=$RESET; kind=; fi
+          fi
+          if [ -z "$target" ]; then
+            target=$(node -p 'new Date(Date.now() + 18000000).toISOString()') || exit 1
+          fi
+          printf '%s; next probe or retry %s\n' "$LIMIT_WAIT" "$target"
+          while :; do
+            "$WF_PLUGIN_ROOT/scripts/wf-codex" --wait-reset "$target" || exit 1
+            if [ -n "$CHAIN" ]; then set -- --chain "$CHAIN"; else set -- --account "$A" --model "$M" --effort "$E"; fi
+            "$WF_PLUGIN_ROOT/scripts/wf-codex" "$@" --cwd "$WT" --prompt 'Reply OK.' >/dev/null
+            rc=$?
+            [ "$rc" = 0 ] && exit 0
+            [ "$rc" = 76 ] || exit "$rc"
+            if [ "$kind" = weekly ]; then
+              printf 'Codex billing stop suspected after weekly reset: %s\n' "$LIMIT_WAIT" >&2
+              exit 1
+            fi
+            kind=
+            target=$(node -p 'new Date(Date.now() + 18000000).toISOString()') || exit 1
+            if [ -n "$weekly" ]; then
+              earlier=$(node -p 'Date.parse(process.argv[1]) <= Date.parse(process.argv[2]) ? "yes" : ""' "$weekly" "$target") || exit 1
+              if [ -n "$earlier" ]; then target=$weekly; kind=weekly; fi
+            fi
+          done;;
+      esac
+      notice_interval=1800000
+      case "$LIMIT_WAIT" in *workspace_member_credits_depleted*) notice_interval=18000000;; esac
+      next_notice=$(node -p 'const r = Date.parse(process.argv[1]); const p = Date.now() + Number(process.argv[2]); new Date(Number.isFinite(r) && r < p ? r : p).toISOString()' "$RESET" "$notice_interval") || exit 1
+      printf '%s; next probe or retry %s\n' "$LIMIT_WAIT" "$next_notice"
       case "$LIMIT_WAIT" in *'some entries did not report a limit') exit 1;; esac
       if [ -z "$LIMIT_WAIT" ]; then exit 0; fi
       if [ -n "$RESET" ]; then exec "$WF_PLUGIN_ROOT/scripts/wf-codex" --wait-reset "$RESET"; fi
       if [ -n "$CHAIN" ]; then set -- --chain "$CHAIN"; else set -- --account "$A" --model "$M" --effort "$E"; fi
+      interval=1800000
+      case "$LIMIT_WAIT" in *workspace_member_credits_depleted*) interval=18000000;; esac
       while :; do
-        next=$(node -p 'new Date(Date.now() + 1800000).toISOString()') || exit 1
+        next=$(node -p 'new Date(Date.now() + Number(process.argv[1])).toISOString()' "$interval") || exit 1
         "$WF_PLUGIN_ROOT/scripts/wf-codex" --wait-reset "$next" || exit 1
         "$WF_PLUGIN_ROOT/scripts/wf-codex" "$@" --cwd "$WT" --prompt 'Reply OK.' >/dev/null
         rc=$?
@@ -637,6 +679,7 @@ states:
       WT: "{{context.wt}}"
       RESET: "{{context.codex_retry_at}}"
       LIMIT_WAIT: "{{context.codex_limit_wait}}"
+      RUNS: "{{context.wt}}.log/codex-runs-{{session_id}}.txt"
     timeout: 2147483647
     context_set:
       codex_retry_at: ""

@@ -296,7 +296,11 @@ Each Codex stage starts at the first account in its configured chain and advance
 In wait mode, the stage waits only after every entry reports a limit in that attempt.
 The plan pane, dashboard, `sessions` and `status` show the accounts, their resets and the retry time.
 At the earliest reported reset, the stage retries the whole chain. If any account omitted its reset,
-it also probes the chain every 30 minutes until a probe succeeds or that reset arrives.
+it also probes the chain every 30 minutes until a probe succeeds or that reset arrives;
+credits-depleted responses use the last successful account window readings to select a reset,
+or probe every five hours when no future reading is available. A refusal after a weekly reset
+asks the parent about a possible billing stop, even if an earlier five-hour reset failed.
+The wait notice includes the next probe or retry time.
 The parent can retry early by setting the task session's `parent_answer` to `retry`.
 After an upgrade, stages waiting on old account limits retry from the first account.
 If recovery stops before a replacement wait starts, the next restart still retries the stage.

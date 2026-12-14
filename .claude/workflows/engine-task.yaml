@@ -1255,7 +1255,7 @@ states:
       if [ "$rc" = 76 ] && [ -f "$result" ]; then
         tokens=$(node -p 'require(process.argv[1]).tokens?.total ?? 0' "$result") || tokens=0
         all_limited=$(node -p 'require(process.argv[1]).all_accounts_limited === true' "$result") || exit 1
-        answers=$(node -p 'require(process.argv[1]).limit_answers.map(a => a.account + " " + (a.resets_at ?? "reset not reported")).join(", ")' "$result") || exit 1
+        answers=$(node -p 'require(process.argv[1]).limit_answers.map(a => a.account + " " + (a.resets_at ?? "reset not reported") + (a.reason?.includes("workspace_member_credits_depleted") ? ": workspace_member_credits_depleted" : "")).join(", ")' "$result") || exit 1
         if [ "$all_limited" = true ]; then
           reset=$(node -p 'require(process.argv[1]).limit?.resets_at ?? ""' "$result") || exit 1
           retry=${reset:+retry $reset}
@@ -1274,9 +1274,7 @@ states:
       fi
       # Keep skips and retry reasons with the run history, even if a later account succeeds.
       sed -n '/^wf-codex: .*skipping /p; /^wf-codex: .* attempt [0-9]/p' "$RUNS.err" >> "$RUNS"
-      if [ -n "$CHAIN" ]; then
-        sed -n '/^wf-codex: codex:/p' "$RUNS.err" >> "$RUNS" || exit 1
-      fi
+      sed -n '/^wf-codex: codex:/p' "$RUNS.err" >> "$RUNS" || exit 1
       ran_account=
       ran_model=
       if [ -f "$result" ]; then
@@ -1374,7 +1372,46 @@ states:
     # An upgraded session with no attempt details retries the chain immediately.
     command: |-
       if [ -z "$RESET" ] && [ -z "$LIMIT_WAIT" ]; then exit 0; fi
-      printf '%s\n' "$LIMIT_WAIT"
+      case "$LIMIT_WAIT" in
+        *workspace_member_credits_depleted*)
+          plan=$(node "$WF_PLUGIN_ROOT/scripts/codex-wait-plan.mjs" "$RUNS" "$LIMIT_WAIT") || exit 1
+          weekly_plan=$(node "$WF_PLUGIN_ROOT/scripts/codex-wait-plan.mjs" "$RUNS" "$LIMIT_WAIT" weekly) || exit 1
+          set -- $weekly_plan
+          weekly=${1:-}
+          set -- $plan
+          target=${1:-}
+          kind=${2:-}
+          if [ -n "$RESET" ]; then
+            earlier=$(node -p 'const r = Date.parse(process.argv[1]), t = Date.parse(process.argv[2]); Number.isFinite(r) && r > Date.now() && (!Number.isFinite(t) || r < t) ? "yes" : ""' "$RESET" "$target") || exit 1
+            if [ -n "$earlier" ]; then target=$RESET; kind=; fi
+          fi
+          if [ -z "$target" ]; then
+            target=$(node -p 'new Date(Date.now() + 18000000).toISOString()') || exit 1
+          fi
+          printf '%s; next probe or retry %s\n' "$LIMIT_WAIT" "$target"
+          while :; do
+            "$WF_PLUGIN_ROOT/scripts/wf-codex" --wait-reset "$target" || exit 1
+            if [ -n "$CHAIN" ]; then set -- --chain "$CHAIN"; else set -- --account "$A" --model "$M" --effort "$E"; fi
+            "$WF_PLUGIN_ROOT/scripts/wf-codex" "$@" --cwd "$WT" --prompt 'Reply OK.' >/dev/null
+            rc=$?
+            [ "$rc" = 0 ] && exit 0
+            [ "$rc" = 76 ] || exit "$rc"
+            if [ "$kind" = weekly ]; then
+              printf 'Codex billing stop suspected after weekly reset: %s\n' "$LIMIT_WAIT" >&2
+              exit 1
+            fi
+            kind=
+            target=$(node -p 'new Date(Date.now() + 18000000).toISOString()') || exit 1
+            if [ -n "$weekly" ]; then
+              earlier=$(node -p 'Date.parse(process.argv[1]) <= Date.parse(process.argv[2]) ? "yes" : ""' "$weekly" "$target") || exit 1
+              if [ -n "$earlier" ]; then target=$weekly; kind=weekly; fi
+            fi
+          done;;
+      esac
+      notice_interval=1800000
+      case "$LIMIT_WAIT" in *workspace_member_credits_depleted*) notice_interval=18000000;; esac
+      next_notice=$(node -p 'const r = Date.parse(process.argv[1]); const p = Date.now() + Number(process.argv[2]); new Date(Number.isFinite(r) && r < p ? r : p).toISOString()' "$RESET" "$notice_interval") || exit 1
+      printf '%s; next probe or retry %s\n' "$LIMIT_WAIT" "$next_notice"
       printf '%s\n' "$LIMIT_WAIT" >> "$RUNS" || exit 1
       # The per-account answers in LIMIT_WAIT also cover sessions saved before this update.
       case "$LIMIT_WAIT" in
@@ -1384,12 +1421,14 @@ states:
       esac
       if [ -n "$CHAIN" ]; then set -- --chain "$CHAIN"; else set -- --account "$A" --model "$M" --effort "$E"; fi
       if [ -n "$RESET" ]; then set -- "$@" --probe-until "$RESET"; fi
+      interval=1800000
+      case "$LIMIT_WAIT" in *workspace_member_credits_depleted*) interval=18000000;; esac
       while :; do
         next=$(node -p '
           const reset = Date.parse(process.argv[1]);
-          const probeAt = Date.now() + 1800000;
+          const probeAt = Date.now() + Number(process.argv[2]);
           Number.isFinite(reset) && reset <= probeAt ? "" : new Date(probeAt).toISOString()
-        ' "$RESET") || exit 1
+        ' "$RESET" "$interval") || exit 1
         if [ -z "$next" ]; then exec "$WF_PLUGIN_ROOT/scripts/wf-codex" --wait-reset "$RESET"; fi
         "$WF_PLUGIN_ROOT/scripts/wf-codex" --wait-reset "$next" || exit 1
         "$WF_PLUGIN_ROOT/scripts/wf-codex" "$@" --cwd "$WT" --prompt 'Reply OK.' >/dev/null
