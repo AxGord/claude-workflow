@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The self-hosted land restart decision test now creates its own git history, so CI depth-one
+  checkouts can classify pane-only and server changes. `src/land-restart-line-precise.test.ts`
+  pins both decisions; `src/ci-repo-history-repro.test.ts` runs it in a shallow checkout.
+  Sync the bundled `wf-yaml-authoring` skill to its live copy.
+
 - Curator (ENG-CURATOR-RESEARCH-WORKFLOW-OPTION): the hygiene `research` check flagged every open
   `kind: research` line with no `research-task` workflow in the project, even where research lines run
   through the project's own task workflow (the same false alarm on every run). The hygiene job takes

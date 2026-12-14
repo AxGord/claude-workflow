@@ -22,7 +22,8 @@ before Claude Code's built-in Workflow tool became available (v2.1.146, 20 May 2
 [How this differs from Claude Code's built-in Workflow][vs].
 
 Engine self-hosted lands report whether changed files require a Claude restart; see the
-[engine use case](https://axgord.github.io/claude-workflow/use-case-engine).
+[engine use case](https://axgord.github.io/claude-workflow/use-case-engine). Its decision test uses
+a scratch git history, so it also runs in a depth-one CI checkout.
 
 The [subagent stop hook][hooks] prompts agents to await or stop their own running background shells before hand-back.
 It also catches Bash commands that print output before Claude Code moves them to the background at timeout.
