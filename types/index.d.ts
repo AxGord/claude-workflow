@@ -17,7 +17,7 @@ export type SessionRow = {
   /** the condition of the parent's hold on this blocked task (`context.parent_hold`); absent: no hold */
   held?: string
   codexWait?: string
-  /** `context.wake_owed`: the agent is owed a `dispatch` message after a pick or a window raise at dispatch. */
+  /** `context.wake_owed`: a dispatcher wake awaiting workflow progress or a handoff to main. */
   wake?: string
   /** One queue-write wake owed to the owner of an agentless dispatcher session. */
   mainWake?: { id: string; message: string }

@@ -205,8 +205,10 @@ refill. If the pick fails, the reply names the session, its new state and any re
 For an unlinked session, the reply names the session and next action for main.
 
 The plan pane commits a wider queue window before it runs a refill. Refresh recovers
-pending wakes. If the window opens a slot, the pane wakes the dispatcher agent or asks
-main to replace a dead link. For an agentless session it gives main the refill or spawn
+pending wakes. The pane checks for dispatcher progress after the host queues a wake.
+If the dispatcher stays idle for 30 seconds, the next refresh asks main to resume
+the linked agent with `SendMessage`. If the host reports that the agent is gone,
+the pane asks main to replace it. For an agentless session it gives main the refill or spawn
 instructions in a new turn when the owning conversation becomes idle. With no dispatcher
 session, the pane rechecks the wake, admission and dispatcher presence when the owner’s
 turn starts. Only a current wake supplies start instructions. The window change reports

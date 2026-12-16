@@ -9,6 +9,7 @@ export interface WakeClaim {
   pid: number;
   start?: string;
   state?: "sent-unconfirmed";
+  dispatcher?: { agent: string; history: number; deadline: number };
 }
 
 // Call under the wake record's lock. The pane launches the CLI directly, so its parent holds the claim.

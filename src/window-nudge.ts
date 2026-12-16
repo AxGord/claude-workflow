@@ -23,8 +23,12 @@ export function dispatcherWakeNote(
   if (!session.claude_session_id)
     return `automatic delivery is unavailable because the dispatcher session has no owning Claude Code conversation ID. Run ${manual} from the conversation that spawned the dispatcher.`;
   const wake = session.context.wake_owed;
-  if (typeof wake === "string" && wake && session.context.owner_wake_claimed === `agent:${wake}`)
-    return "the owning Claude Code conversation confirmed delivery of the dispatcher wake.";
+  if (typeof wake === "string" && wake) {
+    if (session.context.owner_wake_claimed === `agent-moved:${wake}`)
+      return "the owning Claude Code conversation confirmed delivery of the dispatcher wake.";
+    if (session.context.owner_wake_claimed === `agent-main:${wake}`)
+      return "the owning Claude Code conversation was asked to wake or replace the dispatcher.";
+  }
   return `the dispatcher wake is queued. Automatic delivery requires a workflow module that supports dispatcher wakes in the owning Claude Code conversation. If the module is unavailable or the dispatcher stays idle, run ${manual} in that conversation.`;
 }
 

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Check for dispatcher progress after Claude Code queues an agent wake. After 30 seconds
+  without progress, the next pane refresh asks the owner to resume the linked agent
+  with `SendMessage`. A wake handed to main has its own receipt. Relaying the last
+  held parent answer retires its wake even at the same state. `hooks/plan-pane.test.tsx`
+  pins false acknowledgments after a window raise, `queue_add`, and `parent_answer`.
+  `pane-agent-wake-idle-dispatcher.test.ts` pins the claim deadline and progress check.
+  `engine-wakes-dispatcher-agent.test.ts` pins retiring the answer wake.
+  Sync the bundled `wf-yaml-authoring` skill to its live copy.
+
 - Use the latest successful Codex account windows to time credits-depleted probes and escalate a refusal after a weekly reset as a possible billing stop, including when an earlier five-hour reset fails. `codex-wait-no-reset-credits-repro.test.ts` pins both workflows.
 
 - Show the next Codex probe or retry time in the wait notice (`codex-wait-no-reset-credits-repro.test.ts`).

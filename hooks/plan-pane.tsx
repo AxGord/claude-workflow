@@ -108,6 +108,8 @@ export function parseSession(text: string): Parsed | null {
   const claude = typeof j.claude_session_id === 'string' ? j.claude_session_id : ''
   const ctx = (j.context ?? {}) as Record<string, unknown>
   const mainWake = ctx.main_wake_owed as Partial<NonNullable<SessionRow['mainWake']>> | undefined
+  const wake = ctx.wake_owed
+  const receipt = ctx.owner_wake_claimed
   const queueFile = !j.parent_session_id && typeof ctx.queue_file === 'string' ? ctx.queue_file : ''
   if (stack.length === 0) return { mtime: 0, row: null, claude, queueFile: '', execRc: '', step: null }
   const frame = stack[j.active_frame ?? 0] ?? stack[stack.length - 1]
@@ -149,7 +151,8 @@ export function parseSession(text: string): Parsed | null {
       ...(codexWait ? { codexWait } : {}),
       ...(held !== '' ? { held } : {}),
       ...(!j.suspended_at && (!agent || (mainWake as { allowAgent?: boolean })?.allowAgent === true) && typeof mainWake?.id === 'string' && typeof mainWake?.message === 'string' && ctx.owner_wake_claimed !== `main:${mainWake.id}` ? { mainWake: { id: mainWake.id, message: mainWake.message } } : {}),
-      ...(!j.suspended_at && typeof ctx.wake_owed === 'string' && ctx.wake_owed !== '' && ctx.owner_wake_claimed !== `agent:${ctx.wake_owed}` ? { wake: ctx.wake_owed } : {}),
+      ...(!j.suspended_at && typeof wake === 'string' && wake !== '' &&
+        receipt !== `agent-moved:${wake}` && receipt !== `agent-main:${wake}` ? { wake } : {}),
       recent: done.slice(-RECENT),
       next: [],
       ...(typeof agent === 'string' && Number.isFinite(agentAt) ? { agentAt } : {}),
@@ -1211,55 +1214,78 @@ async function sendPickupWake($: any): Promise<void> {
   })
 }
 
-/** Sends an existing agent its wake, or asks main to replace an agent the host says is gone. */
-async function sendDispatcherWake($: any, agent: string, text: string, row?: SessionRow): Promise<boolean | string> {
-  const result = await $.session.send({ to: { agentId: agent }, text }).catch(() => undefined)
-  if (result?.isDelivered === true) return true
-  if (!row?.wake || (row.state !== 'dispatch' && row.state !== 'collect') ||
-      !String(result?.reason ?? '').includes('no live teammate of this session has the address')) return false
+async function sendDispatcherWake($: any, agent: string, text: string): Promise<{ isDelivered: boolean; reason?: string } | undefined> {
+  return $.session.send({ to: { agentId: agent }, text }).catch(() => undefined)
+}
+
+function replaceDispatcher(row: SessionRow, text: string): string {
   const id = JSON.stringify(row.id)
   const refill = row.state === 'collect' && text === 'lines added' ? ' Then send the new dispatcher `refill`.' : ''
   return `Dispatcher session ${row.id} is at ${row.state} and its linked agent is gone. Read status({ session_id: ${id}, key: "dispatcher_call" }), then spawn and link the replacement using that DRIVER block. Once link_agent succeeds, send it \`continue\`.${refill}`
 }
 
+function resumeDispatcher(row: SessionRow, agent: string, text: string): string {
+  return `Dispatcher session ${row.id} still needs a wake. Read status({ session_id: ${JSON.stringify(row.id)} }) to verify that this wake is still needed and the same agent is linked. Resume it with SendMessage({ to: ${JSON.stringify(agent)}, message: ${JSON.stringify(text)} }).`
+}
+
+async function endedDispatcher($: any, agent: string): Promise<boolean> {
+  const agents: { id: string; status: string }[] | undefined = await $.agent.list().catch(() => undefined)
+  return agents?.some(a => a.id === agent && ['completed', 'failed', 'killed'].includes(a.status)) ?? false
+}
+
 const wakesSending = new Set<string>()
 
-/** Sends each owed dispatcher wake. An undelivered wake stays owed for the next refresh. */
-async function sendOwedWakes($: any, sessions: readonly SessionRow[]): Promise<{ delivered: number; pending: boolean }> {
+/** A queued agent send keeps its prepared claim until refresh sees progress or the CLI asks for a main wake. */
+async function sendOwedWakes($: any, sessions: readonly SessionRow[]): Promise<boolean> {
   const live = new Set(sessions.flatMap(r => (r.wake !== undefined ? [`${r.id}:${r.wake}`] : [])))
   for (const k of wakesSent) if (!live.has(k)) wakesSent.delete(k)
-  let delivered = 0
   let pending = false
   for (const w of wakesOwed(sessions, wakesSent)) {
-    if (wakesSending.has(w.key)) continue
+    if (wakesSending.has(w.key)) {
+      pending = true
+      continue
+    }
     wakesSending.add(w.key)
-    let replacementScheduled = false
+    let mainScheduled = false
     try {
       const row = sessions.find(r => `${r.id}:${r.wake}` === w.key)
-      const command = row && await ownerWakeCommand($, row.id, `agent:${row.wake}`)
-      const message = row?.wake?.startsWith('window-refill:') ? 'lines added' : DISPATCH_WAKE
+      if (!row) continue
+      const command = await ownerWakeCommand($, row.id, `agent:${row.wake}`)
       if (!command) continue
-      let replacement: string | undefined
-      if (await sendClaimedWake($, command, async () => {
-        const result = await sendDispatcherWake($, w.agent, message, row)
-        if (typeof result === 'string') replacement = result
-        return result === true
-      })) {
-        wakesSent.add(w.key)
-        delivered++
+      const message = row.wake?.startsWith('window-refill:') ? 'lines added' : DISPATCH_WAKE
+      const token = await runWakeCommand($, command('claim'))
+      if (!token) {
+        pending = true
+        continue
       }
-      if (replacement) {
-        replacementScheduled = await sendMainWake($, command, replacement, w.key, delivered => {
-          if (delivered) wakesSent.add(w.key)
-          wakesSending.delete(w.key)
-        })
-        pending ||= replacementScheduled
+      let handoff = resumeDispatcher(row, w.agent, message)
+      if (token !== 'fallback') {
+        const prepared = await runWakeCommand($, command('prepare', token))
+        const ready = prepared === 'ok' || prepared?.startsWith('ok\n')
+        const agent = (ready && prepared?.slice(3)) || w.agent
+        const result = ready ? await sendDispatcherWake($, agent, message) : undefined
+        pending = true
+        if (result?.isDelivered === true) continue
+        await finishWake($, command, token, false)
+        const reason = result?.reason ?? ''
+        if (reason.includes('was not resumed:') || (ready && await endedDispatcher($, agent)))
+          handoff = resumeDispatcher(row, agent, message)
+        else if (reason.includes('no live teammate of this session has the address') &&
+                 (row.state === 'dispatch' || row.state === 'collect')) handoff = replaceDispatcher(row, message)
+        else continue
       }
+      const main = await ownerWakeCommand($, row.id, `agent-main:${row.wake}`)
+      if (!main) continue
+      mainScheduled = await sendMainWake($, main, handoff, w.key, delivered => {
+        if (delivered) wakesSent.add(w.key)
+        wakesSending.delete(w.key)
+      })
+      pending = true
     } finally {
-      if (!replacementScheduled) wakesSending.delete(w.key)
+      if (!mainScheduled) wakesSending.delete(w.key)
     }
   }
-  return { delivered, pending }
+  return pending
 }
 
 async function queueCli($: any): Promise<string | undefined> {
@@ -1305,7 +1331,7 @@ async function processWindowWake($: any, cli: string, file: string, recover = fa
     return { stdout, woken, startPending: true, ...(scheduled ? { submitting: true } : {}) }
   }
   for (const w of wakesOf(stdout)) {
-    if (await sendDispatcherWake($, w.agent, w.message) === true) woken++
+    if ((await sendDispatcherWake($, w.agent, w.message))?.isDelivered === true) woken++
   }
   return { stdout, woken, startPending: false }
 }
@@ -1368,14 +1394,13 @@ async function setKnob($: any, knob: 'window' | 'reserve', n: number, why: strin
         stdout.includes('the plan pane sends its owed wake.')) {
       const snapshot = await build($)
       await sendMainWakes($, snapshot.sessions)
-      const owed = await sendOwedWakes($, snapshot.sessions)
-      woken += owed.delivered
-      if (owed.pending || snapshot.sessions.some(row => row.mainWake) ||
+      const owedPending = await sendOwedWakes($, snapshot.sessions)
+      if (owedPending || snapshot.sessions.some(row => row.mainWake) ||
           (mainWakeSession && !snapshot.sessions.some(row => row.id === mainWakeSession))) return wakePending()
     }
     if (!pending) {
       for (const w of wakesOf(stdout)) {
-        if (await sendDispatcherWake($, w.agent, w.message) === true) woken++
+        if ((await sendDispatcherWake($, w.agent, w.message))?.isDelivered === true) woken++
       }
     }
     const failed = stdout.split('\n').find(line => line.startsWith('note: the automatic pick failed'))

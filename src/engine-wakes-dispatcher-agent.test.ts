@@ -139,7 +139,7 @@ it("queue_add queues automatic delivery and gives a manual wake if delivery is u
       ...session,
       context: {
         ...session.context,
-        owner_wake_claimed: `agent:${wake}`,
+        owner_wake_claimed: `agent-moved:${wake}`,
       },
     }),
   ).toBe("the owning Claude Code conversation confirmed delivery of the dispatcher wake.");
@@ -215,7 +215,7 @@ it.each([
   expect(reply).toContain(`SendMessage({ to: "${dispatcherAgent}", message: "dispatch" })`);
 });
 
-it("context_set queues a dispatcher wake for a held parent answer", async () => {
+it("context_set queues a dispatcher wake until the held parent answer is cleared", async () => {
   const { call, dir, engine, queue, sessionId, state, storage } = await dispatcherAtCollect();
   const task = await engine.start("look", dispatcherAgent, sessionId, dir, undefined, {
     queue_file: queue,
@@ -233,5 +233,5 @@ it("context_set queues a dispatcher wake for a held parent answer", async () => 
   expect(reply).toContain("dispatcher wake is queued");
   expect(reply).toContain(`SendMessage({ to: "${dispatcherAgent}", message: "answer" })`);
   await call("context_set", { session_id: task.sessionId, key: "parent_answer", value: "" });
-  expect(storage.read(sessionId)?.context[WAKE_OWED_KEY]).toBe(wake);
+  expect(storage.read(sessionId)?.context[WAKE_OWED_KEY]).toBe("");
 });

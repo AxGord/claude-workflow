@@ -3021,6 +3021,12 @@ export class Engine {
       });
       if (key === "parent_answer") await this._oweAnswerWake(updated.parent_session_id);
     }
+    if (key === "parent_answer" && value === "" && updated.parent_session_id) {
+      const parent = this._storage.read(updated.parent_session_id);
+      const wake = parent?.context[WAKE_OWED_KEY];
+      if (typeof wake === "string" && wake.startsWith("answer:"))
+        await this._clearWakeOwed(updated.parent_session_id, actor, wake);
+    }
     if (
       key === "ask_parent" &&
       typeof value === "string" &&

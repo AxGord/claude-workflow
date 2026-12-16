@@ -79,6 +79,7 @@ let wfQueueGate: Promise<void> | undefined
 /** Agent messages and prompts delivered to the main conversation, and every toast and log line. */
 const sent: unknown[] = []
 let missingRecipient: string | undefined
+let endedAgent: string | undefined
 let pickupMarker: string | undefined
 let appendWakePrompt: ((door: 'queue' | 'prompt', text: string) => Promise<unknown>) | undefined
 let submitWake: ((text: string) => Promise<{ drop?: string }>) | undefined
@@ -106,6 +107,7 @@ function engine(on: any, withQueue: boolean | 'recorded', landed?: { git: string
   ran.splice(0)
   sent.splice(0)
   missingRecipient = undefined
+  endedAgent = undefined
   pickupMarker = undefined
   appendWakePrompt = undefined
   submitWake = undefined
@@ -152,6 +154,7 @@ function engine(on: any, withQueue: boolean | 'recorded', landed?: { git: string
     return { value: e.path.endsWith('ledger.jsonl') ? (landed?.ledger ?? '') : withQueue ? sessionText : sessionText.replace(`"queue_file":"${QUEUE}"`, '"x":1') }
   })
   on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_ROOT: '/engine' } }))
+  on('agent.list', () => ({ value: endedAgent ? [{ id: endedAgent, status: 'completed' }] : [] }))
   on('session.send', (_: unknown, e: { to: string }) => {
     sent.push(e)
     return missingRecipient === e.to
@@ -178,6 +181,7 @@ function engine(on: any, withQueue: boolean | 'recorded', landed?: { git: string
     logs.push(e.text)
     return { value: undefined }
   })
+  const agentClaims = new Set<string>()
   on('process.run', async (_: unknown, e: unknown) => {
     ran.push(JSON.stringify(e))
     const argv = (e as { argv?: string[] }).argv ?? []
@@ -187,7 +191,17 @@ function engine(on: any, withQueue: boolean | 'recorded', landed?: { git: string
     }
     if (argv[0]?.endsWith('/scripts/wf-run') && wfRun) return { value: wfRun(argv) }
     if (argv[1]?.endsWith('/build/session-cli.js')) {
-      return { value: sessionCli?.(argv) ?? { exitCode: 0, stdout: 'ok\n', stderr: '' } }
+      if (sessionCli) return { value: sessionCli(argv) }
+      const key = argv[6] ?? ''
+      let stdout = 'ok'
+      if (key.startsWith('agent:')) {
+        if (argv[2] === 'claim-owner-wake') {
+          stdout = agentClaims.has(key) ? '' : 'token'
+          agentClaims.add(key)
+        }
+        if (argv[2] === 'release-owner-wake') agentClaims.delete(key)
+      }
+      return { value: { exitCode: 0, stdout, stderr: '' } }
     }
     return { value: landed ? { exitCode: 0, stdout: typeof landed.git === 'function' ? landed.git(e) : landed.git, stderr: '' } : { exitCode: 1, stdout: '', stderr: '' } }
   })
@@ -2618,7 +2632,7 @@ test('a linked report refill has its own timeout and sends only the dispatcher w
     return { exitCode: 0, stdout: '', stderr: '' }
   }
   await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
-  expect((await $.command.run({ command: 'wf-window', args: '3' })).text).toContain('the dispatcher is woken')
+  expect((await $.command.run({ command: 'wf-window', args: '3' })).text).toContain('Dispatcher wake pending')
   expect(sent).toMatchObject([{ to: 'agent-report', text: 'dispatch' }])
   const wakeRun = ran.map(r => JSON.parse(r)).find(r => r.argv.includes('--window-wake'))
   expect(wakeRun.init.timeoutMs).toBeGreaterThan(60000)
@@ -2937,6 +2951,65 @@ test('the sending pane retries a failed start acknowledgment on refresh', async 
   expect(actions).toEqual(['claim', 'prepare', 'authorize', 'confirm', 'confirm'])
   expect(sent).toMatchObject([{ to: SID, text: 'The queue can admit work. Start a dispatcher session\n\nWake ID: start-id' }])
 })
+
+for (const source of ['window raise', 'queue_add', 'parent_answer']) {
+  test(`an ended dispatcher's queued ${source} wake falls back to main if its session never moves`, async ($, on) => {
+    const clock = engine(on, true, undefined, true)!
+    const session = JSON.parse(SESSION)
+    session.agent_id = 'agent-ended'
+    session.stack[0].current_state = 'collect'
+    sessionText = JSON.stringify(session)
+    const wake = source === 'window raise' ? 'window-refill:raised' : source === 'parent_answer' ? 'answer:reply' : 'queue-added'
+    const publishWake = () => {
+      session.context.wake_owed = wake
+      sessionText = JSON.stringify(session)
+      sessionTouch++
+    }
+    if (source === 'window raise') {
+      wfQueue = argv => {
+        if (argv.includes('--batch-size'))
+          return { exitCode: 0, stdout: 'batch_size 2 → 3\nnote: dispatcher wake pending.\n', stderr: '' }
+        publishWake()
+        return { exitCode: 0, stdout: '', stderr: '' }
+      }
+    }
+    // The host queues the message and reports success, but the ended agent never runs.
+    endedAgent = session.agent_id
+    let prepared = false
+    let expired = false
+    const confirmed: string[] = []
+    sessionCli = argv => {
+      const [, , action, , , , key] = argv
+      let stdout = 'ok'
+      if (action === 'claim-owner-wake') {
+        stdout = confirmed.includes(key!) || (prepared && !expired) ? '' :
+          prepared && key === `agent:${wake}` ? 'fallback' : 'token'
+      }
+      if (action === 'prepare-owner-wake' && key === `agent:${wake}`) prepared = true
+      if (action === 'release-owner-wake') prepared = false
+      if (action === 'confirm-owner-wake') confirmed.push(key!)
+      return { exitCode: 0, stdout, stderr: '' }
+    }
+    await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+    await clock.settle()
+    if (source === 'window raise') {
+      const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+      await ui.press({ key: 'window-inc' })
+    } else {
+      publishWake()
+      await clock.advance(15_000)
+    }
+    const message = source === 'window raise' ? 'lines added' : 'dispatch'
+    expect(sent).toMatchObject([{ to: 'agent-ended', text: message }])
+
+    expired = true
+    await clock.advance(45_000)
+    expect(sent).toHaveLength(2)
+    expect(sent[1]).toMatchObject({ to: SID })
+    expect((sent[1] as { text: string }).text).toContain(`SendMessage({ to: "agent-ended", message: "${message}" })`)
+    expect(confirmed).toEqual([`agent-main:${wake}`])
+  })
+}
 
 test('a gone nested dispatcher’s owed wake asks main to link and wake its replacement once', async ($, on) => {
   const clock = engine(on, true, undefined, true)!

@@ -15,7 +15,7 @@ import type { Loader } from "./loader.js";
 import { workflowLoader } from "./workflow-dirs.js";
 import { Engine, MAIN_WAKE_OWED_KEY, OWNER_WAKE_CLAIM_KEY, WAKE_OWED_KEY } from "./engine.js";
 import { Executor } from "./executor.js";
-import { changeWakeClaim, type WakeAction } from "./wake-claim.js";
+import { changeWakeClaim, type WakeAction, type WakeClaim } from "./wake-claim.js";
 import {
   PickupFailure,
   STATUS_TOOL,
@@ -184,6 +184,10 @@ export function cliLoader(): Loader {
   return workflowLoader();
 }
 
+// A host ACK only says that the message was queued. Allow two normal pane refresh
+// intervals for the dispatcher to act before asking main to resume it.
+const DISPATCHER_WAKE_GRACE_MS = 30_000;
+
 async function ownerWake(
   storage: Storage,
   action: WakeAction,
@@ -200,16 +204,49 @@ async function ownerWake(
     const main = context[MAIN_WAKE_OWED_KEY] as
       | { id?: string; allowAgent?: boolean; message?: string; questions?: unknown[] }
       | undefined;
-    const agentWake = context[WAKE_OWED_KEY];
+    const owed = context[WAKE_OWED_KEY];
+    const agentWake = typeof owed === "string" ? owed : "";
     const campaign = current.stack[current.active_frame]?.dispatcher;
     const agent = campaign ? campaign.agent_id : current.agent_id;
-    if (
-      !(main?.id && (!agent || main.allowAgent === true) && key === `main:${main.id}`) &&
-      !(typeof agentWake === "string" && agentWake && agent && key === `agent:${agentWake}`)
-    )
+    const directKey = `agent:${agentWake}`;
+    const direct = agentWake && agent && key === directKey;
+    const handoffKey = `agent-main:${agentWake}`;
+    const handoff = agentWake && agent && key === handoffKey;
+    const mainWake = main?.id && (!agent || main.allowAgent === true) && key === `main:${main.id}`;
+    if (!direct && !handoff && !mainWake) return null;
+    let saved = context[OWNER_WAKE_CLAIM_KEY];
+    const claim = saved && typeof saved === "object" ? (saved as WakeClaim) : undefined;
+    const verifiedKey = `agent-moved:${agentWake}`;
+    if ((direct || handoff) && saved === verifiedKey) return null;
+    if (direct && saved === handoffKey) return null;
+    if (direct && action === "claim" && claim?.key === handoffKey) {
+      reply = "fallback";
       return null;
+    }
+    if (direct && saved === key) saved = undefined; // A legacy ACK without evidence of progress.
+
+    const attempt = claim?.key === directKey ? claim.dispatcher : undefined;
+    if ((direct || handoff) && action === "claim" && attempt?.agent === agent) {
+      if (
+        current.history
+          .slice(attempt.history)
+          .some(
+            h =>
+              h.actor !== "engine" &&
+              (h.via !== undefined || (h.event === "context_set" && h.actor === agent)),
+          )
+      ) {
+        return { ...current, context: { ...context, [OWNER_WAKE_CLAIM_KEY]: verifiedKey } };
+      }
+      if (direct && Date.now() >= attempt.deadline) {
+        reply = "fallback";
+        return null;
+      }
+    }
+    if (direct && action === "confirm") return null;
+    if (direct && action === "claim" && attempt && attempt.agent !== agent) saved = undefined;
     const change = changeWakeClaim(
-      context[OWNER_WAKE_CLAIM_KEY],
+      saved,
       action,
       key,
       token,
@@ -223,7 +260,17 @@ async function ownerWake(
         ? `${change.reply}\n${main.message ?? ""}`
         : change.reply;
     if (change.claim === undefined) delete context[OWNER_WAKE_CLAIM_KEY];
-    else context[OWNER_WAKE_CLAIM_KEY] = change.claim;
+    else if (direct && action === "prepare" && agent && typeof change.claim === "object") {
+      context[OWNER_WAKE_CLAIM_KEY] = {
+        ...change.claim,
+        dispatcher: {
+          agent,
+          history: current.history.length,
+          deadline: Date.now() + DISPATCHER_WAKE_GRACE_MS,
+        },
+      };
+      reply = `ok\n${agent}`;
+    } else context[OWNER_WAKE_CLAIM_KEY] = change.claim;
     return { ...current, context };
   });
   return reply;
