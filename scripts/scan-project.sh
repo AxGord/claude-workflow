@@ -8,9 +8,17 @@
 #
 # Usage: scan-project.sh [project-dir]
 # Output: one line per extension, most files first, e.g.
-#   hx: 912 files (hxq OK)
+#   hx: 912 files (gate: hxq gate-hook) (hxq OK)
 #   md: 14 files
-# Tool probes are appended to the languages they serve (hx -> hxq).
+# A tool that advertises a read gate gets a gate command before its availability marker.
+
+case $0 in
+    */*) script_dir=${0%/*} ;;
+    *) script_dir=. ;;
+esac
+menu="$script_dir/language-tools.sh"
+[ -r "$menu" ] || exit 0
+. "$menu"
 
 cd -- "${1:-.}" 2>/dev/null || exit 0
 
@@ -23,12 +31,21 @@ awk -F. '!(NF==2 && $1=="") && NF>1 && $NF ~ /^[A-Za-z][A-Za-z0-9]{0,7}$/ {print
 sort | uniq -c | sort -rn | head -n 15 |
 while read -r n ext; do
     extra=""
-    if [ "$ext" = "hx" ]; then
-        if command -v hxq >/dev/null 2>&1 && HXQ_QUIET=1 hxq probe 'class C{}' >/dev/null 2>&1; then
-            extra=" (hxq OK)"
-        else
-            extra=" (hxq missing)"
+    for row in $language_tools; do
+        [ "${row%%:*}" = "$ext" ] || continue
+        tool=${row#*:}
+        status=missing
+        if command -v "$tool" >/dev/null 2>&1; then
+            if tool_has_gate "$tool"; then
+                extra=" (gate: $tool gate-hook)"
+            fi
+            # Keep the existing Haxe parser health probe for skill selection.
+            if [ "$ext" != hx ] || HXQ_QUIET=1 "$tool" probe 'class C{}' </dev/null >/dev/null 2>&1; then
+                status=OK
+            fi
         fi
-    fi
+        extra="$extra ($tool $status)"
+        break
+    done
     echo "$ext: $n files$extra"
 done

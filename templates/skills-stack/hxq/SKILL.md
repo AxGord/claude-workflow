@@ -35,9 +35,13 @@ A `--select` that matches nothing says WHY: an unknown kind (with did-you-mean o
 
 ## Gate rules — when grep is forbidden
 
-**The hook denies grep/sed/cat on a parseable .hx (per statement segment, pipes included) and names the hxq replacement; `| head` after hxq is nudged toward `--limit N`.** The workflow plugin ships it (`hooks/hxq-gate.sh`), on whenever the project's menu marks hx `hxq OK`, for the main session and every sub-agent, the Grep tool included; a grep over project JSON is refused too (`apq get`), keyed on the files it would read, so `--include='*.md'` / `-g '*.md'` and a `-logs` dir pass. A recursive search that cannot reach a `.hx` passes: name the other files. `# HXQ_OK:prose` is the only unconditional bypass, for a real string/comment search; plain `# HXQ_OK` only passes when every target genuinely skip-parses.
+**`hxq gate-hook` owns the Haxe read rules.** The workflow plugin's `hooks/tool-gate.sh` delegates when `hxq gate-hook --probe` succeeds. The language menu shows `(gate: hxq gate-hook)` on its `hx` row. In Haxe projects, hxq checks the main session and sub-agents, including the Grep tool.
 
-The hook’s no-node fast path scans the whole payload, including cwd, for `.hx` and search words; a match outside the command can also start the gate.
+The engine discards delegate answers that contain `updatedInput`. When the delegate
+exits 0 with empty stdout and a stderr message, the engine reports the first stderr line
+and lets the other gates decide the call.
+
+The gate refuses grep/sed/cat on a parseable `.hx` and names the hxq replacement. For `| head` after hxq, use `--limit N`. Use `apq get` for project JSON. For a recursive search over other files, name those files or filter the search to them. The generic hook checks the whole payload, including cwd, for a registered extension or a search word.
 
 **Bypass tokens (last resort):**
 - `# HXQ_OK` — machine-verified; only takes effect when EVERY targeted `.hx` is genuinely skip-parse / missing. Bare `# HXQ_OK` on a parseable file = denied.

@@ -29,6 +29,10 @@ The [subagent stop hook][hooks] prompts agents to await or stop their own runnin
 It also catches Bash commands that print output before Claude Code moves them to the background at timeout.
 The bundled hxq skills use test runner output or the shard aggregate for suite counts and omit removed hxq commands.
 
+The language menu discovers [tool read gates][tool-read-gate] such as `hxq gate-hook`.
+Delegates can decide permissions or add context. The engine discards any answer that
+rewrites a call and reports delegate failures, including stderr-only errors on exit zero.
+
 ## Why
 
 - **Agents lose their step.** A long task drifts, a context is compacted, Claude Code restarts. The engine
@@ -143,7 +147,7 @@ The full documentation is the site **https://axgord.github.io/claude-workflow/**
 
 | Page | Covers |
 |------|--------|
-| [Getting started](https://axgord.github.io/claude-workflow/getting-started) | Install channels, the `wf-*` commands (`wf-validate` checks that a project's workflow files load, `wf-orphans` lists the processes a worker left alive in its worktree), the CLAUDE.md snippet, one task or a queue, your own workflow, permissions, trusting a project's exec states (Claude Code's folder trust, `wf-trust` as the fallback; what consent does and does not protect against, and the guarded writes of the trust record and the global workflows directory), the opt-in memory write gate and agent cap, the hxq read gate that comes with hxq (its fast path scans the whole hook payload, including cwd) |
+| [Getting started](https://axgord.github.io/claude-workflow/getting-started) | Install channels, the `wf-*` commands (`wf-validate` checks that a project's workflow files load, `wf-orphans` lists the processes a worker left alive in its worktree), the CLAUDE.md snippet, one task or a queue, your own workflow, permissions, trusting a project's exec states (Claude Code's folder trust, `wf-trust` as the fallback; what consent does and does not protect against, and the guarded writes of the trust record and the global workflows directory), the opt-in memory write gate and agent cap, the tool read gate and its capability probe |
 | [Concepts](https://axgord.github.io/claude-workflow/concepts) | How it works, bundled workflows and skills, MCP tools |
 | [Use case: anyparse](https://axgord.github.io/claude-workflow/use-case-anyparse) | A real project on the engine: a queue line's way by its difficulty, with the project's own numbers |
 | [Use case: the engine](https://axgord.github.io/claude-workflow/use-case-engine) | The engine built with itself: how a change reaches running sessions, one queue for two repositories, a field report as a line, the engine's own numbers |
@@ -318,6 +322,7 @@ MIT
 [queue]: https://axgord.github.io/claude-workflow/queue
 [agents]: https://axgord.github.io/claude-workflow/queue#agent-types
 [hooks]: https://axgord.github.io/claude-workflow/hooks
+[tool-read-gate]: https://axgord.github.io/claude-workflow/getting-started#tool-read-gate
 [concepts]: https://axgord.github.io/claude-workflow/concepts
 [restart]: https://axgord.github.io/claude-workflow/action-states#restart-suspend-and-resume
 [dashboard]: https://axgord.github.io/claude-workflow/dashboard

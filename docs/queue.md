@@ -809,7 +809,7 @@ On upgrade, `engine-task` restarts any legacy wait from the first account. After
 
 | Codex call | Gates it meets |
 | --- | --- |
-| `Bash` | pool (deny, `wf-run` rewrite), read-only, hxq, trust-write, knowledge-write, queue-write |
+| `Bash` | pool (deny, `wf-run` rewrite), read-only, tool read, trust-write, knowledge-write, queue-write |
 | `apply_patch` | each added, updated, deleted or moved file as a Claude `Write` / `Edit`: read-only, trust-write, knowledge-write, queue-write |
 
 What Codex cannot hold the same way:

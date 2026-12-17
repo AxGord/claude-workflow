@@ -1,7 +1,7 @@
 #!/bin/sh
 # Codex PreToolUse (`wf-codex` sets it in Codex's `hooks.PreToolUse`, never in Claude Code's hooks.json):
 # a Codex worker's Bash and apply_patch calls meet the gates a Claude worker's Bash / Write / Edit calls
-# meet (pool, read-only, hxq, trust-write, knowledge-write, queue-write), through
+# meet (pool, read-only, tool read, trust-write, knowledge-write, queue-write), through
 # build/codex-gate-hook.js. Never breaks the call: no node / no build / a failing gate → the call passes
 # as it is with one line on stderr.
 p=$(cat)

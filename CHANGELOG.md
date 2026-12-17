@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- The tool read gate delegates Haxe read decisions to `hxq gate-hook`. The language menu
+  discovers gate commands from its tool column via `gate-hook --probe`. Claude Code and
+  Codex discard delegate rewrites before merging answers and surface stderr-only
+  failures even on exit zero. `src/tool-gate.test.ts` pins both fixes with
+  "discards a delegate rewrite" and "reports a stderr-only delegate failure" for both
+  hook paths. It also pins the unchanged payload, deny and
+  pass answers, failed or missing delegates, the no-spawn fast path under a TMPDIR containing
+  `.hx`, Grep and SubagentStart, multiple tools, the missing-build diagnostic, Codex routing,
+  hook registration, and language menu discovery. Restart Claude Code and sync the live `hxq` skill.
+
+- The crashed-attempt retry tests in `src/codex-never-claude.test.ts` check whether
+  a child can still run. A zombie PID can remain visible after cleanup on the host.
+  Both pipe variants include the retry log if the stage blocks.
+
 - Check for dispatcher progress after Claude Code queues an agent wake. After 30 seconds
   without progress, the next pane refresh asks the owner to resume the linked agent
   with `SendMessage`. A wake handed to main has its own receipt. Relaying the last
@@ -109,8 +123,6 @@
   the TERM timeout route and refusal of a background exec.
 
 - Anchor the release in three `src/pool.test.ts` timing tests to queue entry, so their wait bounds remain meaningful under load.
-
-- Fix hxq gate tests under a TMPDIR containing `.hx` by giving their fixtures an independent `/tmp` root. `src/hxq-gate-tmpdir-repro.test.ts` pins the no-node test under that environment. The hook fast path scans the entire payload, including cwd.
 
 - Remove answered task questions from pending main wakes, preserve other questions, recheck immediately before submission and prevent repeat submission while the conversation process lives. Pinned by `ask-parent-wake-outlives-answer.test.ts` and `ask-parent-ended-dispatcher-repro.test.ts`.
 

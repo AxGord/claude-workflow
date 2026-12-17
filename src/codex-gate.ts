@@ -5,7 +5,8 @@
 // deletes or moves to runs the gates of a Claude `Write` / `Edit` of that file. Codex has no human to
 // ask and runs a rewrite only beside an explicit allow, so an `ask` becomes a deny and a rewrite carries
 // `permissionDecision: "allow"`. The agent type (for the read-only gate) is `WF_AGENT_TYPE`.
-import { decideHxqGate } from "./hxq-gate.js";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { decideKnowledgeWrite } from "./knowledge-write-gate.js";
 import { type HookOutput, poolGateOutput, readOnlyGateOutput } from "./pool-gate-run.js";
 import { decideQueueWrite } from "./queue-write-gate.js";
@@ -16,6 +17,7 @@ import { decideTrustWrite } from "./trust-write-gate.js";
 export const CODEX_AGENT_TYPE_ENV = "WF_AGENT_TYPE";
 
 export interface CodexPayload {
+  readonly hook_event_name?: string;
   readonly tool_name?: unknown;
   readonly tool_input?: Record<string, unknown>;
   readonly cwd?: unknown;
@@ -89,6 +91,31 @@ function guardAll<T>(name: string, stderr: Stderr, f: () => T): T | undefined {
   }
 }
 
+function toolGateOutput(
+  payload: CodexPayload,
+  env: NodeJS.ProcessEnv,
+  stderr: Stderr,
+): (HookOutput & { additionalContext?: string }) | undefined {
+  const hook = fileURLToPath(new URL("../hooks/tool-gate.sh", import.meta.url));
+  const result = spawnSync("/bin/sh", [hook], {
+    input: JSON.stringify(payload),
+    env,
+    encoding: "utf8",
+    timeout: 8000,
+  });
+  if (result.error) throw result.error;
+  for (const line of result.stderr.trim().split("\n")) {
+    if (line) stderr(line);
+  }
+  if (result.status !== 0) throw new Error(`hook exited with ${result.signal ?? result.status}`);
+  if (result.stdout.trim()) {
+    const answer = JSON.parse(result.stdout) as {
+      hookSpecificOutput?: HookOutput & { additionalContext?: string };
+    };
+    return answer.hookSpecificOutput;
+  }
+}
+
 /** The write gates of one Claude-shaped payload (`Bash`, `Write`, `Edit`). */
 function writeGates(payload: CodexPayload & { cwd: string }, stderr: Stderr): HookOutput[] {
   return [
@@ -109,7 +136,7 @@ export function codexGateOutput(
   const input = payload.tool_input ?? {};
   if (payload.tool_name === "Bash" && typeof input.command === "string") {
     const command = input.command;
-    const claude = { tool_name: "Bash", tool_input: input, cwd, agent_type: agentType };
+    const claude = { ...payload, tool_name: "Bash", tool_input: input, cwd, agent_type: agentType };
     const readOnly =
       agentType !== undefined &&
       guardAll("read-only-gate", stderr, () =>
@@ -120,13 +147,13 @@ export function codexGateOutput(
         ? readOnlyGateOutput(claude, cwd, env, stderr)
         : poolGateOutput(command, input, cwd, env, stderr),
     );
-    const hxq = guardAll("hxq-gate", stderr, () => decideHxqGate(claude));
-    const notes: string[] = [];
-    const outs: (HookOutput | undefined)[] = [pooled, ...writeGates(claude, stderr)];
-    if (hxq?.kind === "deny")
-      outs.push({ permissionDecision: "deny", permissionDecisionReason: hxq.reason });
-    else if (hxq?.kind === "warn") notes.push(`hxq gate WARNING (allowed): ${hxq.reason}`);
-    return mergeOutputs(outs, notes);
+    const tool = guardAll("tool-gate", stderr, () =>
+      toolGateOutput({ ...claude, hook_event_name: "PreToolUse" }, env, stderr),
+    );
+    return mergeOutputs(
+      [pooled, ...writeGates(claude, stderr), tool],
+      tool?.additionalContext ? [tool.additionalContext] : [],
+    );
   }
   if (payload.tool_name === "apply_patch" && typeof input.command === "string") {
     const outs: HookOutput[] = [];

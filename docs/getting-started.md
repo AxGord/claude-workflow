@@ -425,21 +425,21 @@ With it on, the PreToolUse hook `hooks/agent-cap-gate.sh` refuses an `Agent` cal
 
 The hook decides only and never rewrites the call. Without node or a build, or on an unreadable settings file, the call passes with one stderr line. A new hook needs a Claude Code restart.
 
-### hxq read gate (automatic with hxq)
+### Tool read gate
 
-In a project whose language menu marks `hx` as `hxq OK` (it holds `.hx` files and `hxq probe` runs; `scripts/scan-project.sh` prints the menu), a parseable `.hx` is read through hxq, never through `grep` or a text viewer. Nothing to set up and nothing to switch on: without `hxq` on the PATH, or in a project with no `.hx`, the hook does nothing.
+The project language menu adds a gate command when a language tool on PATH supports one. For example, a Haxe project can show `hx: 912 files (gate: hxq gate-hook) (hxq OK)`. The availability marker still guides skill selection.
 
-The PreToolUse hook `hooks/hxq-gate.sh` covers the main session and every sub-agent alike (Bash and the Grep tool). It refuses, and names the hxq command that answers:
+A tool listed in `scripts/language-tools.sh` advertises the capability by returning exit 0 from `gate-hook --probe`. The probe should finish quickly and work in any directory. The hook then runs the tool's `gate-hook` command with the original hook JSON on stdin. The tool uses the payload's `cwd` to decide whether its rules apply.
 
-- `grep`, `rg`, `ack`, `ag` and `git grep` that reach a `.hx`: a named file, a glob, or a recursive search into a directory holding one. `--include`, `--exclude`, `-g` and `-t` count: `grep -rn x --include='*.md' .` reads no `.hx` and passes;
-- `sed`, `cat`, `awk`, `head`, `tail`, `nl`, `less` and `rtk read` on a `.hx`, `find … -exec` or `| xargs` over `.hx`, and a `for`/`while` loop that feeds one a `.hx`;
-- a grep over a project JSON document (`hxq get <file> <path>` reads it). Scratch output in `/tmp` or a `-logs` directory is exempt.
+The command exits 0 and prints its hook answer JSON. For a refusal, use `hookSpecificOutput` with `hookEventName: "PreToolUse"`, `permissionDecision: "deny"` and a `permissionDecisionReason` that tells the agent what to do. For a note, use `additionalContext`. The engine discards an answer with `updatedInput`. If several tools answer, a denial takes precedence and their context notes are combined.
 
-`git diff|show|log|blame` is never gated. A reader after an hxq stage that names a `.hx` (`hxq show F.hx | head`) is only nudged toward `--limit N`. In the command line, `# HXQ_OK:prose` excuses a grep string search (never a viewer); plain `# HXQ_OK` passes only when `hxq ast <file> --depth 0` cannot parse every named `.hx`, never for a glob or a directory.
+An empty answer or `{}` passes. An invalid answer, a nonzero exit, or an exit 0 with empty stdout and a stderr message leaves the call open for the other gates and produces one diagnostic. For a stderr-only failure the diagnostic includes the first stderr line.
 
-The no-node fast path scans the entire hook payload, including cwd, for `.hx` and search words. A match runs the gate even when it appears outside the command.
+`hooks/tool-gate.sh` handles Bash, the Grep tool and SubagentStart in Claude Code. Codex uses the same delegate for Bash. On a Bash call, the shell checks the whole payload, including cwd, for a registered extension or a grep-family word. An unrelated payload starts neither a tool probe nor Node. A matching payload starts Node only when a tool advertises a gate.
 
-At SubagentStart the hook also tells the new agent that `.hx` is read through hxq and to load Skill `hxq` first. The hook decides only; without node or a build the call passes with one stderr line. A new hook needs a Claude Code restart.
+For example, hxq owns the Haxe read policy. In a Haxe project it can refuse `grep x src/Example.hx` with an hxq replacement, guide the agent toward `--limit N` after an hxq query, or suggest loading the hxq skill at SubagentStart. Use the command in the tool's refusal.
+
+Restart Claude Code to load the renamed hook.
 
 ## Heavy commands share one thread pool
 

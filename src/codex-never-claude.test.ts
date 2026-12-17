@@ -558,11 +558,21 @@ it.each(["inherited", "closed"])(
       echo "$!" > "$pidfile"
       kill -KILL "$$"
     fi
-    if [ -e "$pidfile.survived" ] || kill -0 "$(cat "$pidfile")" 2>/dev/null; then echo "previous child still alive" >&2; exit 1; fi
+    if [ -e "$pidfile.survived" ]; then echo "previous child survived cleanup" >&2; exit 1; fi
+    pid=$(cat "$pidfile")
+    # A killed orphan can remain visible until the host collects its exit status.
+    stat=$(ps -o stat= -p "$pid" 2>/dev/null)
+    case "$stat" in
+      *Z*) ;;
+      *) if kill -0 "$pid" 2>/dev/null; then
+        echo "previous child $pid still alive (ps state: \${stat:-unavailable})" >&2
+        exit 1
+      fi ;;
+    esac
     ${WRITE_REPRO_ANSWER}`,
     });
-    expect(launched).toEqual(["worker", "worker"]);
-    expect(result.currentStateName).toBe("repro_stop");
+    expect(launched, runLog).toEqual(["worker", "worker"]);
+    expect(result.currentStateName, runLog).toBe("repro_stop");
     expect(runLog).toContain("attempt 1/2 failed: Codex exited 137");
   },
 );
