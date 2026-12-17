@@ -170,7 +170,7 @@ describe("SubagentStop background shells", () => {
       hooks: { SubagentStop: { hooks: { command: string }[] }[] };
     };
     expect(manifest.hooks.SubagentStop.flatMap(entry => entry.hooks.map(h => h.command))).toEqual([
-      '"${CLAUDE_PLUGIN_ROOT}"/hooks/subagent-stop-gate.sh',
+      '[ ! -f "${CLAUDE_PLUGIN_ROOT}"/hooks/subagent-stop-gate.sh ] || exec "${CLAUDE_PLUGIN_ROOT}"/hooks/subagent-stop-gate.sh',
     ]);
     fs.accessSync(path.join(hooks, path.basename(script)), fs.constants.X_OK);
   });

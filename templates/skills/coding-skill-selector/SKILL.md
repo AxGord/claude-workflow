@@ -19,7 +19,9 @@ Load coding skills for the languages/domains THIS TASK will touch.
 2. **Language menu** (preferred path): the session's routing prompt included a
    "Project language menu" block — an engine-run scan with per-extension file
    counts and tool probes. A `(gate: <tool> gate-hook)` marker names the
-   tool that answers the read gate. Pick from it ONLY the languages this task will
+   tool that answers the read gate. If a registered hook script is missing, it
+   passes quietly: refresh the installed plugin and restart Claude Code before
+   relying on that gate. Pick from it ONLY the languages this task will
    actually touch: counts are a hint (1 stray file ≠ project language), the
    task text decides. Do NOT re-scan the project yourself.
    No menu in this session (spawned agent, scanner unavailable, empty block) →

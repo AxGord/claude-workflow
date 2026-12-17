@@ -24,6 +24,33 @@ A local checkout is not read through this marketplace (its entry points at GitHu
 `/reload-plugins`). Load it from a folder that IS the plugin, not through a symlink to it: the hooks module
 (`hooks/plan-pane.tsx`) must resolve inside the marketplace folder.
 
+### Refreshing an installed plugin
+
+After a new release, run `claude plugin marketplace update claude-workflow` and
+`claude plugin update workflow@claude-workflow`, then restart Claude Code. The
+marketplace entry selects the GitHub release, not the local checkout. Claude Code
+uses the declared version to detect an update, so unreleased checkout changes do
+not refresh a same-version cached install. For development, use `--plugin-dir`
+as above.
+
+If the release source contains the fix but the installed cache still has the same
+version, updating can report it is current without replacing the cache. To refresh
+the user-scope installation, run:
+
+```bash
+claude plugin marketplace update claude-workflow
+claude plugin uninstall workflow@claude-workflow --scope user --keep-data
+claude plugin install workflow@claude-workflow --scope user
+```
+
+Restart Claude Code afterwards. This reinstalls from the marketplace's configured
+source; it cannot install unreleased changes from the checkout when that source
+points at GitHub. Use the actual installation scope if it differs from `user`.
+
+A registered hook whose script is missing passes quietly. This avoids an exit 127,
+but that hook provides no protection until the correct plugin copy is loaded.
+Confirm the tool read gate works before removing any project-specific gate.
+
 ### From Community Plugins
 
 The plugin is also listed in the [claude-plugins-community](https://github.com/anthropics/claude-plugins-community/) catalog (`workflow@claude-community`), but the catalog may serve an older version: its entry is pinned to 0.1.11, which has no `build/`, so the server does not start. Use this repository's marketplace above until the pin is bumped.

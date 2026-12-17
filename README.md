@@ -32,6 +32,9 @@ The bundled hxq skills use test runner output or the shard aggregate for suite c
 The language menu discovers [tool read gates][tool-read-gate] such as `hxq gate-hook`.
 Delegates can decide permissions or add context. The engine discards any answer that
 rewrites a call and reports delegate failures, including stderr-only errors on exit zero.
+A missing registered hook script passes quietly; refresh the installed plugin and restart
+Claude Code to restore the gate, including for a same-version cache. See
+[getting started](docs/getting-started.md).
 
 ## Why
 

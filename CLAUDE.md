@@ -14,7 +14,7 @@ Transport: stdio. Packaged as a Claude Code plugin (`.claude-plugin/`).
 |---|---|
 | `.claude-plugin/plugin.json` | Plugin manifest |
 | `.mcp.json` | MCP server registration (server name: `wf`) |
-| `hooks/hooks.json` | Hook declarations (SessionStart, SessionEnd, PreToolUse(Bash), PreToolUse(Write), PreToolUse(Bash|Write|Edit|MultiEdit|NotebookEdit) for the trust-write gate) |
+| `hooks/hooks.json` | Hook declarations (SessionStart, SessionEnd, PreToolUse(Bash), PreToolUse(Write), PreToolUse(Bash|Write|Edit|MultiEdit|NotebookEdit) for the trust-write gate); missing hook scripts pass quietly |
 | `hooks/pool-gate.sh` | PreToolUse(Bash): no `pool-gate.yaml` from the payload cwd up to the git root (a command starting with `cd` goes to node, which resolves its target) → exit at once, no node; else `build/pool-gate-hook.js` (`pool-gate.ts`); no node / no build / any error → the command passes as is with one stderr line |
 | `hooks/read-only-gate.sh` | PreToolUse(Bash|Write): a payload without `"agent_type":"` → exit at once, no node; else `build/read-only-gate-hook.js` (`read-only-gate.ts`): a read-only agent type's call that would write is denied, its other Bash call runs with the project's read-only env; no node / no build / any error → the call passes as is |
 | `agents/*.md` | The shipped subagent types: `workflow:driver` = `templates/drivers/task-driver.md` rules + frontmatter (keep the two in step); `workflow:dispatcher` = frontmatter + a pointer to `templates/drivers/dispatch-driver.md`, its tool list pinned by `dispatcher-driver.test.ts`; `workflow:recon` / `workflow:reviewer` = the read-only types |

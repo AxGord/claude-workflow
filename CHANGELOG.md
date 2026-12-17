@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Missing registered hook scripts now pass quietly, avoiding exit 127 when a
+  session and cached plugin copy differ. Reinstall when a same-version cache
+  does not update, then restart Claude Code to restore the gate. The source must
+  contain the fix; a checkout edit alone does not update a GitHub release.
+  `src/plugin-cache-hook-missing.test.ts`
+  pins a missing Bash gate, all missing registered scripts, and execution and
+  exit status of a present gate. Sync the bundled `coding-skill-selector` skill.
+
+
 - The tool read gate delegates Haxe read decisions to `hxq gate-hook`. The language menu
   discovers gate commands from its tool column via `gate-hook --probe`. Claude Code and
   Codex discard delegate rewrites before merging answers and surface stderr-only

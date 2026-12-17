@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/workflow-start.sh",
+            "command": "[ ! -f \"${CLAUDE_PLUGIN_ROOT}\"/hooks/workflow-start.sh ] || exec \"${CLAUDE_PLUGIN_ROOT}\"/hooks/workflow-start.sh",
             "timeout": 30
           }
         ]
@@ -17,7 +17,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/workflow-cleanup.sh"
+            "command": "[ ! -f \"${CLAUDE_PLUGIN_ROOT}\"/hooks/workflow-cleanup.sh ] || exec \"${CLAUDE_PLUGIN_ROOT}\"/hooks/workflow-cleanup.sh"
           }
         ]
       }
@@ -27,12 +27,12 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/agent-cap-gate.sh",
+            "command": "[ ! -f \"${CLAUDE_PLUGIN_ROOT}\"/hooks/agent-cap-gate.sh ] || exec \"${CLAUDE_PLUGIN_ROOT}\"/hooks/agent-cap-gate.sh",
             "timeout": 10
           },
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/tool-gate.sh",
+            "command": "[ ! -f \"${CLAUDE_PLUGIN_ROOT}\"/hooks/tool-gate.sh ] || exec \"${CLAUDE_PLUGIN_ROOT}\"/hooks/tool-gate.sh",
             "timeout": 10
           }
         ]
@@ -43,7 +43,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/subagent-stop-gate.sh",
+            "command": "[ ! -f \"${CLAUDE_PLUGIN_ROOT}\"/hooks/subagent-stop-gate.sh ] || exec \"${CLAUDE_PLUGIN_ROOT}\"/hooks/subagent-stop-gate.sh",
             "timeout": 10
           }
         ]
@@ -55,7 +55,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/agent-cap-gate.sh",
+            "command": "[ ! -f \"${CLAUDE_PLUGIN_ROOT}\"/hooks/agent-cap-gate.sh ] || exec \"${CLAUDE_PLUGIN_ROOT}\"/hooks/agent-cap-gate.sh",
             "timeout": 10
           }
         ]
@@ -65,17 +65,17 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/pool-gate.sh",
+            "command": "[ ! -f \"${CLAUDE_PLUGIN_ROOT}\"/hooks/pool-gate.sh ] || exec \"${CLAUDE_PLUGIN_ROOT}\"/hooks/pool-gate.sh",
             "timeout": 10
           },
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/read-only-gate.sh",
+            "command": "[ ! -f \"${CLAUDE_PLUGIN_ROOT}\"/hooks/read-only-gate.sh ] || exec \"${CLAUDE_PLUGIN_ROOT}\"/hooks/read-only-gate.sh",
             "timeout": 10
           },
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/tool-gate.sh",
+            "command": "[ ! -f \"${CLAUDE_PLUGIN_ROOT}\"/hooks/tool-gate.sh ] || exec \"${CLAUDE_PLUGIN_ROOT}\"/hooks/tool-gate.sh",
             "timeout": 10
           }
         ]
@@ -85,7 +85,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/tool-gate.sh",
+            "command": "[ ! -f \"${CLAUDE_PLUGIN_ROOT}\"/hooks/tool-gate.sh ] || exec \"${CLAUDE_PLUGIN_ROOT}\"/hooks/tool-gate.sh",
             "timeout": 10
           }
         ]
@@ -95,7 +95,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/read-only-gate.sh",
+            "command": "[ ! -f \"${CLAUDE_PLUGIN_ROOT}\"/hooks/read-only-gate.sh ] || exec \"${CLAUDE_PLUGIN_ROOT}\"/hooks/read-only-gate.sh",
             "timeout": 10
           }
         ]
@@ -105,7 +105,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/trust-write-gate.sh",
+            "command": "[ ! -f \"${CLAUDE_PLUGIN_ROOT}\"/hooks/trust-write-gate.sh ] || exec \"${CLAUDE_PLUGIN_ROOT}\"/hooks/trust-write-gate.sh",
             "timeout": 10
           }
         ]
@@ -115,7 +115,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/knowledge-write-gate.sh",
+            "command": "[ ! -f \"${CLAUDE_PLUGIN_ROOT}\"/hooks/knowledge-write-gate.sh ] || exec \"${CLAUDE_PLUGIN_ROOT}\"/hooks/knowledge-write-gate.sh",
             "timeout": 10
           }
         ]
@@ -125,7 +125,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/queue-write-gate.sh",
+            "command": "[ ! -f \"${CLAUDE_PLUGIN_ROOT}\"/hooks/queue-write-gate.sh ] || exec \"${CLAUDE_PLUGIN_ROOT}\"/hooks/queue-write-gate.sh",
             "timeout": 10
           }
         ]
