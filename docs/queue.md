@@ -595,8 +595,24 @@ the synced commit as `reviewed_sha` before review.
 A Codex row's `account`, and `codex.default_account`, may be an ordered list: `["codex-w1", "codex-main"]`. A single name stays valid. Every name must be one `codex.accounts` maps; the error names the missing one.
 
 - `account_<stage>` names the first configured entry and `accounts_<stage>` holds the chain. The pool grants the first free, eligible account in chain order. If all eligible accounts are busy, it grants whichever frees first. A usage-limit answer removes that account from the current call.
-- Account leases serialize launches. The supervisor publishes the actual account, model, effort and `account_reason` in the result file so the workflow can recover the pair if the launcher dies. A lease timeout preserves the last launched pair. With no launch, those fields are null.
+- A `codex:<account>` lease allows one worker per account for the entire run, including waits for pooled commands. The supervisor publishes the actual account, model, effort and `account_reason` in the result file so the workflow can recover the pair if the launcher dies. A lease timeout preserves the last launched pair. With no launch, those fields are null.
 - Limits apply only to the current stage attempt. Queue admission and later stages use their ordinary rules. In `claude` mode, when all compatible entries answer with limits, the affected stage uses its `claude_fallback: true` state. The next stage considers the full chain again.
+
+Codex CLI 0.179.0 locks credential updates across processes. The OAuth exchange occurs
+before the write lock and uses a process-local refresh guard, so two workers can try
+to refresh the same saved login at once. The shared `models_cache.json` is written in
+place. Use a distinct account name and Codex home for each independently signed-in
+account in the chain. [Auth manager][codex-auth-manager] · [Auth storage][codex-auth-storage]
+· [Model cache][codex-model-cache]
+
+Fresh runs write separate rollouts. The launcher uses the thread ID from each run's
+JSON events to find its rollout and report usage and rate windows for the account it
+selected. Rate windows are shared by the account, while the launcher tracks limit
+answers for the current stage attempt.
+
+[codex-auth-manager]: https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/login/src/auth/manager.rs
+[codex-auth-storage]: https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/login/src/auth/storage.rs
+[codex-model-cache]: https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/models-manager/src/cache.rs
 
 `engine-task` allows three review fix rounds and four review visits; a fourth FIXES blocks for the parent.
 The model escalation moves to the third fix round. Gate fixes have a separate budget.

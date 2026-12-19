@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Documented why Codex leases stay exclusive while workers wait for pooled commands.
+  Codex CLI 0.179.0 can overlap OAuth refreshes across processes before serializing
+  credential writes. It writes the shared model cache in place. The existing
+  `codex-executor.test.ts` serialization pin covers one worker per account.
+  Sync the bundled `wf-yaml-authoring` skill.
+
 - Codex stages now lease the first free eligible account in chain order. When all eligible
   accounts are busy, the pool grants the first one to free. Accounts that reported a usage
   limit in this attempt stay out of the remaining choices. Status, pool status and the pane's

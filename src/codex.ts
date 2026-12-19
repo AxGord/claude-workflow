@@ -9,7 +9,7 @@ import { CODEX_MODEL_PREFIX } from "./types.js";
 /** `wf-codex` exits with this when the current chain attempt exhausts accounts at their usage limit. */
 export const CODEX_LIMIT_EXIT = 76;
 
-/** The pool lock that makes one account one Codex worker at a time. */
+/** Keep one worker per account for the whole run. Codex shares OAuth credentials and the model cache. */
 export function accountLock(account: string): string {
   return `codex:${account}`;
 }

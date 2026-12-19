@@ -303,6 +303,8 @@ Recovery frees a pending lease after a reboot only when the recorded and current
 even when the lease has no recorded process group. If either UUID is unavailable, the lease stays held.
 Each Codex stage takes the first free account in its configured chain, skipping accounts that reported a limit
 in that attempt. If every eligible account is busy, the stage takes the first one that becomes available.
+Each account runs one worker at a time, including while that worker waits for a pooled command.
+The [account lease](docs/queue.md#an-account-chain) protects shared Codex credentials and cache writes.
 The active account and selection reason appear in `status`, pool status and the pane's Pool tab.
 In wait mode, a lease timeout uses one attempt for each eligible account, with up to two attempts per account.
 The stage waits for a usage-limit reset only after every entry reports a limit in that attempt.

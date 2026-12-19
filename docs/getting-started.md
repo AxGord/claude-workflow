@@ -473,12 +473,15 @@ Restart Claude Code to load the renamed hook.
 Builds and test suites from every session on the machine go through one thread pool, so several agents working at once queue for threads instead of choking the machine:
 
 - `wf-run -- <command>` takes a lease first;
-- `wf-codex` takes the first free eligible account in its configured chain. When all eligible
-  accounts are busy, it waits for the first one to free. Accounts that reported a usage limit
-  in this attempt stay out of the running. In wait mode, a lease timeout uses one attempt
-  for each eligible account and the pool waits again for accounts with attempts left.
-  See the selected account and reason in `status`,
-  `pool_status` or the pane's Pool tab;
+- `wf-codex` leases a Codex account. See the selected account and reason in `status`,
+  `pool_status` or the pane's Pool tab.
+  - It takes the first free eligible account in its configured chain. When all eligible accounts
+    are busy, it waits for the first one to free. Accounts that reported a usage limit in this
+    attempt stay out of the running.
+  - Each account leases one worker at a time, even while the worker waits for pool threads.
+    Codex shares credentials and a model cache across launches in one home.
+  - In wait mode, a lease timeout uses one attempt for each eligible account. The pool waits
+    again for accounts with attempts left.
 - an `exec` state asks with `resource:`;
 - a project can mark commands for the pool gate so an agent's own heavy Bash call goes through it too.
 

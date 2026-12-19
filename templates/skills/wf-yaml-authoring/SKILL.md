@@ -428,6 +428,10 @@ The pane header counts parked and parent-run pending tasks separately from pendi
   or an ordered list of `{ account, model, effort }` choices. Omitted effort in a list entry
   defaults to `high`. Map every account under `codex.accounts`.
 
+  Each account leases one worker for the whole run, including waits for pooled commands.
+  Codex workers sharing a home can overlap OAuth refreshes and model cache writes.
+  Give each independently signed-in account its own name and Codex home.
+
   A readable cache missing the model emits a warning. A limit or incompatible model advances
   to the next entry’s own account, model and effort. Use the current result’s `limit_answers`
   for the limit message. Give the Claude rerun state `claude_fallback: true` so it uses the
