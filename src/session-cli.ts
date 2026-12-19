@@ -2,6 +2,7 @@
 //   node build/session-cli.js pickup <state-dir> <resumed-conversation-id> <claude-pid>
 //   node build/session-cli.js active <state-dir> <claude-pid>
 //   node build/session-cli.js restamp <state-dir> <old-id> <new-id> <claude-pid>
+//   node build/session-cli.js record-turn <state-dir> ended|running   (hook payload on stdin)
 // and prints what it prints. No server is involved: the hook runs before the
 // new process's server answers, and writes go through Storage's file locks.
 import fs from "node:fs";
@@ -25,6 +26,7 @@ import {
   PickupFailure,
   STATUS_TOOL,
   dispatcherHandoffOf,
+  dispatcherHolds,
   dispatcherSplit,
   drivenByRootAgent,
   pickUpConversation,
@@ -308,6 +310,64 @@ async function ownerWake(
   return reply;
 }
 
+type TurnState = "ended" | "running";
+
+const CONVERSATION_ID = /^[a-zA-Z0-9_-]+$/;
+
+function turnStateFile(stateDir: string, conversation: string): string {
+  if (!CONVERSATION_ID.test(conversation)) throw new Error("invalid turn conversation ID");
+  return path.join(stateDir, `turn-state-${conversation}`);
+}
+
+/**
+ * The turn boundary hooks (UserPromptSubmit, Stop, StopFailure) record where the conversation's
+ * last turn stands, so the next process's pickup can tell a window waiting for the user from a
+ * turn the old process was cut off in. The file outlives the process and the SessionEnd hook.
+ */
+function recordTurn(stateDir: string, state: TurnState, payload: unknown): void {
+  const id = (payload as { session_id?: unknown } | null)?.session_id;
+  if (typeof id !== "string" || !CONVERSATION_ID.test(id)) return;
+  const file = turnStateFile(stateDir, id);
+  fs.mkdirSync(stateDir, { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, state);
+  fs.renameSync(tmp, file);
+}
+
+/** True only when a recorded turn state of one of the conversations says its last turn ended with Stop. */
+function lastTurnEnded(stateDir: string, conversations: readonly string[]): boolean {
+  for (const id of new Set(conversations)) {
+    if (!CONVERSATION_ID.test(id)) continue;
+    try {
+      return fs.readFileSync(turnStateFile(stateDir, id), "utf8") === "ended";
+    } catch {
+      // not recorded under this id: try the next one
+    }
+  }
+  return false;
+}
+
+/** Work a picked-up root still carries on: an exec step, a linked agent, a dispatcher campaign or live sessions below it. */
+function holdsRunningWork(storage: Storage, root: SessionState): boolean {
+  if (root.agent_id || stepNote(root) || dispatcherHolds(root)) return true;
+  const active = storage.readAll().filter(s => s.stack?.length > 0);
+  return descendants(root.session_id, childrenOf(active)).length > 0;
+}
+
+/**
+ * The pickup wake starts a turn with no user message: only for a root whose previous process was
+ * cut off mid-turn (no Stop recorded, or a StopFailure) or that still has work running.
+ */
+function pickupWakeRoots(
+  storage: Storage,
+  stateDir: string,
+  conversations: readonly string[],
+  roots: readonly SessionState[],
+): SessionState[] {
+  if (!lastTurnEnded(stateDir, conversations)) return [...roots];
+  return roots.filter(root => holdsRunningWork(storage, root));
+}
+
 type PickupWake = { roots: string[]; claim?: unknown; preparedRoots?: string[] };
 
 function pickupWakeFile(stateDir: string, owner: string, pid: number): string {
@@ -441,6 +501,16 @@ export async function cliReport(argv: readonly string[]): Promise<string> {
     await record(new Storage(stateDir, { eventLog: false }), JSON.parse(rest[0]));
     return "";
   }
+  if (command === "record-turn" && stateDir && rest.length === 2) {
+    if (rest[0] !== "ended" && rest[0] !== "running")
+      throw new Error("usage: session-cli.js record-turn <state-dir> ended|running");
+    try {
+      recordTurn(stateDir, rest[0], JSON.parse(rest[1]));
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+    }
+    return "";
+  }
   const [, action, kind] =
     /^(claim|prepare|release|confirm)-(owner|pickup)-wake$/.exec(command) ?? [];
   if (action === "claim" || action === "prepare" || action === "release" || action === "confirm") {
@@ -486,7 +556,13 @@ export async function cliReport(argv: readonly string[]): Promise<string> {
       s => engine.routeTest(s),
       s => engine.migrateNestedDispatcher(s),
       owner,
-      owner ? roots => postPickupWake(pickupWakeFile(stateDir, owner, pid), roots) : undefined,
+      owner
+        ? roots =>
+            postPickupWake(
+              pickupWakeFile(stateDir, owner, pid),
+              pickupWakeRoots(storage, stateDir, [rest[0], owner], roots),
+            )
+        : undefined,
       s => engine.resumeHuman(s),
     );
   }
@@ -496,8 +572,9 @@ export async function cliReport(argv: readonly string[]): Promise<string> {
 
 async function main(argv: readonly string[]): Promise<void> {
   const args =
-    (argv[0] === "record-claude-limit" || argv[0] === "record-claude-statusline") &&
-    argv.length === 2
+    ((argv[0] === "record-claude-limit" || argv[0] === "record-claude-statusline") &&
+      argv.length === 2) ||
+    (argv[0] === "record-turn" && argv.length === 3)
       ? [...argv, fs.readFileSync(0, "utf8")]
       : argv;
   const text = await cliReport(args);

@@ -167,8 +167,11 @@ The full documentation is the site **https://axgord.github.io/claude-workflow/**
 | [FAQ](https://axgord.github.io/claude-workflow/faq) | Troubleshooting |
 | [Development](https://axgord.github.io/claude-workflow/development) | Commands, source layout, the site, the replay, the banner |
 
-On resume, the plan pane submits one turn with instructions to wake the picked-up sessions’ drivers
-and check their workflow status. The conversation can continue before the owner types a message.
+On resume, the picked-up sessions belong to the new process. After a normal `Stop`, an idle root is
+picked up silently and work continues on the owner's next message. If the previous process was cut off
+mid-turn (or a `StopFailure` ended it), or a root still has a linked agent, a dispatcher campaign, an
+exec step or a live session below it, the plan pane submits one turn with instructions to wake the
+drivers and check their workflow status, before the owner types a message.
 A human wait can declare `human.resume: <command>` to restore its preview once per pickup,
 before the wait is announced. A failure is shown with the wait and does not move it.
 After an answer, the dispatcher wakes the same linked driver; only a failed SendMessage

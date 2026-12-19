@@ -35,6 +35,13 @@ When Claude Code exits (SessionEnd), its active sessions and their active descen
     the pane closed. It claims the pickup before submitting and retries a refused prompt on refresh.
     Roots added after preparation wait for the next turn; the existing claim remains valid.
     A pickup whose sessions have all ended, suspended or changed owners starts no turn.
+  - The turn starts only when the previous process was cut off mid-turn. The `UserPromptSubmit`, `Stop`
+    and `StopFailure` hooks record the conversation's last turn in `$STATE_DIR/turn-state-<conversation>`
+    (`running` or `ended`).
+  - A last turn that ended with `Stop` takes ownership and starts no turn; work continues on the user's
+    next message. No record, a prompt without a `Stop`, or a `StopFailure` (API error, usage limit) wakes.
+  - An ended turn still wakes for a root with a linked agent, a dispatcher campaign, an exec step in
+    flight, or a live session below it. The age of the session and the name of its state never decide.
   - A session below it with no `agent_id` on itself or on any session up to the root (e.g. a pipeline the main agent runs itself) is taken for the main agent's: one line `<session> → <state> — no agent linked — yours, unless a sub-agent you spawned runs it (then link_agent + SendMessage) → status({ session_id })`.
   - The action step a session stopped in is named apart: `exec in flight`, `exec finished while no server ran`, `exec killed by the restart` (no process, no exit code), `step interrupted before its exec started`.
   - That step is finished by the first `status` / `transition` of the session (a `transition` then is not taken — it answers as an error with the state the session moved on to):

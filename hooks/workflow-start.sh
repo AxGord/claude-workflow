@@ -74,6 +74,10 @@ for marker in "$STATE_DIR"/context-epoch-* "$STATE_DIR"/claude-session-* "$STATE
   kill -0 "$marker_pid" 2>/dev/null || rm -f "$marker"
 done
 
+# A turn-state file (hooks/workflow-turn.sh) must outlive its process, so it goes by age: the 30 days
+# a conversation handover lasts.
+find "$STATE_DIR" -maxdepth 1 -name 'turn-state-*' -mtime +30 -exec rm -f {} + 2>/dev/null
+
 # Everything below requires jq — without it, still emit the fresh-start prompt,
 # and say what is skipped so the missing tool is visible, not silent.
 command -v jq >/dev/null 2>&1 || {
@@ -201,7 +205,8 @@ fi
 # their sub-trees. A resumed transcript can still carry the original UUID in
 # its filename. The CLI follows handovers used or written within 30 days and stamps
 # the current marker ID alongside the new PID. It also records the picked-up
-# roots for the plan pane to start one continuation turn for this process.
+# roots for the plan pane to start one continuation turn for this process, but only when the previous
+# process's last turn did not end (turn-state-<conversation>, hooks/workflow-turn.sh) or a root has work running.
 # Without the CLI: list the suspended roots for an explicit resume().
 if [ "$SOURCE" = "resume" ] && [ -n "$CONVERSATION" ]; then
   RESUMED_CONVERSATION="$CONVERSATION"

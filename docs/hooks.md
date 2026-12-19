@@ -1,9 +1,13 @@
 ---
 title: Hooks
-description: Claude Code plugin hooks for subagent hand-back
+description: Claude Code plugin hooks for subagent hand-back and turn state
 ---
 
 # Hooks
+
+## Turn state
+
+The `UserPromptSubmit`, `Stop` and `StopFailure` hooks run `hooks/workflow-turn.sh`, which records `running` or `ended` for the conversation in `$STATE_DIR/turn-state-<conversation>`. A resume [pickup](/action-states#restart-suspend-and-resume) starts its wake turn only for a conversation whose last turn did not end, or whose root still has work running. Records older than 30 days are removed at SessionStart. Restart Claude Code to load the hooks.
 
 ## Subagent stop gate
 

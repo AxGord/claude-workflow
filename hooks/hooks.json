@@ -22,7 +22,38 @@
         ]
       }
     ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ ! -f \"${CLAUDE_PLUGIN_ROOT}\"/hooks/workflow-turn.sh ] || exec \"${CLAUDE_PLUGIN_ROOT}\"/hooks/workflow-turn.sh running",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ ! -f \"${CLAUDE_PLUGIN_ROOT}\"/hooks/workflow-turn.sh ] || exec \"${CLAUDE_PLUGIN_ROOT}\"/hooks/workflow-turn.sh ended",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
     "StopFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ ! -f \"${CLAUDE_PLUGIN_ROOT}\"/hooks/workflow-turn.sh ] || exec \"${CLAUDE_PLUGIN_ROOT}\"/hooks/workflow-turn.sh running",
+            "timeout": 10
+          }
+        ]
+      },
       {
         "matcher": "rate_limit",
         "hooks": [

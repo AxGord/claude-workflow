@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- The restart pickup now starts its wake turn only when the previous process was cut off
+  mid-turn. Resuming a conversation whose last turn ended normally (the window was waiting
+  for the user) still takes ownership of its sessions and prints the report, but submits no
+  turn with no user message. The `UserPromptSubmit`, `Stop` and `StopFailure` hooks
+  (`hooks/workflow-turn.sh`) record `running` or `ended` in
+  `$STATE_DIR/turn-state-<conversation>`; no record, a prompt without a Stop, or a
+  StopFailure (API error, usage limit) still wakes. An ended turn also wakes for a root that
+  holds running work: a linked agent, a dispatcher campaign, an exec step, or a live session
+  below it. `pickup-wake-only-interrupted-turn.test.ts` pins both the quiet resume and each
+  wake, with the hook, the pickup and the pane's claim run for real; each pin fails without
+  its code. Sync the bundled `wf-yaml-authoring` skill and restart Claude Code.
+
 - Codex rows and configured default or stage bands accept an optional
   `service_tier`. The launcher passes it through and warns when the account cache
   cannot confirm it. Usage lines report the tier passed and status lists configured
