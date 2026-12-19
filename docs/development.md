@@ -166,6 +166,19 @@ PLAYWRIGHT_BROWSERS_PATH=<worktree>-browsers npx playwright install <browser>
 - `cleanup` removes `<worktree>-browsers` under its exact-path guard.
 - `src/worker-browser-install-isolated.test.ts` pins these.
 
+**Tests on the Windows VM**
+
+`scripts/test-windows.sh <vitest args>` runs vitest on the Windows VM from the caller's own worktree. It is a developer script for the Mac, never part of the plugin's runtime.
+
+- It copies the tree (tracked and untracked files, uncommitted changes, `.gitignore` honoured) into `C:\Users\build\wt\<worktree name>` as one gzip'd tar over ssh. The VM has git and tar but no rsync, and a git bundle carries no uncommitted state. A manifest of blob hashes kept on the VM picks the files that changed and the ones to delete.
+- `npm ci` runs only when `package-lock.json` differs from the hash recorded after the directory's last install. `npm run build` runs only when `src/` or `tsconfig*.json` differs from the hash recorded after its last build. Each hash is written right after its own step succeeds. A failed vitest run keeps both. A failed build keeps the install's hash and records no build hash. A failed install records nothing.
+- The args follow `vitest run` on the VM. Its output streams back and its exit code is the script's. A `"`, a `%` or a trailing `\` in an argument is refused (exit 64): cmd cannot carry it.
+- One job at a time: the run holds the pool lock `windows-vm` through `wf-run --lock`, so a second agent waits. The `wf-run` is the checkout's own, else the main checkout's (a task worktree has no `build/`); `WF_RUN` overrides.
+- An unreachable VM prints `Windows VM unreachable — start it in VMware Fusion` and exits 69, never a pass. It is encrypted: only the user starts it.
+- Policy: a worker runs only its own task's test files there, since the emulated machine is slow. The full Windows suite runs in the `windows-latest` CI job.
+- `WF_WIN_HOST`, `WF_WIN_BASE`, `WF_WIN_NODE`, `WF_WIN_SSH`, `WF_WIN_LOCK`, `WF_WIN_WAIT` and `WF_WIN_CONNECT_TIMEOUT` override the defaults, listed in the script's header.
+- `src/test-windows-script.test.ts` pins the change detection, the install and build decisions, the lock, the unreachable path (a fake host and a refusing port) and the exit-code pass-through, with a fake `ssh` standing in for the VM.
+
 **A land that conflicts**
 
 - A land whose rebase onto a moved master conflicts (`project_rebase` exit 1) goes through `rebase_conflict` (an exec state, `max_visits: 2`) straight to `rebase_fix`, with no parent and no driver choice.

@@ -17,6 +17,7 @@ For a worker, reviewer or investigator of an engine slice. The engine repo is Ty
 - `npm run build` compiles `src/` to `build/`. `npm test` runs Vitest.
 - The host gate runs `npm run check` (static checks, Vitest, pane tests and `check:ci` with a clean environment). Claude workers run it before committing. Use `<main checkout>/scripts/check-leased.sh` from the worktree to lease cores.
 - Codex workers run `npm run check:static` and targeted `npm test -- <file> --configLoader runner --no-cache --maxWorkers 1`. Report tests that need the host. The full gate runs after the commit and sends failures to the fix round.
+- Windows: `scripts/test-windows.sh <your task's test files>` runs them on the VM (`docs/development.md` § Tests on the Windows VM); the full suite is CI's. Exit 69: VM down, report it.
 - Re-record fixed eslint findings with `npm run lint:baseline`. Name each new regression test in CHANGELOG and verify that it fails with its code removed.
 
 ## The commit

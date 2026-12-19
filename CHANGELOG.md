@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- `scripts/test-windows.sh <vitest args>` runs vitest on the Windows VM from the caller's own
+  worktree. It sends only the changed files (uncommitted ones included) as one tar over ssh into a
+  directory per worktree, runs `npm ci` only when the lockfile changed and the build only when the
+  sources (`src/`, `tsconfig*.json`) changed, each recorded right after its own step succeeds, streams vitest's output back and exits with its code. One job at a time: it holds
+  the pool lock `windows-vm` through `wf-run`. An unreachable VM exits 69 with one line, never a
+  pass. `src/test-windows-script.test.ts` pins the change detection, the install and build
+  decisions, the lock, the unreachable path and the exit-code pass-through; each pin fails with its
+  code removed. Policy in `docs/development.md` and the worker guide: a worker runs only its own
+  task's tests there; the full Windows suite belongs to the `windows-latest` CI job. README and the
+  bundled `wf-yaml-authoring` skill carry the command; sync the live skill.
+
 - The restart pickup now starts its wake turn only when the previous process was cut off
   mid-turn. Resuming a conversation whose last turn ended normally (the window was waiting
   for the user) still takes ownership of its sessions and prints the report, but submits no
