@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Codex rows and configured default or stage bands accept an optional
+  `service_tier`. The launcher passes it through and warns when the account cache
+  cannot confirm it. Usage lines report the tier passed and status lists configured
+  tiers by stage and account. `default-codex-rows.test.ts` pins parsing and status.
+  `codex-band-launch.test.ts` pins the launch argv, usage line, cache warning and
+  the explicit row's launch policy when a readable cache omits the model.
+  Sync the bundled `wf-yaml-authoring` skill and restart the MCP server.
+
 - A batch whose linked Claude agent hits a usage limit wakes its owning conversation
   after the reported five-hour or weekly reset, or after the queue's stale window
   when the reset is unavailable. The continuation also covers an owed dispatcher

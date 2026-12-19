@@ -4,9 +4,11 @@ import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { parseCodexArgs, runCodex } from "./codex-cli.js";
 import { publishCodexLaunch } from "./codex-processes.js";
+import { applyModelTable } from "./model-table.js";
 import { runCommand } from "./pool-command.js";
 import type { LeaseRequest } from "./pool.js";
 import { cleanupDir } from "./test-helpers.js";
+import { ModelTableObjectSchema } from "./types.js";
 
 const { acquire } = vi.hoisted(() => ({ acquire: vi.fn() }));
 vi.mock("./pool-command.js", { spy: true });
@@ -55,9 +57,12 @@ function fixture(mode: "wait" | "claude" = "wait") {
   vi.stubEnv("WF_POOL_DIR", pool);
   acquire.mockReset().mockImplementation(grantFirst);
   const launch = vi.mocked(runCommand).mockReset();
-  function run(extra: string[] = []) {
+  function run(extra: string[] = [], entries: object[] = chain) {
+    return runChain(JSON.stringify(entries), extra);
+  }
+  function runChain(payload: string, extra: string[] = []) {
     const opts = parseCodexArgs(
-      ["--chain", JSON.stringify(chain), "--prompt", "fixture", "--result", result, ...extra],
+      ["--chain", payload, "--prompt", "fixture", "--result", result, ...extra],
       root,
     );
     return runCodex(opts);
@@ -67,7 +72,9 @@ function fixture(mode: "wait" | "claude" = "wait") {
   }
   return {
     launch,
+    accounts,
     run,
+    runChain,
     spawned,
     last,
     pool,
@@ -107,6 +114,109 @@ it.each([
     exit: 0,
   });
 });
+
+it("passes the service tier to Codex and reports it in usage and the result", async () => {
+  const f = fixture();
+  f.launch.mockImplementation(() => {
+    f.spawned();
+    return Promise.resolve({ code: 0 });
+  });
+  fs.mkdirSync(f.accounts.personal);
+  fs.writeFileSync(
+    path.join(f.accounts.personal, "models_cache.json"),
+    JSON.stringify({
+      models: [{ slug: "personal-model", service_tiers: [{ id: "priority" }] }],
+    }),
+  );
+  const stderr = vi.spyOn(process.stderr, "write");
+  expect(await f.run([], [{ ...chain[0], service_tier: "priority" }])).toBe(0);
+  const argv = f.launch.mock.calls[0][1];
+  expect(argv[argv.indexOf('service_tier="priority"') - 1]).toBe("-c");
+  expect(f.result().service_tier).toBe("priority");
+  expect(stderr).toHaveBeenCalledWith(expect.stringContaining("exit 0; service_tier=priority"));
+  expect(stderr).not.toHaveBeenCalledWith(expect.stringContaining("warning:"));
+});
+
+it("warns when the selected account cache omits the tier and still launches", async () => {
+  const f = fixture();
+  f.launch.mockImplementation(() => {
+    f.spawned();
+    return Promise.resolve({ code: 0 });
+  });
+  fs.mkdirSync(f.accounts.personal);
+  fs.writeFileSync(
+    path.join(f.accounts.personal, "models_cache.json"),
+    JSON.stringify({
+      models: [
+        { slug: "personal-model", service_tiers: [{ id: "another-tier" }] },
+        { slug: "work-model", service_tiers: [{ id: "priority" }] },
+      ],
+    }),
+  );
+  const stderr = vi.spyOn(process.stderr, "write");
+  expect(await f.run([], [{ ...chain[0], service_tier: "priority" }])).toBe(0);
+  expect(f.launch.mock.calls[0][1]).toContain('service_tier="priority"');
+  expect(stderr).toHaveBeenCalledWith(
+    expect.stringContaining(
+      "personal's models_cache.json does not confirm service tier priority for model personal-model",
+    ),
+  );
+});
+
+it.each(["claude", "wait"] as const)(
+  "preserves the explicit tiered row's launch policy when the cache omits the model (%s)",
+  async mode => {
+    const f = fixture(mode);
+    f.launch.mockImplementation(() => {
+      f.spawned();
+      return Promise.resolve({ code: 0 });
+    });
+    fs.mkdirSync(f.accounts.personal);
+    fs.writeFileSync(
+      path.join(f.accounts.personal, "models_cache.json"),
+      JSON.stringify({ models: [{ slug: "old-model" }] }),
+    );
+    const table = ModelTableObjectSchema.parse({
+      stages: {
+        execute: {
+          "1-10": {
+            account: "personal",
+            model: "codex:personal-model",
+            effort: "high",
+            fallback: "sonnet high",
+            service_tier: "priority",
+          },
+        },
+      },
+    });
+    const { context } = applyModelTable(
+      { difficulty: 4, executor: "codex" },
+      table,
+      {},
+      new Set(["difficulty"]),
+      undefined,
+      mode,
+    )!;
+    const stderr = vi.spyOn(process.stderr, "write");
+    const payload = context.codex_account_chain as string;
+    if (mode === "wait") {
+      expect(await f.runChain(payload)).toBe(77);
+      expect(f.launch).not.toHaveBeenCalled();
+      return;
+    }
+
+    expect(await f.runChain(payload)).toBe(0);
+    expect(f.launch.mock.calls[0][1]).toContain('service_tier="priority"');
+    expect(stderr).toHaveBeenCalledWith(
+      expect.stringContaining(
+        "personal's models_cache.json does not confirm service tier priority for model personal-model",
+      ),
+    );
+    f.launch.mockClear();
+    expect(await f.run([], [{ ...chain[0], service_tier: "priority" }])).toBe(77);
+    expect(f.launch).not.toHaveBeenCalled();
+  },
+);
 
 const limitError = (reset?: string) =>
   Buffer.from(

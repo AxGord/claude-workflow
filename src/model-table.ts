@@ -8,6 +8,7 @@ import type { CodexChain, ModelRow, ModelSelection, ModelTable, StateDefinition 
 import {
   CODEX_MODEL_PREFIX,
   CodexChainSchema,
+  CodexLaunchChainSchema,
   CodexModelSchema,
   DIFFICULTY_MAX,
   DIFFICULTY_MIN,
@@ -41,7 +42,7 @@ export const MODEL_KEYS = {
   account: "account",
   /** Output: the row's whole account chain, comma-joined, in order (`accounts_<stage>` per stage): what `wf-codex --account` takes. */
   accounts: "accounts",
-  /** Output: a configured chain of account/model/effort entries (`codex_account_chain_<stage>` per stage). */
+  /** Output: JSON launch entries for a configured band or tiered explicit row (`codex_account_chain_<stage>` per stage). */
   accountChain: "codex_account_chain",
 } as const;
 
@@ -328,6 +329,7 @@ const CodexBandChoiceSchema = ModelSelectionObjectSchema.pick({
   model: true,
   effort: true,
   account: true,
+  service_tier: true,
 }).extend({ model: CodexModelSchema });
 
 export const CodexBandsSchema = difficultyRangesSchema(
@@ -387,6 +389,7 @@ export interface ModelChoice {
   readonly accounts?: readonly string[];
   /** A configured chain whose entries can launch different models. */
   readonly accountChain?: CodexChain;
+  readonly explicitRow?: true;
   /** The row taken, 0-based. */
   readonly step: number;
   /** Rows above the difficulty's own: the escalations that took effect (capped by the last row). */
@@ -422,13 +425,26 @@ function pickSelection(
     !isCodexModel(row.model) || account !== undefined || (wait && codex)
       ? row
       : (row.fallback ?? row);
-  const chosen = row.accountChain?.find(entry => entry.account === account);
+  const launchChain =
+    row.accountChain ??
+    (row.service_tier !== undefined && row.account !== undefined
+      ? (accountChain(row.account).map(account => ({
+          account,
+          model: row.model,
+          effort: row.effort,
+          service_tier: row.service_tier,
+        })) as CodexChain)
+      : undefined);
+  const chosen = launchChain?.find(entry => entry.account === account);
   return {
     model: chosen === undefined ? ran.model : `${CODEX_MODEL_PREFIX}${codexModelId(chosen.model)}`,
     effort: chosen === undefined ? ran.effort : (chosen.effort ?? "high"),
     ...(account !== undefined ? { account, accounts: chain } : {}),
-    ...(account !== undefined && row.accountChain !== undefined
-      ? { accountChain: row.accountChain }
+    ...(account !== undefined && launchChain !== undefined
+      ? {
+          accountChain: launchChain,
+          ...(row.accountChain === undefined ? { explicitRow: true } : {}),
+        }
       : {}),
   };
 }
@@ -493,9 +509,13 @@ function accountsMoved(
   );
 }
 
-/** A JSON array for wf-codex; the old name-only chains keep their comma-joined keys. */
+/** A JSON launch chain for wf-codex; name-only chains keep their comma-joined keys. */
 const chainPayload = (choice?: Omit<ModelChoice, "step" | "escalations">): string | undefined =>
-  choice?.accountChain === undefined ? undefined : JSON.stringify(choice.accountChain);
+  choice?.accountChain === undefined
+    ? undefined
+    : JSON.stringify(
+        choice.explicitRow ? { explicit_row: choice.accountChain } : choice.accountChain,
+      );
 
 /**
  * The context after the table's derivations, with one line saying what changed; null = unchanged.
@@ -504,7 +524,7 @@ const chainPayload = (choice?: Omit<ModelChoice, "step" | "escalations">): strin
  * `executor_fallback` was set or an escalation moved a row since the last write (`notice` joins the
  * line an executor change writes: why a task that opted in to Codex still runs Claude rows); a Codex row taken as
  * Codex also writes `account` / `account_<stage>` (the first account of its chain) and
- * `accounts` / `accounts_<stage>` (all names) and, for configured bands, `codex_account_chain` /
+ * `accounts` / `accounts_<stage>` (all names) and, for configured bands or tiered explicit rows, `codex_account_chain` /
  * `codex_account_chain_<stage>` (the launch entries). Review model and effort follow the review stage (or the
  * task's own row). A `review_class` entry can supply its own review model, effort and accounts
  * even in a table with only execute ranges, outside a Codex-only task.
@@ -663,12 +683,35 @@ export function codexStagesLine(context: Readonly<Record<string, unknown>>): str
   const off = Object.keys(ran).filter(n => ran[n].includes("claude"));
   const fallback = context[MODEL_KEYS.executorFallback];
   const fell = typeof fallback === "string" && fallback.trim() !== "" ? fallback.trim() : undefined;
-  if (on.length + off.length === 0) return undefined;
+  const tierStages = new Map<string, string>();
+  for (const [key, value] of Object.entries(context)) {
+    const prefix = MODEL_KEYS.accountChain;
+    if ((key !== prefix && !key.startsWith(prefix + "_")) || typeof value !== "string") continue;
+    try {
+      const chain = CodexLaunchChainSchema.safeParse(JSON.parse(value));
+      if (!chain.success) continue;
+      const tiers = chain.data.chain.flatMap(entry =>
+        entry.service_tier ? [`${entry.account}=${entry.service_tier}`] : [],
+      );
+      const stage = key === prefix ? "execute" : key.slice(prefix.length + 1);
+      if (tiers.length > 0) tierStages.set(stage, `${stage} (${tiers.join(", ")})`);
+    } catch {
+      // Ignore malformed chain context from older or custom workflows.
+    }
+  }
+  const tiers = [...tierStages.values()].join(", ");
+  if (on.length + off.length === 0 && !tiers) return undefined;
   const claude =
     fell !== undefined
       ? `ON CLAUDE: ${off.join(", ") || "every stage after the fallback"} (executor_fallback: ${fell})`
       : off.length > 0
         ? `ON CLAUDE: ${off.join(", ")}`
         : "on Claude: none";
-  return `CODEX STAGES: on Codex: ${on.join(", ") || "none"}; ${claude}`;
+  const runs =
+    on.length + off.length > 0
+      ? `CODEX STAGES: on Codex: ${on.join(", ") || "none"}; ${claude}`
+      : undefined;
+  return [runs, tiers ? `CODEX SERVICE TIERS (configured): ${tiers}` : undefined]
+    .filter(Boolean)
+    .join("\n");
 }

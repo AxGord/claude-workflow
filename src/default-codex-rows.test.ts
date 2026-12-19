@@ -11,6 +11,7 @@ import {
   DEFAULT_CODEX_BANDS,
   chooseModel,
   chooseStages,
+  codexStagesLine,
   defaultCodexStagesOf,
   hasCodexRows,
   modelTableErrors,
@@ -107,6 +108,53 @@ describe("configured Codex difficulty bands", () => {
     expect(choose(6).effort).toBe("medium");
     expect(choose(7).effort).toBe("ultra");
     expect(chooseModel(table, 3, {}).model).toBe("sonnet");
+  });
+
+  it("parses service tiers in Codex rows and settings bands and shows them in status", () => {
+    const row = {
+      model: "codex:expert-model",
+      effort: "high",
+      account: "worker",
+      service_tier: "priority",
+    };
+    const explicit = ModelTableObjectSchema.parse({
+      stages: { execute: { "1-10": { ...row, fallback: "sonnet high" } } },
+    });
+    const root = project({
+      codex: {
+        accounts: homes,
+        default_bands: { "1-10": row },
+        stage_bands: { review: { "1-10": [{ ...expert, service_tier: "priority" }] } },
+      },
+    });
+    const { table } = projectCodexDefaults(root, BATCH);
+    for (const candidate of [explicit, table]) {
+      const { context } = applyModelTable(
+        { difficulty: 4, executor: "codex" },
+        candidate,
+        {},
+        new Set(["difficulty"]),
+      )!;
+      expect(JSON.parse(String(context.codex_account_chain))).toEqual(
+        candidate === explicit ? { explicit_row: [row] } : [row],
+      );
+      expect(codexStagesLine(context)).toContain("execute (worker=priority)");
+      const fallback = applyModelTable(
+        { ...context, executor: "claude" },
+        candidate,
+        {},
+        new Set(["executor"]),
+      )!;
+      expect(fallback.context.codex_account_chain).toBeUndefined();
+    }
+    expect(chooseStages(table, 4, {}, true).review.accountChain?.[0].service_tier).toBe("priority");
+    expect(
+      ModelTableObjectSchema.safeParse({
+        stages: {
+          execute: { "1-10": { model: "sonnet", effort: "high", service_tier: "priority" } },
+        },
+      }).error?.issues[0]?.message,
+    ).toContain("service_tier belongs to a Codex row");
   });
 
   it.each(["claude", "wait"])(

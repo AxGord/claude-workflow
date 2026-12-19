@@ -251,7 +251,7 @@ export interface StatusResult {
   readonly forcePrompt?: boolean;
   /** Set when the active frame is within 5% of its workflow's `max_transitions`. */
   readonly capWarning?: string;
-  /** A task that opted in to Codex: the stages that ran on Codex and those that ran on Claude (`codexStagesLine`). */
+  /** A task that opted in to Codex: recorded stage executors and configured service tiers (`codexStagesLine`). */
   readonly codexStages?: string;
   /** `revisit_prompt` of the state, rendered with the same variables as `prompt`. */
   readonly revisitPrompt?: string;

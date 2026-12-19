@@ -566,11 +566,11 @@ model_table:
       4-10: opus high
 ```
 
-- A Codex row names its `account` (a name or an [ordered account chain](#an-account-chain)) and a Claude `fallback` written as `<model> <effort>`. Its effort may also be Codex's `ultra`. A Claude row with `account`, `fallback` or `ultra` fails the load.
+- A Codex row names its `account` (a name or an [ordered account chain](#an-account-chain)) and a Claude `fallback` written as `<model> <effort>`. Its effort may also be Codex's `ultra`. A Codex row can also set `service_tier`, shared across its accounts. Claude rows reject these Codex-only options.
 - Map each `account` name to its `CODEX_HOME` directory under `codex.accounts` in
   `.claude/workflows/settings.yaml` or `settings.local.yaml`. The interactive default `~/.codex` is refused.
 - The row runs as Codex only for a task whose `context.executor` is `codex` (the line's or the header's `executor:`). Any other task runs the fallback, so a trial opts lines in one by one.
-- Taken as Codex, the stage's keys are `model_<stage>` = `codex:<id>`, `effort_<stage>`, `account_<stage>` (the first configured account) and `accounts_<stage>` (all account names, comma-joined). Execute also has the bare keys. Configured bands also give `codex_account_chain_<stage>` and `codex_account_chain` as JSON launch entries. Fallbacks clear the account keys.
+- Taken as Codex, the stage's keys are `model_<stage>` = `codex:<id>`, `effort_<stage>`, `account_<stage>` (the first configured account) and `accounts_<stage>` (all account names, comma-joined). Execute also has the bare keys. Configured bands and rows with a service tier also give `codex_account_chain_<stage>` and `codex_account_chain` as JSON launch entries. Fallbacks clear the account keys.
 - In `claude` mode, a nonempty `executor_fallback` puts every Codex row of the task on its fallback. The `model` history line names the reason.
 
 #### Codex paths in `batch-task`
@@ -717,7 +717,8 @@ non-overlapping `N-M` or singleton `N` keys that cover all of 1–10.
 - `<model> <effort>` uses the account or ordered account list in `codex.default_account`.
 - `{ model, effort, account }` sets one choice for a named account or ordered list of accounts.
 - An ordered list of `{ account, model, effort }` entries lets each account choose its own model
-  and effort. In a list entry, effort defaults to `high`.
+  and effort. In a list entry, effort defaults to `high`. Both object forms accept an optional
+  `service_tier` ID from the account cache.
 
 Each account appears once per chain and must be mapped in the merged `codex.accounts`.
 The engine warns if a readable `models_cache.json` lacks the configured model.
@@ -735,7 +736,7 @@ codex:
 ```
 
 Each band applies wherever the engine supplies a default Codex row. On a limit or model rejection,
-the stage tries the next account with its configured model and effort. Without `default_bands`,
+the stage tries the next account with its configured model, effort and optional service tier. Without `default_bands`,
 `default_account` keeps using the built-in models.
 
 **Per-stage Codex bands.** Add `stage_bands` alongside `default_bands` under `codex`. Each stage uses the same band and account rules. Stages without an override use `default_bands` or the built-in choices. A name must belong to a loaded model table.
@@ -769,12 +770,20 @@ refuses either legacy file. A `wf-run` command invocation exits 64 when either f
 
 - The brief is the Claude worker's own: Codex drives the worker's session through the engine's MCP server (`wf`), which `wf-codex` configures for it.
 - If `codex_account_chain_<stage>` (or execute's `codex_account_chain`) is present, pass it as `--chain "$CHAIN"` in place of `--account`, `--model` and `--effort`.
+  Configured bands use a JSON array. A tiered explicit row wraps its entries in
+  `{"explicit_row":[...]}` to preserve the same launch policy as `--account`.
 - That server acts for the Claude Code process that runs the exec (`WF_OWNER_PID`, in every exec's env), so the worker's calls own the session as a Claude worker's do. It runs no dashboard, watchdog or reaper of its own.
 - The server's environment is the exec's own, so a gate run through it sees what a Claude-run gate sees, a project's own switches included: every variable of the launching env is handed over by name (`env_vars`, no value in argv), except `WF_THREADS` and `WF_AGENT_TYPE` (one launch's, not the server's) and `CODEX_HOME`.
 - The server's tools run with no approval prompt (`default_tools_approval_mode="approve"`), so a worker's `queue_edit` or `modify` is not refused under `approval_policy=never`.
 - Codex runs in the `workspace-write` sandbox in `--cwd`, network on, no approvals. The writable roots add the git dir and the common dir (a commit writes there), the pool dir and each `--add-dir`.
 - The run holds one pool lock `codex:<account>` for the whole launch. `status`, `pool_status` and the pane’s Pool tab show the active account and selection reason. `--wait-timeout SEC` bounds the wait for any eligible account.
-- stdout is Codex's total tokens for the thread (digits); stderr ends with one usage line (tokens and each rate window's use and reset). `--result FILE` writes the same as JSON, with `executor: codex`.
+- stdout is Codex's total tokens for the thread (digits). The usage line on stderr records the tier
+  passed, token totals and each rate window's use and reset. `--result FILE` writes the same as JSON,
+  with `executor: codex`. `status` lists configured tier IDs by stage and account.
+- A configured tier passes through as `-c service_tier="<id>"`. The launcher warns when the selected
+  account cache cannot confirm the tier for the model. It still passes the configured tier because
+  the cache may be stale. In `claude` mode this includes explicit rows whose models are missing
+  from a readable cache.
 - `--last-message FILE` has Codex write its final message there (`codex exec -o`): the answer of a stage with no session of its own to read it from.
 - With `--last-message FILE` in `wait` mode, a blank answer fails the attempt. Use `--expect-verdict repro|review` to require the corresponding stage verdict as well.
 - Use `--attempt-timeout SEC` to bound each leased attempt. In `wait` mode the default is 10,800 seconds per attempt.

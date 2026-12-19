@@ -140,7 +140,10 @@ workflow with that project’s overrides.
 
 Project settings live in `.claude/workflows/settings.yaml` with an optional `settings.local.yaml`
 layer. The global workflow directory can contain workflows with either filename. Codex default
-and per-stage bands use the same range keys and cover difficulties 1–10. Before restarting the
+and per-stage bands use the same range keys and cover difficulties 1–10. Codex rows and band
+entries can set `service_tier` (for example, `priority`). In the default `claude` mode, a tiered
+explicit row still launches when the cache omits its model. `status` shows configured tiers by stage
+and account, and the `wf-codex` usage line records the tier passed on each run. Before restarting the
 engine, run `wf-validate --convert-model-table <file>...` on old workflow and project settings files.
 It rewrites workflow YAML and JSON in place and replaces project settings JSON with YAML.
 

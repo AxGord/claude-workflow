@@ -1015,8 +1015,8 @@ states:
       codex: rebase_codex
 
   # A stage on Codex (docs/queue.md § A stage on Codex): a light exec writes the stage's row and brief, `codex_run` runs
-  # The stage reader consumes the final message from wf-codex. Default bands can carry a model and
-  # effort per account. With codex.on_failure: wait the CLI skips unsupported accounts and retries
+  # The stage reader consumes the final message from wf-codex. Default bands can carry a model,
+  # effort and service tier per account. With codex.on_failure: wait the CLI skips unsupported accounts and retries
   # transient failures. An exhausted or invalid chain blocks.
   # In wait mode, exit 76 means all entries hit limits in this attempt. Retry at the earliest reported reset.
   # In claude mode, exit 76 reruns this stage on Claude,

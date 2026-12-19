@@ -400,6 +400,7 @@ The pane header counts parked and parent-run pending tasks separately from pendi
 - **Optional stage reads** use `{{?context.model_<stage>}}` and `{{?context.effort_<stage>}}`.
   They render empty for an absent row. Use them where the state supplies its own fallback.
 - **Codex choices** use `{ model: codex:<id>, effort, account, fallback: <model> <effort> }`.
+  The optional `service_tier` applies to every account on the row.
   An account name or ordered list names entries in `codex.accounts`. Codex effort also accepts
   `ultra`. An opted-in task uses Codex, with the Claude choice as fallback. Read `model_<stage>`,
   `effort_<stage>` and the comma-joined `accounts_<stage>`. Execute also writes the bare keys.
@@ -425,7 +426,8 @@ The pane header counts parked and parent-run pending tasks separately from pendi
   `model_table` for `codex.default_bands` and `codex.stage_bands.<stage>`. Cover 1–10 without gaps
   and use a stage from a loaded model table. A band takes `<model> <effort>` with
   `codex.default_account`, `{ model, effort, account }` with one account or an ordered list,
-  or an ordered list of `{ account, model, effort }` choices. Omitted effort in a list entry
+  or an ordered list of `{ account, model, effort }` choices. Both object forms accept
+  `service_tier`. Omitted effort in a list entry
   defaults to `high`. Map every account under `codex.accounts`.
 
   Each account leases one worker for the whole run, including waits for pooled commands.
@@ -433,9 +435,16 @@ The pane header counts parked and parent-run pending tasks separately from pendi
   Give each independently signed-in account its own name and Codex home.
 
   A readable cache missing the model emits a warning. A limit or incompatible model advances
-  to the next entry’s own account, model and effort. Use the current result’s `limit_answers`
+  to the next entry’s own account, model, effort and optional service tier. Use the current result’s `limit_answers`
   for the limit message. Give the Claude rerun state `claude_fallback: true` so it uses the
   Claude row for that state alone.
+
+  Use the tier ID from the selected model’s `service_tiers[].id` in the account cache.
+  The launcher warns when the cache cannot confirm support and still passes the tier because
+  the cache may be stale. The usage line records the tier passed and `status` lists configured
+  tiers by stage and account. A tiered explicit workflow row still launches in `claude`
+  mode when a readable cache omits its model. Configured band chains and `wait` mode
+  filter accounts by cached model availability.
 
   Pass the JSON from `codex_account_chain_<stage>` (execute also has `codex_account_chain`) to `wf-codex --chain "$CHAIN"` when present. Otherwise use the name list with `--account`, `--model` and `--effort`. On `engine-task`, fix rounds and rebase conflicts use the `fix` row for both routing and launch. After each launch, the workflow sets `codex_ran_stage`, `codex_ran_account` and `codex_ran_model` and writes the actual pair to `codex-runs-<session>.txt`. The launcher result includes `account_reason`. During the run, `status`, pool status and the pane’s Pool tab show the account and why it was chosen.
 

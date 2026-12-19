@@ -3,7 +3,7 @@
 // `settings.local.yaml` beside it deep-merged over it (objects merge key by key; a scalar or an
 // array of the local file replaces). Keys: `priority`, `memory_write_gate`, `agents` (`max_live`),
 // `codex` (`accounts`: the CODEX_HOME of each account a model_table Codex row names; `default_account`:
-// the default account chain; `default_bands`: difficulty bands with a model per account;
+// the default account chain; `default_bands`: difficulty bands with a model and optional service tier per account;
 // `stage_bands`: overrides by stage; `on_failure`: whether to allow Claude fallback) and
 // `model_table` (per workflow, per stage: a range map replacing the ranges of a declared stage).
 import fs from "node:fs";
@@ -55,7 +55,7 @@ const AgentsSettingsSchema = z.strictObject({
  * Codex: each account a model_table row names → its `CODEX_HOME` directory (absolute, or `~/…`);
  * `default_account` = the account of the engine's default Codex rows, or an ordered chain of accounts (a
  * stage takes the first free eligible account; absent: the one account there is);
- * `default_bands` takes precedence and supplies an ordered chain of account/model choices per band;
+ * `default_bands` takes precedence and supplies an ordered chain of account/model choices with optional service tiers per band;
  * `stage_bands` overrides those choices for the named stages;
  * `on_failure` = allow Claude fallback (default) or stay on Codex (`wait`).
  * `when_all_limited` is the old spelling. The local layer wins under either spelling.
@@ -277,6 +277,7 @@ function expandBandChoice(
     model: string;
     effort: NonNullable<CodexChain[number]["effort"]>;
     account?: CodexSettings["default_account"];
+    service_tier?: CodexChain[number]["service_tier"];
   },
   defaultAccount: CodexSettings["default_account"],
   where: string,
@@ -284,7 +285,12 @@ function expandBandChoice(
   const account = choice.account ?? defaultAccount;
   if (account === undefined) throw new Error(`${where}: a scalar band needs codex.default_account`);
   const [first, ...rest] = accountChain(account);
-  const entry = (account: string) => ({ account, model: choice.model, effort: choice.effort });
+  const entry = (account: string) => ({
+    account,
+    model: choice.model,
+    effort: choice.effort,
+    ...(choice.service_tier !== undefined ? { service_tier: choice.service_tier } : {}),
+  });
   return [entry(first), ...rest.map(entry)];
 }
 

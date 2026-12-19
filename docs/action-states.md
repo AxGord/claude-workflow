@@ -242,6 +242,7 @@ Size a range's `max` from a measurement of held against used (`LC_ALL=C ps`), no
   - `codex.default_account` names the account of the engine's default Codex rows, or an ordered list of accounts tried in turn ([Default rows](/queue#the-engine-s-default-codex-rows), [Account chain](/queue#an-account-chain)).
   - `codex.default_bands` replaces the built-in choices, and `codex.stage_bands` overrides choices for
     named stages. Both use model-table range keys and require full coverage from 1 through 10.
+    Both accept an optional `service_tier` on an object choice or a chain entry.
   - `codex.on_failure` is `claude` (default) or `wait` (Codex-only stages, including on failure). `codex.when_all_limited` is accepted as an alias. [Codex failure policy](/queue#when-a-codex-run-fails)
   - `start` reads it from the session's cwd when neither an explicit `priority` nor a parent gives one. A `wf-run` outside a session (no `WF_PRIORITY`, no `--priority`) takes the same level from its cwd's project, keeping it as `WF_PRIORITY_LEVEL`. Without the file everything is as before (`normal` / 0).
   - A child still inherits its parent, never the file; `set_priority` still changes a session later.

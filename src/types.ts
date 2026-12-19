@@ -110,7 +110,10 @@ export const CodexAccountsSchema = z.union([
 
 const CodexEffortSchema = z.union([EffortSchema, z.literal("ultra")]);
 
-/** An ordered stage launch chain, with model and optional effort on each account. */
+/** A service tier ID from a Codex account’s model catalog. */
+const CodexServiceTierSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/);
+
+/** An ordered stage launch chain, with model, optional effort and optional service tier per account. */
 export const CodexModelSchema = z
   .string()
   .regex(/^(?:codex:)?[^\s:@]+$/, "expected a Codex model ID");
@@ -121,6 +124,7 @@ export const CodexChainSchema = z
       account: CodexAccountSchema,
       model: CodexModelSchema,
       effort: CodexEffortSchema.optional(),
+      service_tier: CodexServiceTierSchema.optional(),
     }),
   )
   .nonempty()
@@ -130,6 +134,15 @@ export const CodexChainSchema = z
   );
 
 export type CodexChain = z.infer<typeof CodexChainSchema>;
+
+/** A tiered explicit row uses the same launch policy as the name-only --account path. */
+export const CodexLaunchChainSchema = z
+  .union([CodexChainSchema, z.strictObject({ explicit_row: CodexChainSchema })])
+  .transform(value =>
+    Array.isArray(value)
+      ? { chain: value, explicitRow: false }
+      : { chain: value.explicit_row, explicitRow: true },
+  );
 
 /** The accounts of `account` in order: a single name is a chain of one. */
 export function accountChain(account: string | readonly string[]): string[] {
@@ -161,6 +174,7 @@ const FallbackSchema = z.preprocess(
 
 export const ModelSelectionObjectSchema = ChoiceSchema.extend({
   account: CodexAccountsSchema.optional(),
+  service_tier: CodexServiceTierSchema.optional(),
   fallback: z
     .string()
     .transform((text, ctx) => {
@@ -182,6 +196,8 @@ const ModelSelectionSchema = z.preprocess(
       if (row.fallback === undefined) fail("a Codex row needs fallback: <model> <effort>");
     } else if (row.account !== undefined || row.fallback !== undefined || row.effort === "ultra") {
       fail("account, fallback and ultra belong to a Codex row");
+    } else if (row.service_tier !== undefined) {
+      fail("service_tier belongs to a Codex row");
     }
   }),
 );

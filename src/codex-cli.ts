@@ -22,6 +22,7 @@ import {
   accountHome,
   accountLock,
   cachedModelSupport,
+  cachedServiceTierSupport,
   codexExecArgs,
   codexModelId,
   findRollout,
@@ -47,7 +48,7 @@ import { delegatedOwnerPid } from "./owner-pid.js";
 import { Pool, describeWait, resolvePoolDir } from "./pool.js";
 import { commandPriority, FORWARDED, runCommand } from "./pool-command.js";
 import { projectCodexAccounts, projectCodexWhenAllLimited } from "./project-settings.js";
-import { CodexAccountSchema, CodexChainSchema, type CodexChain } from "./types.js";
+import { CodexAccountSchema, CodexLaunchChainSchema, type CodexChain } from "./types.js";
 
 const USAGE =
   "usage: wf-codex (--account NAME[,NAME…] --model codex:<id> --effort LEVEL | --chain JSON) [--cwd DIR] [--add-dir DIR]… [--agent-type TYPE] " +
@@ -103,6 +104,7 @@ export interface CodexCliOptions {
   readonly accounts: readonly string[];
   /** The `--chain` alternative to a shared `--model` and `--effort`. */
   readonly chain?: CodexChain;
+  readonly explicitRow?: boolean;
   readonly model?: string;
   readonly effort?: string;
   readonly cwd: string;
@@ -188,7 +190,7 @@ export function parseCodexArgs(argv: readonly string[], cwd: string): CodexCliOp
         throw new Error(`unknown argument ${flag}`);
     }
   }
-  let chain: CodexChain | undefined;
+  let launchChain: ReturnType<typeof CodexLaunchChainSchema.parse> | undefined;
   if (o.chain !== undefined) {
     if (
       account !== undefined ||
@@ -199,7 +201,7 @@ export function parseCodexArgs(argv: readonly string[], cwd: string): CodexCliOp
     )
       throw new Error("--chain replaces --account, --model and --effort for stage runs");
     try {
-      chain = CodexChainSchema.parse(JSON.parse(o.chain));
+      launchChain = CodexLaunchChainSchema.parse(JSON.parse(o.chain));
     } catch (err) {
       throw new Error(`--chain: ${(err as Error).message}`, { cause: err });
     }
@@ -208,7 +210,7 @@ export function parseCodexArgs(argv: readonly string[], cwd: string): CodexCliOp
     throw new Error(
       "empty Codex account chain: configure codex.stage_bands, codex.default_bands, codex.default_account or one codex.accounts entry in the project’s settings.yaml or settings.local.yaml",
     );
-  if (!account && !chain && !limitMode && waitReset === undefined)
+  if (!account && !launchChain && !limitMode && waitReset === undefined)
     throw new Error("--account, --chain, --failure-mode or --wait-reset is required");
   const secs = (name: string): number | undefined => {
     if (o[name] === undefined) return undefined;
@@ -232,8 +234,9 @@ export function parseCodexArgs(argv: readonly string[], cwd: string): CodexCliOp
   )
     throw new Error("--probe-until requires a reset timestamp and an account or chain run");
   const opts: CodexCliOptions = {
-    accounts: chain?.map(entry => entry.account) ?? (account ? parseAccountChain(account) : []),
-    ...(chain !== undefined ? { chain } : {}),
+    accounts:
+      launchChain?.chain.map(entry => entry.account) ?? (account ? parseAccountChain(account) : []),
+    ...launchChain,
     limitMode,
     ...(waitReset !== undefined ? { waitReset } : {}),
     ...(probeUntil !== undefined ? { probeUntil } : {}),
@@ -255,7 +258,7 @@ export function parseCodexArgs(argv: readonly string[], cwd: string): CodexCliOp
     ...(secs("wait-timeout") !== undefined ? { waitTimeoutSec: secs("wait-timeout") } : {}),
   };
   if (limitMode || waitReset !== undefined) return opts;
-  if (!chain) {
+  if (!launchChain) {
     if (!opts.model || codexModelId(opts.model) === "") throw new Error("--model is required");
     if (!opts.effort) throw new Error("--effort is required");
   }
@@ -321,7 +324,7 @@ interface Attempt {
   readonly started: number;
 }
 
-type LaunchChoice = Pick<CodexRunSpec, "model" | "effort"> & { account: string };
+type LaunchChoice = Pick<CodexRunSpec, "model" | "effort" | "service_tier"> & { account: string };
 
 export async function runCodex(opts: CodexCliOptions): Promise<number> {
   const env = process.env;
@@ -347,8 +350,9 @@ export async function runCodex(opts: CodexCliOptions): Promise<number> {
       account,
       model: opts.model!,
       effort: opts.effort!,
+      service_tier: undefined,
     }));
-  const skipIncompatible = wait || opts.chain !== undefined;
+  const skipIncompatible = wait || (opts.chain !== undefined && !opts.explicitRow);
   const limited = new Map<string, LimitAnswer>();
   let exit: number | undefined;
   let failed = false;
@@ -365,11 +369,17 @@ export async function runCodex(opts: CodexCliOptions): Promise<number> {
       );
       continue;
     }
-    remaining.set(accountLock(account), { account, model, effort: entry.effort ?? "high" });
+    const { service_tier } = entry;
+    remaining.set(accountLock(account), {
+      account,
+      model,
+      effort: entry.effort ?? "high",
+      service_tier,
+    });
   }
   const retries = new Map<string, number>();
   const maxAttempts = wait ? WAIT_ATTEMPTS_PER_ACCOUNT : 1;
-  let launch: Omit<CodexRunSpec, "model" | "effort"> | undefined;
+  let launch: Omit<CodexRunSpec, keyof LaunchChoice> | undefined;
   while (remaining.size > 0) {
     if (launch === undefined) {
       if (owner === undefined)
@@ -471,6 +481,7 @@ export async function runCodex(opts: CodexCliOptions): Promise<number> {
           executor: "codex",
           model: launched ? `codex:${launched.model}` : null,
           effort: launched?.effort ?? null,
+          ...(launched?.service_tier !== undefined ? { service_tier: launched.service_tier } : {}),
           account: launched?.account ?? null,
           account_reason: lastRun?.accountReason ?? null,
           accounts_limited: reasons,
@@ -543,7 +554,7 @@ function attemptFailure(attempt: Attempt, opts: CodexCliOptions): string | undef
 async function attemptOn(
   choices: ReadonlyMap<string, LaunchChoice>,
   homes: ReadonlyMap<string, string>,
-  launch: Omit<CodexRunSpec, "model" | "effort">,
+  launch: Omit<CodexRunSpec, keyof LaunchChoice>,
   brief: string,
   opts: CodexCliOptions,
   poolDir: string,
@@ -609,10 +620,10 @@ async function attemptOn(
     let cleanupFailed = false;
     try {
       const choice = choices.get(lease.entry.locks![0])!;
-      const { account, model, effort } = choice;
+      const { account, model, service_tier } = choice;
       const home = homes.get(account)!;
       const accountReason = `${lease.entry.lock_choice_reason}${limitNote}`;
-      const args = codexExecArgs({ ...launch, model, effort });
+      const args = codexExecArgs({ ...launch, ...choice });
       const attemptSec = opts.attemptTimeoutSec ?? (wait ? DEFAULT_ATTEMPT_TIMEOUT_SEC : undefined);
       const runTimeoutMs = boundedByReset(
         attemptSec === undefined ? undefined : attemptSec * 1000,
@@ -627,6 +638,14 @@ async function attemptOn(
           parsed: parseExecEvents(""),
           stderr,
         };
+      if (
+        service_tier !== undefined &&
+        cachedServiceTierSupport(home, model, service_tier) !== true
+      ) {
+        stderrLines(
+          `wf-codex: warning: ${account}'s models_cache.json does not confirm service tier ${service_tier} for model ${model}; passing the configured tier to Codex\n`,
+        );
+      }
       stderrLines(`wf-codex: selected ${account}: ${accountReason}\n`);
       const env: NodeJS.ProcessEnv = {
         ...process.env,
@@ -724,7 +743,7 @@ function boundedByReset(
 }
 
 function finishAttempt(
-  { account, model, effort }: LaunchChoice,
+  { account, model, effort, service_tier }: LaunchChoice,
   home: string,
   started: number,
   code: number,
@@ -758,7 +777,7 @@ function finishAttempt(
   }
   if (launched)
     process.stderr.write(
-      `wf-codex: codex:${model}/${effort}@${account} exit ${exit}${limit ? ` (${limit.reason})` : ""}${line ? `; ${line}` : ""}\n`,
+      `wf-codex: codex:${model}/${effort}@${account} exit ${exit}${limit ? ` (${limit.reason})` : ""}${service_tier !== undefined ? `; service_tier=${service_tier}` : ""}${line ? `; ${line}` : ""}\n`,
     );
   return {
     launched,

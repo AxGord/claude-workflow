@@ -194,13 +194,21 @@ function convertBands(value: unknown, doc: Document): YAMLMap | undefined {
   for (const raw of value.toJSON()) {
     const { upto: end, chain } = LegacyBandSchema.parse(raw);
     const upto = legacyRangeEnd(end, from);
-    const { model, effort } = chain[0];
+    const { model, effort, service_tier } = chain[0];
     const uniform =
       effort !== undefined &&
-      chain.every(entry => entry.model === model && entry.effort === effort);
+      chain.every(
+        entry =>
+          entry.model === model && entry.effort === effort && entry.service_tier === service_tier,
+      );
     const accounts = chain.map(entry => entry.account);
     const choice = uniform
-      ? { model, effort, account: accounts.length === 1 ? accounts[0] : accounts }
+      ? {
+          model,
+          effort,
+          account: accounts.length === 1 ? accounts[0] : accounts,
+          ...(service_tier !== undefined ? { service_tier } : {}),
+        }
       : chain;
     ranges.items.push(new Pair(`${from}-${upto}`, doc.createNode(choice)));
     from = upto + 1;

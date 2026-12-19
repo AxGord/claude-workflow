@@ -489,6 +489,30 @@ Nothing to set up; the budget defaults to the performance cores minus two. [Thre
 
 ## Configuration
 
+### Codex service tiers
+
+Set `service_tier` on a Codex workflow row or on an object entry in `codex.default_bands`
+or `codex.stage_bands` in project settings. Use the ID in the account's
+`models_cache.json` under the selected model's `service_tiers[].id`.
+
+```yaml
+codex:
+  accounts:
+    worker: ~/.codex-worker
+  default_bands:
+    1-10: { model: gpt-6.2-sol, effort: high, account: worker, service_tier: priority }
+```
+
+`wf-codex` passes the tier with `-c service_tier="priority"`. If the selected account's
+cache cannot confirm support, the launcher warns and still passes the tier because
+the cache may be stale. The usage line records the tier passed on each run, and
+`status` lists configured tiers by stage and account.
+
+In the default `claude` mode, an explicit workflow row still launches when a readable
+cache omits the model. Configured band chains and `wait` mode filter accounts by
+cached model availability. See [Codex bands](/queue#the-engine-s-default-codex-rows)
+for chains and per-stage overrides.
+
 | Variable | Default | Purpose |
 |----------|---------|---------|
 | `WORKFLOW_DIR` | `~/.claude/workflows/` | Global workflow YAML directory |

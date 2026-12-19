@@ -51,6 +51,7 @@ const tomlString = (s: string): string => JSON.stringify(s);
 export interface CodexRunSpec {
   readonly model: string;
   readonly effort: string;
+  readonly service_tier?: string;
   readonly cwd: string;
   /** Directories writable beside `cwd` (the git common dir, the pool dir, a log dir). */
   readonly addDirs: readonly string[];
@@ -83,6 +84,9 @@ export function codexExecArgs(spec: CodexRunSpec): string[] {
     codexModelId(spec.model),
     "-c",
     `model_reasoning_effort=${tomlString(spec.effort)}`,
+    ...(spec.service_tier === undefined
+      ? []
+      : ["-c", `service_tier=${tomlString(spec.service_tier)}`]),
     "-c",
     'approval_policy="never"',
     "-s",
@@ -184,19 +188,37 @@ export interface ExecEvents {
   readonly errors: readonly string[];
 }
 
-/** Skip only on a readable catalog of model slugs. Codex can populate a missing or stale-format cache itself. */
-export function cachedModelSupport(home: string, model: string): boolean | undefined {
+function cachedModels(home: string): { slug: string; service_tiers?: unknown }[] | undefined {
   try {
     const cache = JSON.parse(fs.readFileSync(path.join(home, "models_cache.json"), "utf8")) as {
-      models?: { slug?: unknown }[];
+      models?: { slug: string; service_tiers?: unknown }[];
     };
     const models = cache?.models;
     if (!Array.isArray(models) || !models.every(entry => typeof entry?.slug === "string"))
       return undefined;
-    return models.some(entry => entry.slug === model);
+    return models;
   } catch {
     return undefined;
   }
+}
+
+/** Skip only on a readable catalog of model slugs. Codex can populate a missing or stale-format cache itself. */
+export function cachedModelSupport(home: string, model: string): boolean | undefined {
+  return cachedModels(home)?.some(entry => entry.slug === model);
+}
+
+/** Whether the account cache advertises this tier for the selected model. */
+export function cachedServiceTierSupport(
+  home: string,
+  model: string,
+  tier: string,
+): boolean | undefined {
+  return cachedModels(home)?.some(
+    entry =>
+      entry.slug === model &&
+      Array.isArray(entry.service_tiers) &&
+      entry.service_tiers.some((service: { id?: unknown } | null) => service?.id === tier),
+  );
 }
 
 /** A model rejection from Codex's JSON events or stderr. */
