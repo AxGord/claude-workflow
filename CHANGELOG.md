@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Codex stages now lease the first free eligible account in chain order. When all eligible
+  accounts are busy, the pool grants the first one to free. Accounts that reported a usage
+  limit in this attempt stay out of the remaining choices. Status, pool status and the pane's
+  Pool tab show the account and selection reason. `codex-busy-account-next-free.test.ts`
+  pins a busy first account, an account limited in the current run, preference when both
+  are free, the first release when both are busy, and a single account that frees during
+  the second lease wait in `codex.on_failure: wait` mode.
+
 - Missing registered hook scripts now pass quietly, avoiding exit 127 when a
   session and cached plugin copy differ. Reinstall when a same-version cache
   does not update, then restart Claude Code to restore the gate. The source must

@@ -594,9 +594,9 @@ the synced commit as `reviewed_sha` before review.
 
 A Codex row's `account`, and `codex.default_account`, may be an ordered list: `["codex-w1", "codex-main"]`. A single name stays valid. Every name must be one `codex.accounts` maps; the error names the missing one.
 
-- Each stage starts at the first configured entry. `account_<stage>` names it and `accounts_<stage>` holds the chain. A usage-limit answer advances the same stage to the next entry in the same `wf-codex` call.
-- Account leases serialize launches. The supervisor publishes the actual account, model and effort in the result file so the workflow can recover the pair if the launcher dies. A lease timeout preserves the last launched pair. With no launch, those fields are null.
-- Limits apply only to the current stage attempt. Queue admission and later stages use their ordinary rules. In `claude` mode, when all compatible entries answer with limits, the affected stage uses its `claude_fallback: true` state. The next stage starts its Codex chain from the beginning.
+- `account_<stage>` names the first configured entry and `accounts_<stage>` holds the chain. The pool grants the first free, eligible account in chain order. If all eligible accounts are busy, it grants whichever frees first. A usage-limit answer removes that account from the current call.
+- Account leases serialize launches. The supervisor publishes the actual account, model, effort and `account_reason` in the result file so the workflow can recover the pair if the launcher dies. A lease timeout preserves the last launched pair. With no launch, those fields are null.
+- Limits apply only to the current stage attempt. Queue admission and later stages use their ordinary rules. In `claude` mode, when all compatible entries answer with limits, the affected stage uses its `claude_fallback: true` state. The next stage considers the full chain again.
 
 `engine-task` allows three review fix rounds and four review visits; a fourth FIXES blocks for the parent.
 The model escalation moves to the third fix round. Gate fixes have a separate budget.
@@ -626,10 +626,10 @@ Custom repair actions can consume a brief stored before the transition.
 Set `codex.on_failure` to `claude` (default) or `wait` in the project settings. `codex.when_all_limited` is an alias for the same policy. If a file sets both, `on_failure` wins. A setting in the local file overrides either spelling in the shared file.
 
 - In `wait` mode, exit 76 requires a usage-limit answer from every entry during this attempt. The result carries `limit_answers` (account, reason and reported reset) and `limit.resets_at` (the earliest reported reset, if any). An incompatible entry or another failure can exhaust the chain and block the stage.
-- `engine-task` carries the earliest reported reset in `codex_retry_at`. If every account reports a reset, it sleeps until that time. If any account omits its reset, it probes the chain every 30 minutes. `wf-codex --probe-until ISO` caps the probe at a reported reset, so that reset or a successful probe retries the stage from the first account.
+- `engine-task` carries the earliest reported reset in `codex_retry_at`. If every account reports a reset, it sleeps until that time. If any account omits its reset, it probes the chain every 30 minutes. `wf-codex --probe-until ISO` caps the probe at a reported reset, so that reset or a successful probe retries the stage with the full chain.
 - The active wait appears in the plan pane, dashboard, `sessions` and `status` as `codex limit wait: <stage> — <accounts and resets>; retry <time>`. The line says when an account omitted its reset and disappears when the stage runs again.
 - When a reported reset is more than an hour away, the dispatcher hands the parent a `CODEX-WAIT` line once per wait. The task keeps running and needs no answer.
-- To retry immediately, set `parent_answer` to `retry` on the waiting task session with `context_set`. The engine stops that session's sleeper and retries from the first account through the wait's success route, without spending a fix round. The answer is refused outside a Codex limit wait. Ending the session also stops its sleeper.
+- To retry immediately, set `parent_answer` to `retry` on the waiting task session with `context_set`. The engine stops that session's sleeper and retries the configured chain through the wait's success route, without spending a fix round. The answer is refused outside a Codex limit wait. Ending the session also stops its sleeper.
 - On upgrade, the engine retires legacy sleepers and preserves the pending action during replacement.
   Recovery can retry the stage if the server stops during that handoff.
 
@@ -639,7 +639,7 @@ In `claude` mode, the whole chain keeps its three-hour stage deadline. In `wait`
 
 - The CLI checks the entire account mapping before launch. A missing chain, unknown account or refused home blocks the first affected stage with the configuration error.
 - In `wait` mode and for configured band chains, the CLI skips an account if its readable `models_cache.json` excludes that entry's model or Codex rejects it as unavailable. A successful stage with a usable final message keeps its verdict after a recoverable model diagnostic. The engine-task run log names each skipped account and reason.
-- Crashes, timeouts and unusable final messages get up to two attempts per account. The same stage moves to the next account after those attempts fail. Exhaustion blocks with the errors.
+- Crashes, timeouts and unusable final messages get up to two attempts per account. A lease timeout uses one attempt for every eligible account. The stage retries with the accounts that have attempts left. Exhaustion blocks with the errors.
 - `wf-codex --failure-mode --cwd DIR` prints the policy. `--limit-mode` is an alias. Read it from `{{project_root}}` before entering a Claude fallback. Use `recheck_on_resume: true` on that decision so a restored exit code triggers a fresh policy check. The `engine-task` states give the full example.
 
 #### Which stages ran where
@@ -757,14 +757,14 @@ refuses either legacy file. A `wf-run` command invocation exits 64 when either f
 - The server's environment is the exec's own, so a gate run through it sees what a Claude-run gate sees, a project's own switches included: every variable of the launching env is handed over by name (`env_vars`, no value in argv), except `WF_THREADS` and `WF_AGENT_TYPE` (one launch's, not the server's) and `CODEX_HOME`.
 - The server's tools run with no approval prompt (`default_tools_approval_mode="approve"`), so a worker's `queue_edit` or `modify` is not refused under `approval_policy=never`.
 - Codex runs in the `workspace-write` sandbox in `--cwd`, network on, no approvals. The writable roots add the git dir and the common dir (a commit writes there), the pool dir and each `--add-dir`.
-- The run holds the pool lock `codex:<account>` through `wf-run`: one Codex worker per account at a time; `--wait-timeout SEC` gives up with 75.
+- The run holds one pool lock `codex:<account>` for the whole launch. `status`, `pool_status` and the pane’s Pool tab show the active account and selection reason. `--wait-timeout SEC` bounds the wait for any eligible account.
 - stdout is Codex's total tokens for the thread (digits); stderr ends with one usage line (tokens and each rate window's use and reset). `--result FILE` writes the same as JSON, with `executor: codex`.
 - `--last-message FILE` has Codex write its final message there (`codex exec -o`): the answer of a stage with no session of its own to read it from.
 - With `--last-message FILE` in `wait` mode, a blank answer fails the attempt. Use `--expect-verdict repro|review` to require the corresponding stage verdict as well.
 - Use `--attempt-timeout SEC` to bound each leased attempt. In `wait` mode the default is 10,800 seconds per attempt.
 - Exit 76 reports the usage limit. A child exit of 76 without a usage-limit diagnostic becomes exit 77. Other child exits are preserved in `claude` mode. In `wait` mode, exit 77 means the chain had no usable result and stderr records why.
 
-On upgrade, `engine-task` restarts any legacy wait from the first account. After a server restart, the first `status` call can show a current Codex wait while the engine recovers it.
+On upgrade, `engine-task` retries the configured chain for any legacy wait. After a server restart, the first `status` call can show a current Codex wait while the engine recovers it.
 
 **The usage limit.** Codex's own records give the reset: the rate window it names as reached, else every window at 100%. When those records are absent, `wf-codex` also reads Codex's local dated `try again at Mon Dth, YYYY h:mm AM|PM` diagnostic. Nothing is guessed.
 

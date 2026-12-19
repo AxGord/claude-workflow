@@ -250,6 +250,10 @@ export interface PoolEntry {
   readonly pgid_start?: string;
   /** Named locks, held exclusively machine-wide for the lease's life; granted together with the threads. */
   readonly locks?: readonly string[];
+  /** A lock-only waiter may take any one of its locks, in preference order. */
+  readonly choose_lock?: true;
+  readonly waited_for_lock?: true;
+  readonly lock_choice_reason?: string;
   /**
    * The leased group dies with `pid` (a `wf-run` lease): once `pid` is dead the
    * reaper kills the group and frees the lease. An exec's group outlives its
@@ -459,9 +463,10 @@ function minThreads(entry: Pick<PoolEntry, "threads" | "min_threads">, budget: n
 
 /** What an entry asks for: `6 threads`, `2-8 threads`, `lock port:3000`, `6 threads + lock a + lock b`. */
 export function describeRequest(
-  entry: Pick<PoolEntry, "threads" | "min_threads" | "locks">,
+  entry: Pick<PoolEntry, "threads" | "min_threads" | "locks" | "choose_lock">,
   budget: number,
 ): string {
+  if (entry.choose_lock) return `one of ${entry.locks?.join(", ")}`;
   const n = effectiveThreads(entry, budget);
   const min = minThreads(entry, budget);
   const threads = min < n ? `${min}-${n} threads` : `${n} threads`;
@@ -565,6 +570,18 @@ export function schedule(
   const estimateOf = (e: PoolEntry): number | undefined =>
     e.est_ms ?? historyEstimate(state, e.label);
   const leases = state.leases.filter(isLive).map(e => {
+    // Older pool processes can grant the whole list as an ordinary multi-lock request.
+    if (e.choose_lock) {
+      return {
+        ...e,
+        locks: e.locks?.slice(0, 1),
+        choose_lock: undefined,
+        waited_for_lock: undefined,
+        lock_choice_reason: e.waited_for_lock
+          ? "first lock available after waiting"
+          : "preferred available lock",
+      };
+    }
     const est = e.threads > 0 && e.started !== undefined ? estimateOf(e) : undefined;
     return est !== undefined && e.est_ms === undefined ? { ...e, est_ms: est } : e;
   });
@@ -596,7 +613,9 @@ export function schedule(
   for (const w of waiting) {
     const locks = w.locks ?? [];
     const max = effectiveThreads(w, config.budget);
-    const locksFree = !locks.some(l => locked.has(l) || claimed.has(l));
+    const unavailable = (lock: string): boolean => locked.has(lock) || claimed.has(lock);
+    const chosen = w.choose_lock ? locks.find(lock => !unavailable(lock)) : undefined;
+    const locksFree = w.choose_lock ? chosen !== undefined : !locks.some(unavailable);
     // the window of a waiter that holds locks starts when they are first free
     const until = w.full_until ?? now + (w.full_ms ?? 0);
     // The most threads that fit now: external load counts only beside a live lease.
@@ -629,6 +648,19 @@ export function schedule(
     if (express) n = max;
     if (locksFree && n !== undefined) {
       const { full_until: _window, ...granted } = w;
+      const choice =
+        chosen === undefined
+          ? {}
+          : {
+              locks: [chosen],
+              choose_lock: undefined,
+              waited_for_lock: undefined,
+              lock_choice_reason: w.waited_for_lock
+                ? "first lock available after waiting"
+                : chosen === locks[0]
+                  ? "preferred available lock"
+                  : "earlier locks busy",
+            };
       const asked =
         w.min_threads !== undefined || n !== w.threads ? { asked_threads: w.threads } : {};
       const backfill = head && n > 0 && !express ? { backfill_for: head.id } : {};
@@ -636,6 +668,7 @@ export function schedule(
       // a waiter's starved mark is not the lease's (undefined: never written)
       leases.push({
         ...granted,
+        ...choice,
         threads: n,
         started: now,
         ...asked,
@@ -648,12 +681,12 @@ export function schedule(
       });
       held += n;
       lastGrant = now;
-      for (const l of locks) locked.add(l);
+      for (const l of choice.locks ?? locks) locked.add(l);
       continue;
     }
     if (locksFree && w.full_until === undefined && w.full_ms !== undefined) {
       still.push({ ...w, full_ms: undefined, full_until: until });
-    } else still.push(w);
+    } else still.push(w.choose_lock ? { ...w, waited_for_lock: true } : w);
     for (const l of locks) claimed.add(l);
     if (locksFree && !head) {
       // A lease backfilled past this head that ran twice its estimate: estimates are not trusted for it any more.
@@ -942,6 +975,8 @@ export interface LeaseRequest {
   /** A flexible request: wait this long for `threads` before taking fewer. Default 0. */
   readonly waitFullMs?: number;
   readonly locks?: readonly string[];
+  /** For a lock-only request, take the first available lock from `locks`. */
+  readonly chooseLock?: boolean;
   /** The whole pool priority (a session request: its level's value plus the step's). */
   readonly priority?: number;
   /** The session level `priority` includes: `set_priority` re-ranks the waiter. */
@@ -1234,6 +1269,8 @@ export class Pool {
       throw new Error(
         `threads must be a positive integer${locks.length > 0 ? " or 0" : ""}, got ${req.threads}`,
       );
+    if (req.chooseLock && (req.threads !== 0 || locks.length === 0))
+      throw new Error("choosing one lock requires a lock-only request");
     const flexible = req.minThreads !== undefined;
     if (
       flexible &&
@@ -1277,6 +1314,7 @@ export class Pool {
       session_id: req.sessionId ?? "",
       arrived,
       ...(locks.length > 0 ? { locks } : {}),
+      ...(req.chooseLock ? { choose_lock: true as const } : {}),
       ...(req.codexAttempt ? { codex_attempt: req.codexAttempt } : {}),
       ...(req.ownsGroup ? { owns_group: true as const } : {}),
       ...(req.express ? { express: true as const } : {}),
@@ -1856,16 +1894,17 @@ export interface EntryMarks {
 
 /** What a lease holds: `4 threads (asked 2-8) + lock a`. */
 export function describeHeld(
-  e: Pick<PoolEntry, "threads" | "min_threads" | "asked_threads" | "locks">,
+  e: Pick<PoolEntry, "threads" | "min_threads" | "asked_threads" | "locks" | "lock_choice_reason">,
 ): string {
   const asked =
     e.asked_threads === undefined
       ? ""
       : ` (asked ${e.min_threads !== undefined ? `${e.min_threads}-` : ""}${e.asked_threads})`;
-  return [
+  const held = [
     ...(e.threads > 0 ? [`${e.threads} threads${asked}`] : []),
     ...(e.locks ?? []).map(l => `lock ${l}`),
   ].join(" + ");
+  return e.lock_choice_reason ? `${held} (${e.lock_choice_reason})` : held;
 }
 
 /** One row per lease or waiter: who (project, session, step), what (threads, locks, priority), since when. */

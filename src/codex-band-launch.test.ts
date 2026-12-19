@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { parseCodexArgs, runCodex } from "./codex-cli.js";
 import { publishCodexLaunch } from "./codex-processes.js";
 import { runCommand } from "./pool-command.js";
+import type { LeaseRequest } from "./pool.js";
 import { cleanupDir } from "./test-helpers.js";
 
 const { acquire } = vi.hoisted(() => ({ acquire: vi.fn() }));
@@ -27,6 +28,17 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
+function grantFirst({ locks }: LeaseRequest) {
+  return {
+    status: "granted",
+    lease: {
+      entry: { locks: locks?.slice(0, 1), lock_choice_reason: "preferred available lock" },
+      threads: 0,
+      release() {},
+    },
+  };
+}
+
 function fixture(mode: "wait" | "claude" = "wait") {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "wf-codex-band-")));
   dirs.push(root);
@@ -41,7 +53,7 @@ function fixture(mode: "wait" | "claude" = "wait") {
     JSON.stringify({ codex: { on_failure: mode, accounts } }),
   );
   vi.stubEnv("WF_POOL_DIR", pool);
-  acquire.mockReset().mockReturnValue({ status: "granted", lease: { threads: 0, release() {} } });
+  acquire.mockReset().mockImplementation(grantFirst);
   const launch = vi.mocked(runCommand).mockReset();
   function run(extra: string[] = []) {
     const opts = parseCodexArgs(
@@ -197,7 +209,7 @@ it.each([false, true])(
   async earlier => {
     const f = fixture("claude");
     if (earlier) {
-      acquire.mockReturnValueOnce({ status: "granted", lease: { threads: 0, release() {} } });
+      acquire.mockImplementationOnce(grantFirst);
       f.launch.mockImplementation((_cmd, _args, _options, _threads, _attach, _quiet, io) => {
         f.spawned();
         io!.stdout(Buffer.from('{"type":"turn.failed","error":{"code":"model_not_found"}}'));
@@ -242,9 +254,9 @@ it("caps the probe's account lock and command at the reported reset", async () =
   try {
     const reset = Date.parse("2100-01-01T00:00:02.000Z");
     vi.setSystemTime(reset - 2000);
-    acquire.mockImplementationOnce(() => {
+    acquire.mockImplementationOnce((req: LeaseRequest) => {
       vi.setSystemTime(reset - 1000);
-      return { status: "granted", lease: { threads: 0, release() {} } };
+      return grantFirst(req);
     });
     f.launch.mockImplementationOnce(() => {
       f.spawned();

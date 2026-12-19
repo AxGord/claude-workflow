@@ -18,7 +18,14 @@ import {
   ROLE_NAME,
   type SessionState,
 } from "./types.js";
-import { Pool, formatStatus as formatPoolStatus, projectRoot, resolvePoolDir } from "./pool.js";
+import {
+  Pool,
+  describeHeld,
+  describeRequest,
+  formatStatus as formatPoolStatus,
+  projectRoot,
+  resolvePoolDir,
+} from "./pool.js";
 import { withProgress, type ProgressSink } from "./progress.js";
 import {
   dispatcherSessionsOf,
@@ -814,7 +821,7 @@ export function registerTools(
     "status",
     {
       description:
-        "Get current state, full stack, available transitions, and history for a session; an unrouted exec is taken over or run again, including any active Codex limit wait during recovery. An unlinked opted-in dispatcher at report, collect or dispatch shows its DRIVER handoff. With `key`: only that context value, in full. On a task session, `dispatcher_agent` reads the parent campaign’s current link, including after the task ends. A repeat status of a session in the same context names the context keys that did not change and lists only the history entries since the last one; `full: true` gives everything.",
+        "Get current state, full stack, available transitions, and history for a session; an unrouted exec is taken over or run again, including any active Codex limit wait during recovery. Shows the active Codex account lease and why it was chosen, or which account locks the run is waiting for. An unlinked opted-in dispatcher at report, collect or dispatch shows its DRIVER handoff. With `key`: only that context value, in full. On a task session, `dispatcher_agent` reads the parent campaign’s current link, including after the task ends. A repeat status of a session in the same context names the context keys that did not change and lists only the history entries since the last one; `full: true` gives everything.",
       annotations: ENGINE_STATE_ONLY,
       inputSchema: z
         .object({
@@ -910,7 +917,16 @@ export function registerTools(
           ...unshownRebind(engine, sid, body),
         ];
         const ask = engine.askStandingLine(sid);
+        const codexPool = pool
+          .heldBy({ sessions: new Set([sid]), dirs: [] })
+          .filter(e => e.codex_attempt !== undefined)
+          .map(e =>
+            e.started === undefined
+              ? `Codex waiting for ${describeRequest(e, 0)} [${e.label}]`
+              : `Codex holds ${describeHeld(e)} [${e.label}]`,
+          );
         const text = [
+          ...(codexPool.length > 0 ? [...codexPool, ""] : []),
           ...(starved.length > 0 ? [...starved, ""] : []),
           ...(stale.length > 0 ? [...stale, ""] : []),
           ...(delivered.length > 0 ? [...delivered, ""] : []),
@@ -1037,7 +1053,7 @@ export function registerTools(
     "context_set",
     {
       description:
-        "Save key-value data in the session context for later use. A nonempty task `ask_parent` queues a wake to the owning main conversation, even with a linked dispatcher, so the question is visible if its agent has stopped. Repeated writes of the same question while its wake is pending share that wake. A nonempty `parent_answer` or `parent_answer_ack` removes that task question from the wake, leaving other questions. A task session's `parent_answer` of `retry` interrupts its active Codex limit wait and retries the chain from the first account. It is refused off a Codex limit wait. A dispatcher's `tasks` entry (`ID=P driver=<id>`) whose id is not the agent linked with role `driver` to task session P is refused, naming the right id. A task driver writes `parent_answer_ack` (the first words of the answer) first thing when the parent's answer to its NEEDS-PARENT reached it: the question's `unanswered` mark and its UNANSWERED reminder end there, and status and `sessions` show `answered, acked <time>` for it. Other nonempty `parent_answer` values queue a wake for the linked dispatcher to relay them. Clearing the last held answer retires its wake. The owning module asks main to resume the linked agent if its workflow stays idle after the send. If delivery is unavailable or unconfirmed, the reply gives the manual wake at collect or dispatch. A task session's `parent_answer` of `hold until_done: <queue id>` or `hold until_cmd: <command>` (optionally `hold deadline=<N>m|h …`, default 1h, at most 4h) holds a task standing at `blocked` until the engine sees the condition met; a `hold` with no condition, or off `blocked`, is refused, and any other answer ends the hold. When a following transition reads the key, put it in that transition's `set` (one call), or wait for this call to return before calling transition (separate message, not the same parallel batch). The key a state's `delivers:` names, written while the session stands at that state, is a DELIVERY: the answer says so, and warns when the session still owns a live pool waiter or lease (stop or await it before your last message).",
+        "Save key-value data in the session context for later use. A nonempty task `ask_parent` queues a wake to the owning main conversation, even with a linked dispatcher, so the question is visible if its agent has stopped. Repeated writes of the same question while its wake is pending share that wake. A nonempty `parent_answer` or `parent_answer_ack` removes that task question from the wake, leaving other questions. A task session's `parent_answer` of `retry` interrupts its active Codex limit wait and retries the configured account chain. It is refused off a Codex limit wait. A dispatcher's `tasks` entry (`ID=P driver=<id>`) whose id is not the agent linked with role `driver` to task session P is refused, naming the right id. A task driver writes `parent_answer_ack` (the first words of the answer) first thing when the parent's answer to its NEEDS-PARENT reached it: the question's `unanswered` mark and its UNANSWERED reminder end there, and status and `sessions` show `answered, acked <time>` for it. Other nonempty `parent_answer` values queue a wake for the linked dispatcher to relay them. Clearing the last held answer retires its wake. The owning module asks main to resume the linked agent if its workflow stays idle after the send. If delivery is unavailable or unconfirmed, the reply gives the manual wake at collect or dispatch. A task session's `parent_answer` of `hold until_done: <queue id>` or `hold until_cmd: <command>` (optionally `hold deadline=<N>m|h …`, default 1h, at most 4h) holds a task standing at `blocked` until the engine sees the condition met; a `hold` with no condition, or off `blocked`, is refused, and any other answer ends the hold. When a following transition reads the key, put it in that transition's `set` (one call), or wait for this call to return before calling transition (separate message, not the same parallel batch). The key a state's `delivers:` names, written while the session stands at that state, is a DELIVERY: the answer says so, and warns when the session still owns a live pool waiter or lease (stop or await it before your last message).",
       annotations: ENGINE_STATE_ONLY,
       inputSchema: z
         .object({

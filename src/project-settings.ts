@@ -54,7 +54,7 @@ const AgentsSettingsSchema = z.strictObject({
 /**
  * Codex: each account a model_table row names → its `CODEX_HOME` directory (absolute, or `~/…`);
  * `default_account` = the account of the engine's default Codex rows, or an ordered chain of accounts (a
- * stage starts at the first configured account; absent: the one account there is);
+ * stage takes the first free eligible account; absent: the one account there is);
  * `default_bands` takes precedence and supplies an ordered chain of account/model choices per band;
  * `stage_bands` overrides those choices for the named stages;
  * `on_failure` = allow Claude fallback (default) or stay on Codex (`wait`).

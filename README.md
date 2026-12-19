@@ -301,8 +301,11 @@ After launcher death, the pool reaps marked processes in other groups before reu
 the account locked on the same boot, even if the clock changes, because some descendants have no marker.
 Recovery frees a pending lease after a reboot only when the recorded and current boot UUIDs differ,
 even when the lease has no recorded process group. If either UUID is unavailable, the lease stays held.
-Each Codex stage starts at the first account in its configured chain and advances on a usage limit.
-In wait mode, the stage waits only after every entry reports a limit in that attempt.
+Each Codex stage takes the first free account in its configured chain, skipping accounts that reported a limit
+in that attempt. If every eligible account is busy, the stage takes the first one that becomes available.
+The active account and selection reason appear in `status`, pool status and the pane's Pool tab.
+In wait mode, a lease timeout uses one attempt for each eligible account, with up to two attempts per account.
+The stage waits for a usage-limit reset only after every entry reports a limit in that attempt.
 The plan pane, dashboard, `sessions` and `status` show the accounts, their resets and the retry time.
 At the earliest reported reset, the stage retries the whole chain. If any account omitted its reset,
 it also probes the chain every 30 minutes until a probe succeeds or that reset arrives;
@@ -311,7 +314,7 @@ or probe every five hours when no future reading is available. A refusal after a
 asks the parent about a possible billing stop, even if an earlier five-hour reset failed.
 The wait notice includes the next probe or retry time.
 The parent can retry early by setting the task session's `parent_answer` to `retry`.
-After an upgrade, stages waiting on old account limits retry from the first account.
+After an upgrade, stages waiting on old account limits retry with their configured chain.
 If recovery stops before a replacement wait starts, the next restart still retries the stage.
 After a restart, `status` shows any current Codex wait immediately while recovery runs.
 
