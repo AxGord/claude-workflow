@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- A batch whose linked Claude agent hits a usage limit wakes its owning conversation
+  after the reported five-hour or weekly reset, or after the queue's stale window
+  when the reset is unavailable. The continuation also covers an owed dispatcher
+  wake. `claude-limit-reset-wake.test.ts` pins root and nested dispatcher timing,
+  stops from current task-worker links, statusline input before and after the
+  stop, and deduplication with an owed dispatcher wake.
+  Sync the bundled `claude-code-config` skill and restart Claude Code.
+
 - Documented why Codex leases stay exclusive while workers wait for pooled commands.
   Codex CLI 0.179.0 can overlap OAuth refreshes across processes before serializing
   credential writes. It writes the shared model cache in place. The existing

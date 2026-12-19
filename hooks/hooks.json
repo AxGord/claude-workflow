@@ -22,6 +22,18 @@
         ]
       }
     ],
+    "StopFailure": [
+      {
+        "matcher": "rate_limit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ ! -f \"${CLAUDE_PLUGIN_ROOT}\"/hooks/workflow-limit-stop.sh ] || exec \"${CLAUDE_PLUGIN_ROOT}\"/hooks/workflow-limit-stop.sh",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
     "SubagentStart": [
       {
         "hooks": [

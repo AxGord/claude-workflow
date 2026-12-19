@@ -762,7 +762,12 @@ export interface RunningExec extends DetachedRun {
   readonly server?: ServerRef;
 }
 
+/** Session context record written under the storage lock by the Claude limit hooks and pane. */
+export const CLAUDE_LIMIT_WAKE_KEY = "claude_limit_wake";
+
 export interface SessionState {
+  /** Most recent exhausted Claude statusline window for this owning conversation. */
+  readonly claude_statusline_reset?: { readonly owner: string; readonly resetAt: number };
   readonly session_id: string;
   readonly parent_session_id?: string;
   readonly root_session_id?: string;

@@ -359,6 +359,8 @@ File-level marker for the same event (useful when no hook was configured, or whe
 - Only fires if the machine is awake at the reset time.
 - Arming has open bug reports (a limit hit while inside a background-agent/task-notification turn may not arm) — confirm with the on-screen "continuing automatically" line rather than assuming it armed.
 
+**Workflow batches**: the workflow module records a Claude limit stop from a linked dispatcher or task agent and wakes the owning conversation once after the reported reset, including weekly resets. This also works when main was idle and the plan pane is closed. With no reported reset it waits for the queue's stale window. Main resumes the dispatcher, which wakes its task drivers.
+
 **Session messaging socket**: every child process of a session — hook scripts and Bash tool commands included — inherits `CLAUDE_CODE_MESSAGING_SOCKET=/tmp/cc-socks/<cli-pid>.sock`, `CLAUDE_CODE_MESSAGING_TOKEN=<32 hex>`, and `CLAUDE_CODE_SESSION_ID`. This is the internal Unix-socket channel behind cross-session `SendMessage` / Remote Control (internally "uds-messaging", peer protocol 1 — undocumented, may change without notice). Two newline-terminated JSON lines inject a prompt into that session:
 
 ```sh
@@ -392,6 +394,12 @@ always read them with `// empty` and branch on non-empty:
 - `thinking.enabled`, `fast_mode`, `exceeds_200k_tokens`
 - `rate_limits.{five_hour,seven_day,spend_limit}.{used_percentage,resets_at}` — `resets_at` is a unix epoch
 - `vim.mode`, `agent.name`, `session_name`, `remote.session_id`, `pr.{number,url,review_state,kind}`, `worktree.{name,path,...}`
+
+Workflow batches can use that input when a linked dispatcher, driver or worker stops
+without reset text. Set `statusLine.command` to the absolute path to the installed
+`hooks/workflow-limit-statusline.sh`, followed by the existing renderer and its
+arguments if any. The wrapper forwards the JSON to the renderer and records the
+exhausted window for the owning conversation's linked stops.
 
 Quick test without a live session: pipe a hand-written JSON into the script
 and check both the with-key and without-key renders.

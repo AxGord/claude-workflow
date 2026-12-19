@@ -9,6 +9,8 @@ const PANE = 'workflow-plan'
 const PERIOD_MS = 15000
 /** A state file untouched this long is a finished or abandoned session: not read. */
 const STALE_MS = 3 * 24 * 3600 * 1000
+/** A weekly limit can outlast the normal session read window. */
+const LIMIT_WAKE_READ_MS = 8 * 24 * 3600 * 1000
 
 // Bump the tag when Snapshot changes shape: a reload then declines the old value.
 const snap = atom({ plugin: 'workflow', key: 'snapshot' } as const, null, { shape: 'snap-18' })
@@ -30,7 +32,7 @@ const expanded = atom({ plugin: 'workflow', key: 'expanded' } as const, '', { sh
 const GRAPH_TTL_MS = 5 * 60 * 1000
 const RECENT = 6
 
-type Parsed = { mtime: number; row: SessionRow | null; claude: string; queueFile: string; execRc: string; step: { workflow: string; state: string } | null }
+type Parsed = { limitDueAt?: number; mtime: number; row: SessionRow | null; claude: string; queueFile: string; execRc: string; step: { workflow: string; state: string } | null }
 /** Parsed state files by name, re-read only when the file's mtime moved. */
 const cache = new Map<string, Parsed>()
 /** What the dashboard's workflow definitions give one state: where it goes, and for an exec the command and the timeout in ms (the engine's default when the definition names none), and the stages whose model its text reads. */
@@ -109,11 +111,18 @@ export function parseSession(text: string): Parsed | null {
   const ctx = (j.context ?? {}) as Record<string, unknown>
   const mainWake = ctx.main_wake_owed as Partial<NonNullable<SessionRow['mainWake']>> | undefined
   const wake = ctx.wake_owed
+  const frame = stack[j.active_frame ?? 0] ?? stack[stack.length - 1]
   const receipt = ctx.owner_wake_claimed
+  const limit = ctx.claude_limit_wake as { dispatcher?: string; dueAt?: number; claim?: unknown; coveredWake?: string } | undefined
+  const due = limit?.dueAt
+  // Same saved handoff as dispatcherHandoffOf in the session CLI.
+  const dispatcher = (j.active_frame ?? 0) > 0 ? frame?.dispatcher?.agent_id
+    : typeof ctx.dispatcher_call === 'string' && ctx.dispatcher_call !== '' ? j.agent_id : undefined
+  const limitDueAt = !j.suspended_at && typeof due === 'number' && typeof dispatcher === 'string' && dispatcher === limit?.dispatcher &&
+    limit?.claim !== `limit:${due}` ? due : undefined
   const queueFile = !j.parent_session_id && typeof ctx.queue_file === 'string' ? ctx.queue_file : ''
   if (stack.length === 0) return { mtime: 0, row: null, claude, queueFile: '', execRc: '', step: null }
-  const frame = stack[j.active_frame ?? 0] ?? stack[stack.length - 1]
-  const agent = frame?.dispatcher ? frame.dispatcher.agent_id : j.agent_id
+  const agent = dispatcher ?? (frame?.dispatcher ? frame.dispatcher.agent_id : j.agent_id)
   // the queue line a task session runs: slice-pipeline names it `slice`, engine-task and the generic task workflows `task`
   const tag = typeof ctx.slice === 'string' ? ctx.slice : typeof ctx.task === 'string' && /^[A-Za-z0-9][A-Za-z0-9-]*$/.test(ctx.task) ? ctx.task : ''
   const state = String(frame?.current_state ?? '?')
@@ -132,6 +141,7 @@ export function parseSession(text: string): Parsed | null {
   const hold = ctx.parent_hold as { text?: unknown } | undefined
   const held = state === 'blocked' && typeof hold?.text === 'string' && hold.text !== '' ? hold.text : ''
   return {
+    ...(limitDueAt !== undefined ? { limitDueAt } : {}),
     mtime: 0,
     claude,
     queueFile,
@@ -152,7 +162,8 @@ export function parseSession(text: string): Parsed | null {
       ...(held !== '' ? { held } : {}),
       ...(!j.suspended_at && (!agent || (mainWake as { allowAgent?: boolean })?.allowAgent === true) && typeof mainWake?.id === 'string' && typeof mainWake?.message === 'string' && ctx.owner_wake_claimed !== `main:${mainWake.id}` ? { mainWake: { id: mainWake.id, message: mainWake.message } } : {}),
       ...(!j.suspended_at && typeof wake === 'string' && wake !== '' &&
-        receipt !== `agent-moved:${wake}` && receipt !== `agent-main:${wake}` ? { wake } : {}),
+        receipt !== `agent-moved:${wake}` && receipt !== `agent-main:${wake}` &&
+        !(limit?.dispatcher === agent && limit?.coveredWake === wake) ? { wake } : {}),
       recent: done.slice(-RECENT),
       next: [],
       ...(typeof agent === 'string' && Number.isFinite(agentAt) ? { agentAt } : {}),
@@ -863,7 +874,7 @@ async function ownedSessions($: any) {
     f.kind === 'file' && f.name.startsWith(pickupPrefix) && /^\d+$/.test(f.name.slice(pickupPrefix.length)))
   const owned: (Parsed & { row: SessionRow })[] = []
   for (const f of entries) {
-    if (f.kind !== 'file' || !f.name.endsWith('.json') || now - f.mtimeMs > STALE_MS) continue
+    if (f.kind !== 'file' || !f.name.endsWith('.json') || now - f.mtimeMs > LIMIT_WAKE_READ_MS) continue
     let p = cache.get(f.name)
     if (!p || p.mtime !== f.mtimeMs) {
       const text = await $.fs.read(`${dir}/${f.name}`).catch(() => '')
@@ -877,7 +888,7 @@ async function ownedSessions($: any) {
       p = { ...parsed, mtime: f.mtimeMs }
       cache.set(f.name, p)
     }
-    if (p.claude !== sid || !p.row) continue
+    if (p.claude !== sid || !p.row || (now - f.mtimeMs > STALE_MS && p.limitDueAt === undefined)) continue
     owned.push({ ...p, row: p.row })
   }
   return { now, dir, pickupWake, owned }
@@ -946,7 +957,13 @@ async function build($: any, source?: Awaited<ReturnType<typeof ownedSessions>>)
 async function refresh($: any, recoverWindow = true): Promise<Snapshot> {
   const owned = await ownedSessions($)
   for (const pending of [...wakeFinalizations]) await finalizeWake($, pending)
-  await sendOwedWakes($, owned.owned.map(p => p.row))
+  for (const { row, limitDueAt } of owned.owned) {
+    if (limitDueAt === undefined || limitDueAt > owned.now) continue
+    const key = `limit:${limitDueAt}`
+    const command = await ownerWakeCommand($, row.id, key)
+    if (command) await sendMainWake($, command, resumeDispatcher(row, row.agent, "continue after Claude usage limit"), key)
+  }
+  await sendOwedWakes($, owned.owned.filter(p => p.limitDueAt === undefined).map(p => p.row))
   let s = await build($, owned)
   if (s.pickupWake) await sendPickupWake($)
   const q = s.queue
@@ -1504,8 +1521,27 @@ async function registerCommand($: any, name: string, description: string, argume
   }
 }
 
+async function recordLimitNotice($: any, text: string): Promise<void> {
+  const agent = /<task-id>([^<]+)<\/task-id>/.exec(text)?.[1]?.trim()
+  const status = /<status>([^<]+)<\/status>/.exec(text)?.[1]
+  const result = /<result>([\s\S]*?)<\/result>/.exec(text)?.[1]?.trim()
+  if (!text.trimStart().startsWith('<task-notification>') || status !== 'failed' || !agent || !result ||
+      !/^(?:you['’]ve hit your (?:session |usage )?limit\b|(?:api error: )?rate limit reached\b|usage limit reached\b)/i.test(result)) return
+  const root = (await $.process.hookEnv())?.CLAUDE_PLUGIN_ROOT
+  if (!root) return
+  const [dir, owner] = await Promise.all([paneStateDir($), $.session.id()])
+  await runWakeCommand($, ['node', `${root}/build/session-cli.js`, 'record-claude-limit', dir, JSON.stringify({
+    session_id: owner, agent_id: agent, last_assistant_message: result,
+  })])
+}
+
 export const register: Register = on => {
   on('session.append', async ($, e, next) => {
+    if (e.door !== 'queue' && e.origin.kind === 'task-notification') {
+      const block = e.message.content[0]
+      if (block?.type === 'text') await recordLimitNotice($, block.text)
+      return next(e)
+    }
     // The host also raises session.append for the queue record. Only check the
     // request when the owner prompt actually enters the conversation.
     if (e.door === 'queue' || e.agentId !== undefined || e.message.type !== 'user' ||

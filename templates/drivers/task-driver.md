@@ -176,7 +176,7 @@ Never call any tool on the dispatcher session (P's parent). A terminal prompt's 
 is the dispatcher's — do not act on it: reply with your last line instead.
 
 ## After a restart or a usage limit
-The parent wakes only you; after a restart or the API 5-hour limit you may not have seen your agent end. On
+The parent wakes only you; after a restart or a Claude usage limit you may not have seen your agent end. On
 a wake where you did not yourself see P's current worker or reviewer end (a restart, a wake after a limit's reset,
 a parent's "wake your agent"), call `status` on P. Skip this when `status` shows a `DELIVERY:` line for that agent
 (its answer is in: take the transition) or you hold a `[Subagent hand-back]` line from it. If P waits on a worker or

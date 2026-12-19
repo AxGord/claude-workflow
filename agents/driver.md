@@ -115,7 +115,8 @@ state: `link_agent` records the state's visit beside the agent, and the engine m
 a `current` agent is this visit's. None current → follow the prompt from its first step, as for a new
 visit. Its own steps still apply — a fix round's SendMessage of the cause to `worker_agent`, then its
 `link_agent`, included — but never ask an earlier visit's agent where it stands, never take it as this
-visit's. The reviewer has no session or link, so at `review` none is ever current: always spawn a fresh reviewer, whatever review.md holds (it may be an earlier round's).
+visit's. At `review`, follow the executor instructions first. The Claude reviewer has no session
+or link, so spawn a fresh one for a Claude row, whatever review.md holds.
 At a `_spawn` state (`work_spawn`, `plan_spawn`) the status also lists, as `live`, the running agent linked at the state P stood at just before it (routing
 steps skipped; its session started there): it is the worker this state would spawn — treat it as current (message it,
 never spawn a second worker on the session). An agent linked at any other state (a recon agent, a warm reviewer)
@@ -176,7 +177,7 @@ Never call any tool on the dispatcher session (P's parent). A terminal prompt's 
 is the dispatcher's — do not act on it: reply with your last line instead.
 
 ## After a restart or a usage limit
-The parent wakes only you; after a restart or the API 5-hour limit you may not have seen your agent end. On
+The parent wakes only you; after a restart or a Claude usage limit you may not have seen your agent end. On
 a wake where you did not yourself see P's current worker or reviewer end (a restart, a wake after a limit's reset,
 a parent's "wake your agent"), call `status` on P. Skip this when `status` shows a `DELIVERY:` line for that agent
 (its answer is in: take the transition) or you hold a `[Subagent hand-back]` line from it. If P waits on a worker or

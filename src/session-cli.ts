@@ -9,16 +9,22 @@ import path from "node:path";
 import lockfile from "proper-lockfile";
 import { ownerConversation } from "./owner-pid.js";
 import { Storage } from "./storage.js";
-import { LOCK_STALE_MS, type SessionState } from "./types.js";
+import { CLAUDE_LIMIT_WAKE_KEY, LOCK_STALE_MS, type SessionState } from "./types.js";
 import type { IsRoute } from "./agent-link.js";
 import type { Loader } from "./loader.js";
 import { workflowLoader } from "./workflow-dirs.js";
 import { Engine, MAIN_WAKE_OWED_KEY, OWNER_WAKE_CLAIM_KEY, WAKE_OWED_KEY } from "./engine.js";
+import {
+  recordClaudeLimit,
+  recordClaudeStatusline,
+  type ClaudeLimitWake,
+} from "./claude-limit-wake.js";
 import { Executor } from "./executor.js";
 import { changeWakeClaim, type WakeAction, type WakeClaim } from "./wake-claim.js";
 import {
   PickupFailure,
   STATUS_TOOL,
+  dispatcherHandoffOf,
   dispatcherSplit,
   drivenByRootAgent,
   pickUpConversation,
@@ -206,13 +212,39 @@ async function ownerWake(
       | undefined;
     const owed = context[WAKE_OWED_KEY];
     const agentWake = typeof owed === "string" ? owed : "";
-    const campaign = current.stack[current.active_frame]?.dispatcher;
+    const dispatcher = dispatcherHandoffOf(current);
+    const campaign = dispatcher ?? current.stack[current.active_frame]?.dispatcher;
     const agent = campaign ? campaign.agent_id : current.agent_id;
     const directKey = `agent:${agentWake}`;
     const direct = agentWake && agent && key === directKey;
     const handoffKey = `agent-main:${agentWake}`;
     const handoff = agentWake && agent && key === handoffKey;
     const mainWake = main?.id && (!agent || main.allowAgent === true) && key === `main:${main.id}`;
+    const limit = context[CLAUDE_LIMIT_WAKE_KEY] as ClaudeLimitWake | undefined;
+    if (limit && limit.dispatcher === dispatcher?.agent_id) {
+      const limitKey = `limit:${limit.dueAt}`;
+      const saved = context[OWNER_WAKE_CLAIM_KEY];
+      if (key === limitKey) {
+        if (Date.now() < limit.dueAt) return null;
+        const change = changeWakeClaim(limit.claim, action, key, token);
+        if (!change) return null;
+        reply = change.reply;
+        context[CLAUDE_LIMIT_WAKE_KEY] = {
+          ...limit,
+          claim: change.claim,
+          ...(action === "confirm"
+            ? { deliveredHistory: current.history.length, coveredWake: agentWake }
+            : {}),
+        };
+        return { ...current, context };
+      }
+      if (
+        (direct || handoff) &&
+        (action === "claim" || action === "prepare") &&
+        (limit.coveredWake === agentWake || (limit.claim !== limitKey && saved !== handoffKey))
+      )
+        return null;
+    }
     if (!direct && !handoff && !mainWake) return null;
     let saved = context[OWNER_WAKE_CLAIM_KEY];
     const claim = saved && typeof saved === "object" ? (saved as WakeClaim) : undefined;
@@ -400,6 +432,15 @@ async function pickupWake(
 /** What the hook and pane commands print for `argv`, or "". */
 export async function cliReport(argv: readonly string[]): Promise<string> {
   const [command, stateDir, ...rest] = argv;
+  if (
+    (command === "record-claude-limit" || command === "record-claude-statusline") &&
+    stateDir &&
+    rest.length === 1
+  ) {
+    const record = command === "record-claude-limit" ? recordClaudeLimit : recordClaudeStatusline;
+    await record(new Storage(stateDir, { eventLog: false }), JSON.parse(rest[0]));
+    return "";
+  }
   const [, action, kind] =
     /^(claim|prepare|release|confirm)-(owner|pickup)-wake$/.exec(command) ?? [];
   if (action === "claim" || action === "prepare" || action === "release" || action === "confirm") {
@@ -454,7 +495,12 @@ export async function cliReport(argv: readonly string[]): Promise<string> {
 }
 
 async function main(argv: readonly string[]): Promise<void> {
-  const text = await cliReport(argv);
+  const args =
+    (argv[0] === "record-claude-limit" || argv[0] === "record-claude-statusline") &&
+    argv.length === 2
+      ? [...argv, fs.readFileSync(0, "utf8")]
+      : argv;
+  const text = await cliReport(args);
   if (text) process.stdout.write(text + "\n");
 }
 

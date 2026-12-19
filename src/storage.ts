@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import lockfile from "proper-lockfile";
 import type { SessionState } from "./types.js";
-import { LOCK_STALE_MS } from "./types.js";
+import { CLAUDE_LIMIT_WAKE_KEY, LOCK_STALE_MS } from "./types.js";
 import { EventLog } from "./event-log.js";
 import { parseLedger, taskCostRows, type LedgerEntry } from "./ledger.js";
 import { TRUST_FILE } from "./trust.js";
@@ -54,7 +54,19 @@ export class Storage {
   }
 
   public async write(sessionId: string, state: SessionState): Promise<void> {
-    await this._locked(sessionId, () => state);
+    await this._locked(sessionId, previous => {
+      // Engine transitions can hold a snapshot from before the external limit hook wrote.
+      const limit = previous?.context[CLAUDE_LIMIT_WAKE_KEY];
+      if (!state.stack.length) return state;
+      const status = previous?.claude_statusline_reset;
+      return {
+        ...state,
+        ...(status ? { claude_statusline_reset: status } : {}),
+        ...(limit === undefined
+          ? {}
+          : { context: { ...state.context, [CLAUDE_LIMIT_WAKE_KEY]: limit } }),
+      };
+    });
   }
 
   /** Hold an existing parent's lock while validating and publishing a new child. */
@@ -107,7 +119,7 @@ export class Storage {
 
   private async _locked(
     sessionId: string,
-    next: () => SessionState | null,
+    next: (previous: SessionState | null) => SessionState | null,
     recordPickup = false,
   ): Promise<SessionState | null> {
     const fp = this._filePath(sessionId);
@@ -117,7 +129,7 @@ export class Storage {
 
     return this._withFileLock(fp, async () => {
       const prev = this._current(sessionId);
-      const state = next();
+      const state = next(prev);
       if (state) {
         const write = () => {
           const tmp = fp + ".tmp";

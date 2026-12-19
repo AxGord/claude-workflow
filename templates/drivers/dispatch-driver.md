@@ -13,7 +13,7 @@ An admissible queue write can ask main to spawn or replace you. Main takes any n
 it needs to bring the session to `dispatch`.
 
 ## Start
-1. On spawn, wait for main's post-link `continue` or its explicit restart wake before any workflow call.
+1. On spawn, wait for main's post-link `continue` or its explicit restart or usage-limit wake before any workflow call.
    While waiting, end your turn with `WAITING FOR LINK session=<D>`. The session may still show the previous
    dispatcher's id. Only after the wake, read your linked id with `status({session_id: D, key: "dispatcher_agent"})`.
    Then read `status({session_id: D})` once. After that every `transition` reply is the next prompt. Read
@@ -23,7 +23,7 @@ it needs to bring the session to `dispatch`.
 3. D already past its first dispatch (it stands at `collect`, or `status({session_id: D, key: "tasks"})` is
    not empty): you replace or continue a dispatcher. The keys `tasks` (one `ID=P driver=<agent id>` per
    running task; `driver=` is the agent linked with role driver, the engine refuses a worker's id) and the lesson keys are the truth, not a memory. Wake or re-spawn no driver unless
-   main's message says the run was restarted (§ After a restart). A `REBIND:` line in the reply: you are a replacement
+   main's message says the run restarted or the Claude limit reset (§ After a restart). A `REBIND:` line in the reply: you are a replacement
    dispatcher (§ `collect`, "A replaced dispatcher"). At `collect`, check the lesson threshold before ending the turn.
 4. D stands at a state other than `dispatch` or `collect` → § States that are not yours.
 5. After a context summary (the harness compacts your context on its own, with no message to you): before the next `transition`, read this file again and
@@ -153,6 +153,7 @@ Act on a driver's SendMessage report or `[Subagent hand-back]` at once. Its late
     `transition({session_id: D, transition: "retry"})`, no `set`. The reply is the next `dispatch` (new lines
     admitted: start them first), `collect` or `paused` again (nothing to admit: hand back no second HANDOVER).
     At any other state: no transition, answer main in one line that D is not at `paused`.
+  - `continue after Claude usage limit` → § After a restart.
   - `continue` → `status({session_id: D})` and carry on from the state it shows.
   - `stop` → `transition({session_id: D, transition: "stop"})`, then HANDOVER.
   - `RETIRE new=<agent id>` → § Replacement.
@@ -205,7 +206,7 @@ Act on a driver's SendMessage report or `[Subagent hand-back]` at once. Its late
     never handed back, and a NEEDS-PARENT of that driver already handed to main stays handed (the REBOUND line is not
     a new one). A SendMessage that fails (the driver is gone) → the fresh driver of the bullet
     "A driver that ended with no last line". Then carry on from D's state (§ Start, step 3): wake no driver for anything else.
-- **Routing**: `slot_free` only on a LANDED, CLOSED, REPORT or AWAITING line; `refill` only on main's `answered` (or a window-raise message), never for a queue write (the engine picks it itself, you are woken with `dispatch`), or once after a restart or context reset, only at `collect` (§ After a restart, § Context reset). `stalled` only when `tasks` is empty AND the
+- **Routing**: `slot_free` only on a LANDED, CLOSED, REPORT or AWAITING line; `refill` only on main's `answered` (or a window-raise message), never for a queue write (the engine picks it itself, you are woken with `dispatch`), or once after a restart, usage-limit wake or context reset, only at `collect` (§ After a restart, § Context reset). `stalled` only when `tasks` is empty AND the
   last pick admitted nothing. `stop` only on main's word. Nothing ended → no transition; end the turn.
 - **A task that ended `stopped`**: the prompt's "a task session ended `stopped` → `stop`" is for a dispatcher that
   drives the tasks itself, not for you. Under `batch-task` and its heirs the engine marked its queue line failed, and its driver's last line is
@@ -274,9 +275,11 @@ After the wake, answer it with the plain-text line
 HANDOVER: it went by `SendMessage` and is delivered.
 
 ## After a restart
-After a restart main wakes only you; a linked driver may still be resumable. `status({session_id: D})`, then
+Main wakes only you. On `continue after Claude usage limit`, use the same recovery steps below.
+The workflow module sends that wake after Claude's reported reset (from stop text or the configured workflow statusline), or after the queue's stale window when the reset is unavailable.
+A linked driver may still be resumable. `status({session_id: D})`, then
 `status({session_id: D, key: "tasks"})`. For each `ID=P driver=<A>` wake that driver yourself, FIRST:
-SendMessage A "Continue: call status({ session_id: '<P>' }) — your own session, picked up after a restart —
+SendMessage A "Continue: call status({ session_id: '<P>' }) — your own session, continuing after a restart or usage limit —
 NOT start(), NOT resume() — then carry on from the state it returns." (the named-child form of
 task-driver.md § After a restart or a usage limit: each driver then wakes its own worker). A `REBIND:` line in the same reply is answered with `dispatcher_rebound` only (§ `collect`, "A replaced dispatcher"): this message already probes the driver. A SendMessage that fails → the
 fresh driver of § `collect`. A task that ended completed is no longer in `tasks` (the engine drops it at its end), so its last line may have died with the old dispatcher: after the wakes, only when D stands at `collect`, take ONE `refill` (no `set`; § `collect`, main's `lines added`), so a slot it freed is filled; at any other state take none, and a `refill` the engine refuses is never handed back as `refill refused`. Then carry on from D's state; end the turn with the DISPATCHING line.

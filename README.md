@@ -189,6 +189,12 @@ handoff on start, status, or transition. Spawn the dispatcher, link it, then wak
 `actor` on task starts. Concurrent starts of the same line under the campaign create one
 live task session. After an upgrade, restart pickup restores a saved nested campaign's dispatcher link.
 The link ends when the campaign returns to its parent workflow.
+When a linked dispatcher, task driver, or worker stops on a Claude usage limit,
+the workflow module wakes the owning conversation once after the reported reset,
+even with the plan pane closed. Main resumes the dispatcher, which wakes the task
+drivers. For stops without reset text, configure
+`hooks/workflow-limit-statusline.sh` as a prefix to your Claude Code statusline
+command. Without a reported reset, the module waits for the queue's stale window.
 Task drivers look up the linked dispatcher before sending a report. They hand back once
 to their dispatcher spawner; after a manual replacement, reports go directly to the new
 agent. A driver already mid-flow sends one REBOUND to the current dispatcher, refreshes
