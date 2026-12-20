@@ -52,7 +52,7 @@ Claude Code to restore the gate, including for a same-version cache. See
 - **Thread pool** — jobs share a machine-wide budget and return threads with `wf-run --shrink N` ([Pool][pool])
 - **Task queue** — worktrees, drivers, Codex chains and stalled picks recovered on queue writes ([Queue][queue])
 - **Subagents** — driver, experimental dispatcher (off unless `WF_DISPATCHER`), recon, reviewer ([Agent types][agents])
-- **22 bundled workflows**, **31 bundled skills** (15 by default, 16 on request) ([Concepts][concepts])
+- **22 bundled workflows**, **31 bundled skills** (15 default, 16 stack, plugin-served) ([Concepts][concepts])
 - **Survives a restart** — resumes sessions; roots posted during delivery get a later turn ([Restart][restart])
 - **Live dashboard** — Next ranks picks; queue errors appear immediately ([Dashboard][dashboard])
 
@@ -73,9 +73,11 @@ yourself (details below). The `claude-community` catalog (`anthropics/claude-plu
 version (its entry is pinned to 0.1.11, which has no `build/`, so the server does not start): do not install from
 it until its pin is bumped.
 
-To remove it, run `wf-skills remove` first (it deletes the unedited skill copies the plugin put in `~/.claude/skills`
-and the staging directories of an interrupted update;
-your edited copies and `learned-*` skills stay), then `/plugin uninstall workflow`.
+The plugin serves its bundled skills itself, hidden from the skill list and loaded by name; nothing is copied into
+`~/.claude/skills`, and a skill of yours of the same name loads instead. An older release did copy them: the first
+session start removes those copies you never edited, once. To remove the plugin, run `wf-skills remove` first (it
+deletes what an older release left in `~/.claude/skills`; your edited copies and `learned-*` skills stay), then
+`/plugin uninstall workflow`.
 [Concepts](https://axgord.github.io/claude-workflow/concepts#updating-and-removing-the-skills) lists what stays.
 
 **Two ways to use it.** *One task:* with the CLAUDE.md snippet every conversation starts the `master` workflow,

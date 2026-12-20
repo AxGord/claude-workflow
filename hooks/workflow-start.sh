@@ -2,18 +2,26 @@
 # SessionStart hook: detect context (new session / plan resume / context clear)
 # and instruct agent accordingly.
 
-# --- 0. The bundled skills (templates/skills → ~/.claude/skills), provisioned by `wf-skills sync` ---
-# (src/skills.ts): a manifest in $STATE_DIR records what was copied; an UNEDITED copy is replaced when this
-# release ships a newer version, an edited one is left alone and named once (a note printed at the end of
-# this hook's output), a skill the user deleted stays deleted. Only the DEFAULT set (templates/skills) is
-# copied: the stack pack (templates/skills-stack) is installed by `wf-skills add <name>`, never here.
-# Without node or the build the old rule applies: copy a skill whose directory is missing, nothing else.
-SKILLS_SRC="${CLAUDE_PLUGIN_ROOT}/templates/skills"
+# --- 0. The bundled skills are the plugin's own: .claude-plugin/plugin.json lists templates/skills and
+# templates/skills-stack, each SKILL.md hidden from the skill list and loaded by name (src/skills.ts). Nothing
+# is copied into ~/.claude/skills. An earlier release did copy the default set there and recorded each copy in
+# $STATE_DIR/skills/manifest.json: while that manifest exists, `wf-skills migrate` removes the recorded copies
+# that are still unedited (a same-named skill there loads instead of the plugin's), keeps the edited ones, and
+# deletes nothing in a skills dir that is or lies under a symlink. Its note is printed once, at the end.
 SKILLS_DST="${CLAUDE_SKILLS_DIR:-$HOME/.claude/skills}"
 SKILLS_CLI="${CLAUDE_PLUGIN_ROOT}/build/skills-cli.js"
 STATE_DIR="${STATE_DIR:-${WF_STATE_DIR:-$HOME/.claude/workflow-state}}"
 SKILLS_NOTE=""
 trap '[ -n "$SKILLS_NOTE" ] && printf "%s\n" "$SKILLS_NOTE"' EXIT
+
+# --- 0a. A skills dir that is a symlink, or lies under one, is a store the user keeps elsewhere (on a
+# maintainer's machine the source of the bundle): no step of this hook moves or deletes anything in it, the
+# same test `linkedStore` in src/skills.ts applies to the migration.
+SKILLS_LINKED=""
+if [ -L "$SKILLS_DST" ] || { [ -d "$SKILLS_DST" ] \
+  && [ "$(cd "$SKILLS_DST" 2>/dev/null && pwd -P)" != "$(cd "$SKILLS_DST" 2>/dev/null && pwd -L)" ]; }; then
+  SKILLS_LINKED=1
+fi
 
 # --- 0b. Migrate: the engine's YAML authoring skill was once installed as `workflow-authoring`,
 # a name Claude Code's own bundled skill uses — a personal skill of that name replaces it. Move an
@@ -21,39 +29,28 @@ trap '[ -n "$SKILLS_NOTE" ] && printf "%s\n" "$SKILLS_NOTE"' EXIT
 # copy may have been enriched) so the native one is visible again. Only the engine's copy moves: it is
 # recognised by the description an engine release shipped, and only when the directory holds nothing
 # but its SKILL.md (a Finder .DS_Store aside); a user's own skill of that name (any other description,
-# or extra files) stays.
+# or extra files) stays. Nothing moves in a linked store (0a), nor a copy that is itself a link.
 OLD_COPY="$SKILLS_DST/workflow-authoring"
-if [ -f "$OLD_COPY/SKILL.md" ] && [ "$(ls -A "$OLD_COPY" | grep -vx '.DS_Store' | wc -l | tr -d ' ')" = "1" ] \
+if [ -z "$SKILLS_LINKED" ] && [ ! -L "$OLD_COPY" ] && [ -f "$OLD_COPY/SKILL.md" ] && [ "$(ls -A "$OLD_COPY" | grep -vx '.DS_Store' | wc -l | tr -d ' ')" = "1" ] \
   && sed -n '1,6p' "$OLD_COPY/SKILL.md" | grep -qE '^description: Reference for (authoring workflow YAML|creating workflows with exec/fetch action states)'; then
   BACKUP="$STATE_DIR/skill-backups/workflow-authoring.$(date +%s).$$"
   mkdir -p "$STATE_DIR/skill-backups" && mv "$OLD_COPY" "$BACKUP"
 fi
 
-if [ -f "$SKILLS_CLI" ] && command -v node >/dev/null 2>&1; then
-  SKILLS_NOTE=$(STATE_DIR="$STATE_DIR" node "$SKILLS_CLI" sync --quiet 2>/dev/null)
-elif [ -d "$SKILLS_SRC" ]; then
-  mkdir -p "$SKILLS_DST"
-  for skill_dir in "$SKILLS_SRC"/*/; do
-    [ -d "$skill_dir" ] || continue
-    skill_name=$(basename "$skill_dir")
-    if [ ! -d "$SKILLS_DST/$skill_name" ]; then
-      cp -r "$skill_dir" "$SKILLS_DST/$skill_name"
-    fi
-  done
+if [ -f "$STATE_DIR/skills/manifest.json" ] && [ -f "$SKILLS_CLI" ] && command -v node >/dev/null 2>&1; then
+  SKILLS_NOTE=$(STATE_DIR="$STATE_DIR" node "$SKILLS_CLI" migrate --quiet 2>/dev/null)
+fi
+
+# A stable path to the command for an agent (the skill texts name it): $STATE_DIR/skills/wf-skills.
+CLI_LINK="$STATE_DIR/skills/wf-skills"
+if [ "$(readlink "$CLI_LINK" 2>/dev/null)" != "${CLAUDE_PLUGIN_ROOT}/scripts/wf-skills" ]; then
+  mkdir -p "$STATE_DIR/skills" 2>/dev/null && ln -sfn "${CLAUDE_PLUGIN_ROOT}/scripts/wf-skills" "$CLI_LINK" 2>/dev/null
 fi
 
 ZED_SUFFIX=""
 if [[ -n "$ZED_ENVIRONMENT" ]]; then
-  # ide-zed is a stack skill: offered (once per session start) only while it is available; a deleted one is not offered again.
-  ZED_STATE=""
-  if [ -f "$SKILLS_CLI" ] && command -v node >/dev/null 2>&1; then
-    ZED_STATE=$(STATE_DIR="$STATE_DIR" node "$SKILLS_CLI" list --json 2>/dev/null | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{console.log(JSON.parse(s).find(r=>r.name==="ide-zed")?.state??"")}catch{}})' 2>/dev/null)
-  fi
-  case "$ZED_STATE" in
-    deleted) ;;
-    available) ZED_SUFFIX=" ide-zed is a stack skill, not installed: offer once \`${CLAUDE_PLUGIN_ROOT}/scripts/wf-skills add ide-zed\`, then load it (Skill tool) if the user agrees." ;;
-    *) ZED_SUFFIX=" Then load skill ide-zed (Skill tool)." ;;
-  esac
+  # ide-zed is in the plugin's stack pack: served wherever the plugin is enabled.
+  ZED_SUFFIX=" Then load skill ide-zed (Skill tool)."
 fi
 
 STATE_DIR="${STATE_DIR:-${WF_STATE_DIR:-$HOME/.claude/workflow-state}}"

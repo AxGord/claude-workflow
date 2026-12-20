@@ -1,7 +1,9 @@
 ---
 name: debug-bridge-scaffold
-description: Meta-skill for creating debug bridges for new technologies
+user-invocable: false
 ---
+
+Meta-skill for creating debug bridges for new technologies
 
 # Debug Bridge Scaffold
 

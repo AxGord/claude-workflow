@@ -1,7 +1,9 @@
 ---
 name: domain-ui
-description: UI component architecture — ownership, state, events
+user-invocable: false
 ---
+
+UI component architecture — ownership, state, events
 
 # UI Components — Ownership Rules
 

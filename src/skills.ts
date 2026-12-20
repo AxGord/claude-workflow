@@ -1,20 +1,24 @@
-// The bundled skills on a user's machine: what the SessionStart hook copies into ~/.claude/skills, what it
-// records about each copy (the manifest in the engine's state dir) and what it may do with a copy later.
+// The bundled skills on a user's machine. The plugin serves them itself: `.claude-plugin/plugin.json` lists
+// `templates/skills` (the default set) and `templates/skills-stack` (the stack pack) as its skill directories, and
+// every bundled SKILL.md is in the hidden form (scripts/skill-form.mjs: no description, `user-invocable: false`),
+// so a skill stays out of the model's skill listing and the / menu and `Skill("<name>")` loads it by its bare
+// name wherever the plugin is enabled. A same-named skill of the user (~/.claude/skills) or the project
+// (.claude/skills) loads instead; the plugin's stays reachable as `workflow:<name>`. Nothing is copied any more.
 //
-// A copy is `unedited` when its files equal what an engine release shipped: the manifest's record of what
-// was copied, the version this release ships, or any version the repo ever shipped (`templates/skills-history.txt`,
-// built at release time, so an install from before the manifest is adopted without reading git). An unedited
-// copy is replaced when the release ships something else; an edited one is never touched, only named once.
-// A skill the user deleted stays deleted (recorded). The release ships two sets: the DEFAULT set
-// (`templates/skills`, copied on every start) and the STACK pack (`templates/skills-stack`, language, domain and
-// tool skills), which the start hook never copies: `wf-skills add <name>` installs one, and from then on it is
-// recorded, updated and removed like a default skill. A skill named `learned-<name>` is the user's own: lessons
-// kept beside the bundled skill `<name>`, never shipped, recorded, updated or removed (`splitSkill` moves the
-// additions of an edited copy there). Only node built-ins here: the hook runs this on every session start.
+// An earlier release copied the default set into ~/.claude/skills and recorded each copy in a manifest in the
+// engine's state dir. `migrateSkills` (the SessionStart hook, while that manifest exists) removes the recorded
+// copies that are still UNEDITED (their files equal what a release shipped: the manifest's record, this release's
+// version, or any version in `templates/skills-history.txt`), so the plugin's version loads; an edited copy stays
+// and is the user's override from then on. It refuses to delete anything in a skills dir that is a symlink or
+// lies under one (a store the user keeps elsewhere, perhaps the very source of the bundle): it names what it
+// would remove instead. A skill named `learned-<name>` is the user's own (lessons kept beside bundled `<name>`):
+// never shipped, recorded or removed (`splitSkill` moves the additions of an edited copy there). Only node
+// built-ins here: the hook runs this at a session start.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { copySkill, liveForm } from "../scripts/skill-form.mjs";
 
 /** relative path (with `/`) → sha256 of the file's bytes. */
 export type FileHashes = Readonly<Record<string, string>>;
@@ -26,17 +30,20 @@ export interface ManifestEntry {
   readonly files: FileHashes;
 }
 
+/** What an earlier release recorded about the copies it made; removed once the migration has run. */
 export interface Manifest {
   readonly version: 1;
   readonly skills: Readonly<Record<string, ManifestEntry>>;
-  /** Shipped skills the user removed: never copied again. */
+  /** Shipped skills the user removed. */
   readonly deleted: readonly string[];
-  /** Edited skill → digest of the shipped version it was last named against (named once per shipped version). */
+  /** Edited skill → digest of the shipped version it was last named against. */
   readonly noticed: Readonly<Record<string, string>>;
+  /** Why the migration last refused to delete (named once per reason), when it did. */
+  readonly refused?: string;
 }
 
 export interface SkillsContext {
-  /** The plugin root: `templates/skills` and `templates/skills-history.txt` are read from it. */
+  /** The plugin root: `templates/skills`, `templates/skills-stack` and `templates/skills-history.txt` are read from it. */
   readonly root: string;
   readonly skillsDir: string;
   readonly stateDir: string;
@@ -50,12 +57,12 @@ const IGNORED_FILES = new Set([".DS_Store"]);
 /** The personal sibling of a bundled skill: `learned-<name>`, written by reflection or by `splitSkill`, invisible to the manifest. */
 export const LEARNED_PREFIX = "learned-";
 export const isLearned = (name: string): boolean => name.startsWith(LEARNED_PREFIX);
-/** A staging directory in the skills dir: a dot name, swept at the start of every sync. */
+/** A staging directory an earlier release's copy left in the skills dir: a dot name. */
 const SCRATCH = ".wf-";
-/** Where each set lives under `<root>/templates`. */
+/** Where each set lives under `<root>/templates`: both are the plugin's skill directories. */
 const DEFAULT_SET = "skills";
 const STACK_SET = "skills-stack";
-/** Beside the manifest: a link to the plugin's `scripts/wf-skills`, refreshed at every start, so an agent has a stable path to the command. */
+/** Beside the manifest: the SessionStart hook keeps a link to the plugin's `scripts/wf-skills` here, a stable path for an agent. */
 export const CLI_LINK = path.join("skills", "wf-skills");
 
 const sha256 = (data: Buffer | string): string =>
@@ -106,12 +113,12 @@ export function shippedSkills(root: string): Map<string, FileHashes> {
   return new Map([...shippedSet(root, DEFAULT_SET), ...shippedSet(root, STACK_SET)]);
 }
 
-/** The names of the stack pack: shipped, never copied by the start hook. */
+/** The names of the stack pack. */
 export function stackSkillNames(root: string): Set<string> {
   return new Set(shippedSet(root, STACK_SET).keys());
 }
 
-/** The directory a shipped skill is copied from. */
+/** The directory the plugin serves a shipped skill from. */
 export function sourceDir(root: string, name: string): string {
   const stack = path.join(root, "templates", STACK_SET, name);
   return fs.existsSync(stack) ? stack : path.join(root, "templates", DEFAULT_SET, name);
@@ -147,23 +154,12 @@ export function engineVersion(root: string): string {
   }
 }
 
-/** `a` newer than `b` by numeric dotted parts. */
-export function versionNewer(a: string, b: string): boolean {
-  const pa = a.split(".").map(n => Number.parseInt(n, 10) || 0);
-  const pb = b.split(".").map(n => Number.parseInt(n, 10) || 0);
-  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-    const d = (pa[i] ?? 0) - (pb[i] ?? 0);
-    if (d !== 0) return d > 0;
-  }
-  return false;
-}
-
 export function skillsDir(env: NodeJS.ProcessEnv = process.env): string {
   if (env.CLAUDE_SKILLS_DIR) return path.resolve(env.CLAUDE_SKILLS_DIR);
   return path.join(env.HOME || os.homedir(), ".claude", "skills");
 }
 
-/** The manifest, or null when there is none (or it is unreadable: then every copy is adopted afresh). */
+/** The manifest, or null when there is none (or it is unreadable). */
 export function readManifest(stateDir: string): Manifest | null {
   try {
     const raw = JSON.parse(
@@ -175,6 +171,7 @@ export function readManifest(stateDir: string): Manifest | null {
       skills: raw.skills,
       deleted: Array.isArray(raw.deleted) ? raw.deleted : [],
       noticed: raw.noticed ?? {},
+      ...(typeof raw.refused === "string" ? { refused: raw.refused } : {}),
     };
   } catch {
     return null;
@@ -190,32 +187,24 @@ export function writeManifest(stateDir: string, manifest: Manifest): void {
 }
 
 export type SkillState =
-  /** installed, equal to what this release ships */
-  | "current"
-  /** installed, unedited, and the release ships something else */
-  | "outdated"
-  /** installed with the user's changes, or a link: never touched */
-  | "edited"
-  /** not installed (a default skill: the next start installs it) */
-  | "missing"
-  /** a stack skill, not installed and not deleted by the user: `wf-skills add <name>` installs it */
-  | "available"
-  /** the user removed it */
-  | "deleted"
-  /** installed, unedited, no longer shipped */
-  | "retired";
+  /** no copy in the skills dir: the plugin's version loads */
+  | "served"
+  /** a copy an engine release made, unedited: it loads instead of the plugin's until removed */
+  | "copy"
+  /** a copy with the user's changes, the user's own skill of that name, or a link: it loads instead of the plugin's, never touched */
+  | "override";
 
 export interface SkillRow {
   readonly name: string;
+  /** This release ships it (the plugin serves it). */
   readonly shipped: boolean;
-  /** Shipped in the stack pack: installed only by `wf-skills add`. */
+  /** Shipped in the stack pack. */
   readonly pack: boolean;
+  /** A directory (or a link) of that name is in the skills dir. */
   readonly installed: boolean;
+  /** The manifest of an earlier release records the copy. */
+  readonly recorded: boolean;
   readonly state: SkillState;
-  /** What a sync does about it. */
-  readonly action: "none" | "install" | "update" | "adopt" | "record-deleted" | "forget";
-  /** `edited` only: the installed files differ from what this release ships (a link never does). */
-  readonly differs: boolean;
 }
 
 /** What sits at `p`: nothing, a real directory, or anything else (a link, a stray file) — which is the user's. */
@@ -227,92 +216,60 @@ function kindOf(p: string): "none" | "dir" | "other" {
   }
 }
 
+/** The hashes of the shipped skill `name` as a copy holds it: SKILL.md in the live form (`shipped` is its hashTree). */
+function liveHashes(ctx: SkillsContext, name: string, shipped: FileHashes): FileHashes {
+  if (shipped["SKILL.md"] === undefined) return shipped;
+  return { ...shipped, "SKILL.md": sha256(shippedText(ctx, name, "SKILL.md")) };
+}
+
 /**
- * What is there for every skill the release ships or the manifest knows. `manifest` null = none yet: copies
- * are adopted by the history table. A stack skill that is not installed is only `available` (or `deleted`).
+ * For every skill the release ships or the manifest records: whether a copy in the skills dir shadows the
+ * plugin's, and whether that copy is one an engine release made, unedited. A name neither shipped nor present is left out.
  */
 export function planSkills(ctx: SkillsContext, manifest: Manifest | null): SkillRow[] {
   const shipped = shippedSkills(ctx.root);
   const stack = stackSkillNames(ctx.root);
   const history = loadHistory(ctx.root);
   const entries = manifest?.skills ?? {};
-  const deleted = new Set(manifest?.deleted ?? []);
   const names = [...new Set([...shipped.keys(), ...Object.keys(entries)])]
     .filter(n => !isLearned(n))
     .sort();
-  const dir = (name: string): string => path.join(ctx.skillsDir, name);
-  const present = (name: string): boolean => kindOf(dir(name)) !== "none";
-
-  return names.map((name): SkillRow => {
+  const rows: SkillRow[] = [];
+  for (const name of names) {
     const ship = shipped.get(name);
     const entry = entries[name];
-    const row = (
-      state: SkillState,
-      action: SkillRow["action"],
-      installed: boolean,
-      differs = false,
-    ): SkillRow => ({
+    const dir = path.join(ctx.skillsDir, name);
+    const kind = kindOf(dir);
+    const row = (state: SkillState): SkillRow => ({
       name,
       shipped: ship !== undefined,
       pack: stack.has(name),
-      installed,
+      installed: kind !== "none",
+      recorded: entry !== undefined,
       state,
-      action,
-      differs,
     });
-
-    if (present(name)) {
-      if (kindOf(dir(name)) === "other") return row("edited", "none", true);
-      const have = treeDigest(hashTree(dir(name)));
-      const shipDigest = ship ? treeDigest(ship) : undefined;
-      const known =
-        have === shipDigest ||
-        (entry !== undefined && have === treeDigest(entry.files)) ||
-        history.get(name)?.has(have) === true;
-      if (!known) return row("edited", "none", true, shipDigest !== undefined);
-      if (!ship) return row("retired", "none", true);
-      if (have === shipDigest) {
-        const recorded = entry !== undefined && treeDigest(entry.files) === have;
-        return row("current", recorded && !deleted.has(name) ? "none" : "adopt", true);
-      }
-      // Only a copy this release knows it supersedes is replaced: one the history table lists, or one an
-      // OLDER engine version recorded. A copy another plugin root with this or a newer version put there
-      // (the cache and the marketplace directory both hold a copy of the plugin) is never taken back.
-      const supersedes =
-        history.get(name)?.has(have) === true ||
-        (entry !== undefined &&
-          treeDigest(entry.files) === have &&
-          versionNewer(ctx.version, entry.engine));
-      return row("outdated", supersedes ? "update" : "none", true);
+    if (kind === "none") {
+      if (ship) rows.push(row("served"));
+      continue;
     }
-
-    if (!ship) return row("missing", "forget", false);
-    if (deleted.has(name)) return row("deleted", "none", false);
-    if (entry) return row("deleted", "record-deleted", false);
-    return stack.has(name) ? row("available", "none", false) : row("missing", "install", false);
-  });
-}
-
-/** Copy `files` of `src` to `<skillsDir>/<name>` whole: staged beside it, then swapped in. */
-function install(ctx: SkillsContext, name: string, files: FileHashes): void {
-  const src = sourceDir(ctx.root, name);
-  const dst = path.join(ctx.skillsDir, name);
-  const stage = path.join(ctx.skillsDir, `${SCRATCH}new.${name}.${process.pid}`);
-  const old = path.join(ctx.skillsDir, `${SCRATCH}old.${name}.${process.pid}`);
-  fs.rmSync(stage, { recursive: true, force: true });
-  fs.mkdirSync(stage, { recursive: true });
-  for (const rel of Object.keys(files)) {
-    fs.mkdirSync(path.dirname(path.join(stage, rel)), { recursive: true });
-    fs.copyFileSync(path.join(src, rel), path.join(stage, rel));
+    if (kind === "other") {
+      rows.push(row("override"));
+      continue;
+    }
+    const have = treeDigest(hashTree(dir));
+    const unedited =
+      (ship !== undefined &&
+        (have === treeDigest(ship) || have === treeDigest(liveHashes(ctx, name, ship)))) ||
+      (entry !== undefined && have === treeDigest(entry.files)) ||
+      history.get(name)?.has(have) === true;
+    rows.push(row(unedited ? "copy" : "override"));
   }
-  if (fs.existsSync(dst)) fs.renameSync(dst, old);
-  fs.renameSync(stage, dst);
-  fs.rmSync(old, { recursive: true, force: true });
+  return rows;
 }
 
 /**
- * `install` swaps in two renames; a crash between them leaves `<name>` absent and the old copy under
- * `.wf-old.<name>.<pid>`. Put it back before anything is planned, or the next sync takes the gap for a deletion.
+ * Put back a copy an earlier release's two-rename swap left as `.wf-old.<name>.<pid>` (a crash between the
+ * renames), before anything is planned, so the gap is not taken for a missing copy.
  */
 function restoreInterrupted(skills: string): void {
   if (!fs.existsSync(skills)) return;
@@ -334,16 +291,10 @@ function scratchEntries(skills: string): string[] {
   });
 }
 
-function sweepScratch(skills: string): void {
-  for (const name of scratchEntries(skills)) {
-    fs.rmSync(path.join(skills, name), { recursive: true, force: true });
-  }
-}
-
 /**
- * `<stateDir>/skills.lock`: one syncing process at a time; a lock older than a minute is a crash's. Held by
- * another process: waits up to ten seconds when `wait`, else gives up (null). A lock that cannot be created for
- * any other reason (an unwritable or full state dir) is null for the hook's sync and an error for `update`/`remove`.
+ * `<stateDir>/skills.lock`: one process changing the skills dir at a time; a lock older than a minute is a crash's.
+ * Held by another process: waits up to ten seconds when `wait`, else gives up (null). A lock that cannot be created
+ * for any other reason (an unwritable or full state dir) is null for the hook's migration and an error otherwise.
  */
 export function withSkillsLock<T>(stateDir: string, wait: boolean, fn: () => T): T | null {
   const lock = path.join(stateDir, "skills.lock");
@@ -356,7 +307,7 @@ export function withSkillsLock<T>(stateDir: string, wait: boolean, fn: () => T):
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== "EEXIST") {
         if (wait) throw err;
-        return null; // the hook's sync: nothing to do here, and it must never fail the start
+        return null; // the hook's migration: nothing to do here, and it must never fail the start
       }
       if (attempt >= 100) return null;
       let age = 0;
@@ -380,201 +331,139 @@ export function withSkillsLock<T>(stateDir: string, wait: boolean, fn: () => T):
   }
 }
 
-export interface SyncResult {
-  readonly installed: readonly string[];
-  readonly updated: readonly string[];
-  readonly adopted: readonly string[];
-  /** Edited copies the release ships a different version of. */
-  readonly edited: readonly string[];
-  readonly deleted: readonly string[];
-  /** Edited skills named for the first time against this shipped version: the hook prints them. */
-  readonly named: readonly string[];
-  readonly errors: readonly string[];
-}
-
-/** What the hook runs on every start: install the missing, update the unedited, adopt, record deletions, name edits once. */
-export function syncSkills(ctx: SkillsContext): SyncResult | null {
-  return withSkillsLock(ctx.stateDir, false, () => {
-    fs.mkdirSync(ctx.skillsDir, { recursive: true });
-    restoreInterrupted(ctx.skillsDir);
-    sweepScratch(ctx.skillsDir);
-    const had = readManifest(ctx.stateDir);
-    const rows = planSkills(ctx, had);
-    const shipped = shippedSkills(ctx.root);
-
-    const skills: Record<string, ManifestEntry> = { ...(had?.skills ?? {}) };
-    const deleted = new Set(had?.deleted ?? []);
-    const noticed: Record<string, string> = { ...(had?.noticed ?? {}) };
-    const out = {
-      installed: [] as string[],
-      updated: [] as string[],
-      adopted: [] as string[],
-      edited: [] as string[],
-      deleted: [] as string[],
-      named: [] as string[],
-      errors: [] as string[],
-    };
-
-    for (const r of rows) {
-      const files = shipped.get(r.name);
-      try {
-        if (r.action === "install" || r.action === "update") {
-          if (!files) continue;
-          install(ctx, r.name, files);
-          skills[r.name] = { engine: ctx.version, files };
-          deleted.delete(r.name);
-          (r.action === "install" ? out.installed : out.updated).push(r.name);
-        } else if (r.action === "adopt" && files) {
-          skills[r.name] = { engine: ctx.version, files };
-          deleted.delete(r.name);
-          if (had === null) out.adopted.push(r.name);
-        } else if (r.action === "record-deleted") {
-          delete skills[r.name];
-          deleted.add(r.name);
-          out.deleted.push(r.name);
-        } else if (r.action === "forget") {
-          delete skills[r.name];
-        }
-      } catch (err) {
-        out.errors.push(`${r.name}: ${(err as Error).message}`);
-      }
-      if (r.state === "edited" && r.differs && files) {
-        out.edited.push(r.name);
-        const digest = treeDigest(files);
-        if (noticed[r.name] !== digest) {
-          noticed[r.name] = digest;
-          out.named.push(r.name);
-        }
-      } else {
-        delete noticed[r.name];
-      }
-    }
-
-    writeManifest(ctx.stateDir, { version: 1, skills, deleted: [...deleted].sort(), noticed });
-    refreshCliLink(ctx);
-    return out;
-  });
-}
-
-/** `<stateDir>/skills/wf-skills` → this root's `scripts/wf-skills`; a failure is not the start's to report. */
-function refreshCliLink(ctx: SkillsContext): void {
-  const link = path.join(ctx.stateDir, CLI_LINK);
-  const target = path.join(ctx.root, "scripts", "wf-skills");
+/**
+ * Why nothing may be deleted in `dir`, or null: a skills dir that is a symlink, or lies under one, is a store the
+ * user keeps elsewhere (on a maintainer's machine the very source the bundle is copied from).
+ */
+export function linkedStore(dir: string): string | null {
   try {
-    if (fs.readlinkSync(link) === target) return;
+    if (fs.lstatSync(dir).isSymbolicLink()) return `${dir} is a symlink to ${fs.realpathSync(dir)}`;
+    const real = fs.realpathSync(dir);
+    if (real !== path.resolve(dir)) return `${dir} lies under a symlink (it resolves to ${real})`;
   } catch {
-    // no link yet, or something else in its place: replaced below
+    // no skills dir: nothing to delete in it
   }
-  try {
-    fs.rmSync(link, { force: true });
-    fs.symlinkSync(target, link);
-  } catch {
-    // the command is also reachable by its plugin path
-  }
+  return null;
 }
 
-/** The one-line note the hook prints for edited copies named for the first time. */
-export function editedNote(named: readonly string[], cmd: string): string {
-  if (named.length === 0) return "";
-  const first = named[0];
-  return (
-    `Workflow plugin: ${named.length} bundled skill(s) carry your edits and differ from the version this release ships, ` +
-    `so they were left as they are: ${named.join(", ")}. ` +
-    `Show the difference: ${cmd} diff ${first}; if you only ADDED text, ${cmd} split ${first} moves it to learned-${first} and restores the shipped text; ` +
-    `take the shipped version (your copy is saved first): ${cmd} update ${first}.`
-  );
-}
-
-/** Force `name` to the shipped version; an edited copy is moved to `<stateDir>/skill-backups` first. Returns that backup, if any. */
-export function updateSkill(ctx: SkillsContext, name: string): string | null {
-  const shipped = shippedSkills(ctx.root).get(name);
-  if (!shipped) throw new Error(`no bundled skill named ${name}`);
-  const result = withSkillsLock(ctx.stateDir, true, () => {
-    if (fs.existsSync(ctx.skillsDir)) restoreInterrupted(ctx.skillsDir);
-    return { backup: installShipped(ctx, name, shipped) };
-  });
-  if (result === null) throw new Error("another process is syncing the skills; try again");
-  return result.backup;
-}
-
-/** The body of `updateSkill`, run under the skills lock: the shipped version replaces the copy, an edited one saved first. */
-function installShipped(ctx: SkillsContext, name: string, shipped: FileHashes): string | null {
-  const had = readManifest(ctx.stateDir);
-  const row = planSkills(ctx, had).find(r => r.name === name);
-  let backup: string | null = null;
-  const dst = path.join(ctx.skillsDir, name);
-  if (row?.installed && row.state === "edited") {
-    backup = path.join(ctx.stateDir, "skill-backups", `${name}.${Date.now()}.${process.pid}`);
-    fs.mkdirSync(path.dirname(backup), { recursive: true });
-    fs.cpSync(dst, backup, { recursive: true, dereference: true });
-    fs.rmSync(dst, { recursive: true, force: true });
-  }
-  fs.mkdirSync(ctx.skillsDir, { recursive: true });
-  install(ctx, name, shipped);
-  const skills = { ...(had?.skills ?? {}), [name]: { engine: ctx.version, files: shipped } };
-  const noticed = { ...(had?.noticed ?? {}) };
-  delete noticed[name];
-  writeManifest(ctx.stateDir, {
-    version: 1,
-    skills,
-    deleted: (had?.deleted ?? []).filter(n => n !== name),
-    noticed,
-  });
-  return backup;
-}
-
-export interface AddResult {
-  readonly installed: readonly string[];
-  /** Already in the skills dir (an edited copy included): `update` is the way to change it. */
-  readonly present: readonly string[];
+export interface MigrationResult {
+  /** Unedited copies the manifest records: removed (or, when refused or a dry run, to be removed). */
+  readonly remove: readonly string[];
+  /** Recorded copies that carry the user's edits (or are links): kept, they load instead of the plugin's. */
+  readonly keep: readonly string[];
+  /** Why nothing was deleted, or null. */
+  readonly refused: string | null;
+  /** Whether the copies were removed and the manifest with them. */
+  readonly done: boolean;
+  /** Whether this run is the first to report what it found (the hook prints a note only then). */
+  readonly news: boolean;
 }
 
 /**
- * Install shipped skills by name (the way a stack skill gets in), or every stack skill with `allStack`. A
- * skill the user had deleted comes back: asking for it by name is the answer to the deletion.
+ * The one-time move from copies to the plugin's own skills. Null when there is no manifest (nothing an earlier
+ * release copied is known, so nothing is touched). Removes every recorded copy that is still unedited and the
+ * manifest, keeps an edited copy and every `learned-*`; refuses in a linked store (see `linkedStore`) and then only
+ * records the reason. `dryRun` reads and writes nothing else.
  */
-export function addSkills(
-  ctx: SkillsContext,
-  names: readonly string[],
-  allStack = false,
-): AddResult {
-  const shipped = shippedSkills(ctx.root);
-  const wanted = allStack
-    ? [...new Set([...stackSkillNames(ctx.root), ...names])].sort()
-    : [...new Set(names)];
-  for (const name of wanted) {
-    if (!shipped.has(name)) throw new Error(`no bundled skill named ${name} (wf-skills list)`);
+export function migrateSkills(ctx: SkillsContext, dryRun = false): MigrationResult | null {
+  const plan = (manifest: Manifest) => {
+    const rows = planSkills(ctx, manifest).filter(r => r.recorded && r.installed);
+    return {
+      remove: rows.filter(r => r.state === "copy").map(r => r.name),
+      keep: rows.filter(r => r.state === "override").map(r => r.name),
+      refused: linkedStore(ctx.skillsDir),
+    };
+  };
+  if (dryRun) {
+    const manifest = readManifest(ctx.stateDir);
+    return manifest ? { ...plan(manifest), done: false, news: false } : null;
   }
-  const result = withSkillsLock(ctx.stateDir, true, () => {
-    if (fs.existsSync(ctx.skillsDir)) restoreInterrupted(ctx.skillsDir);
-    fs.mkdirSync(ctx.skillsDir, { recursive: true });
-    const had = readManifest(ctx.stateDir);
-    const rows = planSkills(ctx, had);
-    const skills: Record<string, ManifestEntry> = { ...(had?.skills ?? {}) };
-    const deleted = new Set(had?.deleted ?? []);
-    const out = { installed: [] as string[], present: [] as string[] };
-    for (const name of wanted) {
-      const files = shipped.get(name);
-      if (!files) continue;
-      if (rows.find(r => r.name === name)?.installed) {
-        out.present.push(name);
-        continue;
-      }
-      install(ctx, name, files);
-      skills[name] = { engine: ctx.version, files };
-      deleted.delete(name);
-      out.installed.push(name);
+  return withSkillsLock(ctx.stateDir, false, (): MigrationResult | null => {
+    const manifest = readManifest(ctx.stateDir);
+    if (!manifest) return null;
+    const refused = linkedStore(ctx.skillsDir);
+    if (refused === null) restoreInterrupted(ctx.skillsDir);
+    const p = plan(manifest);
+    if (p.refused !== null) {
+      const news = manifest.refused !== p.refused;
+      if (news) writeManifest(ctx.stateDir, { ...manifest, refused: p.refused });
+      return { ...p, done: false, news };
     }
-    writeManifest(ctx.stateDir, {
-      version: 1,
-      skills,
-      deleted: [...deleted].sort(),
-      noticed: had?.noticed ?? {},
-    });
-    return out;
+    for (const name of p.remove) {
+      const dir = path.join(ctx.skillsDir, name);
+      if (kindOf(dir) === "dir") fs.rmSync(dir, { recursive: true, force: true });
+    }
+    for (const name of scratchEntries(ctx.skillsDir)) {
+      fs.rmSync(path.join(ctx.skillsDir, name), { recursive: true, force: true });
+    }
+    fs.rmSync(path.join(ctx.stateDir, MANIFEST_FILE), { force: true });
+    return { ...p, done: true, news: p.remove.length + p.keep.length > 0 };
   });
-  if (result === null) throw new Error("another process is syncing the skills; try again");
-  return result;
+}
+
+/** What the hook prints after a migration that found something, once; "" otherwise. */
+export function migrationNote(r: MigrationResult | null, skills: string, cmd: string): string {
+  if (r === null || !r.news) return "";
+  const head =
+    "Workflow plugin: the bundled skills are now served by the plugin itself (loaded by name, kept out of the skill list).";
+  const kept =
+    r.keep.length === 0
+      ? ""
+      : ` Kept your edited copies, which load instead of the plugin's: ${r.keep.join(", ")} ` +
+        `(\`${cmd} diff ${r.keep[0]}\` shows the difference, \`${cmd} split ${r.keep[0]}\` moves text you only added to learned-${r.keep[0]}, ` +
+        `\`${cmd} update ${r.keep[0]}\` drops your copy, saved first, so the plugin's loads).`;
+  if (r.refused !== null) {
+    const listed =
+      r.remove.length === 0
+        ? ""
+        : ` The unedited copies an earlier release made there were left in place and load instead of the plugin's: ${r.remove.join(", ")}; remove the ones that are only copies yourself (\`${cmd} migrate --dry-run\` lists them).`;
+    return `${head} Nothing was deleted in ${skills}: ${r.refused}.${listed}${kept}`;
+  }
+  const removed =
+    r.remove.length === 0
+      ? ""
+      : ` Removed the ${r.remove.length} unedited cop${r.remove.length === 1 ? "y" : "ies"} an earlier release made in ${skills}: ${r.remove.join(", ")}.`;
+  return `${head}${removed}${kept}`;
+}
+
+/** Save the directory `dir` to `<stateDir>/skill-backups/<name>.<time>.<pid>`, then remove it; returns the backup. */
+function backupAndRemove(ctx: SkillsContext, name: string, dir: string): string {
+  const backup = path.join(ctx.stateDir, "skill-backups", `${name}.${Date.now()}.${process.pid}`);
+  fs.mkdirSync(path.dirname(backup), { recursive: true });
+  fs.cpSync(dir, backup, { recursive: true, dereference: true });
+  fs.rmSync(dir, { recursive: true, force: true });
+  return backup;
+}
+
+/** Drop the manifest's record of `name` (the copy is gone), when there is a manifest. */
+function forget(ctx: SkillsContext, name: string): void {
+  const had = readManifest(ctx.stateDir);
+  if (!had || !(name in had.skills)) return;
+  const skills = { ...had.skills };
+  delete skills[name];
+  writeManifest(ctx.stateDir, { ...had, skills });
+}
+
+/**
+ * Take the shipped version of `name`: remove the copy in the skills dir so the plugin's loads. An edited copy is
+ * saved to `<stateDir>/skill-backups` first (returned); a link is the user's and refused. Null when no copy was there.
+ */
+export function updateSkill(ctx: SkillsContext, name: string): string | null {
+  if (!shippedSkills(ctx.root).has(name)) throw new Error(`no bundled skill named ${name}`);
+  const result = withSkillsLock(ctx.stateDir, true, () => {
+    const dir = path.join(ctx.skillsDir, name);
+    const kind = kindOf(dir);
+    if (kind === "other") throw new Error(`${dir} is a link or a file: yours, remove it yourself`);
+    if (kind === "none") return { backup: null };
+    const row = planSkills(ctx, readManifest(ctx.stateDir)).find(r => r.name === name);
+    let backup: string | null = null;
+    if (row?.state === "override") backup = backupAndRemove(ctx, name, dir);
+    else fs.rmSync(dir, { recursive: true, force: true });
+    forget(ctx, name);
+    return { backup };
+  });
+  if (result === null) throw new Error("another process is changing the skills; try again");
+  return result.backup;
 }
 
 export interface RemovePlan {
@@ -582,17 +471,15 @@ export interface RemovePlan {
   readonly remove: readonly string[];
   /** Edited copies: kept. */
   readonly keep: readonly string[];
-  /** Staging directories an interrupted install left in the skills dir (the engine's own prefix only): removed. */
+  /** Staging directories an interrupted copy of an earlier release left in the skills dir (the engine's own prefix only): removed. */
   readonly scratch: readonly string[];
 }
 
 export function planRemove(ctx: SkillsContext): RemovePlan {
   const rows = planSkills(ctx, readManifest(ctx.stateDir));
   return {
-    remove: rows
-      .filter(r => r.installed && ["current", "outdated", "retired"].includes(r.state))
-      .map(r => r.name),
-    keep: rows.filter(r => r.installed && r.state === "edited").map(r => r.name),
+    remove: rows.filter(r => r.installed && r.state === "copy").map(r => r.name),
+    keep: rows.filter(r => r.installed && r.state === "override" && r.shipped).map(r => r.name),
     scratch: scratchEntries(ctx.skillsDir),
   };
 }
@@ -615,12 +502,12 @@ export function removeSkills(ctx: SkillsContext): RemovePlan {
     });
     return plan;
   });
-  if (result === null) throw new Error("another process is syncing the skills; try again");
+  if (result === null) throw new Error("another process is changing the skills; try again");
   if (!stateExisted) fs.rmSync(ctx.stateDir, { recursive: true, force: true });
   return result;
 }
 
-/** The `learned-*` skills in the skills dir: the user's, listed apart and never touched by a sync, an update or `remove`. */
+/** The `learned-*` skills in the skills dir: the user's, listed apart and never touched. */
 export function learnedSkills(ctx: SkillsContext): string[] {
   if (!fs.existsSync(ctx.skillsDir)) return [];
   return fs
@@ -641,6 +528,13 @@ export function learnedSkillStub(name: string): string {
   );
 }
 
+/** The live form of the shipped skill `name` (the description in its frontmatter) in a new temp directory; the caller removes it. */
+export function shippedLiveCopy(ctx: SkillsContext, name: string): string {
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), "wf-skill-live-"));
+  copySkill(sourceDir(ctx.root, name), path.join(out, name), "live");
+  return path.join(out, name);
+}
+
 export interface SplitResult {
   /** The `learned-<name>` directory the additions went to. */
   readonly learned: string;
@@ -648,7 +542,7 @@ export interface SplitResult {
   readonly sections: number;
   /** Files the copy added beside the shipped ones, moved as they were. */
   readonly files: readonly string[];
-  /** Where the edited copy was saved before the shipped text came back. */
+  /** Where the edited copy was saved before it was removed. */
   readonly backup: string | null;
 }
 
@@ -721,18 +615,23 @@ function holdsSection(base: string, text: string): boolean {
   return false;
 }
 
+/** A shipped file's text as a copy holds it: SKILL.md in the live form, any other file as it is. */
+function shippedText(ctx: SkillsContext, name: string, rel: string): string {
+  const text = fs.readFileSync(path.join(sourceDir(ctx.root, name), rel), "utf8");
+  return rel === "SKILL.md" ? liveForm(text) : text;
+}
+
 /** What `split` would move, or the reason it refuses: only a copy that is the shipped text plus added lines and files splits. */
 function planSplit(ctx: SkillsContext, name: string): SplitPlan {
   const shipped = shippedSkills(ctx.root).get(name);
   if (!shipped) throw new Error(`no bundled skill named ${name}`);
   const mine = path.join(ctx.skillsDir, name);
   const kind = kindOf(mine);
-  if (kind === "none") throw new Error(`${name} is not installed in ${ctx.skillsDir}`);
+  if (kind === "none") throw new Error(`${name} has no copy in ${ctx.skillsDir}`);
   if (kind === "other") throw new Error(`${mine} is a link: yours, never touched`);
   const row = planSkills(ctx, readManifest(ctx.stateDir)).find(r => r.name === name);
-  if (row?.state !== "edited")
+  if (row?.state !== "override")
     throw new Error(`${name} is not edited (${row?.state}): nothing to split`);
-  const src = sourceDir(ctx.root, name);
   const have = hashTree(mine);
   const sections: { block: string; text: string }[] = [];
   const added: Record<string, Buffer> = {};
@@ -747,13 +646,15 @@ function planSplit(ctx: SkillsContext, name: string): SplitPlan {
     }
     if (have[rel] === shipped[rel]) continue;
     const text = fs.readFileSync(path.join(mine, rel), "utf8");
-    const was = fs.readFileSync(path.join(src, rel), "utf8").split("\n");
+    const shippedLines = shippedText(ctx, name, rel);
+    if (text === shippedLines) continue;
+    const was = shippedLines.split("\n");
     const now = text.split("\n");
     const kept = matchedLines(was, now);
     if (kept === null) {
       throw new Error(
         `refusing: ${rel} of ${name} has lines changed or removed, not only added; ` +
-          `\`wf-skills diff ${name}\` shows them, \`wf-skills update ${name}\` takes the shipped text (your copy is saved first)`,
+          `\`wf-skills diff ${name}\` shows them, \`wf-skills update ${name}\` drops your copy so the shipped text loads (your copy is saved first)`,
       );
     }
     const close = frontmatterEnd(now);
@@ -783,9 +684,10 @@ function planSplit(ctx: SkillsContext, name: string): SplitPlan {
 }
 
 /**
- * Move what the user added to an edited bundled copy into `learned-<name>` and put the shipped text back, so the
- * copy is updated again, all under one hold of the skills lock. Refuses (nothing written) unless the copy is the
- * shipped text plus added lines and files; a run that died after the learned write is finished by the next one.
+ * Move what the user added to an edited copy of a bundled skill into `learned-<name>`, then remove the copy (saved to
+ * `<stateDir>/skill-backups` first) so the plugin's shipped version loads again, all under one hold of the skills
+ * lock. Refuses (nothing written) unless the copy is the shipped text plus added lines and files; a run that died
+ * after the learned write is finished by the next one.
  */
 export function splitSkill(ctx: SkillsContext, name: string): SplitResult {
   const result = withSkillsLock(ctx.stateDir, true, () => {
@@ -805,7 +707,7 @@ export function splitSkill(ctx: SkillsContext, name: string): SplitResult {
     const base = fs.existsSync(skillFile)
       ? fs.readFileSync(skillFile, "utf8")
       : learnedSkillStub(name);
-    // A section the learned skill already holds was written by a run that died before the restore: not twice.
+    // A section the learned skill already holds was written by a run that died before the removal: not twice.
     const fresh = plan.sections.filter(sec => !holdsSection(base, sec.text));
     if (fresh.length > 0) {
       const tmp = `${skillFile}.tmp.${process.pid}`;
@@ -818,11 +720,10 @@ export function splitSkill(ctx: SkillsContext, name: string): SplitResult {
       fs.mkdirSync(path.dirname(path.join(learned, rel)), { recursive: true });
       fs.writeFileSync(path.join(learned, rel), bytes);
     }
-    const shipped = shippedSkills(ctx.root).get(name);
-    if (!shipped) throw new Error(`no bundled skill named ${name}`);
-    const backup = installShipped(ctx, name, shipped);
+    const backup = backupAndRemove(ctx, name, path.join(ctx.skillsDir, name));
+    forget(ctx, name);
     return { learned, sections: fresh.length, files: Object.keys(plan.added), backup };
   });
-  if (result === null) throw new Error("another process is syncing the skills; try again");
+  if (result === null) throw new Error("another process is changing the skills; try again");
   return result;
 }

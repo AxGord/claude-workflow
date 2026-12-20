@@ -1,7 +1,9 @@
 ---
 name: wf-yaml-authoring
-description: Reference for authoring workflow YAML — state types, skill gates, exec/fetch action states, terminals, routing, and engine gotchas
+user-invocable: false
 ---
+
+Reference for authoring workflow YAML — state types, skill gates, exec/fetch action states, terminals, routing, and engine gotchas
 
 ## Workflow Authoring Reference
 

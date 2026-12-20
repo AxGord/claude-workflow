@@ -3,11 +3,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
-  addSkills,
+  hashTree,
   planRemove,
   removeSkills,
+  sourceDir,
   splitSkill,
-  syncSkills,
+  writeManifest,
   type SkillsContext,
 } from "./skills.js";
 import { NON_SESSION_FILES, Storage } from "./storage.js";
@@ -37,15 +38,20 @@ describe("skills tooling: symptoms of the release-preparation line", () => {
     return ctx;
   }
 
-  it("`wf-skills add x x` installs and reports x once", () => {
-    const ctx = setup({ x: "x v1\n" });
-    const r = addSkills(ctx, ["x", "x"]);
-    expect(r.installed).toEqual(["x"]);
-  });
+  /** The copy of `x` an earlier release made in the skills dir, recorded in its manifest. */
+  function earlierRelease(ctx: SkillsContext): void {
+    fs.cpSync(sourceDir(ctx.root, "x"), path.join(ctx.skillsDir, "x"), { recursive: true });
+    writeManifest(ctx.stateDir, {
+      version: 1,
+      skills: { x: { engine: "0.2.0", files: { ...hashTree(sourceDir(ctx.root, "x")) } } },
+      deleted: [],
+      noticed: {},
+    });
+  }
 
-  it("`wf-skills remove` sweeps the .wf-new.* staging directory an interrupted update left", () => {
+  it("`wf-skills remove` sweeps the .wf-new.* staging directory an interrupted copy left", () => {
     const ctx = setup({ x: "x v1\n" });
-    syncSkills(ctx);
+    earlierRelease(ctx);
     const stage = path.join(ctx.skillsDir, ".wf-new.x.4242");
     fs.mkdirSync(stage, { recursive: true });
     fs.writeFileSync(path.join(stage, "SKILL.md"), "half written\n");
@@ -56,7 +62,7 @@ describe("skills tooling: symptoms of the release-preparation line", () => {
 
   it("`wf-skills remove` leaves a directory that is not the engine's own staging", () => {
     const ctx = setup({ x: "x v1\n" });
-    syncSkills(ctx);
+    earlierRelease(ctx);
     fs.mkdirSync(path.join(ctx.skillsDir, ".mine"), { recursive: true });
     removeSkills(ctx);
     expect(fs.existsSync(path.join(ctx.skillsDir, ".mine"))).toBe(true);
@@ -86,7 +92,7 @@ describe("skills tooling: symptoms of the release-preparation line", () => {
 
   it("the learned-skill split keeps a short block that occurs inside a longer block already there", () => {
     const ctx = setup({ x: "x v1\n" });
-    syncSkills(ctx);
+    earlierRelease(ctx);
     const learned = path.join(ctx.skillsDir, "learned-x");
     fs.mkdirSync(learned, { recursive: true });
     fs.writeFileSync(
@@ -103,7 +109,7 @@ describe("skills tooling: symptoms of the release-preparation line", () => {
 
   it("the learned-skill split does not write a section twice when a run that died already wrote it", () => {
     const ctx = setup({ x: "x v1\n" });
-    syncSkills(ctx);
+    earlierRelease(ctx);
     fs.appendFileSync(path.join(ctx.skillsDir, "x", "SKILL.md"), "my lesson\n");
     const learned = path.join(ctx.skillsDir, "learned-x");
     fs.mkdirSync(learned, { recursive: true });
@@ -116,10 +122,5 @@ describe("skills tooling: symptoms of the release-preparation line", () => {
     expect(
       fs.readFileSync(path.join(learned, "SKILL.md"), "utf8").match(/my lesson/g),
     ).toHaveLength(1);
-  });
-
-  it("`wf-skills add` takes a repeated name once with --all-stack too", () => {
-    const ctx = setup({ x: "x v1\n" });
-    expect(addSkills(ctx, ["x", "x"], true).installed).toEqual(["x"]);
   });
 });

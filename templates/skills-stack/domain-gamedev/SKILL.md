@@ -1,7 +1,9 @@
 ---
 name: domain-gamedev
-description: Game dev precision and physics gotchas — incl. FP modulo-wrap pitfalls
+user-invocable: false
 ---
+
+Game dev precision and physics gotchas — incl. FP modulo-wrap pitfalls
 
 # Game Development Gotchas
 

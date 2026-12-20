@@ -1,7 +1,9 @@
 ---
 name: skill-manager
-description: Create, install, update, optimize skills
+user-invocable: false
 ---
+
+Create, install, update, optimize skills
 
 ## Skill lifecycle manager
 
@@ -180,8 +182,9 @@ Triggered by reflection when Claude makes a verifiable mistake or a user-correct
    `~/.claude/workflow-state/skills/wf-skills list --json` (`$STATE_DIR/skills/wf-skills`
    when STATE_DIR is set) and look for the name with `"shipped": true`.
    - A bundled skill (default set or stack pack): write the lesson to
-     `~/.claude/skills/learned-<name>/SKILL.md`, NEVER into the shipped copy: an
-     edited copy stops receiving the engine's updates. One file per bundled skill:
+     `~/.claude/skills/learned-<name>/SKILL.md`, NEVER into a copy of the skill:
+     the plugin serves the shipped text itself, and a same-named copy in
+     `~/.claude/skills` replaces it and stops receiving the engine's updates. One file per bundled skill:
      create it when absent, append a section when present. A new file starts with
      exactly this frontmatter, then `# Learned: <name>`:
      ```
@@ -196,7 +199,7 @@ Triggered by reflection when Claude makes a verifiable mistake or a user-correct
    - `preferences*`: protected, see above.
    - A CREATE of a wholly new skill is unchanged: a new personal skill.
    `wf-skills` never ships, updates or removes `learned-*`; its `split <name>` moves
-   text added to an edited bundled copy there.
+   text added to an edited copy of a bundled skill there.
 1. Identify the error and the skill it belongs to
 2. Research the correct answer: code verification → web docs → web search
 3. Verify the correct answer by running code (if possible). A factual gotcha
@@ -311,7 +314,9 @@ Before finishing any skill operation:
 - [ ] **Bundled twin updated**: if the skill also ships inside a plugin repo
       (e.g. `mcp-workflow-engine/templates/skills/<name>/`, or `templates/skills-stack/<name>/` for a stack skill), COPY the edited
       file over the twin (`cp`, never re-type — hand-applied "same" edits
-      drift by whitespace) and verify with the repo's
+      drift by whitespace; a repo whose twin takes another form ships the tool
+      that copies into it: `node scripts/skill-form.mjs hide <live dir> <twin dir>`
+      in `mcp-workflow-engine`) and verify with the repo's
       `scripts/check-skill-sync.sh`. An intentionally-different twin
       (generic template vs personal copy) belongs in `.skillsyncignore`
-- [ ] **Shipped version recorded**: after any edit under `templates/skills/` or `templates/skills-stack/` of a plugin repo that ships a copy-provisioning hook, run its history script (`npm run skills:history` in `mcp-workflow-engine`) — a user's unedited older copy is recognised, and updated, only by the versions that table lists
+- [ ] **Shipped version recorded**: after any edit under `templates/skills/` or `templates/skills-stack/` of a plugin repo that keeps a table of shipped versions, run its history script (`npm run skills:history` in `mcp-workflow-engine`) — a user's unedited older copy is recognised, and removed or updated, only by the versions that table lists

@@ -1,7 +1,9 @@
 ---
 name: web-reading
-description: Fetch web content via subagents
+user-invocable: false
 ---
+
+Fetch web content via subagents
 
 ## Goal: protect main context from web content bloat
 

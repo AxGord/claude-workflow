@@ -1,7 +1,9 @@
 ---
 name: hxq-write
-description: hxq WRITE side — mutation ops, patch/replace-node, new/fmt, lint --fix (authors editing .hx; load after hxq)
+user-invocable: false
 ---
+
+hxq WRITE side — mutation ops, patch/replace-node, new/fmt, lint --fix (authors editing .hx; load after hxq)
 
 # hxq-write — editing and creating .hx
 

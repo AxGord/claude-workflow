@@ -1,11 +1,13 @@
 ---
 name: target-openfl-native
-description: OpenFL/lime native target specifics (display tree, lime/NDLL build, platform details)
+user-invocable: false
 ---
+
+OpenFL/lime native target specifics (display tree, lime/NDLL build, platform details)
 
 # OpenFL/Lime Native — Gotchas & Pitfalls
 
-General hxcpp gotchas (GC, threads, externs, boot order, boxing) are in target-hxcpp; load it too (not installed: install it with `wf-skills add target-hxcpp`).
+General hxcpp gotchas (GC, threads, externs, boot order, boxing) are in target-hxcpp; load it too.
 
 See `references/` for build config and version notes.
 

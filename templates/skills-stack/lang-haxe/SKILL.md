@@ -1,7 +1,9 @@
 ---
 name: lang-haxe
-description: Haxe language gotchas
+user-invocable: false
 ---
+
+Haxe language gotchas
 
 # Haxe — Verified Gotchas
 

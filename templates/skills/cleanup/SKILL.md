@@ -1,7 +1,9 @@
 ---
 name: cleanup
-description: Clean .claude directory data
+user-invocable: false
 ---
+
+Clean .claude directory data
 
 ## .claude directory cleanup
 

@@ -1,7 +1,9 @@
 ---
 name: browser-verify
-description: Browser-automation verification gotchas — stale captures, caches, headless limits
+user-invocable: false
 ---
+
+Browser-automation verification gotchas — stale captures, caches, headless limits
 
 ## Browser-Automation Verification Gotchas
 

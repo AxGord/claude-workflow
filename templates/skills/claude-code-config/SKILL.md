@@ -1,7 +1,9 @@
 ---
 name: claude-code-config
-description: Claude Code configuration gotchas — permission rule syntax and evaluation order, settings hierarchy, plugin install scopes, hook behavior
+user-invocable: false
 ---
+
+Claude Code configuration gotchas — permission rule syntax and evaluation order, settings hierarchy, plugin install scopes, hook behavior
 
 # Claude Code Configuration Gotchas
 

@@ -78,19 +78,19 @@ describe("stack skills never block a skills: gate", () => {
   });
 });
 
-describe("coding-skill-selector offers a stack skill, never installs one silently", () => {
+describe("coding-skill-selector loads a stack skill by name: the plugin serves it", () => {
   const selector = fs.readFileSync(
     path.join(ROOT, "templates/skills/coding-skill-selector/SKILL.md"),
     "utf8",
   );
 
-  it("names the install command, the available and deleted states, and the user's yes", () => {
+  it("says the pack is served by the plugin, with nothing to install, and what to do when the plugin is off", () => {
     const rule = selector.slice(selector.indexOf("**Stack skills"));
-    expect(rule).toContain("wf-skills add <name>");
-    expect(rule).toContain("list --json");
-    expect(rule).toMatch(/"state": "available"[^]*ONCE/);
-    expect(rule).toMatch(/"state": "deleted"[^]*never offer it again/);
-    expect(rule).toContain("Never run `wf-skills add` without the user's yes");
+    expect(rule).toContain("**Stack skills load by name.**");
+    expect(rule).toContain("which serves them itself");
+    expect(rule).toContain("Nothing to install.");
+    expect(rule).toContain("carry on without it");
+    expect(selector).not.toContain("wf-skills add");
   });
 
   it("every stack skill the selector maps is one the plugin ships in the pack", () => {

@@ -1,7 +1,9 @@
 ---
 name: debugging
-description: Debugging meta-patterns — what to do when fixes don't stick
+user-invocable: false
 ---
+
+Debugging meta-patterns — what to do when fixes don't stick
 
 # Debugging — Meta-Patterns
 

@@ -15,12 +15,23 @@ describe("bundled skill name must not shadow Claude Code's native /workflow-auth
 
   /** Run the real SessionStart hook against the real templates with a sandboxed HOME. */
   let lastState = "";
-  function runStart(preset?: (skills: string) => void): string {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), "wf-skill-"));
+  function runStart(preset?: (skills: string) => void, linked?: "skills" | "parent"): string {
+    // by its real path: a temp dir under a link (macOS /var) would make every store a linked one
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "wf-skill-")));
     dirs.push(root);
     const home = path.join(root, "home");
     const skills = path.join(home, ".claude", "skills");
-    fs.mkdirSync(skills, { recursive: true });
+    if (linked === "skills") {
+      // the skills dir is a link to a store kept elsewhere
+      fs.mkdirSync(path.join(root, "store"), { recursive: true });
+      fs.mkdirSync(path.dirname(skills), { recursive: true });
+      fs.symlinkSync(path.join(root, "store"), skills);
+    } else if (linked === "parent") {
+      // the skills dir lies under a link: ~/.claude itself points elsewhere
+      fs.mkdirSync(path.join(root, "claude-real", "skills"), { recursive: true });
+      fs.mkdirSync(home, { recursive: true });
+      fs.symlinkSync(path.join(root, "claude-real"), path.join(home, ".claude"));
+    } else fs.mkdirSync(skills, { recursive: true });
     preset?.(skills);
     const r = spawnSync("bash", [path.join(ROOT, "hooks", "workflow-start.sh")], {
       input: JSON.stringify({ source: "startup", session_id: "conv-1", cwd: root }) + "\n",
@@ -69,6 +80,24 @@ describe("bundled skill name must not shadow Claude Code's native /workflow-auth
     expect(fs.readFileSync(backup, "utf8")).toBe(engineSkill);
   });
 
+  it("start moves nothing out of a skills dir that is a symlink or lies under one", () => {
+    const engineSkill = fs.readFileSync(
+      path.join(ROOT, "src", "fixtures", "workflow-authoring-skill-before-rename.md"),
+      "utf8",
+    );
+    for (const linked of ["skills", "parent"] as const) {
+      const skills = runStart(s => {
+        fs.mkdirSync(path.join(s, "workflow-authoring"));
+        fs.writeFileSync(path.join(s, "workflow-authoring", "SKILL.md"), engineSkill);
+      }, linked);
+      expect(
+        fs.readFileSync(path.join(skills, "workflow-authoring", "SKILL.md"), "utf8"),
+        linked,
+      ).toBe(engineSkill);
+      expect(fs.existsSync(path.join(lastState, "skill-backups")), linked).toBe(false);
+    }
+  });
+
   it("start moves the old copy even with a Finder .DS_Store beside its SKILL.md", () => {
     const old =
       "---\nname: workflow-authoring\ndescription: Reference for authoring workflow YAML — x\n---\nold\n";
@@ -80,11 +109,15 @@ describe("bundled skill name must not shadow Claude Code's native /workflow-auth
     expect(fs.existsSync(path.join(skills, "workflow-authoring"))).toBe(false);
   });
 
-  it("a fresh install copies the engine's skill under its new name", () => {
+  it("the plugin serves the engine's skill under its new name, and a fresh install copies nothing", () => {
     const skills = runStart();
-    expect(fs.readFileSync(path.join(skills, "wf-yaml-authoring", "SKILL.md"), "utf8")).toMatch(
-      /^---\nname: wf-yaml-authoring\n/,
-    );
+    expect(fs.readdirSync(skills)).toEqual([]);
+    expect(
+      fs.readFileSync(
+        path.join(ROOT, "templates", "skills", "wf-yaml-authoring", "SKILL.md"),
+        "utf8",
+      ),
+    ).toMatch(/^---\nname: wf-yaml-authoring\n/);
   });
 
   it("start removes the copy an older release made, whose description read differently", () => {

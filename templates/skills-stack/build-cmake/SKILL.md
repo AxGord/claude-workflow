@@ -1,7 +1,9 @@
 ---
 name: build-cmake
-description: CMake build system gotchas
+user-invocable: false
 ---
+
+CMake build system gotchas
 
 # CMake — Verified Gotchas
 

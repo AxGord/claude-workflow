@@ -5,17 +5,20 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { hiddenForm } from "../scripts/skill-form.mjs";
 import {
   MANIFEST_FILE,
+  hashTree,
   learnedSkillStub,
   learnedSkills,
+  migrateSkills,
   planRemove,
   planSkills,
   readManifest,
   removeSkills,
   shippedSkills,
   splitSkill,
-  syncSkills,
+  writeManifest,
   type SkillsContext,
 } from "./skills.js";
 
@@ -23,8 +26,22 @@ const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const flat = (p: string): string =>
   fs.readFileSync(path.join(REPO, p), "utf8").replace(/\s+/g, " ");
 
+/** The live form of bundled skill `a`: what an earlier release copied; the plugin ships it hidden. */
 const SHIPPED =
   "---\nname: a\ndescription: A skill\n---\n\n# A\n\n- one\n- two\n\n## Tail\n\nend\n";
+
+/** The copy of `a` an earlier release made: its files with SKILL.md in the live form, recorded in a manifest. */
+function syncSkills(ctx: SkillsContext): void {
+  const mine = path.join(ctx.skillsDir, "a");
+  fs.cpSync(path.join(ctx.root, "templates", "skills", "a"), mine, { recursive: true });
+  fs.writeFileSync(path.join(mine, "SKILL.md"), SHIPPED);
+  writeManifest(ctx.stateDir, {
+    version: 1,
+    skills: { a: { engine: "0.2.0", files: { ...hashTree(mine) } } },
+    deleted: [],
+    noticed: {},
+  });
+}
 
 describe("learned-<name>: lessons live beside a bundled skill, not inside it", () => {
   const dirs: string[] = [];
@@ -33,7 +50,8 @@ describe("learned-<name>: lessons live beside a bundled skill, not inside it", (
   });
 
   function setup(files: Record<string, string> = { "SKILL.md": SHIPPED }) {
-    const base = fs.mkdtempSync(path.join(os.tmpdir(), "wf-learned-"));
+    // real path: a skills dir under a symlink (macOS's /var) is one the migration refuses to delete in
+    const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "wf-learned-")));
     dirs.push(base);
     const ctx: SkillsContext = {
       root: path.join(base, "plugin"),
@@ -41,24 +59,19 @@ describe("learned-<name>: lessons live beside a bundled skill, not inside it", (
       stateDir: path.join(base, "state"),
       version: "1.0.0",
     };
-    const ship = (next: Record<string, string>, version = ctx.version): SkillsContext => {
-      fs.rmSync(path.join(ctx.root, "templates", "skills", "a"), { recursive: true, force: true });
-      for (const [rel, text] of Object.entries(next)) {
-        const f = path.join(ctx.root, "templates", "skills", "a", rel);
-        fs.mkdirSync(path.dirname(f), { recursive: true });
-        fs.writeFileSync(f, text);
-      }
-      return { ...ctx, version };
-    };
-    ship(files);
+    for (const [rel, text] of Object.entries(files)) {
+      const f = path.join(ctx.root, "templates", "skills", "a", rel);
+      fs.mkdirSync(path.dirname(f), { recursive: true });
+      fs.writeFileSync(f, rel === "SKILL.md" ? hiddenForm(text) : text);
+    }
     const mine = path.join(ctx.skillsDir, "a");
     const learned = path.join(ctx.skillsDir, "learned-a");
     const read = (d: string, rel = "SKILL.md"): string =>
       fs.readFileSync(path.join(d, rel), "utf8");
-    return { ctx, ship, mine, learned, read };
+    return { ctx, mine, learned, read };
   }
 
-  it("ENRICH writes the sibling and leaves the shipped copy unedited: the manifest still updates it, and never lists the sibling", () => {
+  it("ENRICH writes the sibling and leaves the copy unedited: the migration removes the copy, never the sibling", () => {
     const t = setup();
     syncSkills(t.ctx);
     // what skill-manager's ENRICH prescribes: a stub, then a section
@@ -68,14 +81,11 @@ describe("learned-<name>: lessons live beside a bundled skill, not inside it", (
       `${learnedSkillStub("a")}\n## A gotcha\n\nmine\n`,
     );
     expect(planSkills(t.ctx, readManifest(t.ctx.stateDir)).map(r => [r.name, r.state])).toEqual([
-      ["a", "current"],
+      ["a", "copy"],
     ]);
-    const next = t.ship({ "SKILL.md": `${SHIPPED}\nnew line\n` }, "1.1.0");
-    const r = syncSkills(next);
-    expect(r?.updated).toEqual(["a"]);
-    expect(t.read(t.mine)).toBe(`${SHIPPED}\nnew line\n`);
+    expect(migrateSkills(t.ctx)?.remove).toEqual(["a"]);
+    expect(fs.existsSync(t.mine)).toBe(false);
     expect(t.read(t.learned)).toContain("## A gotcha");
-    expect(Object.keys(readManifest(t.ctx.stateDir)?.skills ?? {})).toEqual(["a"]);
     expect(learnedSkills(t.ctx)).toEqual(["learned-a"]);
   });
 
@@ -103,12 +113,11 @@ describe("learned-<name>: lessons live beside a bundled skill, not inside it", (
     fs.mkdirSync(path.dirname(f), { recursive: true });
     fs.writeFileSync(f, "x\n");
     expect([...shippedSkills(t.ctx.root).keys()]).toEqual(["a"]);
-    syncSkills(t.ctx);
-    expect(fs.existsSync(path.join(t.ctx.skillsDir, "learned-x"))).toBe(false);
+    expect(planSkills(t.ctx, null).map(r => r.name)).toEqual(["a"]);
   });
 
   describe("split", () => {
-    it("moves the added section and the added file into learned-<name>, restores the shipped text, and the copy updates again", () => {
+    it("moves the added section and the added file into learned-<name>, then removes the copy so the plugin's version loads", () => {
       const t = setup();
       syncSkills(t.ctx);
       fs.writeFileSync(
@@ -118,15 +127,14 @@ describe("learned-<name>: lessons live beside a bundled skill, not inside it", (
       fs.mkdirSync(path.join(t.mine, "references"));
       fs.writeFileSync(path.join(t.mine, "references", "x.md"), "extra\n");
       expect(planSkills(t.ctx, readManifest(t.ctx.stateDir)).find(r => r.name === "a")?.state).toBe(
-        "edited",
+        "override",
       );
 
       const r = splitSkill(t.ctx, "a");
       expect(r.sections).toBe(2);
       expect(r.files).toEqual(["references/x.md"]);
       expect(r.backup).not.toBeNull();
-      expect(t.read(t.mine)).toBe(SHIPPED);
-      expect(fs.existsSync(path.join(t.mine, "references"))).toBe(false);
+      expect(fs.existsSync(t.mine)).toBe(false);
       const l = t.read(t.learned);
       expect(l).toContain("name: learned-a");
       expect(l).toContain("- my bullet");
@@ -135,9 +143,8 @@ describe("learned-<name>: lessons live beside a bundled skill, not inside it", (
       expect(t.read(t.learned, "references/x.md")).toBe("extra\n");
       expect(
         planSkills(t.ctx, readManifest(t.ctx.stateDir)).find(r2 => r2.name === "a")?.state,
-      ).toBe("current");
-      const next = t.ship({ "SKILL.md": `${SHIPPED}more\n` }, "1.1.0");
-      expect(syncSkills(next)?.updated).toEqual(["a"]);
+      ).toBe("served");
+      expect(Object.keys(readManifest(t.ctx.stateDir)?.skills ?? {})).toEqual([]);
     });
 
     it("a second split appends to the learned skill it already made", () => {
@@ -145,6 +152,7 @@ describe("learned-<name>: lessons live beside a bundled skill, not inside it", (
       syncSkills(t.ctx);
       fs.writeFileSync(path.join(t.mine, "SKILL.md"), `${SHIPPED}\n## First\n\none\n`);
       splitSkill(t.ctx, "a");
+      fs.mkdirSync(t.mine);
       fs.writeFileSync(path.join(t.mine, "SKILL.md"), `${SHIPPED}\n## Second\n\ntwo\n`);
       splitSkill(t.ctx, "a");
       const l = t.read(t.learned);
@@ -159,11 +167,12 @@ describe("learned-<name>: lessons live beside a bundled skill, not inside it", (
       fs.writeFileSync(path.join(t.mine, "SKILL.md"), edited);
       splitSkill(t.ctx, "a");
       // the crash: learned already holds the block, the copy is still the edited one
+      fs.mkdirSync(t.mine, { recursive: true });
       fs.writeFileSync(path.join(t.mine, "SKILL.md"), edited);
       const r = splitSkill(t.ctx, "a");
       expect(r.sections).toBe(0);
       expect(t.read(t.learned).match(/read first/g)).toHaveLength(1);
-      expect(t.read(t.mine)).toBe(SHIPPED);
+      expect(fs.existsSync(t.mine)).toBe(false);
     });
 
     it("a skills lock held by another process makes split refuse before it writes anything", () => {
@@ -219,7 +228,7 @@ describe("learned-<name>: lessons live beside a bundled skill, not inside it", (
     it("refuses an unedited copy, a copy that is a link and a skill that is not bundled", () => {
       const t = setup();
       syncSkills(t.ctx);
-      expect(() => splitSkill(t.ctx, "a")).toThrow(/not edited \(current\)/);
+      expect(() => splitSkill(t.ctx, "a")).toThrow(/not edited \(copy\)/);
       expect(() => splitSkill(t.ctx, "nope")).toThrow(/no bundled skill/);
       fs.rmSync(t.mine, { recursive: true });
       fs.mkdirSync(path.join(t.ctx.skillsDir, "elsewhere"));
@@ -248,7 +257,7 @@ describe("wf-skills list and split, built as installed", () => {
     fs.copyFileSync(path.join(REPO, "package.json"), path.join(BUILD, "package.json"));
     fs.symlinkSync(path.join(REPO, "node_modules"), path.join(BUILD, "node_modules"));
     fs.mkdirSync(path.join(BUILD, "templates", "skills", "a"), { recursive: true });
-    fs.writeFileSync(path.join(BUILD, "templates", "skills", "a", "SKILL.md"), SHIPPED);
+    fs.writeFileSync(path.join(BUILD, "templates", "skills", "a", "SKILL.md"), hiddenForm(SHIPPED));
   });
   afterAll(() => fs.rmSync(BUILD, { recursive: true, force: true }));
 
@@ -266,9 +275,9 @@ describe("wf-skills list and split, built as installed", () => {
       delete (env as Record<string, string | undefined>).CLAUDE_SKILLS_DIR;
       const cli = (...args: string[]) =>
         spawnSync(path.join(BUILD, "scripts", "wf-skills"), args, { env, encoding: "utf8" });
-      expect(cli("sync", "--quiet").status).toBe(0);
       const skills = path.join(base, "home", ".claude", "skills");
-      fs.appendFileSync(path.join(skills, "a", "SKILL.md"), "\n## Mine\n\nlesson\n");
+      fs.mkdirSync(path.join(skills, "a"), { recursive: true });
+      fs.writeFileSync(path.join(skills, "a", "SKILL.md"), `${SHIPPED}\n## Mine\n\nlesson\n`);
       const split = cli("split", "a");
       expect(split.status).toBe(0);
       expect(split.stdout).toContain(`to ${path.join(skills, "learned-a")}`);
@@ -277,10 +286,10 @@ describe("wf-skills list and split, built as installed", () => {
       expect(list.stdout).toContain(
         "learned (yours: never shipped, updated or removed):\n  learned-a",
       );
-      expect(list.stdout).toContain("1 skill(s)");
+      expect(list.stdout).toContain("1 bundled skill(s): 1 served by the plugin");
       const again = cli("split", "a");
       expect(again.status).toBe(2);
-      expect(again.stderr).toContain("not edited");
+      expect(again.stderr).toContain("has no copy");
     } finally {
       fs.rmSync(base, { recursive: true, force: true });
     }
@@ -294,7 +303,7 @@ describe("learned skills: what the reflection flow, the skill text and the docs 
     expect(y).toContain("never into the shipped copy");
     const s = flat("templates/skills/skill-manager/SKILL.md");
     expect(s).toContain("~/.claude/skills/learned-<name>/SKILL.md");
-    expect(s).toContain("NEVER into the shipped copy");
+    expect(s).toContain("NEVER into a copy of the skill");
     expect(s).toContain("One file per bundled skill");
     expect(s).toContain("A CREATE of a wholly new skill is unchanged");
   });

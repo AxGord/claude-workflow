@@ -1,7 +1,9 @@
 ---
 name: domain-pony
-description: Pony (Haxe cross-library) gotchas
+user-invocable: false
 ---
+
+Pony (Haxe cross-library) gotchas
 
 # Pony — Verified Gotchas
 

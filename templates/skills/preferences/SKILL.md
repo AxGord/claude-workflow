@@ -1,7 +1,9 @@
 ---
 name: preferences
-description: User's general coding preferences
+user-invocable: false
 ---
+
+User's general coding preferences
 
 ## User's personal coding preferences
 

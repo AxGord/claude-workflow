@@ -19,7 +19,7 @@ describe("docs: counts and cross-references match the tree", () => {
     const m = /\*\*(\d+) bundled skills\*\*/.exec(readme);
     expect(m, "README names a bundled-skills count").not.toBeNull();
     expect(Number(m?.[1])).toBe(standard + stack);
-    expect(readme).toContain(`(${standard} by default, ${stack} on request)`);
+    expect(readme).toContain(`(${standard} default, ${stack} stack, plugin-served)`);
     const concepts = read("docs/concepts.md");
     expect(concepts).toContain(`ships ${standard + stack} of them in two sets`);
     expect(concepts).toContain(`**The default set (${standard})**`);
@@ -42,7 +42,7 @@ describe("docs: counts and cross-references match the tree", () => {
       expect(rows).toEqual(dirs);
     }
     expect(read("docs/index.md")).toContain(
-      `A new machine gets ${standard} universal skills; the ${stack} for`,
+      `details: ${standard} universal skills and ${stack} for a language`,
     );
   });
 

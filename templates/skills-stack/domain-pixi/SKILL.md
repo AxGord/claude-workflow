@@ -1,7 +1,9 @@
 ---
 name: domain-pixi
-description: Pixi.js v8 gotchas — graphics, masking, text, shaders, Spine, capture
+user-invocable: false
 ---
+
+Pixi.js v8 gotchas — graphics, masking, text, shaders, Spine, capture
 
 ## Pixi.js v8 Gotchas
 

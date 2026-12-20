@@ -1,7 +1,9 @@
 ---
 name: domain-yolo
-description: YOLO object detection model selection
+user-invocable: false
 ---
+
+YOLO object detection model selection
 
 # YOLO — Verified Gotchas
 

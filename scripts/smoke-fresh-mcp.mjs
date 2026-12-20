@@ -272,6 +272,9 @@ async function manifest([clone]) {
     }
     for (const mod of hooks.modules ?? [])
       if (!fs.existsSync(path.join(clone, "hooks", mod))) missing.push(`hooks/${mod}`);
+    // the plugin's skill directories: every bundled skill is served from one of them
+    for (const dir of plugin.skills ?? [])
+      if (!fs.existsSync(path.join(clone, dir))) missing.push(dir);
     const server = mcpJson.mcpServers.wf.args.join(" ").replace("${CLAUDE_PLUGIN_ROOT}/", "");
     if (!fs.existsSync(path.join(clone, server))) missing.push(server);
     must(missing.length === 0, `not executable or missing in the clone: ${missing.join(", ")}`);

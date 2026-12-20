@@ -226,6 +226,7 @@ It runs `scripts/pre-commit.sh`, which checks commit scope, staged README prose 
 
 - It blocks only a commit that touches `templates/skills/`, `templates/skills-stack/` or `.skillsyncignore`.
 - For any other commit a drift is a warning that asks for an engine-task line, so a live-skill edit no longer stops every land until someone syncs it.
+- The two sides differ in form: a bundled `SKILL.md` is hidden (no `description`, `user-invocable: false`, the description as the first body paragraph), the live one keeps its description. `scripts/skill-form.mjs` converts: `hide <live dir> <bundled dir>` takes a live copy into the bundle, `live` the reverse. The check and `scripts/sync-live-skills.sh` compare in the live form.
 
 ### The pool gate of the engine repo
 

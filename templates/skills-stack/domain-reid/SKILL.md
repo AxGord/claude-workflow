@@ -1,7 +1,9 @@
 ---
 name: domain-reid
-description: Person re-identification ML gotchas
+user-invocable: false
 ---
+
+Person re-identification ML gotchas
 
 # Re-ID — Verified Gotchas
 

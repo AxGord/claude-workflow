@@ -1,7 +1,9 @@
 ---
 name: lang-as3
-description: AS3 / AIR 51 language gotchas — optional chaining bugs, immutability limits, event dispatch semantics
+user-invocable: false
 ---
+
+AS3 / AIR 51 language gotchas — optional chaining bugs, immutability limits, event dispatch semantics
 
 # AS3 / AIR 51 — Verified Gotchas
 

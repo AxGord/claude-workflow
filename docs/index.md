@@ -30,8 +30,8 @@ features:
     details: The engine makes a git worktree per task, rebases it onto main, lands it under one lock as a clean linear history and removes it. Exec steps do the git, so parallel agents never touch one checkout.
     link: /queue#one-worktree-per-task
     linkText: Task isolation
-  - title: A universal default, a stack pack on request
-    details: A new machine gets 15 universal skills; the 16 for a language, domain or tool (Haxe, Python, Pixi, CMake...) ship in the same plugin and are installed by name, offered when the task needs one.
+  - title: Skills served by the plugin
+    details: 15 universal skills and 16 for a language, domain or tool (Haxe, Python, Pixi, CMake...), loaded by name where the plugin is enabled, kept out of the skill list, never copied to your machine.
     link: /concepts#bundled-skills
     linkText: Bundled skills
   - title: See what runs

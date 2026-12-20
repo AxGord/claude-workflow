@@ -74,7 +74,7 @@ Every end of the `master` workflow but `init` passes through reflection (researc
 
 A process habit the user corrected goes to a skill, not to memory; a row the agent cannot write itself (a tool, the instructions file) comes back as a proposal with its text and repo. A workflow suggestion waits for the user's answer before the reflection closes.
 
-A lesson for a bundled skill is written to your own `learned-<name>` beside it, never into the shipped copy ([Learned skills](#learned-skills-your-lessons-beside-the-shipped-text)).
+A lesson for a bundled skill is written to your own `learned-<name>` beside it, never into the shipped text ([Learned skills](#learned-skills-your-lessons-beside-the-shipped-text)).
 
 The batch task workflows have no reflect step by design. A skill edit a worker proposes there is handed to the dispatcher with its lessons (about 4 in 564 lesson blocks so far). A worker's or reviewer's lesson record carries an optional `dest`, the row of the same table it belongs to, and the dispatcher's fold files each group as that row ([lesson records](/queue)).
 
@@ -84,10 +84,12 @@ The `coding` workflow, drawn by the dashboard's own renderer (click a state to r
 
 ## Bundled Skills
 
-Skills are reusable knowledge modules loaded by workflows via `Skill()`. The plugin ships 31 of them in two sets, and only the first is copied to your machine:
+Skills are reusable knowledge modules loaded by workflows via `Skill()`. The plugin ships 31 of them in two sets and serves both itself: nothing is copied to your machine.
 
-- **The default set (15)**: universal, stack-free skills. The SessionStart hook copies them to `~/.claude/skills/` and keeps them current. Edit your local copy to change one: a copy you edited is never overwritten ([how updates and removal work](#updating-and-removing-the-skills)).
-- **The stack pack (16)**: skills for a language, a domain or a tool. They ship in the same plugin, in `templates/skills-stack/`, which the hook never copies from. Install one with `wf-skills add <name>…` (or all of them with `wf-skills add --all-stack`); from then on it is recorded in the manifest and updated and removed like a default skill. `coding-skill-selector` offers one when the task needs it and it is not installed ([Offers](#stack-skills-are-offered-never-installed-silently)).
+- **The default set (15)**: universal, stack-free skills, in `templates/skills/`.
+- **The stack pack (16)**: skills for a language, a domain or a tool, in `templates/skills-stack/`. `coding-skill-selector` loads one when the task needs it.
+
+Both directories are the plugin's skill directories (`skills` in `.claude-plugin/plugin.json`). Each skill is hidden: it is not in the model's skill list nor in the `/` menu, and `Skill("<name>")` loads it by its bare name ([how serving works](#served-by-the-plugin)).
 
 ### The default set
 
@@ -132,61 +134,65 @@ Skills are reusable knowledge modules loaded by workflows via `Skill()`. The plu
 
 A workflow's `skills:` group names only default skills, or a stack skill as optional (`?name`: the gate says "load if available, skip if not found"), so a missing stack skill never blocks a gate.
 
-### Stack skills are offered, never installed silently
+### Served by the plugin
 
-When `coding-skill-selector` maps a file extension or a domain to a stack skill that is shipped but not installed, it tells you once, with the exact command (`wf-skills add <name>`). You run it, or say yes and the agent does. A skill you deleted is not offered again.
+Measured on Claude Code 2.1.353 with a probe plugin:
 
-The state comes from `wf-skills list --json`: `available` is an offer, `deleted` is none. The SessionStart hook keeps a link to the command at `$STATE_DIR/skills/wf-skills` so an agent can run it.
+- A bundled `SKILL.md` has no `description` and sets `user-invocable: false`, so it stays out of the skill list and the `/` menu. The description's text is the first paragraph of its body.
+- `Skill("<name>")` and `Skill("workflow:<name>")` both load it, in a subagent too.
+- A same-named skill of yours (`~/.claude/skills/<name>`) or of the project (`.claude/skills/<name>`) loads for the bare name instead; the plugin's stays reachable as `workflow:<name>`.
+- The skills exist only where the plugin is enabled: a project-scoped install leaves other projects without them.
+
+An update of the plugin updates its skills; removing the plugin removes them.
 
 ### Learned skills: your lessons beside the shipped text
 
-Reflection never edits a bundled skill. A lesson for bundled skill `<name>` goes to `~/.claude/skills/learned-<name>/SKILL.md`: one file per bundled skill, sections appended. The shipped copy stays unedited, so the manifest keeps updating it.
+Reflection never edits a bundled skill. A lesson for bundled skill `<name>` goes to `~/.claude/skills/learned-<name>/SKILL.md`: one file per bundled skill, sections appended. The shipped text stays the plugin's, so every update reaches it.
 
 Claude Code loads the sibling by its description ("Your own lessons for the `<name>` skill - load them whenever `<name>` is loaded or its topic comes up"). A probe on 2.1.327 loaded it that way, with and without an explicit `Skill("<name>")`, so no workflow's `skills:` group names it.
 
-- The manifest and `wf-skills` ignore `learned-*`: never shipped, updated or removed (`remove` keeps it); `list` shows it under its own heading.
+- `wf-skills` ignores `learned-*`: never shipped, updated or removed (`remove` keeps it); `list` shows it under its own heading.
 - A wholly new skill that reflection creates is unchanged: a new personal skill.
-- A copy you already enriched by hand is `edited` and stops updating. `wf-skills diff <name>` shows what you added.
-- `wf-skills split <name>` moves the added blocks and files into `learned-<name>`, saves the edited copy to `$STATE_DIR/skill-backups` and restores the shipped text.
+- A copy of a bundled skill you enriched by hand loads instead of the plugin's and gets no update. `wf-skills diff <name>` shows what you added.
+- `wf-skills split <name>` moves the added blocks and files into `learned-<name>`, saves your copy to `$STATE_DIR/skill-backups` and removes it, so the plugin's version loads again.
 - `split` refuses, writing nothing, when your copy changes or removes a shipped line, deletes a shipped file or adds a line to the frontmatter.
 
 Promotion into the bundle is the maintainer's act: read the learned text, generalise it, commit it to `templates/skills`. Nothing promotes it automatically.
 
 ### Updating and removing the skills
 
-The hook writes a manifest, `$STATE_DIR/skills/manifest.json`: for every file it copied, the skill, the path, the sha256 as shipped and the engine version that shipped it. On every start:
+The skills update with the plugin: a new plugin version brings the new texts, and nothing is copied or recorded on your machine.
 
-- A copy whose files all equal what an engine release shipped is **unedited**, and is replaced when this release ships another version (files the new version drops go too).
-- A copy you edited is left alone and named once in the hook's output, with `wf-skills diff <name>`. It is named again only when a later release ships yet another version.
-- A skill you deleted stays deleted and is recorded as such; `wf-skills update <name>` or `wf-skills add <name>` brings it back.
-- A stack skill is never copied by a start. Once installed (by `wf-skills add`, or earlier by an older release) it is in the manifest, and updated, left alone when edited, and removed like any other.
-- Nothing is removed by a release that moves a skill from the default set into the stack pack: an installed copy stays and keeps being updated.
-- A skill directory that is a link is yours and never touched.
-- A `learned-*` skill is yours: not in the manifest, never updated or removed ([Learned skills](#learned-skills-your-lessons-beside-the-shipped-text)).
-- Copies made before the manifest existed are adopted: one equal to any version the repo ever shipped (`templates/skills-history.txt`, rebuilt by `npm run skills:history`) counts as unedited, any other as edited.
-- A plugin root that is not newer than the one that wrote a copy never takes it back to an older text (the cache and a marketplace directory can both hold the plugin).
+**Moving from an older release.** Releases before this one copied the default set into `~/.claude/skills/` and recorded each copy in `$STATE_DIR/skills/manifest.json`. While that manifest exists, the SessionStart hook runs `wf-skills migrate` once:
+
+- A recorded copy whose files equal a version some release shipped (`templates/skills-history.txt`, rebuilt by `npm run skills:history`) is removed, so the plugin's version loads.
+- A copy you edited stays: it is your override from then on, named once in the hook's output.
+- A `learned-*` skill, a skill the engine never shipped and a skill directory that is a link are never touched.
+- In a skills directory that is a symlink, or lies under one, nothing is deleted: the hook names what it would remove, once.
+- Then the manifest goes.
 
 `wf-skills` (`scripts/wf-skills` of the plugin, also a `wf-skills` bin of the npm package):
 
 | Command | What it does |
 |---------|--------------|
-| `wf-skills list [--json]` | Each bundled skill: shipped, installed, and `current`, `outdated`, `edited`, `deleted`, not installed or (a stack skill) `available`; your `learned-*` skills under their own heading (not in `--json`); changes nothing |
-| `wf-skills add <name>…` / `add --all-stack` | Install shipped skills by name (how a stack skill gets in); a skill already there is left as it is, a name given twice is taken once |
+| `wf-skills list [--json]` | Each bundled skill, its set, and what loads for its name: the plugin's (`served`), an unedited old copy (`copy`) or your own (`override`); your `learned-*` skills apart; changes nothing |
 | `wf-skills diff <name>` | Your copy against the version this release ships |
-| `wf-skills split <name>` | Move the text you only ADDED to an edited bundled copy into `learned-<name>` and restore the shipped text, so the copy updates again; refuses (writing nothing) when the diff is not pure additions |
-| `wf-skills update <name>…` | Install the shipped version; an edited copy is saved to `$STATE_DIR/skill-backups` first |
-| `wf-skills remove [--state] [--dry-run]` | Remove every unedited engine copy and the manifest; see below |
+| `wf-skills split <name>` | Move the text you only ADDED to your copy into `learned-<name>` and remove the copy (saved first); refuses, writing nothing, unless the diff is pure additions |
+| `wf-skills update <name>…` | Remove your copy so the plugin's version loads; an edited copy is saved to `$STATE_DIR/skill-backups` first |
+| `wf-skills migrate [--dry-run]` | The one-time move above; `--dry-run` lists it and changes nothing |
+| `wf-skills remove [--state] [--dry-run]` | Remove every unedited copy an older release left and its manifest; see below |
 
-**Uninstalling.** Removing the plugin deletes none of what it made. Four places stay:
+`wf-skills add`, which installed a stack skill, is gone: every bundled skill is served already.
 
-- the skill copies in `~/.claude/skills/`;
-- `~/.claude/workflow-state/` (`STATE_DIR`): sessions, the ledger, skill backups and the manifest;
+**Uninstalling.** `/plugin uninstall` removes the plugin's skills with the plugin. Three places stay:
+
+- `~/.claude/workflow-state/` (`STATE_DIR`): sessions, the ledger and skill backups;
 - `~/.claude/workflow-pool/` (`WF_POOL_DIR`): the pool state, its log and usage;
 - `~/.claude/workflows/` (`WORKFLOW_DIR`): the engine creates it at its first start; `--state` removes it only while it is empty, so your own workflows are safe.
 
-Run `wf-skills remove` **before** `/plugin uninstall`: the command lives in the plugin, and a session started in between copies the skills again.
+Run `wf-skills remove` **before** `/plugin uninstall`, since the command lives in the plugin:
 
-- It removes every unedited copy, the manifest and the `.wf-*` staging directories an interrupted update left, and never touches an edited copy, a `learned-*` skill or a skill the engine did not ship.
+- It removes the unedited copies an older release left in `~/.claude/skills/`, its manifest and the `.wf-*` staging directories an interrupted copy left. It never touches an edited copy, a `learned-*` skill or a skill the engine did not ship.
 - `--dry-run` prints what it would do and changes nothing.
 - The state and pool directories hold your ledger, so they stay unless you add `--state`.
 - `--state` names them and removes them (end every Claude Code session first), the workflow directory too when it is empty.

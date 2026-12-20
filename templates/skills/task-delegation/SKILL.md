@@ -1,7 +1,9 @@
 ---
 name: task-delegation
-description: When and how to delegate to subagents
+user-invocable: false
 ---
+
+When and how to delegate to subagents
 
 # Task Delegation
 

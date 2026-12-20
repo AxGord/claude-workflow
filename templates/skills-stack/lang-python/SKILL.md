@@ -1,7 +1,9 @@
 ---
 name: lang-python
-description: Python language gotchas — incl. bit-exact float parity with JS/V8 (tan/pow ULP drift)
+user-invocable: false
 ---
+
+Python language gotchas — incl. bit-exact float parity with JS/V8 (tan/pow ULP drift)
 
 # Python — Verified Gotchas
 

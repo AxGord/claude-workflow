@@ -5,6 +5,9 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 const script = readFileSync(join(__dirname, "..", "scripts", "check-skill-sync.sh"), "utf8");
+const form = readFileSync(join(__dirname, "..", "scripts", "skill-form.mjs"), "utf8");
+const LIVE = "---\nname: h\ndescription: Does h\n---\n\n# H\n";
+const HIDDEN = "---\nname: h\nuser-invocable: false\n---\n\nDoes h\n\n# H\n";
 
 let tmp: string;
 let repo: string;
@@ -39,6 +42,7 @@ beforeEach(() => {
   live = join(tmp, "live");
   mkdirSync(join(repo, "scripts"), { recursive: true });
   writeFileSync(join(repo, "scripts", "check-skill-sync.sh"), script);
+  writeFileSync(join(repo, "scripts", "skill-form.mjs"), form);
   write(join(repo, "templates", "skills", "a"), "v1\n");
   write(join(live, "a"), "v1\n");
   git(repo, "init", "-q", "-b", "master");
@@ -95,8 +99,43 @@ describe("check-skill-sync.sh", () => {
     expect(r.code).toBe(1);
     expect(r.out).toContain("DRIFT: s");
     // the way back names the set the skill sits in, not templates/skills
-    expect(r.out).toContain("templates/skills-stack/s/");
-    expect(r.out).not.toContain("templates/skills/s/");
+    expect(r.out).toContain('templates/skills-stack/s"');
+    expect(r.out).not.toContain('templates/skills/s"');
+  });
+
+  it("a hidden bundled SKILL.md is compared in the live form: equal to a live copy with its description, drift on any other change", () => {
+    write(join(repo, "templates", "skills", "h"), HIDDEN);
+    write(join(live, "h"), LIVE);
+    expect(run(repo).code).toBe(0);
+    write(join(live, "h"), LIVE.replace("Does h", "Does h now"));
+    const r = run(repo);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("DRIFT: h");
+    expect(r.out).toContain(`skill-form.mjs" hide "${join(live, "h")}"`);
+    // the way back the script prints, run: the bundled side takes the live text in the hidden form
+    execFileSync("node", [
+      join(repo, "scripts", "skill-form.mjs"),
+      "hide",
+      join(live, "h"),
+      join(repo, "templates", "skills", "h"),
+    ]);
+    expect(readFileSync(join(repo, "templates", "skills", "h", "SKILL.md"), "utf8")).toBe(
+      HIDDEN.replace("Does h", "Does h now"),
+    );
+    expect(run(repo).code).toBe(0);
+  });
+
+  it("a branch that hides a bundled skill is not drift in a task worktree: live equals master's copy in the live form", () => {
+    write(join(repo, "templates", "skills", "h"), LIVE);
+    write(join(live, "h"), LIVE);
+    git(repo, "add", "-A");
+    git(repo, "commit", "-qm", "h");
+    const wt = join(tmp, "wt4");
+    git(repo, "worktree", "add", "-q", wt, "-b", "eng/hide", "master");
+    write(join(wt, "templates", "skills", "h"), HIDDEN.replace("# H", "# H, edited"));
+    const r = run(wt);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("h is ahead of live");
   });
 
   it("a skill moved from the default set to the pack is not drift in a task worktree", () => {
@@ -135,6 +174,7 @@ describe("sync-live-skills.sh", () => {
 
   beforeEach(() => {
     writeFileSync(join(repo, "scripts", "sync-live-skills.sh"), sync);
+    writeFileSync(join(repo, "scripts", "skill-form.mjs"), form);
     write(join(repo, "templates", "skills", "b"), "b1\n");
     write(join(live, "b"), "b1\n");
     commit();
@@ -162,6 +202,18 @@ describe("sync-live-skills.sh", () => {
     expect(read(join(live, "b"))).toBe("b2\n");
   });
 
+  it("writes a hidden bundled skill into live in the live form, against its pre-merge copy in the live form", () => {
+    write(join(repo, "templates", "skills", "h"), LIVE);
+    write(join(live, "h"), LIVE);
+    commit();
+    before = git(repo, "rev-parse", "HEAD").trim();
+    write(join(repo, "templates", "skills", "h"), HIDDEN.replace("# H", "# H, edited"));
+    commit();
+    const r = land();
+    expect(r.out).toContain("synced live skill: h");
+    expect(read(join(live, "h"))).toBe(LIVE.replace("# H", "# H, edited"));
+  });
+
   it("skips a skill listed in .skillsyncignore", () => {
     writeFileSync(join(repo, ".skillsyncignore"), "a\n");
     write(join(repo, "templates", "skills", "a"), "v2\n");
@@ -178,7 +230,7 @@ describe("sync-live-skills.sh", () => {
     const r = land();
     expect(r.code).toBe(0);
     expect(r.out).toContain("WARNING");
-    expect(r.out).toContain("rsync -a -c --delete");
+    expect(r.out).toContain(`skill-form.mjs" live "${join(repo, "templates", "skills", "a")}"`);
     expect(r.out).toContain(".skillsyncignore");
     expect(read(join(live, "a"))).toBe("mine\n");
   });

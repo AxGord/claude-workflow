@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { copySkill } from "../scripts/skill-form.mjs";
 import { parseCuratorConfig } from "./curator.js";
 import { applyPlan, parsePlan } from "./curator-apply.js";
 import { historyEdit } from "./curator-history.js";
@@ -35,7 +36,7 @@ function syncCheck(live: string): { code: number; out: string } {
 describe("curator skills job and a bundled skill", () => {
   it("an edit of a skill that has a bundled copy is proposed, not applied live; one without a bundled copy is applied", () => {
     const root = tmp();
-    // the live skills dir equals the bundled copies, so the sync check starts clean
+    // the live skills dir equals the bundled copies in the live form, so the sync check starts clean
     const live = path.join(root, "live");
     fs.mkdirSync(live);
     for (const set of ["skills", "skills-stack"]) {
@@ -43,7 +44,7 @@ describe("curator skills job and a bundled skill", () => {
       for (const name of fs.readdirSync(from))
         if (name !== "coding-skill-selector")
           // intentionally divergent: .skillsyncignore
-          fs.cpSync(path.join(from, name), path.join(live, name), { recursive: true });
+          copySkill(path.join(from, name), path.join(live, name), "live");
     }
     expect(syncCheck(live).code).toBe(0);
 

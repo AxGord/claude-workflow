@@ -20,8 +20,9 @@
 #              as Claude Code runs it (its time is printed against the 60 s limit), and the server of the tree's
 #              .mcp.json answers an MCP handshake (`release-start`)
 #   hook       the SessionStart hook as Claude Code runs it (executed directly, stdin = the event JSON,
-#              cwd = the project, CLAUDE_PLUGIN_ROOT = the clone): its output, the skills it provisions
-#   wf-skills  list, add a stack skill
+#              cwd = the project, CLAUDE_PLUGIN_ROOT = the clone): its output, and that it copies no skill
+#              (the plugin serves its skills itself)
+#   wf-skills  list: every bundled skill served by the plugin
 #   path-link  the four wf-* commands the docs tell the reader to type, linked onto PATH (an install does not)
 #   mcp-*      the MCP server over stdio (the SDK's client): list, start master / batch, the README and
 #              getting-started workflows (hello, ship: untrusted, then trusted) run to their ends
@@ -315,25 +316,22 @@ fresh git -C "$PROJ" init -q 2>/dev/null
 RUN_IN=$T/hook-in.json
 runlog "$LOGS/hook.log" in_dir "$PROJ" CLAUDE_PLUGIN_ROOT="$CLONE" "$CLONE/hooks/workflow-start.sh"
 RUN_IN=/dev/null
-want=$(ls -d "$CLONE"/templates/skills/*/ | wc -l | tr -d ' ')
+want=$(ls -d "$CLONE"/templates/skills/*/ "$CLONE"/templates/skills-stack/*/ | wc -l | tr -d ' ')
 got=$(ls -d "$FHOME"/.claude/skills/*/ 2>/dev/null | wc -l | tr -d ' ')
 if [ "$RC" -ne 0 ]; then fail hook "exited $RC" "$LOGS/hook.log"
 elif ! grep -q 'Call mcp__plugin_workflow_wf__start' "$LOGS/hook.log"; then fail hook "no 'Call mcp__plugin_workflow_wf__start' in its output" "$LOGS/hook.log"
-elif [ "$got" != "$want" ]; then fail hook "provisioned $got skill directories in ~/.claude/skills, the plugin ships $want" "$LOGS/hook.log"
-elif [ ! -s "$STATE/skills/manifest.json" ]; then fail hook "no skills manifest in the state directory" ""
+elif [ "$got" != "0" ]; then fail hook "copied $got skill directories into ~/.claude/skills: the plugin serves its skills itself" "$LOGS/hook.log"
+elif [ -e "$STATE/skills/manifest.json" ]; then fail hook "a skills manifest in the state directory: nothing is copied, nothing to record" ""
 elif ! ls "$STATE"/context-epoch-* >/dev/null 2>&1; then fail hook "no context-epoch marker written" ""
-else pass hook "fresh-start prompt printed, $got default skills copied to the temp ~/.claude/skills, manifest and markers in the temp state dir"; fi
+else pass hook "fresh-start prompt printed, no skill copied into the temp ~/.claude/skills, markers in the temp state dir"; fi
 command -v jq >/dev/null 2>&1 \
   || warn hook "jq is not on PATH: the hook prints the fresh-start line and stops (no plan resume, no resume pickup, no conversation stamp); README and getting-started do not list jq as a requirement"
 
 # --- wf-skills --------------------------------------------------------------------------------------------
 runlog "$LOGS/skills.log" fresh "$CLONE/scripts/wf-skills" list
-if [ "$RC" -eq 0 ] && grep -q "$want current," "$LOGS/skills.log"; then
-  pass wf-skills "list: $(grep -c ' installed  current' "$LOGS/skills.log") installed and current, $(grep -c 'stack skill, not installed' "$LOGS/skills.log") stack skills on offer"
-else fail wf-skills "list exited $RC without the default set current" "$LOGS/skills.log"; fi
-runlog "$LOGS/skills-add.log" fresh "$CLONE/scripts/wf-skills" add lang-python
-if [ "$RC" -eq 0 ] && [ -f "$FHOME/.claude/skills/lang-python/SKILL.md" ]; then pass wf-skills-add "add lang-python copied its SKILL.md"
-else fail wf-skills-add "add lang-python exited $RC" "$LOGS/skills-add.log"; fi
+if [ "$RC" -eq 0 ] && grep -q "$want bundled skill(s): $want served by the plugin" "$LOGS/skills.log"; then
+  pass wf-skills "list: $want bundled skills, every one served by the plugin"
+else fail wf-skills "list exited $RC without the $want bundled skills served by the plugin" "$LOGS/skills.log"; fi
 
 # --- the commands the docs tell the reader to type: not on a fresh PATH; a link makes them so -------------------
 mkdir -p "$T/bin"

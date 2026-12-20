@@ -1,7 +1,9 @@
 ---
 name: target-hxcpp
-description: hxcpp target gotchas (GC, threads, externs, boot order, generated C++, value boxing), for any Haxe code built for cpp
+user-invocable: false
 ---
+
+hxcpp target gotchas (GC, threads, externs, boot order, generated C++, value boxing), for any Haxe code built for cpp
 
 # hxcpp (Haxe C++) — Gotchas & Pitfalls
 

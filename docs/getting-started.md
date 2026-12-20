@@ -108,7 +108,7 @@ A marketplace entry that points at `master` of the git repository is not support
 
 ### Uninstall
 
-Run `wf-skills remove` (`scripts/wf-skills` of the plugin; see "The `wf-*` commands" below), then `/plugin uninstall workflow`. The plugin copies its skills into `~/.claude/skills/` and keeps state in `~/.claude/workflow-state/` and `~/.claude/workflow-pool/`; an uninstall alone removes none of them. `wf-skills remove` takes out the skill copies you did not edit, `--state` the two state directories, `--dry-run` shows what it would do. Details: [Updating and removing the skills](/concepts#updating-and-removing-the-skills).
+Run `wf-skills remove` (`scripts/wf-skills` of the plugin; see "The `wf-*` commands" below), then `/plugin uninstall workflow`. The plugin serves its skills itself, so they go with it; its state in `~/.claude/workflow-state/` and `~/.claude/workflow-pool/` stays. `wf-skills remove` takes out the unedited skill copies an older release left in `~/.claude/skills/`, `--state` the two state directories, `--dry-run` shows what it would do. Details: [Updating and removing the skills](/concepts#updating-and-removing-the-skills).
 
 ### The `wf-*` commands
 

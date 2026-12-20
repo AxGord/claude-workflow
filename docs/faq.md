@@ -11,7 +11,7 @@ Session JSON files live in `~/.claude/workflow-state/` (`STATE_DIR`); the foregr
 
 ## What does an uninstall leave behind?
 
-The skill copies in `~/.claude/skills/`, `~/.claude/workflow-state/` and `~/.claude/workflow-pool/`. Run `wf-skills remove` before `/plugin uninstall`, with `--state` to include the two state directories. See [Concepts](/concepts#updating-and-removing-the-skills).
+`~/.claude/workflow-state/` and `~/.claude/workflow-pool/`; the bundled skills go with the plugin. Run `wf-skills remove` before `/plugin uninstall`: it removes the unedited skill copies an older release left in `~/.claude/skills/`, and with `--state` the two state directories. See [Concepts](/concepts#updating-and-removing-the-skills).
 
 ## The dashboard does not open
 

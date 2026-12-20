@@ -1,7 +1,9 @@
 ---
 name: mcp-setup
-description: MCP server setup and troubleshooting
+user-invocable: false
 ---
+
+MCP server setup and troubleshooting
 
 ## Rules
 

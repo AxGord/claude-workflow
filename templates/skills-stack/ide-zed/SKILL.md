@@ -1,7 +1,9 @@
 ---
 name: ide-zed
-description: Zed IDE integration rules
+user-invocable: false
 ---
+
+Zed IDE integration rules
 
 # Zed IDE Integration
 

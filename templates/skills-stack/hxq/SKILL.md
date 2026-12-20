@@ -1,7 +1,9 @@
 ---
 name: hxq
-description: hxq — structural Haxe READ/query CLI (every agent that reads .hx); edits/creates → also load hxq-write
+user-invocable: false
 ---
+
+hxq — structural Haxe READ/query CLI (every agent that reads .hx); edits/creates → also load hxq-write
 
 # hxq — structural Haxe query CLI
 

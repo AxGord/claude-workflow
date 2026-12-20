@@ -1,7 +1,9 @@
 ---
 name: aws-lambda
-description: AWS Lambda .NET deployment gotchas
+user-invocable: false
 ---
+
+AWS Lambda .NET deployment gotchas
 
 # AWS Lambda + .NET Gotchas
 

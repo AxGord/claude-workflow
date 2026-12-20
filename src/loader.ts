@@ -819,8 +819,8 @@ export class Loader {
    * in at least one skill directory (plugin bundle, user, or project). Optional skills
    * (`?<name>` prefix) are skipped — they're allowed to be missing.
    *
-   * Skill discovery order matches Claude Code's: plugin templates → user (~/.claude/skills/)
-   * → project (<cwd>/.claude/skills/). Existence is checked by SKILL.md presence.
+   * Skill directories: the plugin's own (templates/skills and templates/skills-stack, both served by the
+   * plugin), user (~/.claude/skills/), project (<cwd>/.claude/skills/). Existence is checked by SKILL.md presence.
    *
    * Returns a flat list of error strings; non-empty result means the workflow set
    * references a non-existent required skill (typo or removed skill).
@@ -831,7 +831,11 @@ export class Loader {
     const errors: string[] = [];
 
     const skillDirs: string[] = [];
-    if (this._bundledDir) skillDirs.push(path.join(this._bundledDir, "skills"));
+    if (this._bundledDir)
+      skillDirs.push(
+        path.join(this._bundledDir, "skills"),
+        path.join(this._bundledDir, "skills-stack"),
+      );
     skillDirs.push(path.join(os.homedir(), ".claude", "skills"));
     if (this._projectDir) skillDirs.push(path.resolve(this._projectDir, "..", "skills"));
 

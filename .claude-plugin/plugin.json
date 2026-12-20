@@ -18,5 +18,6 @@
   "homepage": "https://github.com/AxGord/claude-workflow",
   "repository": "https://github.com/AxGord/claude-workflow",
   "license": "MIT",
+  "skills": ["./templates/skills/", "./templates/skills-stack/"],
   "types": "./types/index.d.ts"
 }

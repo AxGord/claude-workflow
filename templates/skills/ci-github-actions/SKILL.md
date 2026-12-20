@@ -1,7 +1,9 @@
 ---
 name: ci-github-actions
-description: GitHub Actions workflow gotchas
+user-invocable: false
 ---
+
+GitHub Actions workflow gotchas
 
 # GitHub Actions — Verified Gotchas
 

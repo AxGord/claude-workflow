@@ -1,7 +1,9 @@
 ---
 name: architecture
-description: Simplicity-first architecture decisions
+user-invocable: false
 ---
+
+Simplicity-first architecture decisions
 
 # Architecture — Behavioral Correction
 

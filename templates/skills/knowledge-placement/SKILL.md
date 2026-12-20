@@ -1,7 +1,9 @@
 ---
 name: knowledge-placement
-description: Where a lesson, rule or fact goes — tool, workflow, skill, project instructions, docs, a user's call or memory; the one order every classification uses
+user-invocable: false
 ---
+
+Where a lesson, rule or fact goes — tool, workflow, skill, project instructions, docs, a user's call or memory; the one order every classification uses
 
 ## Where knowledge goes
 
