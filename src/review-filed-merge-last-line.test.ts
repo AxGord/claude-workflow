@@ -25,7 +25,7 @@ function reviewFiled(text: string) {
   writeFileSync(queue, "  - id: T-ML\n    kind: bug\n");
   const r = spawnSync("sh", ["-c", def.states.review_filed.command], {
     encoding: "utf8",
-    env: { ...process.env, TEXT: text, QUEUE: queue, TASK: "T-ML" },
+    env: { ...process.env, EXACT: "", TEXT: text, QUEUE: queue, TASK: "T-ML" },
   });
   return { status: r.status, out: `${r.stdout}${r.stderr}` };
 }
@@ -100,7 +100,7 @@ describe("the parent's `filed` on the contradiction", () => {
       writeFileSync(queue, queueText);
       return spawnSync("sh", ["-c", s.command], {
         encoding: "utf8",
-        env: { ...process.env, QUEUE: queue, TASK: "T-ML" },
+        env: { ...process.env, EXACT: "", QUEUE: queue, TASK: "T-ML" },
       }).status;
     };
     expect(run("  - id: T-ML\n    kind: bug\n")).toBe(0);
@@ -140,6 +140,7 @@ describe("the parent's `filed` on the contradiction", () => {
       encoding: "utf8",
       env: {
         ...process.env,
+        EXACT: "",
         TEXT: text,
         REVIEWED: reviewed,
         QUEUE: join(wt, "q.yaml"),

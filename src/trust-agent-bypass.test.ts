@@ -124,8 +124,8 @@ describe("agent writes to the trust record and the global workflows dir are aske
     ["Bash cp into the global workflows dir", "Bash", { command: `cp /tmp/x ${sh(GLOBAL)}/` }],
   ];
   for (const [name, tool, input] of guarded)
-    it(`${name} is answered ask`, () => {
-      expect(decisions(tool, input)).toContain("ask");
+    it(`${name} is denied`, () => {
+      expect(decisions(tool, input)).toContain("deny");
     });
 
   it("the hook only decides: its answer carries no rewrite of the call", () => {
@@ -139,7 +139,7 @@ describe("agent writes to the trust record and the global workflows dir are aske
       env: { ...process.env, STATE_DIR: STATE, WORKFLOW_DIR: GLOBAL },
     });
     const out = JSON.parse(r.stdout) as { hookSpecificOutput: Record<string, unknown> };
-    expect(out.hookSpecificOutput.permissionDecision).toBe("ask");
+    expect(out.hookSpecificOutput.permissionDecision).toBe("deny");
     expect(String(out.hookSpecificOutput.permissionDecisionReason)).toContain("wf-trust");
     expect(out.hookSpecificOutput).not.toHaveProperty("updatedInput");
   });
@@ -159,10 +159,10 @@ describe("agent writes to the trust record and the global workflows dir are aske
       }).stdout;
     expect(
       run("Write", { file_path: path.join(home, ".claude", "workflows", "x.yaml") }),
-    ).toContain('"ask"');
+    ).toContain('"deny"');
     expect(
       run("Bash", { command: "echo x > ~/.claude/workflow-state/trusted-workflows.json" }),
-    ).toContain('"ask"');
+    ).toContain('"deny"');
     expect(run("Write", { file_path: path.join(PROJECT, "a.txt") })).toBe("");
     expect(run("Bash", { command: "echo x > /tmp/a.txt" })).toBe("");
   });
@@ -170,14 +170,14 @@ describe("agent writes to the trust record and the global workflows dir are aske
   it("an unrelated write is not touched", () => {
     expect(
       decisions("Write", { file_path: path.join(PROJECT, "a.txt"), content: "x" }),
-    ).not.toContain("ask");
+    ).not.toContain("deny");
     expect(decisions("Bash", { command: `echo x > ${path.join(PROJECT, "a.txt")}` })).not.toContain(
-      "ask",
+      "deny",
     );
   });
 
   it("a read is not touched", () => {
-    expect(decisions("Bash", { command: `cat ${trustFile}` })).not.toContain("ask");
-    expect(decisions("Bash", { command: `ls ${GLOBAL}` })).not.toContain("ask");
+    expect(decisions("Bash", { command: `cat ${trustFile}` })).not.toContain("deny");
+    expect(decisions("Bash", { command: `ls ${GLOBAL}` })).not.toContain("deny");
   });
 });

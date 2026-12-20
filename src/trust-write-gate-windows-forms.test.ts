@@ -70,7 +70,7 @@ describe("trust-write-gate: Windows path forms of the trust record and the globa
       "c:\\USERS\\build\\.claude\\workflow-state\\TRUSTED-WORKFLOWS.json",
     ],
   ])("Write, %s, asks", (_n, file) => {
-    expect(write(file)).toBe("ask");
+    expect(write(file)).toBe("deny");
   });
 
   it.each([
@@ -90,7 +90,7 @@ describe("trust-write-gate: Windows path forms of the trust record and the globa
     ["$HOME with an MSYS HOME", "echo x > $HOME/.claude/workflows/x.yaml", MSYS_HOME],
     ["~ with a Windows HOME", "echo x > ~/.claude/workflows/x.yaml", WIN_HOME],
   ])("Bash, %s, asks", (_n, command, home) => {
-    expect(bash(command, home)).toBe("ask");
+    expect(bash(command, home)).toBe("deny");
   });
 });
 

@@ -27,14 +27,15 @@ const EDIT_RULE =
 const EXCEPTION = /the log, pid and marker files of the Waits procedure are the one exception/;
 
 describe("a worker edits files by tool, never by an interpreter heredoc", () => {
-  it("the symptom: the trust gate answers `ask` to a worktree edit that only mentions the record", () => {
+  it("the symptom: the trust gate refuses a worktree edit that only mentions the record, and says to use the Edit/Write tool", () => {
     const out = decideTrustWrite({
       tool_name: "Bash",
       cwd: ROOT,
       tool_input: { command: HEREDOC_EDIT },
     });
-    // An `ask` stalls a background agent: nobody answers it.
-    expect(out?.permissionDecision).toBe("ask");
+    // An `ask` would stall a background agent (nobody answers it): the gate declines instead.
+    expect(out?.permissionDecision).toBe("deny");
+    expect(out?.permissionDecisionReason).toContain("use the Edit/Write tool on that file");
   });
 
   // The briefs that tell an agent that writes files how to edit them.

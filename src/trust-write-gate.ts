@@ -1,9 +1,10 @@
 // The PreToolUse guard of exec consent: an agent's write to the trust record or into the global
-// workflows directory is answered `ask`, so the user confirms it. Exec consent protects against a
-// workflow that ARRIVES with a project the user has not trusted; both places are read by the engine
-// as the user's own say, so a write there by an agent is a question to the user (Claude Code's
-// permissions rule the rest of what an agent may do). In the directory only the files the engine
-// reads ask (`.yaml` / `.yml`) or refuses (legacy settings JSON) and the directory itself: any other file there, a
+// workflows directory is denied, with a reason that names what to do instead (`trust_gate: ask` in
+// the project settings asks the user instead). Exec consent protects against a workflow that ARRIVES
+// with a project the user has not trusted; both places are read by the engine as the user's own say,
+// and an agent never writes them (Claude Code's permissions rule the rest of what an agent may do).
+// In the directory only the files the engine reads are guarded (`.yaml` / `.yml`, legacy settings
+// JSON) and the directory itself: any other file there, a
 // Claude Code native `.js` workflow for one, passes. The guard only decides: it never rewrites a
 // call (`updatedInput` of one PreToolUse hook breaks the others).
 //
@@ -26,6 +27,7 @@ import path from "node:path";
 import { below, canon, fold, msysForm, resolveIn, samePath } from "./path-canon.js";
 import { basename, splitSegments, type Segment } from "./pool-gate.js";
 import { legacySettingsTarget } from "./model-table-source.js";
+import { projectTrustGate } from "./project-settings.js";
 import { TRUST_FILE, wfTrustCommand } from "./trust.js";
 import { stateDir, workflowDirs } from "./workflow-dirs.js";
 
@@ -36,7 +38,7 @@ export interface TrustWritePayload {
 }
 
 export interface TrustWriteDecision {
-  readonly permissionDecision: "ask";
+  readonly permissionDecision: "ask" | "deny";
   readonly permissionDecisionReason: string;
 }
 
@@ -381,14 +383,36 @@ export function guardedPlaces(env: NodeJS.ProcessEnv, cwd: string): Guarded {
   };
 }
 
-const REASON: Readonly<Record<Place, (file: string) => string>> = {
+const ASK_REASON: Readonly<Record<Place, (file: string) => string>> = {
   trust: file =>
     `an agent's write to ${file}, the record exec consent rests on (\`wf-trust\` maintains it); confirm only if you asked for it, and approve a project yourself with \`${wfTrustCommand()} <project>\` in a terminal`,
   global: file =>
     `an agent's write into the global workflows directory (${file}): a workflow there runs its exec states without a consent step; confirm only if you asked for it`,
 };
 
-/** `ask` for a call that writes a guarded place, undefined for every other call (a read included). */
+const EDIT_HINT =
+  "if you are editing a file that only MENTIONS that path, use the Edit/Write tool on that file (no interpreter script, no heredoc)";
+
+const DENY_REASON: Readonly<Record<Place, (file: string) => string>> = {
+  trust: file =>
+    `refused: an agent never writes ${file}, the record exec consent rests on; ${EDIT_HINT}; never write the trust record: the user runs \`${wfTrustCommand()} <project>\` in a terminal`,
+  global: file =>
+    `refused: an agent never writes into the global workflows directory (${file}), whose workflows run their exec states without a consent step; ${EDIT_HINT}; never write the trust record: the user runs \`${wfTrustCommand()} <project>\` in a terminal`,
+};
+
+/** The project's `trust_gate`; a settings file that cannot be read keeps the default `deny`. */
+function gateMode(cwd: string): "ask" | "deny" {
+  try {
+    return projectTrustGate(cwd);
+  } catch {
+    return "deny";
+  }
+}
+
+/**
+ * `deny` (the default; `trust_gate: ask` in the project settings restores the question) for a call
+ * that writes a guarded place, undefined for every other call (a read included).
+ */
 export function decideTrustWrite(
   payload: TrustWritePayload,
   env: NodeJS.ProcessEnv = process.env,
@@ -412,8 +436,9 @@ export function decideTrustWrite(
   }
   if (!place) return undefined;
   const file = place === "trust" ? g.trust : shown !== "" ? shown : g.global;
+  const mode = gateMode(cwd);
   return {
-    permissionDecision: "ask",
-    permissionDecisionReason: REASON[place](file),
+    permissionDecision: mode,
+    permissionDecisionReason: (mode === "ask" ? ASK_REASON : DENY_REASON)[place](file),
   };
 }

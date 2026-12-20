@@ -391,7 +391,7 @@ It refuses to run without a terminal, so an agent cannot approve for you; no MCP
 
 Consent protects against a workflow that **arrives** with a project you have not trusted: a cloned repository's `.claude/workflows/`. It is not a sandbox around your own agent. What your agent may run is the business of Claude Code's permissions, and note that an `exec` state is run by the engine's server, not by Claude Code, so Claude Code does not prompt for its command: the files that decide what runs are the ones to watch.
 
-Two of them are guarded. The plugin's PreToolUse hook (`hooks/trust-write-gate.mjs`) answers `ask` when an agent's `Write`, `Edit`, `MultiEdit` or `NotebookEdit`, or a Bash command, writes
+Two of them are guarded. The plugin's PreToolUse hook (`hooks/trust-write-gate.mjs`) denies (`trust_gate: deny`, the default; `trust_gate: ask` in `.claude/workflows/settings.yaml` asks you instead) an agent's `Write`, `Edit`, `MultiEdit` or `NotebookEdit`, or a Bash command, writes
 
 - the trust record `$STATE_DIR/trusted-workflows.json` (the reason names the file and `wf-trust`), or
 - the global workflows directory (`~/.claude/workflows/`, or `$WORKFLOW_DIR`) itself,

@@ -21,15 +21,12 @@ describe("CI checks out with depth 1, so a test must not need this repo's histor
     const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "wf-shallow-"));
     dirs.push(scratch);
     const copy = path.join(scratch, "clone");
-    const listed = spawnChild(
-      "git",
-      ["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-      {
-        cwd: ROOT,
-        maxBuffer: 1 << 28,
-        timeout: 60_000,
-      },
-    );
+    // tracked files only: a scratch dir another test creates in the tree meanwhile never enters the copy
+    const listed = spawnChild("git", ["ls-files", "-z", "--cached"], {
+      cwd: ROOT,
+      maxBuffer: 1 << 28,
+      timeout: 60_000,
+    });
     expect(listed.status, listed.stderr).toBe(0);
     for (const rel of listed.stdout.split("\0").filter(Boolean)) {
       const from = path.join(ROOT, rel);

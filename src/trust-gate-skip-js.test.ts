@@ -34,44 +34,44 @@ describe("trust-write-gate: a file the engine does not load passes", () => {
     expect(bash(`echo x > ${GLOBAL}/native.js`)).toBeUndefined();
   });
   it("a .yaml write still asks", () => {
-    expect(tool("Write", path.join(GLOBAL, "wf.yaml"))).toBe("ask");
+    expect(tool("Write", path.join(GLOBAL, "wf.yaml"))).toBe("deny");
   });
   it("a Bash command writing a .yaml there still asks", () => {
-    expect(bash(`echo x > ${GLOBAL}/wf.yaml`)).toBe("ask");
+    expect(bash(`echo x > ${GLOBAL}/wf.yaml`)).toBe("deny");
   });
   it("a .yml write still asks", () => {
-    expect(tool("Edit", path.join(GLOBAL, "wf.yml"))).toBe("ask");
+    expect(tool("Edit", path.join(GLOBAL, "wf.yml"))).toBe("deny");
   });
   it("pool-gate.yaml and settings.yaml, which the engine reads, still ask", () => {
-    expect(tool("Write", path.join(GLOBAL, "pool-gate.yaml"))).toBe("ask");
-    expect(tool("Write", path.join(GLOBAL, "settings.yaml"))).toBe("ask");
+    expect(tool("Write", path.join(GLOBAL, "pool-gate.yaml"))).toBe("deny");
+    expect(tool("Write", path.join(GLOBAL, "settings.yaml"))).toBe("deny");
   });
   it("removing or moving the directory itself still asks", () => {
-    expect(bash(`rm -r ${GLOBAL}`)).toBe("ask");
-    expect(bash(`mv ${GLOBAL} ${GLOBAL}.old`)).toBe("ask");
+    expect(bash(`rm -r ${GLOBAL}`)).toBe("deny");
+    expect(bash(`mv ${GLOBAL} ${GLOBAL}.old`)).toBe("deny");
   });
   it("a name that only starts like a .yaml does not ask, one that ends in it does", () => {
     expect(tool("Write", path.join(GLOBAL, "wf.yaml.js"))).toBeUndefined();
-    expect(tool("Write", path.join(GLOBAL, "sub", "wf.yaml"))).toBe("ask");
+    expect(tool("Write", path.join(GLOBAL, "sub", "wf.yaml"))).toBe("deny");
   });
   it("an interpreter naming only a .js there passes, a .yaml there asks", () => {
     expect(
       bash(`node -e "require('fs').writeFileSync('${GLOBAL}/native.js','x')"`),
     ).toBeUndefined();
-    expect(bash(`node -e "require('fs').writeFileSync('${GLOBAL}/wf.yaml','x')"`)).toBe("ask");
+    expect(bash(`node -e "require('fs').writeFileSync('${GLOBAL}/wf.yaml','x')"`)).toBe("deny");
   });
   it("an interpreter naming the directory or a path past a .js still asks", () => {
-    expect(bash(`node -e "require('fs').rmSync('${GLOBAL}')"`)).toBe("ask");
+    expect(bash(`node -e "require('fs').rmSync('${GLOBAL}')"`)).toBe("deny");
     expect(
       bash(`node -e "require('fs').writeFileSync('${GLOBAL}/native.js/../wf.yaml','x')"`),
-    ).toBe("ask");
+    ).toBe("deny");
   });
   it("the name is read without case: wf.YAML, wf.Yml and Settings.json ask", () => {
     for (const n of ["wf.YAML", "wf.Yml", "Settings.json"])
-      expect(tool("Write", path.join(GLOBAL, n))).toBe("ask");
-    expect(bash(`node -e "require('fs').writeFileSync('${GLOBAL}/WF.YAML','x')"`)).toBe("ask");
+      expect(tool("Write", path.join(GLOBAL, n))).toBe("deny");
+    expect(bash(`node -e "require('fs').writeFileSync('${GLOBAL}/WF.YAML','x')"`)).toBe("deny");
   });
   it("the trust record still asks", () => {
-    expect(tool("Write", path.join(STATE, "trusted-workflows.json"))).toBe("ask");
+    expect(tool("Write", path.join(STATE, "trusted-workflows.json"))).toBe("deny");
   });
 });

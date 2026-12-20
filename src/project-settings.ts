@@ -1,7 +1,7 @@
 // A project's own engine settings: `.claude/workflows/settings.yaml` at its root (a worktree
 // counts as its main checkout, like the queue and the pool's project), with the user's gitignored
 // `settings.local.yaml` beside it deep-merged over it (objects merge key by key; a scalar or an
-// array of the local file replaces). Keys: `priority`, `memory_write_gate`, `agents` (`max_live`),
+// array of the local file replaces). Keys: `priority`, `memory_write_gate`, `trust_gate`, `agents` (`max_live`),
 // `codex` (`accounts`: the CODEX_HOME of each account a model_table Codex row names; `default_account`:
 // the default account chain; `default_bands`: difficulty bands with a model and optional service tier per account;
 // `stage_bands`: overrides by stage; `on_failure`: whether to allow Claude fallback) and
@@ -45,6 +45,8 @@ import {
 /** How the knowledge write gate answers a new memory file with no `why-memory:` line. */
 export const MemoryWriteGateSchema = z.enum(["deny", "ask"]);
 export type MemoryWriteGateMode = z.infer<typeof MemoryWriteGateSchema>;
+export const TrustGateSchema = z.enum(["deny", "ask"]);
+export type TrustGateMode = z.infer<typeof TrustGateSchema>;
 
 /** The agent cap: the most agents of one session tree that may be live at once. */
 const AgentsSettingsSchema = z.strictObject({
@@ -86,6 +88,8 @@ const ProjectSettingsSchema = z.strictObject({
   priority: PriorityLevelSchema.optional(),
   /** Opt-in: absent = the gate is off and the project's memory writes are nobody's business. */
   memory_write_gate: MemoryWriteGateSchema.optional(),
+  /** What the trust-write gate answers an agent's write to the trust record or the global workflows directory; absent = `deny`. */
+  trust_gate: TrustGateSchema.optional(),
   /** Opt-in: absent = no cap, a spawn is nobody's business. */
   agents: AgentsSettingsSchema.optional(),
   /** Opt-in: absent = no Codex account, and a Codex row's stage cannot run on Codex. */
@@ -302,6 +306,11 @@ export function projectDefaultPriority(cwd: string): PriorityLevel | undefined {
 /** The project's `memory_write_gate` mode, or undefined (the gate is off) when the file names none. */
 export function projectMemoryWriteGate(cwd: string): MemoryWriteGateMode | undefined {
   return readProjectSettings(cwd).memory_write_gate;
+}
+
+/** The project's `trust_gate` mode; absent = `deny`. */
+export function projectTrustGate(cwd: string): TrustGateMode {
+  return readProjectSettings(cwd).trust_gate ?? "deny";
 }
 
 /** The project's `agents.max_live`, or undefined (no cap) when the file names none. */

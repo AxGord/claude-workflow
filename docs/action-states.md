@@ -254,7 +254,7 @@ Size a range's `max` from a measurement of held against used (`LC_ALL=C ps`), no
   - `codex.on_failure` is `claude` (default) or `wait` (Codex-only stages, including on failure). `codex.when_all_limited` is accepted as an alias. [Codex failure policy](/queue#when-a-codex-run-fails)
   - `start` reads it from the session's cwd when neither an explicit `priority` nor a parent gives one. A `wf-run` outside a session (no `WF_PRIORITY`, no `--priority`) takes the same level from its cwd's project, keeping it as `WF_PRIORITY_LEVEL`. Without the file everything is as before (`normal` / 0).
   - A child still inherits its parent, never the file; `set_priority` still changes a session later.
-  - The keys are `priority`, `memory_write_gate` (`deny` or `ask`), `agents.max_live` (a positive
+  - The keys are `priority`, `memory_write_gate` (`deny` or `ask`), `trust_gate` (`deny` by default, or `ask`), `agents.max_live` (a positive
     integer), `codex` (including `accounts` for `CODEX_HOME` mappings), and `model_table` (workflow,
     stage, then ranges). When reading settings, an unknown key, a bad value or invalid YAML makes
     `start` fail naming the file, and `wf-run` exit 64.

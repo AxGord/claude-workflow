@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // PreToolUse(Bash|Write|Edit|MultiEdit|NotebookEdit) hook entry (`hooks/trust-write-gate.mjs` →
-// build/trust-write-gate-hook.js): reads the payload on stdin, prints an `ask` for a write to the
+// build/trust-write-gate-hook.js): reads the payload on stdin, prints a `deny` (`ask` under `trust_gate: ask`) for a write to the
 // trust record or the global workflows directory, or nothing. It only decides, never rewrites the
 // call. Any error is one stderr line and the call passes.
 import fs from "node:fs";

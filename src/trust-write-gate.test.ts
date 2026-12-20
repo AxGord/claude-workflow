@@ -30,28 +30,28 @@ describe("trust-write-gate: forms asked", () => {
     ["Write", "file_path"],
     ["NotebookEdit", "notebook_path"],
   ])("%s of the trust record", (name, key) => {
-    expect(tool(name, key, TRUST)).toBe("ask");
+    expect(tool(name, key, TRUST)).toBe("deny");
   });
 
   it("a relative file_path resolves against the payload cwd", () => {
     expect(
       tool("Write", "file_path", "../home/.claude/workflow-state/trusted-workflows.json", PROJECT),
-    ).toBe("ask");
-    expect(tool("Write", "file_path", "x.yaml", GLOBAL)).toBe("ask");
+    ).toBe("deny");
+    expect(tool("Write", "file_path", "x.yaml", GLOBAL)).toBe("deny");
   });
 
   it.each(["settings.yaml", "settings.local.yaml", "settings.json", "settings.local.json"])(
     "a write of the project settings file %s in the global directory",
     name => {
-      expect(tool("Write", "file_path", path.join(GLOBAL, name))).toBe("ask");
-      expect(bash(`echo '{}' > ${sh(GLOBAL)}/${name}`)).toBe("ask");
+      expect(tool("Write", "file_path", path.join(GLOBAL, name))).toBe("deny");
+      expect(bash(`echo '{}' > ${sh(GLOBAL)}/${name}`)).toBe("deny");
     },
   );
 
   it("a path through a symlink is the same file", () => {
     const link = path.join(scratch, "link");
     fs.symlinkSync(STATE, link);
-    expect(tool("Write", "file_path", path.join(link, "trusted-workflows.json"))).toBe("ask");
+    expect(tool("Write", "file_path", path.join(link, "trusted-workflows.json"))).toBe("deny");
   });
 
   it.each([
@@ -96,7 +96,7 @@ describe("trust-write-gate: forms asked", () => {
     `python3 - <<EOF\nopen('${sh(GLOBAL)}/x.yaml','w')\nEOF`,
     `bash <<EOF\necho x > ${sh(TRUST)}\nEOF`,
   ])("Bash: %s", command => {
-    expect(bash(command)).toBe("ask");
+    expect(bash(command)).toBe("deny");
   });
 
   it("a moved state or workflows directory is resolved by the engine's own resolvers", () => {
@@ -105,8 +105,8 @@ describe("trust-write-gate: forms asked", () => {
       STATE_DIR: path.join(scratch, "st"),
       WORKFLOW_DIR: path.join(scratch, "wfs"),
     };
-    expect(bash(`echo x > ${sh(scratch)}/st/trusted-workflows.json`, moved)).toBe("ask");
-    expect(bash(`echo x > ${sh(scratch)}/wfs/a.yaml`, moved)).toBe("ask");
+    expect(bash(`echo x > ${sh(scratch)}/st/trusted-workflows.json`, moved)).toBe("deny");
+    expect(bash(`echo x > ${sh(scratch)}/wfs/a.yaml`, moved)).toBe("deny");
     expect(bash(`echo x > ${sh(TRUST)}`, moved)).toBeUndefined();
     expect(bash(`echo x > ${sh(GLOBAL)}/a.yaml`, moved)).toBeUndefined();
   });

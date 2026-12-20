@@ -1,12 +1,13 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { expect, it } from "vitest";
 
 const root = path.resolve(import.meta.dirname, "..");
 
 it("runs the docs-width pre-commit tests successfully in a standalone CI checkout", () => {
-  const dir = fs.mkdtempSync(path.join(root, ".docs-width-ci-"));
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "docs-width-ci-")));
   try {
     const checkout = path.join(dir, "checkout");
     const env = { ...process.env };

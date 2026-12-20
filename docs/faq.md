@@ -55,12 +55,14 @@ The pool gate only wraps the commands a project marks heavy in `.claude/workflow
 
 Definitions are frozen at session start (snapshot isolation); hot-reload affects new sessions only. A file that fails to reload is not applied: `list` shows it under `BROKEN (did not load)` with the reason, and when a bundled template fails to reload (e.g. this server is too old to read it) the previous bundled set keeps serving until Claude Code restarts. See [Workflow YAML](/workflow-yaml).
 
-## Claude Code asked me about a write to `trusted-workflows.json` or `~/.claude/workflows/`
+## Claude Code refused a write to `trusted-workflows.json` or `~/.claude/workflows/`
 
 An agent tried to change the exec-consent record, the global workflows directory, or a YAML or
 legacy settings JSON file in that directory.
 
-Other files there, a native `.js` workflow for one, pass without this question. A workflow there runs its `exec` states without a consent step, so the plugin's PreToolUse hook (`hooks/trust-write-gate.mjs`) makes it a question to you. Confirm only what you asked for; approve a project yourself with `<plugin dir>/scripts/wf-trust <project>` in a terminal (the question prints that path). What the guard covers and does not: [Trusting project workflows](/getting-started#what-consent-does-and-does-not-protect-against).
+Other files there, a native `.js` workflow for one, pass without this question. A workflow there runs its `exec` states without a consent step, so the plugin's PreToolUse hook (`hooks/trust-write-gate.mjs`) refuses an agent's write there. The reason tells the agent to edit a file that only mentions the path with the Edit or Write tool.
+
+Set `trust_gate: ask` in `.claude/workflows/settings.yaml` to be asked instead (confirm only what you asked for). Approve a project yourself with `<plugin dir>/scripts/wf-trust <project>` in a terminal (the question prints that path). What the guard covers and does not: [Trusting project workflows](/getting-started#what-consent-does-and-does-not-protect-against).
 
 ## Claude Code refused a new memory file with a list of seven rows
 
