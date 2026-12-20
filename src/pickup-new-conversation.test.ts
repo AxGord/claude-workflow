@@ -44,31 +44,30 @@ afterAll(async () => {
 });
 
 function resumeHook(dir: string, conversation: string, restart = false): string {
-  const script = path.resolve("hooks/workflow-start.sh");
-  const hook = spawnSync(
-    "bash",
-    restart ? ["-c", 'bash "$1"; exit $?', "restart", script] : [script],
-    {
-      cwd: dir,
-      env: {
-        ...process.env,
-        CLAUDE_PLUGIN_ROOT: pluginDir,
-        CLAUDE_SKILLS_DIR: path.join(dir, "skills"),
-        CLAUDE_CONFIG_DIR: dir,
-        STATE_DIR: path.join(dir, "state"),
-        WORKFLOW_DIR: dir,
-      },
-      input:
-        JSON.stringify({
-          hook_event_name: "SessionStart",
-          source: "resume",
-          session_id: conversation,
-          transcript_path: path.join(dir, oldConversation + ".jsonl"),
-          cwd: dir,
-        }) + "\n",
-      encoding: "utf8",
+  const script = path.resolve("hooks/workflow-start.mjs");
+  // restart: the hook runs one process further down, so its parent is not this process
+  const grandchild =
+    'const r = require("node:child_process").spawnSync(process.execPath, [process.argv[1]], { stdio: "inherit" }); process.exit(r.status ?? 1);';
+  const hook = spawnSync(process.execPath, restart ? ["-e", grandchild, script] : [script], {
+    cwd: dir,
+    env: {
+      ...process.env,
+      CLAUDE_PLUGIN_ROOT: pluginDir,
+      CLAUDE_SKILLS_DIR: path.join(dir, "skills"),
+      CLAUDE_CONFIG_DIR: dir,
+      STATE_DIR: path.join(dir, "state"),
+      WORKFLOW_DIR: dir,
     },
-  );
+    input:
+      JSON.stringify({
+        hook_event_name: "SessionStart",
+        source: "resume",
+        session_id: conversation,
+        transcript_path: path.join(dir, oldConversation + ".jsonl"),
+        cwd: dir,
+      }) + "\n",
+    encoding: "utf8",
+  });
   if (hook.error) throw hook.error;
   expect(hook.status, hook.stderr).toBe(0);
   return hook.stdout;

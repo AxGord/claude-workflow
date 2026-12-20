@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { decideQueueWrite } from "./queue-write-gate.js";
+import { runsHook } from "./test-helpers.js";
 
 // A path as Git Bash is given it in a command: `C:/x/y`. An unquoted backslash path is mangled by the shell, so no agent writes one.
 const sh = (p: string): string => p.replace(/\\/g, "/");
@@ -149,19 +150,19 @@ describe("queue-write-gate: forms left alone", () => {
 describe("queue-write-gate: the hook wiring", () => {
   const root = path.resolve(import.meta.dirname, "..");
 
-  it("hooks.json runs the gate on Bash, Write, Edit and MultiEdit, and the script is executable", () => {
+  it("hooks.json runs the gate on Bash, Write, Edit and MultiEdit, and the script is there", () => {
     const hooks = JSON.parse(fs.readFileSync(path.join(root, "hooks", "hooks.json"), "utf8")) as {
       hooks: { PreToolUse: { matcher: string; hooks: { command: string }[] }[] };
     };
     const entry = hooks.hooks.PreToolUse.find(e =>
-      e.hooks.some(h => h.command.endsWith("/hooks/queue-write-gate.sh")),
+      e.hooks.some(h => runsHook(h.command, "queue-write-gate")),
     );
     expect(entry?.matcher.split("|").sort()).toEqual(["Bash", "Edit", "MultiEdit", "Write"]);
-    fs.accessSync(path.join(root, "hooks", "queue-write-gate.sh"), fs.constants.X_OK);
+    expect(fs.existsSync(path.join(root, "hooks", "queue-write-gate.mjs"))).toBe(true);
   });
 
   it("a payload that names no yaml file exits at once with no output, and no build needed", () => {
-    const run = spawnSync("sh", [path.join(root, "hooks", "queue-write-gate.sh")], {
+    const run = spawnSync(process.execPath, [path.join(root, "hooks", "queue-write-gate.mjs")], {
       input: JSON.stringify({ tool_name: "Write", tool_input: { file_path: "/tmp/x.md" } }),
       encoding: "utf8",
     });

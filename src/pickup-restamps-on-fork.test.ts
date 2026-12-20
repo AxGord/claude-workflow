@@ -47,31 +47,25 @@ it("restamps the picked-up session tree when a resume is followed by a fork", as
       suspended_at: undefined,
     });
 
-    const hook = path.resolve("hooks/workflow-start.sh");
-    const run = spawnSync(
-      "bash",
-      [
-        "-c",
-        `
-      printf '%s\\n' '{"source":"resume","session_id":"conversation-A"}' | bash "$1"
-      printf '%s\\n' '{"source":"fork","session_id":"conversation-B"}' | bash "$1"
-    `,
-        "hook-sequence",
-        hook,
-      ],
-      {
-        cwd: dir,
-        env: {
-          ...process.env,
-          STATE_DIR: state,
-          CLAUDE_PLUGIN_ROOT: plugin,
-          CLAUDE_SKILLS_DIR: path.join(dir, "skills"),
-          CLAUDE_CONFIG_DIR: dir,
-          WORKFLOW_DIR: dir,
-        },
-        encoding: "utf8",
+    const hook = path.resolve("hooks/workflow-start.mjs");
+    // both runs are children of one process that is not this one, as two SessionStarts of one Claude Code are
+    const sequence = `const { spawnSync } = require("node:child_process");
+      for (const p of [{ source: "resume", session_id: "conversation-A" }, { source: "fork", session_id: "conversation-B" }]) {
+        const r = spawnSync(process.execPath, [process.argv[1]], { input: JSON.stringify(p) + "\\n", stdio: ["pipe", "inherit", "inherit"] });
+        if (r.status !== 0) process.exit(r.status ?? 1);
+      }`;
+    const run = spawnSync(process.execPath, ["-e", sequence, hook], {
+      cwd: dir,
+      env: {
+        ...process.env,
+        STATE_DIR: state,
+        CLAUDE_PLUGIN_ROOT: plugin,
+        CLAUDE_SKILLS_DIR: path.join(dir, "skills"),
+        CLAUDE_CONFIG_DIR: dir,
+        WORKFLOW_DIR: dir,
       },
-    );
+      encoding: "utf8",
+    });
     expect(run.status, run.stderr).toBe(0);
     expect(run.stdout).toContain("WORKFLOW SESSIONS PICKED UP");
     const names = await fs.readdir(state);
@@ -110,7 +104,7 @@ it("restamps the picked-up session tree when a resume is followed by a fork", as
       context: { claude_code_pid: process.pid },
       suspended_at: undefined,
     });
-    const fork = spawnSync("bash", [hook], {
+    const fork = spawnSync(process.execPath, [hook], {
       cwd: dir,
       input: '{"source":"fork","session_id":"conversation-B"}\n',
       encoding: "utf8",

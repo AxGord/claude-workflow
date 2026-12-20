@@ -445,14 +445,14 @@ describe("composition with the pool gate", () => {
   });
 });
 
-describe("hooks/read-only-gate.sh", () => {
+describe("hooks/read-only-gate.mjs", () => {
   const run = (payload: object) =>
-    spawnSync("sh", [path.join(ROOT, "hooks", "read-only-gate.sh")], {
+    spawnSync(process.execPath, [path.join(ROOT, "hooks", "read-only-gate.mjs")], {
       input: JSON.stringify(payload),
       encoding: "utf8",
     });
 
-  it("a payload without agent_type exits silently before any node is started", () => {
+  it("a payload without agent_type exits silently before the gate is started", () => {
     const r = run({
       tool_name: "Bash",
       tool_input: { command: "git commit -m x" },
@@ -549,7 +549,7 @@ describe("shipped agent types", () => {
 });
 
 describe("hook registration", () => {
-  it("hooks.json registers read-only-gate.sh for Bash and for Write", () => {
+  it("hooks.json registers read-only-gate for Bash and for Write", () => {
     const hooks = JSON.parse(fs.readFileSync(path.join(ROOT, "hooks", "hooks.json"), "utf8")) as {
       hooks: {
         PreToolUse: { matcher: string; hooks: { command: string }[] }[];
@@ -560,6 +560,6 @@ describe("hook registration", () => {
         hooks.hooks.PreToolUse.filter(e => e.matcher === m)
           .flatMap(e => e.hooks)
           .map(h => h.command),
-      ).toEqual(expect.arrayContaining([expect.stringContaining("read-only-gate.sh")]));
+      ).toEqual(expect.arrayContaining([expect.stringMatching(/" read-only-gate$/)]));
   });
 });

@@ -328,3 +328,20 @@ export function isolatePoolDir(): { dir: string; restore: () => void } {
     },
   };
 }
+
+/**
+ * Copy the hook script `hooks/<name>.mjs` and the library it imports into `hooksDir` (a plugin root's `hooks/`, made
+ * when absent); returns the copied script's path, run as `node <path>`.
+ */
+export function copyHook(hooksDir: string, name: string): string {
+  const repoHooks = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "hooks");
+  fs.mkdirSync(hooksDir, { recursive: true });
+  for (const file of [`${name}.mjs`, "hook-lib.mjs"])
+    fs.copyFileSync(path.join(repoHooks, file), path.join(hooksDir, file));
+  return path.join(hooksDir, `${name}.mjs`);
+}
+
+/** Whether a hooks.json command runs the hook script `name` (`node -e "<loader>" <name> [args]`). */
+export function runsHook(command: string, name: string): boolean {
+  return new RegExp(`" ${name}(?: |$)`).test(command);
+}

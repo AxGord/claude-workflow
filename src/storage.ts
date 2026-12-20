@@ -370,7 +370,7 @@ export class Storage {
    * Keep only the `keep` most recently updated terminal sessions; delete older ones.
    * Active sessions are untouched. Corrupt/unreadable session files are also deleted.
    *
-   * No plan-referenced-session guard is needed here (unlike workflow-cleanup.sh):
+   * No plan-referenced-session guard is needed here (unlike workflow-cleanup.mjs):
    * plan resume requires an active stack, while this only prunes empty-stack
    * (terminal) sessions, so the two sets can never collide.
    */
@@ -395,7 +395,7 @@ export class Storage {
  *
  * Secondary sort by session_id: _cascadeAbandonChildren stamps every child
  * with one identical updated_at, so a stable tiebreak is required for the
- * retained set to be deterministic and to match workflow-cleanup.sh.
+ * retained set to be deterministic and to match workflow-cleanup.mjs.
  * The `s.stack?.length` guard skips transient `{}` placeholder files that
  * write() creates before its lock+rename completes.
  */

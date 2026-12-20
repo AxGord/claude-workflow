@@ -33,7 +33,7 @@ describe("bundled skill name must not shadow Claude Code's native /workflow-auth
       fs.symlinkSync(path.join(root, "claude-real"), path.join(home, ".claude"));
     } else fs.mkdirSync(skills, { recursive: true });
     preset?.(skills);
-    const r = spawnSync("bash", [path.join(ROOT, "hooks", "workflow-start.sh")], {
+    const r = spawnSync(process.execPath, [path.join(ROOT, "hooks", "workflow-start.mjs")], {
       input: JSON.stringify({ source: "startup", session_id: "conv-1", cwd: root }) + "\n",
       env: {
         ...process.env,
@@ -64,7 +64,7 @@ describe("bundled skill name must not shadow Claude Code's native /workflow-auth
       "utf8",
     );
     expect(engineSkill).toContain("name: workflow-authoring");
-    // the same test the hook applies to recognise the engine's copy (hooks/workflow-start.sh, step 0b)
+    // the same test the hook applies to recognise the engine's copy (hooks/workflow-start.mjs, `migrateOldAuthoringCopy`)
     expect(engineSkill.split("\n").slice(0, 6).join("\n")).toMatch(
       /^description: Reference for (authoring workflow YAML|creating workflows with exec\/fetch action states)/m,
     );

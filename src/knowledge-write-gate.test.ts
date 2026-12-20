@@ -225,8 +225,8 @@ describe("knowledge-write-gate: Bash", () => {
 
 describe("knowledge-write-gate: the hook script", () => {
   it("a payload that does not mention memory exits at once with no output, and no build needed", () => {
-    const script = path.resolve(import.meta.dirname, "..", "hooks", "knowledge-write-gate.sh");
-    const run = spawnSync("sh", [script], {
+    const script = path.resolve(import.meta.dirname, "..", "hooks", "knowledge-write-gate.mjs");
+    const run = spawnSync(process.execPath, [script], {
       input: JSON.stringify({ tool_name: "Write", tool_input: { file_path: "/tmp/x.md" } }),
       encoding: "utf8",
     });

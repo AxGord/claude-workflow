@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { decide, parseConfig, splitSegments, type GateConfig } from "./pool-gate.js";
 import { barePath, shellPath } from "./test-posix-shell.js";
+import { copyHook } from "./test-helpers.js";
 
 const SRC = path.dirname(fileURLToPath(import.meta.url));
 const WF = "/plug/scripts/wf-run";
@@ -346,7 +347,7 @@ describe("pool-gate parseConfig", () => {
   it("refuses broken JSON", () => expect(() => parseConfig("{ rules: ")).toThrow());
 });
 
-// The hook as Claude Code runs it: hooks/pool-gate.sh in a plugin root with a build.
+// The hook as Claude Code runs it: hooks/pool-gate.mjs in a plugin root with a build.
 describe("pool-gate hook (real processes)", () => {
   const dirs: string[] = [];
   const tmp = (prefix: string) => {
@@ -360,16 +361,12 @@ describe("pool-gate hook (real processes)", () => {
     bin = tmp("wf-gate-bin-");
     fs.symlinkSync(process.execPath, path.join(bin, "node"));
     for (const d of ["hooks", "scripts", "build"]) fs.mkdirSync(path.join(plugin, d));
-    fs.copyFileSync(
-      path.join(SRC, "..", "hooks", "pool-gate.sh"),
-      path.join(plugin, "hooks", "pool-gate.sh"),
-    );
+    copyHook(path.join(plugin, "hooks"), "pool-gate");
     fs.copyFileSync(
       path.join(SRC, "..", "scripts", "wf-run"),
       path.join(plugin, "scripts", "wf-run"),
     );
-    for (const f of ["hooks/pool-gate.sh", "scripts/wf-run"])
-      fs.chmodSync(path.join(plugin, f), 0o755);
+    fs.chmodSync(path.join(plugin, "scripts", "wf-run"), 0o755);
     for (const name of ["pool-gate-hook", "wf-run"])
       await build({
         entryPoints: [path.join(SRC, `${name}.ts`)],
@@ -408,7 +405,7 @@ describe("pool-gate hook (real processes)", () => {
     ...extra,
   });
   function hook(cwd: string, command: string, env = cleanEnv(), root = plugin) {
-    const r = spawnSync(path.join(root, "hooks", "pool-gate.sh"), [], {
+    const r = spawnSync(process.execPath, [path.join(root, "hooks", "pool-gate.mjs")], {
       input: JSON.stringify({ tool_name: "Bash", tool_input: { command, description: "d" }, cwd }),
       env,
       encoding: "utf8",
@@ -509,12 +506,7 @@ describe("pool-gate hook (real processes)", () => {
 
   it("no build → the command passes, one stderr line", () => {
     const bare = tmp("wf-gate-bare-");
-    fs.mkdirSync(path.join(bare, "hooks"));
-    fs.copyFileSync(
-      path.join(plugin, "hooks", "pool-gate.sh"),
-      path.join(bare, "hooks", "pool-gate.sh"),
-    );
-    fs.chmodSync(path.join(bare, "hooks", "pool-gate.sh"), 0o755);
+    copyHook(path.join(bare, "hooks"), "pool-gate");
     const r = hook(project(realCfg()), "node -e 1", cleanEnv(), bare);
     expect(r).toMatchObject({ code: 0, stdout: "" });
     expect(r.stderr).toMatch(/^pool-gate: .*missing \(npm run build\) — command passes as is\n$/);
@@ -596,17 +588,22 @@ describe("pool-gate hook (real processes)", () => {
       hookSpecificOutput: { permissionDecision?: string; updatedInput: { command: string } };
     };
 
-  it("no pool-gate.yaml → node is never started", () => {
-    const mark = path.join(tmp("wf-gate-mark-"), "node-ran");
-    const dir = stubBin("node", `touch '${mark}'\nexec '${process.execPath}' "$@"`);
-    const env = { ...cleanEnv(), PATH: barePath(dir) };
-    expect(hook(path.join(project(), "sub"), "haxe b.hxml", env)).toEqual({
+  it("no pool-gate.yaml → the gate is never started", () => {
+    const mark = path.join(tmp("wf-gate-mark-"), "gate-ran");
+    const stub = tmp("wf-gate-stub-");
+    copyHook(path.join(stub, "hooks"), "pool-gate");
+    fs.mkdirSync(path.join(stub, "build"));
+    fs.writeFileSync(
+      path.join(stub, "build", "pool-gate-hook.js"),
+      `require("node:fs").writeFileSync(${JSON.stringify(mark)}, "");`,
+    );
+    expect(hook(path.join(project(), "sub"), "haxe b.hxml", cleanEnv(), stub)).toEqual({
       code: 0,
       stdout: "",
       stderr: "",
     });
     expect(fs.existsSync(mark)).toBe(false);
-    expect(hook(project(realCfg()), "node -e 1", env).stdout).toContain("wf-run");
+    expect(hook(project(realCfg()), "node -e 1", cleanEnv(), stub).code).toBe(0);
     expect(fs.existsSync(mark)).toBe(true);
   });
 

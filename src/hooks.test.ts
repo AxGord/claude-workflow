@@ -9,7 +9,7 @@ const HOOKS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "
 
 /** Run a hook script with a sandboxed HOME / STATE_DIR / plugin root; its $PPID is this process. */
 function runHook(script: string, env: Record<string, string>, payload: object = {}): string {
-  const r = spawnSync("bash", [path.join(HOOKS, script)], {
+  const r = spawnSync(process.execPath, [path.join(HOOKS, script)], {
     input: JSON.stringify(payload) + "\n",
     env: { ...process.env, ...env, CLAUDE_SKILLS_DIR: "" },
     encoding: "utf8",
@@ -19,7 +19,7 @@ function runHook(script: string, env: Record<string, string>, payload: object = 
 }
 
 async function deadPid(): Promise<number> {
-  const child = spawn("true");
+  const child = spawn(process.execPath, ["-e", ""]);
   await new Promise(r => child.on("exit", r));
   return child.pid!;
 }
@@ -47,7 +47,7 @@ describe("hooks", () => {
     return env;
   }
 
-  it("workflow-start.sh drops context-epoch markers of dead pids, keeps live ones and its own", async () => {
+  it("workflow-start.mjs drops context-epoch markers of dead pids, keeps live ones and its own", async () => {
     const env = sandbox();
     const dead = await deadPid();
     const live = process.ppid; // alive, and not the hook's parent
@@ -55,7 +55,7 @@ describe("hooks", () => {
       fs.writeFileSync(path.join(env.STATE_DIR, `context-epoch-${pid}`), "1.1\n");
     fs.writeFileSync(path.join(env.STATE_DIR, "context-epoch-notapid"), "x");
 
-    runHook("workflow-start.sh", env);
+    runHook("workflow-start.mjs", env);
 
     const left = fs
       .readdirSync(env.STATE_DIR)
@@ -82,7 +82,7 @@ describe("hooks", () => {
   const read = (stateDir: string, id: string) =>
     JSON.parse(fs.readFileSync(path.join(stateDir, `${id}.json`), "utf8"));
 
-  it("workflow-cleanup.sh suspends this process's sessions and their children (stamped with the ending conversation), ends none", () => {
+  it("workflow-cleanup.mjs suspends this process's sessions and their children (stamped with the ending conversation), ends none", () => {
     const env = sandbox();
     // a ledger-cli stub: nothing may be handed to it any more — no session ends here
     const argsFile = path.join(env.STATE_DIR, "..", "ledger-args");
@@ -102,7 +102,7 @@ describe("hooks", () => {
     write(session("cccc3333", { context: { claude_code_pid: 1 } }));
     fs.writeFileSync(path.join(env.STATE_DIR, `claude-session-${process.pid}`), "conv-9\n");
 
-    runHook("workflow-cleanup.sh", env, { session_id: "conv-9", reason: "prompt_input_exit" });
+    runHook("workflow-cleanup.mjs", env, { session_id: "conv-9", reason: "prompt_input_exit" });
 
     for (const id of ["aaaa1111", "bbbb2222"]) {
       const s = read(env.STATE_DIR, id);
@@ -117,7 +117,7 @@ describe("hooks", () => {
     expect(fs.existsSync(path.join(env.STATE_DIR, `claude-session-${process.pid}`))).toBe(false);
   });
 
-  it("workflow-start.sh records the conversation id and, on resume, lists that conversation's suspended root sessions", () => {
+  it("workflow-start.mjs records the conversation id and, on resume, lists that conversation's suspended root sessions", () => {
     const env = sandbox();
     const write = writer(env.STATE_DIR);
     const at = { suspended_at: "2026-10-28T00:00:00.000Z" };
@@ -136,7 +136,7 @@ describe("hooks", () => {
     write(session("cccc3333", { ...at, claude_session_id: "other" }));
     write(session("dddd4444", { claude_session_id: "conv-9" }));
 
-    const out = runHook("workflow-start.sh", env, { session_id: "conv-9", source: "resume" });
+    const out = runHook("workflow-start.mjs", env, { session_id: "conv-9", source: "resume" });
     expect(
       fs.readFileSync(path.join(env.STATE_DIR, `claude-session-${process.pid}`), "utf8").trim(),
     ).toBe("conv-9");
@@ -148,7 +148,7 @@ describe("hooks", () => {
     expect(out).not.toContain("cccc3333");
     expect(out).not.toContain("dddd4444");
 
-    const fresh = runHook("workflow-start.sh", env, { session_id: "conv-9", source: "startup" });
+    const fresh = runHook("workflow-start.mjs", env, { session_id: "conv-9", source: "startup" });
     expect(fresh).not.toContain("aaaa1111");
     expect(fresh).toContain("Call mcp__plugin_workflow_wf__start");
   });
@@ -167,7 +167,7 @@ if (out) console.log(out);`,
     return argsFile;
   }
 
-  it("workflow-start.sh on resume has the session CLI pick the conversation's sessions up for this process", () => {
+  it("workflow-start.mjs on resume has the session CLI pick the conversation's sessions up for this process", () => {
     const env = sandbox();
     const argsFile = stubCli(env, {
       pickup: "WORKFLOW SESSIONS PICKED UP\n  picked up: aaaa1111 @ w @ s",
@@ -178,7 +178,7 @@ if (out) console.log(out);`,
         claude_session_id: "conv-9",
       }),
     );
-    const out = runHook("workflow-start.sh", env, { session_id: "conv-9", source: "resume" });
+    const out = runHook("workflow-start.mjs", env, { session_id: "conv-9", source: "resume" });
     expect(JSON.parse(fs.readFileSync(argsFile, "utf8"))).toEqual([
       "pickup",
       env.STATE_DIR,
@@ -189,7 +189,7 @@ if (out) console.log(out);`,
     expect(out).not.toContain("→ mcp__plugin_workflow_wf__resume");
   });
 
-  it("workflow-start.sh on resume falls back to listing the suspended roots when the CLI picked nothing up", () => {
+  it("workflow-start.mjs on resume falls back to listing the suspended roots when the CLI picked nothing up", () => {
     const env = sandbox();
     stubCli(env, {});
     writer(env.STATE_DIR)(
@@ -198,16 +198,16 @@ if (out) console.log(out);`,
         claude_session_id: "conv-9",
       }),
     );
-    const out = runHook("workflow-start.sh", env, { session_id: "conv-9", source: "resume" });
+    const out = runHook("workflow-start.mjs", env, { session_id: "conv-9", source: "resume" });
     expect(out).toContain(
       'aaaa1111: w @ s → mcp__plugin_workflow_wf__resume({ session_id: "aaaa1111" })',
     );
   });
 
-  it("workflow-start.sh on compact prints this process's active sessions after the context-cleared line", () => {
+  it("workflow-start.mjs on compact prints this process's active sessions after the context-cleared line", () => {
     const env = sandbox();
     const argsFile = stubCli(env, { active: "ACTIVE WORKFLOW SESSIONS\n  aaaa1111: w @ s" });
-    const out = runHook("workflow-start.sh", env, { session_id: "conv-9", source: "compact" });
+    const out = runHook("workflow-start.mjs", env, { session_id: "conv-9", source: "compact" });
     expect(JSON.parse(fs.readFileSync(argsFile, "utf8"))).toEqual([
       "active",
       env.STATE_DIR,
@@ -218,7 +218,7 @@ if (out) console.log(out);`,
 
     const none = sandbox();
     stubCli(none, {});
-    expect(runHook("workflow-start.sh", none, { source: "compact" }).trim()).toBe(
+    expect(runHook("workflow-start.mjs", none, { source: "compact" }).trim()).toBe(
       "Context was cleared. Call status() to check for active session and restore context.",
     );
   });

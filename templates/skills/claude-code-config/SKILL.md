@@ -334,6 +334,15 @@ Workaround: invoke through a wrapper that bypasses the rewriter (e.g. an explici
 
 **Fix**: One hook entry per event. Inspect stdin JSON inside that single script/command and branch on `tool_name` or other fields to dispatch logic. This guarantees deterministic ordering because it's a single process.
 
+## A Hook Command on Windows Runs in Git Bash, Else PowerShell
+
+**Wrong assumption**: a shell-form hook `command` always runs under `sh -c`.
+**Correct** (hooks reference): `sh -c` on macOS and Linux, Git Bash on Windows, PowerShell when Git Bash is not installed; the `shell` field picks one. Git's `sh.exe` is not on a plain Windows PATH, so `[ -f … ] || exec x.sh` fails there.
+
+**Placeholders** (plugin manifest reference, "Where each variable resolves"): `${CLAUDE_PLUGIN_ROOT}` is substituted inline anywhere in a hook's `command` and `args`, and also exported to the hook's environment. On Windows a substituted path uses forward slashes, except in exec form and under PowerShell, where it keeps native backslashes.
+
+**Portable form**: `node -e "<js>" <name> [args]`, the JS free of `$`, backticks, double quotes and `/` (Git Bash rewrites `/`-led arguments into Windows paths), reading `process.env.CLAUDE_PLUGIN_ROOT` so no shell re-parses a substituted path. Exec form (`args`) skips the shell; a release before it ignores `args`. A hook's parent is the shell, not Claude Code, wherever the shell does not replace itself (Git Bash, PowerShell, cmd.exe): walk up past shell processes to key anything by Claude Code's pid.
+
 ## Usage-Limit Stops: StopFailure, autoContinueAtUsageLimit, and the Session Messaging Socket
 
 **Wrong assumption**: A turn that ends because the API itself returned an error (usage limit / 429, overloaded, auth, billing…) fires `Stop` or `Notification` like a normal turn end.
@@ -398,8 +407,8 @@ always read them with `// empty` and branch on non-empty:
 - `vim.mode`, `agent.name`, `session_name`, `remote.session_id`, `pr.{number,url,review_state,kind}`, `worktree.{name,path,...}`
 
 Workflow batches can use that input when a linked dispatcher, driver or worker stops
-without reset text. Set `statusLine.command` to the absolute path to the installed
-`hooks/workflow-limit-statusline.sh`, followed by the existing renderer and its
+without reset text. Set `statusLine.command` to `node` and the absolute path to the installed
+`hooks/workflow-limit-statusline.mjs` (the `.sh` beside it still runs it for an older setting), followed by the existing renderer and its
 arguments if any. The wrapper forwards the JSON to the renderer and records the
 exhausted window for the owning conversation's linked stops.
 

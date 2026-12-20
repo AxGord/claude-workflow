@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// PreToolUse(Bash) hook entry (`hooks/pool-gate.sh` → build/pool-gate-hook.js): reads the
+// PreToolUse(Bash) hook entry (`hooks/pool-gate.mjs` → build/pool-gate-hook.js): reads the
 // hook payload on stdin, prints a rewrite or a refusal on stdout, or nothing. Never fails the
 // tool call: any error is one stderr line and the command passes as it is.
 import fs from "node:fs";
@@ -11,6 +11,7 @@ interface Payload {
   readonly tool_input?: { readonly command?: unknown } & Record<string, unknown>;
   readonly cwd?: string;
   readonly agent_type?: unknown;
+  readonly permission_mode?: unknown;
 }
 
 function main(): void {
@@ -33,6 +34,18 @@ function main(): void {
     process.stderr.write(l + "\n"),
   );
   if (!out) return;
+  // Auto mode refuses a rewritten call that carries no allow, and only RTK's verdict can vouch for the
+  // user's allow rules: without it the command passes unchanged, outside the pool.
+  if (
+    out.updatedInput &&
+    out.permissionDecision !== "allow" &&
+    payload.permission_mode === "auto"
+  ) {
+    process.stderr.write(
+      "pool-gate: auto mode refuses a rewrite this gate cannot allow — the command runs as is, outside the pool\n",
+    );
+    return;
+  }
   process.stdout.write(
     JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", ...out } }) + "\n",
   );

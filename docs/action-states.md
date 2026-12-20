@@ -320,7 +320,7 @@ Size a range's `max` from a measurement of held against used (`LC_ALL=C ps`), no
 
 #### Pool gate — agents' heavy Bash commands through the pool
 
-Agents do not call `wf-run` themselves. The plugin's PreToolUse(Bash) hook (`hooks/pool-gate.sh` → `build/pool-gate-hook.js`) rewrites a command the project marks heavy into `<plugin>/scripts/wf-run --fail-open --threads <N|MIN-MAX> --label '<command>' -- <shell> -c '<command>'` (absolute path, not `PATH`; `<shell>` = the Bash tool's `$SHELL` when it is sh/bash/zsh/dash/ksh, else `sh`).
+Agents do not call `wf-run` themselves. The plugin's PreToolUse(Bash) hook (`hooks/pool-gate.mjs` → `build/pool-gate-hook.js`) rewrites a command the project marks heavy into `<plugin>/scripts/wf-run --fail-open --threads <N|MIN-MAX> --label '<command>' -- <shell> -c '<command>'` (absolute path, not `PATH`; `<shell>` = the Bash tool's `$SHELL` when it is sh/bash/zsh/dash/ksh, else `sh`).
 
 What is heavy is decided ONLY by the project's `.claude/workflows/pool-gate.yaml`, the nearest one from the directory the command runs in up to the git root (none outside a git repo). That directory is the call's cwd, moved by the command's leading `cd <dir>` segments joined by `&&`, `;` or a newline: `cd /tmp/wf-X && npx vitest run …` is judged by `/tmp/wf-X`'s config, not by the project the session started in.
 
@@ -328,7 +328,7 @@ What is heavy is decided ONLY by the project's `.claude/workflows/pool-gate.yaml
 - A directory with no config (outside a git repo, or a repo without one) falls back to the call's cwd's config, its `deny` rules included.
 - The `deny` rules of the call's cwd's own config (the session's project) apply even when the target has a config of its own, so `cd /tmp/wf-X && git stash` is refused by the session project's `git stash` deny. Which command is heavy, and its share, follow the target's config alone, and a deny in either config refuses.
 - No config, or no rule hit → the command is untouched and the hook says nothing.
-- The no-config case is decided in the shell script itself (no node started), so a project without a `pool-gate.yaml` pays a few milliseconds per Bash call (a command that starts with `cd` always goes to node, which resolves the target).
+- The no-config case is decided in the hook script itself (no gate process started), so a project without a `pool-gate.yaml` pays one node start per Bash call (a command that starts with `cd` always goes to the gate, which resolves the target).
 
 Example (a sample — the plugin creates no project config):
 
@@ -377,7 +377,7 @@ Example (a sample — the plugin creates no project config):
 - **Output**: unchanged — `wf-run` writes only to stderr (waits, progress) and exits with the command's code.
   - The gate passes no `--wait-timeout`, so a busy pool means a wait, never exit 75.
   - A Bash call that reaches its own timeout while waiting is moved to the background like any long command, not killed.
-- **Never breaks Bash**: no node, no build, a broken `pool-gate.yaml` or any error in the gate → the command passes as it is plus one stderr line.
+- **Never breaks Bash**: no build, a broken `pool-gate.yaml` or any error in the gate → the command passes as it is plus one stderr line.
   - `--fail-open` does the same for the pool: a pool `wf-run` cannot use (an unwritable or uncreatable `$WF_POOL_DIR` — a sandbox, a read-only `~/.claude` —, a broken `config.yaml`, a lock it cannot take) runs the command without a lease, `WF_THREADS` = the smallest share asked, plus one stderr line.
   - Busy is not a failure: it waits.
 - **With RTK**: Claude Code (2.1.312) keeps the LAST `updatedInput` of parallel PreToolUse hooks, which is almost always this gate's — RTK's own rewrite of the same command would be lost.
@@ -387,6 +387,7 @@ Example (a sample — the plugin creates no project config):
     - 2 (a deny matched) → the gate leaves the whole command alone, so Claude Code's deny sees the original line;
     - anything else → the body as it is.
   - Without `rtk` there is no decision: the usual permission flow checks the rewritten line.
+  - In auto mode (`permission_mode: "auto"`) a rewrite without that allow is refused, so the gate does not rewrite: the command runs as is, outside the pool, with one stderr line.
 - **Never add an allow rule for `…/scripts/wf-run`**: `Bash(<plugin>/scripts/wf-run:*)` would allow ANY chain wrapped behind it, and the path changes with every plugin version anyway.
 - **Limits**:
   - the inner `<shell> -c` does not get the Bash tool's shell snapshot (aliases, functions, `setopt`);

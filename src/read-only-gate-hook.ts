@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// PreToolUse(Bash) hook entry (`hooks/read-only-gate.sh` → build/read-only-gate-hook.js): reads the
+// PreToolUse(Bash) hook entry (`hooks/read-only-gate.mjs` → build/read-only-gate-hook.js): reads the
 // payload on stdin; a call by a read-only agent type that would write is denied on stdout, else it
 // runs unchanged — with the project's read-only env exported, and the rewrite explicitly allowed,
 // only when a segment starts with a project reader and every other segment is a harmless default;

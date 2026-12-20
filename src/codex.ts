@@ -55,7 +55,7 @@ export interface CodexRunSpec {
   readonly cwd: string;
   /** Directories writable beside `cwd` (the git common dir, the pool dir, a log dir). */
   readonly addDirs: readonly string[];
-  /** The plugin root: its `build/index.js` is the MCP server, its `hooks/codex-gate.sh` the gate. */
+  /** The plugin root: its `build/index.js` is the MCP server, its `hooks/codex-gate.mjs` the gate. */
   readonly pluginRoot: string;
   /** The env of the engine's MCP server inside Codex (`WF_OWNER_PID` and the engine's dirs). */
   readonly mcpEnv: Readonly<Record<string, string>>;
@@ -72,7 +72,7 @@ export interface CodexRunSpec {
 
 /** The `codex exec` argv of a stage run; the prompt goes on stdin (`-`). */
 export function codexExecArgs(spec: CodexRunSpec): string[] {
-  const gate = path.join(spec.pluginRoot, "hooks", "codex-gate.sh");
+  const gate = `node "${path.join(spec.pluginRoot, "hooks", "codex-gate.mjs")}"`;
   const server = path.join(spec.pluginRoot, "build", "index.js");
   const env = Object.entries(spec.mcpEnv)
     .map(([k, v]) => `${k}=${tomlString(v)}`)

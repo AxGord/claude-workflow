@@ -265,7 +265,7 @@ describe("codex exec argv and events", () => {
     expect(args.slice(0, 4)).toEqual(["exec", "--json", "-m", "gpt-6-luna"]);
     expect(args).toContain("workspace-write");
     expect(args).toContain(
-      'hooks.PreToolUse=[{matcher="*",hooks=[{type="command",command="/plug/hooks/codex-gate.sh"}]}]',
+      'hooks.PreToolUse=[{matcher="*",hooks=[{type="command",command="node \\"/plug/hooks/codex-gate.mjs\\""}]}]',
     );
     expect(args).toContain('mcp_servers.wf.env={WF_OWNER_PID="9"}');
     expect(args).toContain('mcp_servers.wf.env_vars=["ANYPARSE_X","FOO"]');

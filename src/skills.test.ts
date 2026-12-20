@@ -583,7 +583,7 @@ describe("the hook and wf-skills on a scratch HOME, built as installed", () => {
     delete env.CLAUDE_SKILLS_DIR;
     delete env.ZED_ENVIRONMENT;
     const hook = (): string => {
-      const r = spawnSync("bash", [path.join(root, "hooks", "workflow-start.sh")], {
+      const r = spawnSync(process.execPath, [path.join(root, "hooks", "workflow-start.mjs")], {
         input: `${JSON.stringify({ source: "startup", session_id: "c1", cwd: base })}\n`,
         env,
         encoding: "utf8",

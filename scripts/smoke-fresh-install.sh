@@ -314,7 +314,7 @@ fi
 printf '{"session_id":"smoke-conv-%s","source":"startup","cwd":"%s","transcript_path":""}\n' "$$" "$PROJ" >"$T/hook-in.json"
 fresh git -C "$PROJ" init -q 2>/dev/null
 RUN_IN=$T/hook-in.json
-runlog "$LOGS/hook.log" in_dir "$PROJ" CLAUDE_PLUGIN_ROOT="$CLONE" "$CLONE/hooks/workflow-start.sh"
+runlog "$LOGS/hook.log" in_dir "$PROJ" CLAUDE_PLUGIN_ROOT="$CLONE" node "$CLONE/hooks/workflow-start.mjs"
 RUN_IN=/dev/null
 want=$(ls -d "$CLONE"/templates/skills/*/ "$CLONE"/templates/skills-stack/*/ | wc -l | tr -d ' ')
 got=$(ls -d "$FHOME"/.claude/skills/*/ 2>/dev/null | wc -l | tr -d ' ')

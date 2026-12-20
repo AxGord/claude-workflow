@@ -4,7 +4,7 @@
 // (out of scope, named in the README: a path-prefixed reader such as `./ls`, a flag injected by an
 // inherited variable, a reader that is itself scripted). The guarantees are the type's tool list (no
 // Edit/Write), the project's CLI read-only env, and this allow list. Pure but for `fs` in
-// `findReadOnlyConfig`; `hooks/read-only-gate.sh` → `build/read-only-gate-hook.js` is the entry.
+// `findReadOnlyConfig`; `hooks/read-only-gate.mjs` → `build/read-only-gate-hook.js` is the entry.
 
 import fs from "node:fs";
 import os from "node:os";

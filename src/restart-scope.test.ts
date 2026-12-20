@@ -11,7 +11,7 @@ describe("land restart scope", () => {
   it.each([
     ["tests", ["src/engine.test.ts"], false],
     ["pane", ["hooks/plan-pane.tsx", "hooks/pane-view.ts"], false],
-    ["hook", ["hooks/session-start.sh", "build/session-start-hook.js"], false],
+    ["hook", ["hooks/session-start.mjs", "build/session-start-hook.js"], false],
     ["server", ["src/engine.ts"], true],
     ["agent", ["agents/driver.md"], true],
     ["template", ["templates/batch.yaml"], true],

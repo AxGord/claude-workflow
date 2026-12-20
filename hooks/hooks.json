@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ ! -f \"${CLAUDE_PLUGIN_ROOT}\"/hooks/workflow-start.sh ] || exec \"${CLAUDE_PLUGIN_ROOT}\"/hooks/workflow-start.sh",
+            "command": "node -e \"const p=require('path'),r=process.env.CLAUDE_PLUGIN_ROOT,f=r&&p.join(r,'hooks',process.argv[1]+'.mjs');f&&require('fs').existsSync(f)&&import(require('url').pathToFileURL(f).href)\" workflow-start",
             "timeout": 30
           }
         ]
@@ -17,7 +17,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ ! -f \"${CLAUDE_PLUGIN_ROOT}\"/hooks/workflow-cleanup.sh ] || exec \"${CLAUDE_PLUGIN_ROOT}\"/hooks/workflow-cleanup.sh"
+            "command": "node -e \"const p=require('path'),r=process.env.CLAUDE_PLUGIN_ROOT,f=r&&p.join(r,'hooks',process.argv[1]+'.mjs');f&&require('fs').existsSync(f)&&import(require('url').pathToFileURL(f).href)\" workflow-cleanup"
           }
         ]
       }
@@ -27,7 +27,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ ! -f \"${CLAUDE_PLUGIN_ROOT}\"/hooks/workflow-turn.sh ] || exec \"${CLAUDE_PLUGIN_ROOT}\"/hooks/workflow-turn.sh running",
+            "command": "node -e \"const p=require('path'),r=process.env.CLAUDE_PLUGIN_ROOT,f=r&&p.join(r,'hooks',process.argv[1]+'.mjs');f&&require('fs').existsSync(f)&&import(require('url').pathToFileURL(f).href)\" workflow-turn running",
             "timeout": 10
           }
         ]
@@ -38,7 +38,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ ! -f \"${CLAUDE_PLUGIN_ROOT}\"/hooks/workflow-turn.sh ] || exec \"${CLAUDE_PLUGIN_ROOT}\"/hooks/workflow-turn.sh ended",
+            "command": "node -e \"const p=require('path'),r=process.env.CLAUDE_PLUGIN_ROOT,f=r&&p.join(r,'hooks',process.argv[1]+'.mjs');f&&require('fs').existsSync(f)&&import(require('url').pathToFileURL(f).href)\" workflow-turn ended",
             "timeout": 10
           }
         ]
@@ -49,7 +49,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ ! -f \"${CLAUDE_PLUGIN_ROOT}\"/hooks/workflow-turn.sh ] || exec \"${CLAUDE_PLUGIN_ROOT}\"/hooks/workflow-turn.sh running",
+            "command": "node -e \"const p=require('path'),r=process.env.CLAUDE_PLUGIN_ROOT,f=r&&p.join(r,'hooks',process.argv[1]+'.mjs');f&&require('fs').existsSync(f)&&import(require('url').pathToFileURL(f).href)\" workflow-turn running",
             "timeout": 10
           }
         ]
@@ -59,7 +59,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ ! -f \"${CLAUDE_PLUGIN_ROOT}\"/hooks/workflow-limit-stop.sh ] || exec \"${CLAUDE_PLUGIN_ROOT}\"/hooks/workflow-limit-stop.sh",
+            "command": "node -e \"const p=require('path'),r=process.env.CLAUDE_PLUGIN_ROOT,f=r&&p.join(r,'hooks',process.argv[1]+'.mjs');f&&require('fs').existsSync(f)&&import(require('url').pathToFileURL(f).href)\" workflow-limit-stop",
             "timeout": 10
           }
         ]
@@ -70,12 +70,12 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ ! -f \"${CLAUDE_PLUGIN_ROOT}\"/hooks/agent-cap-gate.sh ] || exec \"${CLAUDE_PLUGIN_ROOT}\"/hooks/agent-cap-gate.sh",
+            "command": "node -e \"const p=require('path'),r=process.env.CLAUDE_PLUGIN_ROOT,f=r&&p.join(r,'hooks',process.argv[1]+'.mjs');f&&require('fs').existsSync(f)&&import(require('url').pathToFileURL(f).href)\" agent-cap-gate",
             "timeout": 10
           },
           {
             "type": "command",
-            "command": "[ ! -f \"${CLAUDE_PLUGIN_ROOT}\"/hooks/tool-gate.sh ] || exec \"${CLAUDE_PLUGIN_ROOT}\"/hooks/tool-gate.sh",
+            "command": "node -e \"const p=require('path'),r=process.env.CLAUDE_PLUGIN_ROOT,f=r&&p.join(r,'hooks',process.argv[1]+'.mjs');f&&require('fs').existsSync(f)&&import(require('url').pathToFileURL(f).href)\" tool-gate",
             "timeout": 10
           }
         ]
@@ -86,7 +86,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ ! -f \"${CLAUDE_PLUGIN_ROOT}\"/hooks/subagent-stop-gate.sh ] || exec \"${CLAUDE_PLUGIN_ROOT}\"/hooks/subagent-stop-gate.sh",
+            "command": "node -e \"const p=require('path'),r=process.env.CLAUDE_PLUGIN_ROOT,f=r&&p.join(r,'hooks',process.argv[1]+'.mjs');f&&require('fs').existsSync(f)&&import(require('url').pathToFileURL(f).href)\" subagent-stop-gate",
             "timeout": 10
           }
         ]
@@ -98,7 +98,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ ! -f \"${CLAUDE_PLUGIN_ROOT}\"/hooks/agent-cap-gate.sh ] || exec \"${CLAUDE_PLUGIN_ROOT}\"/hooks/agent-cap-gate.sh",
+            "command": "node -e \"const p=require('path'),r=process.env.CLAUDE_PLUGIN_ROOT,f=r&&p.join(r,'hooks',process.argv[1]+'.mjs');f&&require('fs').existsSync(f)&&import(require('url').pathToFileURL(f).href)\" agent-cap-gate",
             "timeout": 10
           }
         ]
@@ -108,17 +108,17 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ ! -f \"${CLAUDE_PLUGIN_ROOT}\"/hooks/pool-gate.sh ] || exec \"${CLAUDE_PLUGIN_ROOT}\"/hooks/pool-gate.sh",
+            "command": "node -e \"const p=require('path'),r=process.env.CLAUDE_PLUGIN_ROOT,f=r&&p.join(r,'hooks',process.argv[1]+'.mjs');f&&require('fs').existsSync(f)&&import(require('url').pathToFileURL(f).href)\" pool-gate",
             "timeout": 10
           },
           {
             "type": "command",
-            "command": "[ ! -f \"${CLAUDE_PLUGIN_ROOT}\"/hooks/read-only-gate.sh ] || exec \"${CLAUDE_PLUGIN_ROOT}\"/hooks/read-only-gate.sh",
+            "command": "node -e \"const p=require('path'),r=process.env.CLAUDE_PLUGIN_ROOT,f=r&&p.join(r,'hooks',process.argv[1]+'.mjs');f&&require('fs').existsSync(f)&&import(require('url').pathToFileURL(f).href)\" read-only-gate",
             "timeout": 10
           },
           {
             "type": "command",
-            "command": "[ ! -f \"${CLAUDE_PLUGIN_ROOT}\"/hooks/tool-gate.sh ] || exec \"${CLAUDE_PLUGIN_ROOT}\"/hooks/tool-gate.sh",
+            "command": "node -e \"const p=require('path'),r=process.env.CLAUDE_PLUGIN_ROOT,f=r&&p.join(r,'hooks',process.argv[1]+'.mjs');f&&require('fs').existsSync(f)&&import(require('url').pathToFileURL(f).href)\" tool-gate",
             "timeout": 10
           }
         ]
@@ -128,7 +128,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ ! -f \"${CLAUDE_PLUGIN_ROOT}\"/hooks/tool-gate.sh ] || exec \"${CLAUDE_PLUGIN_ROOT}\"/hooks/tool-gate.sh",
+            "command": "node -e \"const p=require('path'),r=process.env.CLAUDE_PLUGIN_ROOT,f=r&&p.join(r,'hooks',process.argv[1]+'.mjs');f&&require('fs').existsSync(f)&&import(require('url').pathToFileURL(f).href)\" tool-gate",
             "timeout": 10
           }
         ]
@@ -138,7 +138,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ ! -f \"${CLAUDE_PLUGIN_ROOT}\"/hooks/read-only-gate.sh ] || exec \"${CLAUDE_PLUGIN_ROOT}\"/hooks/read-only-gate.sh",
+            "command": "node -e \"const p=require('path'),r=process.env.CLAUDE_PLUGIN_ROOT,f=r&&p.join(r,'hooks',process.argv[1]+'.mjs');f&&require('fs').existsSync(f)&&import(require('url').pathToFileURL(f).href)\" read-only-gate",
             "timeout": 10
           }
         ]
@@ -148,7 +148,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ ! -f \"${CLAUDE_PLUGIN_ROOT}\"/hooks/trust-write-gate.sh ] || exec \"${CLAUDE_PLUGIN_ROOT}\"/hooks/trust-write-gate.sh",
+            "command": "node -e \"const p=require('path'),r=process.env.CLAUDE_PLUGIN_ROOT,f=r&&p.join(r,'hooks',process.argv[1]+'.mjs');f&&require('fs').existsSync(f)&&import(require('url').pathToFileURL(f).href)\" trust-write-gate",
             "timeout": 10
           }
         ]
@@ -158,7 +158,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ ! -f \"${CLAUDE_PLUGIN_ROOT}\"/hooks/knowledge-write-gate.sh ] || exec \"${CLAUDE_PLUGIN_ROOT}\"/hooks/knowledge-write-gate.sh",
+            "command": "node -e \"const p=require('path'),r=process.env.CLAUDE_PLUGIN_ROOT,f=r&&p.join(r,'hooks',process.argv[1]+'.mjs');f&&require('fs').existsSync(f)&&import(require('url').pathToFileURL(f).href)\" knowledge-write-gate",
             "timeout": 10
           }
         ]
@@ -168,7 +168,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ ! -f \"${CLAUDE_PLUGIN_ROOT}\"/hooks/queue-write-gate.sh ] || exec \"${CLAUDE_PLUGIN_ROOT}\"/hooks/queue-write-gate.sh",
+            "command": "node -e \"const p=require('path'),r=process.env.CLAUDE_PLUGIN_ROOT,f=r&&p.join(r,'hooks',process.argv[1]+'.mjs');f&&require('fs').existsSync(f)&&import(require('url').pathToFileURL(f).href)\" queue-write-gate",
             "timeout": 10
           }
         ]

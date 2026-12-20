@@ -309,7 +309,7 @@ describe("the README is a landing page, the reference lives on the site", () => 
       "workflow:driver",
       "workflow:recon",
       "workflow:reviewer",
-      "hooks/read-only-gate.sh",
+      "hooks/read-only-gate.mjs",
       "What this gate is and is not",
     ])
       expect(queue, t).toContain(t);

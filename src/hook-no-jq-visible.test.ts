@@ -9,65 +9,67 @@ const HOOK = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   "..",
   "hooks",
-  "workflow-start.sh",
+  "workflow-start.mjs",
 );
 
-describe("workflow-start.sh without jq", () => {
+describe("workflow-start.mjs without jq", () => {
   const dirs: string[] = [];
   afterEach(() => {
     for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true });
   });
 
-  /** A PATH directory holding every tool of /bin and /usr/bin except jq. */
-  function pathWithoutJq(root: string): string {
-    const bin = path.join(root, "bin");
-    fs.mkdirSync(bin);
-    for (const dir of ["/bin", "/usr/bin"])
-      for (const name of fs.existsSync(dir) ? fs.readdirSync(dir) : []) {
-        if (name === "jq" || fs.existsSync(path.join(bin, name))) continue;
-        try {
-          fs.symlinkSync(path.join(dir, name), path.join(bin, name));
-        } catch {
-          /* a racing duplicate */
-        }
-      }
-    return bin;
-  }
-
-  it("says visibly that it skipped its work for lack of jq, naming jq", () => {
+  it("does its whole work on an empty PATH: no jq, no sh (its children run on its own node)", () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "wf-hook-nojq-"));
     dirs.push(root);
+    const bin = path.join(root, "bin");
+    fs.mkdirSync(bin);
     const env = {
       HOME: path.join(root, "home"),
+      USERPROFILE: path.join(root, "home"),
       STATE_DIR: path.join(root, "state"),
       CLAUDE_CONFIG_DIR: path.join(root, "config"),
       CLAUDE_PLUGIN_ROOT: path.join(root, "plugin"),
       CLAUDE_SKILLS_DIR: path.join(root, "skills"),
-      PATH: pathWithoutJq(root),
+      PATH: bin,
     };
     for (const d of [env.HOME, env.STATE_DIR, env.CLAUDE_CONFIG_DIR, env.CLAUDE_PLUGIN_ROOT])
       fs.mkdirSync(d, { recursive: true });
+    const at = "2026-10-28T00:00:00.000Z";
+    fs.writeFileSync(
+      path.join(env.STATE_DIR, "aaaa1111.json"),
+      JSON.stringify({
+        session_id: "aaaa1111",
+        claude_session_id: "abc123",
+        suspended_at: at,
+        active_frame: 0,
+        stack: [{ workflow: "batch", current_state: "collect" }],
+      }),
+    );
 
-    const r = spawnSync("/bin/bash", [HOOK], {
+    const r = spawnSync(process.execPath, [HOOK], {
       input: JSON.stringify({ source: "resume", session_id: "abc123" }) + "\n",
       env,
       encoding: "utf8",
     });
 
-    expect(r.status).toBe(0);
-    // the fresh-start line is still printed
-    expect(r.stdout).toContain("mcp__plugin_workflow_wf__start");
-    // the skipped plan resume, resume pickup and conversation stamp are said, with the way out
-    expect(r.stdout + r.stderr).toMatch(/jq/i);
-    expect(r.stdout).toMatch(/plan resume/);
-    expect(r.stdout).toMatch(/Install jq/);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stderr).toBe("");
+    // the conversation stamp and the resume listing, which once needed jq
+    expect(fs.readFileSync(path.join(env.STATE_DIR, `claude-session-${process.pid}`), "utf8")).toBe(
+      "abc123\n",
+    );
+    expect(r.stdout).toContain(
+      'aaaa1111: batch @ collect → mcp__plugin_workflow_wf__resume({ session_id: "aaaa1111" })',
+    );
+    expect(r.stdout).not.toMatch(/jq/i);
   });
 
-  it("is listed as an install prerequisite in README and the getting-started page", () => {
+  it("is no install prerequisite in README and the getting-started page: the hooks run on node alone", () => {
     const root = path.resolve(path.dirname(HOOK), "..");
-    for (const doc of ["README.md", path.join("docs", "getting-started.md")])
-      expect(fs.readFileSync(path.join(root, doc), "utf8"), doc).toMatch(
-        /Prerequisites[^\n]*\n?[^\n]*`jq`/,
-      );
+    for (const doc of ["README.md", path.join("docs", "getting-started.md")]) {
+      const text = fs.readFileSync(path.join(root, doc), "utf8");
+      expect(text, doc).toMatch(/Prerequisites[^\n]*Node\.js 22/);
+      expect(text, doc).not.toMatch(/`jq`[^\n]*on your `PATH`/);
+    }
   });
 });

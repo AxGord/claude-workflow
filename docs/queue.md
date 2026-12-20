@@ -111,7 +111,7 @@ The land takes a merge back with `git reset --keep` only while HEAD is still tha
 
 **Hand edits are refused**
 
-The plugin's PreToolUse hook (`hooks/queue-write-gate.sh`) denies an agent's `Write`, `Edit`, `MultiEdit` or Bash write of a queue file. The reason names `queue_add`, `queue_edit`, `queue_mark`, `queue_header` and `wf-queue`.
+The plugin's PreToolUse hook (`hooks/queue-write-gate.mjs`) denies an agent's `Write`, `Edit`, `MultiEdit` or Bash write of a queue file. The reason names `queue_add`, `queue_edit`, `queue_mark`, `queue_header` and `wf-queue`.
 
 - A queue file is a `.yaml` / `.yml` file directly in a `.claude/batch/` directory (the queue, a named queue, `<queue>.archive.yaml`), or any other existing `.yaml` / `.yml` file with a top-level `batch_size:` and `tasks:` (a queue of another repo, named by a full path).
 - Bash: a redirect onto it, `cp` / `mv` / `rm` / `touch` / `tee` / `sed -i`, `sh -c` bodies and heredocs fed to a shell. A read (`cat`, `grep`, `wf-queue <file> --header …`) passes, so do the MCP tools and `wf-queue`: they are no Edit or Write call and carry the file only as an argument.
@@ -834,7 +834,7 @@ On upgrade, `engine-task` retries the configured chain for any legacy wait. Afte
 - On `engine-task`, a Codex fix round runs `wf-codex` again with the `fix` row, including after a rebase conflict. A Claude rerun of that round uses the `fix` row's Claude fallback.
 - On `engine-task`, Codex workers run static checks and focused tests before committing. The host then runs the full leased check and returns any failure to the fix round.
 
-**The gates hold for Codex.** `wf-codex` points Codex's `hooks.PreToolUse` at `hooks/codex-gate.sh`. Codex sends Claude Code's payload shape with its own tools:
+**The gates hold for Codex.** `wf-codex` points Codex's `hooks.PreToolUse` at `hooks/codex-gate.mjs`. Codex sends Claude Code's payload shape with its own tools:
 
 | Codex call | Gates it meets |
 | --- | --- |
@@ -1103,7 +1103,7 @@ dispatcher:
   - `collect` absorbs `WAITING` lines and notifications, and relays a stray worker or reviewer line to that task's driver.
 - A Claude usage-limit stop from a root or nested campaign's linked dispatcher, a task driver, or a worker linked at the task's current step records a wake on the campaign. The workflow module submits it to the owning conversation after the five-hour or weekly reset, even when main was idle and the plan pane is closed.
   - The reset comes from Claude's stop text or an exhausted window's reported `resets_at`. If no reset is available, the wake waits `stale_task_after` minutes (default 60). A statusline update can refine a fallback that is still pending.
-  - To receive statusline resets, set `statusLine.command` in Claude Code settings to the absolute path to the installed `hooks/workflow-limit-statusline.sh`, followed by your existing statusline command and arguments if any. The wrapper passes Claude's JSON input to that command.
+  - To receive statusline resets, set `statusLine.command` in Claude Code settings to `node` and the absolute path to the installed `hooks/workflow-limit-statusline.mjs`, followed by your existing statusline command and arguments if any. The wrapper passes Claude's JSON input to that command.
   - Main verifies the link and sends `continue after Claude usage limit` to the dispatcher. The dispatcher wakes the task drivers, which wake their own workers. An owed dispatcher wake is covered by the same continuation.
 - A driver that ended with no last line (a notification that it finished, or "ended without delivering a report") is not gone: a driver waiting on its worker ends this way.
   - The dispatcher waits while `status` shows a STALE line or a linked worker, wakes only the driver, and spawns a fresh one from `driver_call` only after a `SendMessage` to the driver fails with an error.
@@ -1172,7 +1172,7 @@ The plugin ships four subagent types in `agents/`:
 
 #### The read-only Bash gate
 
-A PreToolUse(Bash) hook (`hooks/read-only-gate.sh`) refuses a Bash call made by those two types unless every pipeline segment starts with a declared reader, and refuses any write.
+A PreToolUse(Bash) hook (`hooks/read-only-gate.mjs`) refuses a Bash call made by those two types unless every pipeline segment starts with a declared reader, and refuses any write.
 
 **Readers allowed**
 

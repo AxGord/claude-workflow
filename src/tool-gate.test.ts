@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { barePath, shellPath } from "./test-posix-shell.js";
+import { runsHook } from "./test-helpers.js";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 // The payload contains the fixture cwd. Keep it independent of TMPDIR (which can include ".hx"); Windows has no /tmp.
@@ -74,8 +75,9 @@ function fixture() {
   fs.mkdirSync(path.join(plugin, "build"), { recursive: true });
   fs.writeFileSync(path.join(plugin, "package.json"), '{"type":"module"}');
   for (const file of [
-    "hooks/tool-gate.sh",
-    "hooks/codex-gate.sh",
+    "hooks/tool-gate.mjs",
+    "hooks/codex-gate.mjs",
+    "hooks/hook-lib.mjs",
     "scripts/language-tools.sh",
     "scripts/scan-project.sh",
   ]) {
@@ -105,8 +107,8 @@ function fixture() {
       ].join("\n"),
     );
   }
-  function runHook(payload: string, extra: NodeJS.ProcessEnv = {}, hook = "tool-gate.sh") {
-    return spawnSync(shellPath(), [path.join(plugin, "hooks", hook)], {
+  function runHook(payload: string, extra: NodeJS.ProcessEnv = {}, hook = "tool-gate.mjs") {
+    return spawnSync(process.execPath, [path.join(plugin, "hooks", hook)], {
       cwd: project,
       env: { ...env, ...extra },
       encoding: "utf8",
@@ -156,7 +158,7 @@ describe("tool read gate", () => {
     expect(result.stderr).toMatch(/^tool-gate: hxq gate-hook failed .*call passes this gate\n$/);
   });
 
-  it.each(["tool-gate.sh", "codex-gate.sh"])("discards a delegate rewrite in %s", hook => {
+  it.each(["tool-gate.mjs", "codex-gate.mjs"])("discards a delegate rewrite in %s", hook => {
     const f = fixture();
     f.tool();
     const answer = {
@@ -180,7 +182,7 @@ describe("tool read gate", () => {
     });
   });
 
-  it.each(["tool-gate.sh", "codex-gate.sh"])(
+  it.each(["tool-gate.mjs", "codex-gate.mjs"])(
     "reports a stderr-only delegate failure in %s",
     hook => {
       const f = fixture();
@@ -248,9 +250,12 @@ describe("tool read gate", () => {
 
   it("uses the registered extensions and keeps a deny alongside other tool answers", () => {
     const f = fixture();
-    fs.appendFileSync(
-      path.join(f.plugin, "scripts/language-tools.sh"),
-      '\nlanguage_tools="$language_tools dsl:reader-cli"\n',
+    const menu = path.join(f.plugin, "scripts/language-tools.sh");
+    fs.writeFileSync(
+      menu,
+      fs
+        .readFileSync(menu, "utf8")
+        .replace(/^language_tools='([^']*)'/m, "language_tools='$1 dsl:reader-cli'"),
     );
     f.tool();
     const note = {
@@ -287,22 +292,20 @@ describe("tool read gate", () => {
     const f = fixture();
     f.tool();
     const input = JSON.stringify(f.payload("cat A.hx"));
-    const result = f.runHook(input, { ANSWER: JSON.stringify(DENY) }, "codex-gate.sh");
+    const result = f.runHook(input, { ANSWER: JSON.stringify(DENY) }, "codex-gate.mjs");
     expect(result).toMatchObject({ status: 0, stderr: "" });
     expect(JSON.parse(result.stdout)).toEqual(DENY);
   });
 
-  it("registers the executable hook for Bash, Grep and SubagentStart", () => {
+  it("registers the hook for Bash, Grep and SubagentStart", () => {
     const { hooks } = JSON.parse(fs.readFileSync(path.join(root, "hooks/hooks.json"), "utf8")) as {
       hooks: Record<string, { matcher?: string; hooks: { command: string }[] }[]>;
     };
     const linked = (event: string) =>
-      hooks[event].filter(row =>
-        row.hooks.some(hook => hook.command.endsWith("/hooks/tool-gate.sh")),
-      );
+      hooks[event].filter(row => row.hooks.some(hook => runsHook(hook.command, "tool-gate")));
     expect(linked("PreToolUse").map(row => row.matcher)).toEqual(["Bash", "Grep"]);
     expect(linked("SubagentStart")).toHaveLength(1);
-    fs.accessSync(path.join(root, "hooks/tool-gate.sh"), fs.constants.X_OK);
+    expect(fs.existsSync(path.join(root, "hooks/tool-gate.mjs"))).toBe(true);
   });
 });
 

@@ -1,4 +1,4 @@
-// The SessionStart hook's access to the sessions — hooks/workflow-start.sh runs:
+// The SessionStart hook's access to the sessions — hooks/workflow-start.mjs runs:
 //   node build/session-cli.js pickup <state-dir> <resumed-conversation-id> <claude-pid>
 //   node build/session-cli.js active <state-dir> <claude-pid>
 //   node build/session-cli.js restamp <state-dir> <old-id> <new-id> <claude-pid>

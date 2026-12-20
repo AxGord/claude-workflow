@@ -13,6 +13,7 @@ import {
   type AgentCapPayload,
 } from "./agent-cap.js";
 import { projectAgentCap } from "./project-settings.js";
+import { copyHook, runsHook } from "./test-helpers.js";
 
 // ENG-AGENT-CAP-HOOK: a project's opt-in `agents.max_live` refuses an Agent spawn once that many agents
 // of the session tree are live; a spawn passes again after one ends; nothing leaks; an unset cap does
@@ -255,11 +256,9 @@ describe("agent cap: nothing leaks", () => {
 
 describe("agent cap: the hook script", () => {
   const plugin = path.join(scratch, "plugin");
-  const script = path.join(plugin, "hooks", "agent-cap-gate.sh");
+  const script = path.join(plugin, "hooks", "agent-cap-gate.mjs");
   beforeAll(async () => {
-    fs.mkdirSync(path.join(plugin, "hooks"), { recursive: true });
-    fs.copyFileSync(path.join(HOOKS, "agent-cap-gate.sh"), script);
-    fs.chmodSync(script, 0o755);
+    copyHook(path.join(plugin, "hooks"), "agent-cap-gate");
     fs.writeFileSync(path.join(plugin, "package.json"), '{"type":"module"}');
     await build({
       entryPoints: [path.join(SRC, "agent-cap-hook.ts")],
@@ -283,7 +282,7 @@ describe("agent cap: the hook script", () => {
     cwd,
   });
   const run = (p: object, e: NodeJS.ProcessEnv = env) =>
-    spawnSync("sh", [script], {
+    spawnSync(process.execPath, [script], {
       input: JSON.stringify(p),
       encoding: "utf8",
       env: { ...process.env, ...e },
@@ -316,7 +315,7 @@ describe("agent cap: the hook script", () => {
         { length: 10 },
         () =>
           new Promise<string>(resolve => {
-            const child = spawn("sh", [script], { env: { ...process.env, ...env } });
+            const child = spawn(process.execPath, [script], { env: { ...process.env, ...env } });
             let out = "";
             child.stdout.on("data", d => (out += String(d)));
             child.on("close", () => resolve(out));
@@ -331,9 +330,9 @@ describe("agent cap: the hook script", () => {
   it("a project with no max_live exits at once with no output, and needs no build", () => {
     const bare = path.join(scratch, "bare-plugin", "hooks");
     fs.mkdirSync(bare, { recursive: true });
-    fs.copyFileSync(path.join(HOOKS, "agent-cap-gate.sh"), path.join(bare, "agent-cap-gate.sh"));
+    const bareScript = copyHook(bare, "agent-cap-gate");
     for (const dir of [OFF, NOKEY]) {
-      const r = spawnSync("sh", [path.join(bare, "agent-cap-gate.sh")], {
+      const r = spawnSync(process.execPath, [bareScript], {
         input: JSON.stringify(payload(dir, "sess-fast")),
         encoding: "utf8",
         env: { ...process.env, ...env },
@@ -384,7 +383,7 @@ describe("agent cap: the declarations", () => {
     hooks: Record<string, { matcher?: string; hooks: { command: string }[] }[]>;
   };
   const gate = (event: string) =>
-    hooks.hooks[event]?.filter(e => e.hooks.some(h => h.command.includes("agent-cap-gate.sh")));
+    hooks.hooks[event]?.filter(e => e.hooks.some(h => runsHook(h.command, "agent-cap-gate")));
 
   it("hooks.json wires the cap gate directly to the Agent spawn and SubagentStart", () => {
     expect(gate("PreToolUse")?.map(e => e.matcher)).toEqual(["Agent|Task"]);

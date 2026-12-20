@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Codex PreToolUse hook entry (`hooks/codex-gate.sh` → build/codex-gate-hook.js): reads Codex's payload on
+// Codex PreToolUse hook entry (`hooks/codex-gate.mjs` → build/codex-gate-hook.js): reads Codex's payload on
 // stdin and prints the engine gates' one answer (`codex-gate.ts`), or nothing. Any error is one stderr
 // line and the call passes.
 import fs from "node:fs";

@@ -15,6 +15,7 @@ import { expect, test, vi } from "vitest";
 import { recordClaudeLimit, claudeLimitReset } from "./claude-limit-wake.js";
 import { cliReport } from "./session-cli.js";
 import { Storage } from "./storage.js";
+import { copyHook } from "./test-helpers.js";
 import { CLAUDE_LIMIT_WAKE_KEY, type SessionState } from "./types.js";
 
 // Run the actual workflow module in Claude Code's plugin host. Only the host's clock, state files, and I/O are faked.
@@ -133,7 +134,8 @@ test.skipIf(!claudeAvailable)(
         "hooks.json",
         "plan-pane.tsx",
         "pane-view.ts",
-        "workflow-limit-stop.sh",
+        "workflow-limit-stop.mjs",
+        "hook-lib.mjs",
       ]) {
         copyFileSync(join(repo, "hooks", name), join(hooks, name));
       }
@@ -254,8 +256,7 @@ test.each(["before", "after"])(
       const plugin = join(dir, "plugin");
       mkdirSync(join(plugin, "hooks"), { recursive: true });
       mkdirSync(join(plugin, "build"));
-      const statusline = "workflow-limit-statusline.sh";
-      copyFileSync(join(repo, "hooks", statusline), join(plugin, "hooks", statusline));
+      const statusline = copyHook(join(plugin, "hooks"), "workflow-limit-statusline");
       writeFileSync(
         join(plugin, "build", "session-cli.js"),
         `
@@ -275,7 +276,8 @@ test.each(["before", "after"])(
       const feedStatusline = async (owner: string) => {
         const capture = join(dir, "statusline-input");
         const input = status(owner);
-        const result = spawnSync("sh", [join(plugin, "hooks", statusline), "cat"], {
+        const renderer = ["node", "-e", "process.stdin.pipe(process.stdout)"];
+        const result = spawnSync(process.execPath, [statusline, ...renderer], {
           env: { ...process.env, STATE_DIR: dir, WF_STATUSLINE_CAPTURE: capture },
           input,
           encoding: "utf8",

@@ -4,22 +4,19 @@ import os from "node:os";
 import path from "node:path";
 import { build } from "esbuild";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { copyHook } from "./test-helpers.js";
 
 const hooks = path.resolve(import.meta.dirname, "../hooks");
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "wf-subagent-stop-"));
 const plugin = path.join(scratch, "plugin");
 const cwd = path.join(scratch, "project");
 const env = { ...process.env, STATE_DIR: path.join(scratch, "state") };
-const script = path.join(plugin, "hooks", "subagent-stop-gate.sh");
+const script = path.join(plugin, "hooks", "subagent-stop-gate.mjs");
 
 beforeAll(async () => {
   fs.mkdirSync(path.join(cwd, ".git"), { recursive: true });
-  fs.mkdirSync(path.dirname(script), { recursive: true });
-  for (const name of ["subagent-stop-gate.sh", "agent-cap-gate.sh"]) {
-    const target = path.join(plugin, "hooks", name);
-    fs.copyFileSync(path.join(hooks, name), target);
-    fs.chmodSync(target, 0o755);
-  }
+  for (const name of ["subagent-stop-gate", "agent-cap-gate"])
+    copyHook(path.join(plugin, "hooks"), name);
   fs.writeFileSync(path.join(plugin, "package.json"), '{"type":"module"}');
   await build({
     entryPoints: [
@@ -86,7 +83,7 @@ const payload = (agent_transcript_path: string) => ({
   background_tasks: [own, foreign],
 });
 const run = (p: object, hook = script) =>
-  spawnSync("sh", [hook], { input: JSON.stringify(p), encoding: "utf8", env });
+  spawnSync(process.execPath, [hook], { input: JSON.stringify(p), encoding: "utf8", env });
 
 describe("SubagentStop background shells", () => {
   it("blocks only the running shell IDs launched by this agent, including Bash timeouts", () => {
@@ -165,14 +162,14 @@ describe("SubagentStop background shells", () => {
     expect(r.stderr).toContain("the stop passes");
   });
 
-  it("registers an executable SubagentStop hook without a separate cap release", () => {
+  it("registers one SubagentStop hook without a separate cap release", () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(hooks, "hooks.json"), "utf8")) as {
       hooks: { SubagentStop: { hooks: { command: string }[] }[] };
     };
     expect(manifest.hooks.SubagentStop.flatMap(entry => entry.hooks.map(h => h.command))).toEqual([
-      '[ ! -f "${CLAUDE_PLUGIN_ROOT}"/hooks/subagent-stop-gate.sh ] || exec "${CLAUDE_PLUGIN_ROOT}"/hooks/subagent-stop-gate.sh',
+      expect.stringMatching(/" subagent-stop-gate$/),
     ]);
-    fs.accessSync(path.join(hooks, path.basename(script)), fs.constants.X_OK);
+    expect(fs.existsSync(path.join(hooks, path.basename(script)))).toBe(true);
   });
 
   it("releases the agent-cap slot only after a passing stop", () => {
@@ -182,7 +179,7 @@ describe("SubagentStop background shells", () => {
     try {
       const file = transcript("counted", call("bash"), result("bash", started(own.id)));
       const p = payload(file);
-      const cap = path.join(plugin, "hooks", "agent-cap-gate.sh");
+      const cap = path.join(plugin, "hooks", "agent-cap-gate.mjs");
       const spawn = () => run({ ...p, hook_event_name: "PreToolUse", tool_name: "Agent" }, cap);
       expect(spawn().stdout).toBe("");
       expect(run({ ...p, hook_event_name: "SubagentStart" }, cap).status).toBe(0);

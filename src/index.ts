@@ -63,7 +63,7 @@ const server = new McpServer({
 
 // Register all tools
 registerTools(server, engine, modifier, loader, storage, executor.pool);
-// Written by hooks/workflow-start.sh on /clear and /compact (keyed by the
+// Written by hooks/workflow-start.mjs on /clear and /compact (keyed by the
 // Claude Code pid this server acts for).
 setContextEpochFile(path.join(STATE_DIR, `context-epoch-${ownerPid()}`));
 

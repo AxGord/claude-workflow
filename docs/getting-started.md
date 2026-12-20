@@ -7,7 +7,7 @@ description: Install the plugin, then use it two ways (one task, or a queue) and
 
 ## Quick Start
 
-**Prerequisites.** Claude Code, Node.js 22 or newer, and `jq` on your `PATH` (`brew install jq`, `apt install jq`). The SessionStart and SessionEnd hooks parse their input with `jq`. Without it the start hook still tells the agent to call `start`, but adds a notice that it skipped the plan resume, the resume pickup and the conversation stamp (so a later `claude --resume` cannot find the conversation's sessions), and the SessionEnd hook cannot suspend its sessions.
+**Prerequisites.** Claude Code and Node.js 22 or newer. The plugin's hooks are node scripts (see [Hooks](/hooks#how-a-hook-runs)): no `sh`, `bash` or `jq` is needed, on Windows either.
 
 **A git install gets the latest release, built.** Claude Code never builds a plugin at install: it copies the files and installs the dependencies with install scripts off. `master` has no `build/` (it is gitignored), so this repository's marketplace takes the plugin from the repository's `release` branch, which the release workflow makes: `master`'s release commit plus the compiled `build/*.js`. A plain clone of `master` has no server until you run `npm run build`.
 
@@ -390,7 +390,7 @@ It refuses to run without a terminal, so an agent cannot approve for you; no MCP
 
 Consent protects against a workflow that **arrives** with a project you have not trusted: a cloned repository's `.claude/workflows/`. It is not a sandbox around your own agent. What your agent may run is the business of Claude Code's permissions, and note that an `exec` state is run by the engine's server, not by Claude Code, so Claude Code does not prompt for its command: the files that decide what runs are the ones to watch.
 
-Two of them are guarded. The plugin's PreToolUse hook (`hooks/trust-write-gate.sh`) answers `ask` when an agent's `Write`, `Edit`, `MultiEdit` or `NotebookEdit`, or a Bash command, writes
+Two of them are guarded. The plugin's PreToolUse hook (`hooks/trust-write-gate.mjs`) answers `ask` when an agent's `Write`, `Edit`, `MultiEdit` or `NotebookEdit`, or a Bash command, writes
 
 - the trust record `$STATE_DIR/trusted-workflows.json` (the reason names the file and `wf-trust`), or
 - the global workflows directory (`~/.claude/workflows/`, or `$WORKFLOW_DIR`) itself,
@@ -425,7 +425,7 @@ memory_write_gate: deny
 
 `deny` refuses, `ask` asks you. Absent, the key does nothing: no project is gated unless it opts in. The setting is read from the project of the session's working directory (a worktree resolves to its main checkout).
 
-With it on, the PreToolUse hook `hooks/knowledge-write-gate.sh` stops a call that creates a new `.md` file under `~/.claude/projects/*/memory/` (`$CLAUDE_CONFIG_DIR/projects` when set) unless its frontmatter has `why-memory: 7 <why no row 1-6 fits>` or `why-memory: 6 <the map line naming memory as the owner-call home>`. The reason lists the table's seven rows.
+With it on, the PreToolUse hook `hooks/knowledge-write-gate.mjs` stops a call that creates a new `.md` file under `~/.claude/projects/*/memory/` (`$CLAUDE_CONFIG_DIR/projects` when set) unless its frontmatter has `why-memory: 7 <why no row 1-6 fits>` or `why-memory: 6 <the map line naming memory as the owner-call home>`. The reason lists the table's seven rows.
 
 - **Not gated:** an edit of an existing file (an index line of `MEMORY.md` included), a new file with no lower-case letter in its name (an index), a file that is not `.md`, and a write to `~/.claude/skills`.
 - **Bash:** the same command walk as the trust gate (redirects, `cp`, `mv`, `tee`, `touch`, interpreters, `sh -c`). A command passes only when its own text carries the `why-memory:` line. In `deny` mode that includes a rename or copy into memory (`mv memory/a.md memory/b.md`, `cp` of a file that already holds the line): it is refused unless the command text carries the line.
@@ -444,7 +444,7 @@ agents:
 
 Absent, the key does nothing: no spawn is refused. A positive whole number is the most agents of one session that may be live at once, nested spawns included. The setting is read from the project of the session's working directory (a worktree resolves to its main checkout).
 
-With it on, the PreToolUse hook `hooks/agent-cap-gate.sh` refuses an `Agent` call past the cap. The refusal names the cap and the setting and tells the agent to wait for a running agent to finish and put the rest into the next wave.
+With it on, the PreToolUse hook `hooks/agent-cap-gate.mjs` refuses an `Agent` call past the cap. The refusal names the cap and the setting and tells the agent to wait for a running agent to finish and put the rest into the next wave.
 
 - **In a queue:** the cap counts the dispatcher, every driver and every parent waiting on its child. A queue needs `max_live` above the dispatcher plus the window times the nesting depth (driver, worker, reviewer); below that every driver's spawn is refused, the live agents are the other waiting drivers, and the queue stalls until a silent agent expires.
 - **Live:** an agent counts from the moment its spawn passed the hook until it passes the [subagent stop gate](/hooks#subagent-stop-gate). Background agents count. The count is per session: an agent's own spawns share its session, so they count toward the same cap.
@@ -452,7 +452,7 @@ With it on, the PreToolUse hook `hooks/agent-cap-gate.sh` refuses an `Agent` cal
 - **Counted from the setting on:** agents started before the key was set are not counted.
 - **Bundled workflows:** `coding`, `bug-fix` and `code-review` launch at most the room left under the cap per wave (the agent running the state holds a slot; 4 unit agents, one per independent file or coupled group, or 8 review batches when it is unset). A refused spawn goes into the next wave, never skipped.
 
-The hook decides only and never rewrites the call. Without node or a build, or on an unreadable settings file, the call passes with one stderr line. A new hook needs a Claude Code restart.
+The hook decides only and never rewrites the call. Without a build, or on an unreadable settings file, the call passes with one stderr line. A new hook needs a Claude Code restart.
 
 ### Tool read gate
 
@@ -464,7 +464,7 @@ The command exits 0 and prints its hook answer JSON. For a refusal, use `hookSpe
 
 An empty answer or `{}` passes. An invalid answer, a nonzero exit, or an exit 0 with empty stdout and a stderr message leaves the call open for the other gates and produces one diagnostic. For a stderr-only failure the diagnostic includes the first stderr line.
 
-`hooks/tool-gate.sh` handles Bash, the Grep tool and SubagentStart in Claude Code. Codex uses the same delegate for Bash. On a Bash call, the shell checks the whole payload, including cwd, for a registered extension or a grep-family word. An unrelated payload starts neither a tool probe nor Node. A matching payload starts Node only when a tool advertises a gate.
+`hooks/tool-gate.mjs` handles Bash, the Grep tool and SubagentStart in Claude Code. Codex uses the same delegate for Bash. On a Bash call, the hook checks the whole payload, including cwd, for a registered extension or a grep-family word. An unrelated payload starts neither a tool probe nor the gate. A matching payload starts the gate only when a tool advertises one.
 
 For example, hxq owns the Haxe read policy. In a Haxe project it can refuse `grep x src/Example.hx` with an hxq replacement, guide the agent toward `--limit N` after an hxq query, or suggest loading the hxq skill at SubagentStart. Use the command in the tool's refusal.
 

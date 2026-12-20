@@ -62,8 +62,10 @@ async function previousProcessHook(
     )
       continue;
     for (const hook of entry.hooks) {
-      // the hook's $PPID is the wrapper shell: a process that is gone when the new one resumes
-      spawnSync("bash", ["-c", 'sh -c "$1"; exit 0', "previous-process", hook.command], {
+      // the hook runs through the platform's shell under a wrapper process that is gone when the new one resumes
+      const wrapper =
+        'require("node:child_process").spawnSync(process.argv[1], { shell: true, stdio: "inherit" })';
+      spawnSync(process.execPath, ["-e", wrapper, hook.command], {
         cwd: dir,
         env: env(dir),
         input: JSON.stringify({
@@ -81,7 +83,7 @@ async function previousProcessHook(
 
 /** SessionStart(resume) of the NEW process: the hook's $PPID is this test process. */
 function resume(dir: string): string {
-  const hook = spawnSync("bash", [path.resolve("hooks/workflow-start.sh")], {
+  const hook = spawnSync(process.execPath, [path.resolve("hooks/workflow-start.mjs")], {
     cwd: dir,
     env: env(dir),
     input:

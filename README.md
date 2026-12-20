@@ -58,9 +58,8 @@ Claude Code to restore the gate, including for a same-version cache. See
 
 ## Install
 
-**Prerequisites:** Claude Code, Node.js 22 or newer, and [`jq`](https://jqlang.github.io/jq/) on your `PATH`
-(`brew install jq`, `apt install jq`). The session hooks read their input with `jq`; without it the start hook
-prints a one-line notice and skips the plan resume, the resume pickup and the conversation stamp.
+**Prerequisites:** Claude Code and Node.js 22 or newer. The plugin's hooks are node scripts: they need no `sh`,
+`bash` or `jq`, so they run the same on macOS, Linux and Windows.
 
 ```bash
 /plugin marketplace add AxGord/claude-workflow
@@ -201,8 +200,8 @@ When a linked dispatcher, task driver, or worker stops on a Claude usage limit,
 the workflow module wakes the owning conversation once after the reported reset,
 even with the plan pane closed. Main resumes the dispatcher, which wakes the task
 drivers. For stops without reset text, configure
-`hooks/workflow-limit-statusline.sh` as a prefix to your Claude Code statusline
-command. Without a reported reset, the module waits for the queue's stale window.
+`node <plugin>/hooks/workflow-limit-statusline.mjs` as a prefix to your Claude Code
+statusline command. Without a reported reset, the module waits for the queue's stale window.
 Task drivers look up the linked dispatcher before sending a report. They hand back once
 to their dispatcher spawner; after a manual replacement, reports go directly to the new
 agent. A driver already mid-flow sends one REBOUND to the current dispatcher, refreshes

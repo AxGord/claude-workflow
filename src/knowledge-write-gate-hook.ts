@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// PreToolUse(Bash|Write|Edit|MultiEdit) hook entry (`hooks/knowledge-write-gate.sh` →
+// PreToolUse(Bash|Write|Edit|MultiEdit) hook entry (`hooks/knowledge-write-gate.mjs` →
 // build/knowledge-write-gate-hook.js): reads the payload on stdin, prints a `deny` / `ask` for the
 // creation of a memory file with no `why-memory:` line in a project that set `memory_write_gate`, or
 // nothing. It only decides, never rewrites the call. Any error is one stderr line and the call passes.

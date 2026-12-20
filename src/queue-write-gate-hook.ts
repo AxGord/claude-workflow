@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// PreToolUse(Bash|Write|Edit|MultiEdit) hook entry (`hooks/queue-write-gate.sh` →
+// PreToolUse(Bash|Write|Edit|MultiEdit) hook entry (`hooks/queue-write-gate.mjs` →
 // build/queue-write-gate-hook.js): reads the payload on stdin, prints a `deny` for a write to a
 // queue file, or nothing. It only decides, never rewrites the
 // call. Any error is one stderr line and the call passes.

@@ -32,7 +32,7 @@ states:
 
   design:
     # The Resume line in the plan-file template below — `transition("<session_id>", "planned")`
-    # — is load-bearing: hooks/workflow-start.sh regex-matches this exact positional
+    # — is load-bearing: hooks/workflow-start.mjs regex-matches this exact positional
     # form (transition\(\\"[a-f0-9]+\\") to recover the session ID on plan resume.
     # Keep it EXACTLY as is; do not normalize to named arguments.
     prompt: |

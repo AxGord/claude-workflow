@@ -5,9 +5,19 @@ description: Claude Code plugin hooks for subagent hand-back and turn state
 
 # Hooks
 
+## How a hook runs
+
+Every hook is a node script in `hooks/` (`<name>.mjs`, with `hook-lib.mjs` beside it). `hooks/hooks.json` runs each as `node -e "<loader>" <name>`. The command has no shell syntax, so it runs the same under `sh` (macOS, Linux), Git Bash or PowerShell (Windows) and `cmd.exe`. No `sh`, `bash` or `jq` is needed.
+
+The loader finds the script through `CLAUDE_PLUGIN_ROOT`, which Claude Code sets for a plugin hook. A script missing from the installed plugin passes quietly. A gate that cannot run (no build, or it fails) lets the call pass with one stderr line. Restart Claude Code after an upgrade to load the hooks.
+
+Claude Code also substitutes `${CLAUDE_PLUGIN_ROOT}` inline in a hook command; on Windows that path keeps backslashes under PowerShell. The loader reads the variable instead, so no shell re-parses a path. SessionStart and SessionEnd key their markers and sessions by the Claude Code process: they skip a shell left between it and node (Git Bash, PowerShell, cmd.exe).
+
+In auto mode the pool gate rewrites a heavy command only when it can attach an allow (RTK's verdict). Otherwise the command runs as is, outside the pool, with one stderr line: auto mode refuses a rewrite without an allow.
+
 ## Turn state
 
-The `UserPromptSubmit`, `Stop` and `StopFailure` hooks run `hooks/workflow-turn.sh`, which records `running` or `ended` for the conversation in `$STATE_DIR/turn-state-<conversation>`. A resume [pickup](/action-states#restart-suspend-and-resume) starts its wake turn only for a conversation whose last turn did not end, or whose root still has work running. Records older than 30 days are removed at SessionStart. Restart Claude Code to load the hooks.
+The `UserPromptSubmit`, `Stop` and `StopFailure` hooks run `hooks/workflow-turn.mjs`, which records `running` or `ended` for the conversation in `$STATE_DIR/turn-state-<conversation>`. A resume [pickup](/action-states#restart-suspend-and-resume) starts its wake turn only for a conversation whose last turn did not end, or whose root still has work running. Records older than 30 days are removed at SessionStart. Restart Claude Code to load the hooks.
 
 ## Subagent stop gate
 

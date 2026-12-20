@@ -1,5 +1,5 @@
 // The engine's PreToolUse gates for a Codex worker (`wf-codex` points Codex's `hooks.PreToolUse` at
-// `hooks/codex-gate.sh`). Codex sends Claude Code's payload shape (`tool_name`, `tool_input`, `cwd`) with
+// `hooks/codex-gate.mjs`). Codex sends Claude Code's payload shape (`tool_name`, `tool_input`, `cwd`) with
 // its own tools: `Bash` (`tool_input.command`) and `apply_patch` (the patch text in `tool_input.command`).
 // A Bash call runs every gate a Claude worker's Bash call meets; each file an `apply_patch` adds, updates,
 // deletes or moves to runs the gates of a Claude `Write` / `Edit` of that file. Codex has no human to
@@ -96,8 +96,8 @@ function toolGateOutput(
   env: NodeJS.ProcessEnv,
   stderr: Stderr,
 ): (HookOutput & { additionalContext?: string }) | undefined {
-  const hook = fileURLToPath(new URL("../hooks/tool-gate.sh", import.meta.url));
-  const result = spawnSync("/bin/sh", [hook], {
+  const hook = fileURLToPath(new URL("../hooks/tool-gate.mjs", import.meta.url));
+  const result = spawnSync(process.execPath, [hook], {
     input: JSON.stringify(payload),
     env,
     encoding: "utf8",

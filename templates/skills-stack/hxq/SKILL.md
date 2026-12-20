@@ -37,7 +37,7 @@ A `--select` that matches nothing says WHY: an unknown kind (with did-you-mean o
 
 ## Gate rules — when grep is forbidden
 
-**`hxq gate-hook` owns the Haxe read rules.** The workflow plugin's `hooks/tool-gate.sh` delegates when `hxq gate-hook --probe` succeeds. The language menu shows `(gate: hxq gate-hook)` on its `hx` row. In Haxe projects, hxq checks the main session and sub-agents, including the Grep tool.
+**`hxq gate-hook` owns the Haxe read rules.** The workflow plugin's `hooks/tool-gate.mjs` delegates when `hxq gate-hook --probe` succeeds. The language menu shows `(gate: hxq gate-hook)` on its `hx` row. In Haxe projects, hxq checks the main session and sub-agents, including the Grep tool.
 
 The engine discards delegate answers that contain `updatedInput`. When the delegate
 exits 0 with empty stdout and a stderr message, the engine reports the first stderr line

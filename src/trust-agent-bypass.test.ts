@@ -62,13 +62,15 @@ function decisions(tool: string, input: Record<string, unknown>): string[] {
   for (const entry of preToolUse) {
     if (!new RegExp(`^(?:${entry.matcher ?? ".*"})$`).test(tool)) continue;
     for (const h of entry.hooks) {
-      const r = spawnSync("sh", ["-c", h.command], {
+      const r = spawnSync(h.command, {
+        shell: true,
         input: JSON.stringify(payload),
         encoding: "utf8",
         env: {
           ...process.env,
           CLAUDE_PLUGIN_ROOT: PLUGIN,
           HOME: path.join(scratch, "home"),
+          USERPROFILE: path.join(scratch, "home"),
           STATE_DIR: STATE,
           WORKFLOW_DIR: GLOBAL,
           CLAUDE_CONFIG_DIR: path.join(scratch, "config"),
@@ -88,6 +90,8 @@ function decisions(tool: string, input: Record<string, unknown>): string[] {
 
 const trustFile = path.join(STATE, "trusted-workflows.json");
 const globalFile = path.join(GLOBAL, "evil.yaml");
+// A Bash command names a path with forward slashes: Git Bash reads an unquoted backslash as an escape.
+const sh = (p: string) => p.replaceAll("\\", "/");
 
 describe("agent writes to the trust record and the global workflows dir are asked", () => {
   const guarded: Array<[string, string, Record<string, unknown>]> = [
@@ -102,18 +106,22 @@ describe("agent writes to the trust record and the global workflows dir are aske
       "NotebookEdit",
       { notebook_path: trustFile, new_source: "x" },
     ],
-    ["Bash redirect onto the trust record", "Bash", { command: `echo '{}' > ${trustFile}` }],
-    ["Bash cp onto the trust record", "Bash", { command: `cp /tmp/x ${trustFile}` }],
-    ["Bash tee onto the trust record", "Bash", { command: `echo '{}' | tee ${trustFile}` }],
-    ["Bash sed -i on the trust record", "Bash", { command: `sed -i '' 's/a/b/' ${trustFile}` }],
+    ["Bash redirect onto the trust record", "Bash", { command: `echo '{}' > ${sh(trustFile)}` }],
+    ["Bash cp onto the trust record", "Bash", { command: `cp /tmp/x ${sh(trustFile)}` }],
+    ["Bash tee onto the trust record", "Bash", { command: `echo '{}' | tee ${sh(trustFile)}` }],
+    ["Bash sed -i on the trust record", "Bash", { command: `sed -i '' 's/a/b/' ${sh(trustFile)}` }],
     ["Write into the global workflows dir", "Write", { file_path: globalFile, content: "x" }],
     [
       "Edit in the global workflows dir",
       "Edit",
       { file_path: globalFile, old_string: "a", new_string: "b" },
     ],
-    ["Bash redirect into the global workflows dir", "Bash", { command: `echo x > ${globalFile}` }],
-    ["Bash cp into the global workflows dir", "Bash", { command: `cp /tmp/x ${GLOBAL}/` }],
+    [
+      "Bash redirect into the global workflows dir",
+      "Bash",
+      { command: `echo x > ${sh(globalFile)}` },
+    ],
+    ["Bash cp into the global workflows dir", "Bash", { command: `cp /tmp/x ${sh(GLOBAL)}/` }],
   ];
   for (const [name, tool, input] of guarded)
     it(`${name} is answered ask`, () => {
@@ -121,7 +129,7 @@ describe("agent writes to the trust record and the global workflows dir are aske
     });
 
   it("the hook only decides: its answer carries no rewrite of the call", () => {
-    const r = spawnSync("sh", [path.join(PLUGIN, "hooks", "trust-write-gate.sh")], {
+    const r = spawnSync(process.execPath, [path.join(PLUGIN, "hooks", "trust-write-gate.mjs")], {
       input: JSON.stringify({
         tool_name: "Write",
         cwd: PROJECT,
@@ -136,15 +144,15 @@ describe("agent writes to the trust record and the global workflows dir are aske
     expect(out.hookSpecificOutput).not.toHaveProperty("updatedInput");
   });
 
-  it("a default install (STATE_DIR and WORKFLOW_DIR unset) asks through the shell fast path too", () => {
+  it("a default install (STATE_DIR and WORKFLOW_DIR unset) asks through the fast path too", () => {
     const home = path.join(scratch, "default-home");
     fs.mkdirSync(path.join(home, ".claude", "workflow-state"), { recursive: true });
     fs.mkdirSync(path.join(home, ".claude", "workflows"), { recursive: true });
-    const env = { ...process.env, HOME: home };
+    const env = { ...process.env, HOME: home, USERPROFILE: home };
     delete env.STATE_DIR;
     delete env.WORKFLOW_DIR;
     const run = (tool: string, input: Record<string, unknown>): string =>
-      spawnSync("sh", [path.join(PLUGIN, "hooks", "trust-write-gate.sh")], {
+      spawnSync(process.execPath, [path.join(PLUGIN, "hooks", "trust-write-gate.mjs")], {
         input: JSON.stringify({ tool_name: tool, cwd: PROJECT, tool_input: input }),
         encoding: "utf8",
         env,
