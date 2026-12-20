@@ -110,6 +110,7 @@ Its env carries:
 
 How it runs:
 
+- The shell is `sh` on macOS and Linux (`/bin/sh` when the server's `PATH` holds none). On Windows it is the `sh.exe` of Git for Windows, found the way Claude Code finds its bash: `CLAUDE_CODE_GIT_BASH_PATH` (the `sh.exe` beside that `bash.exe`), `sh.exe` on `PATH`, the standard Git install folders, then beside the `git` that `git --exec-path` names. When none is found the step fails with one line that names what is missing.
 - Every exec runs in its own process group: a timeout, `abort`, or a parent's abort cascade kills `sh -c` together with everything it started.
 - A foreground exec writes its output to files, not pipes to the server, and resolves when its shell exits — a background child it left behind keeps running, but no longer holds the step open.
 - A command killed by a signal exits 128+signal.

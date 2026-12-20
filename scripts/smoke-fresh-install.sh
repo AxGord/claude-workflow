@@ -26,6 +26,8 @@
 #   path-link  the four wf-* commands the docs tell the reader to type, linked onto PATH (an install does not)
 #   mcp-*      the MCP server over stdio (the SDK's client): list, start master / batch, the README and
 #              getting-started workflows (hello, ship: untrusted, then trusted) run to their ends
+#   exec-sh-off-path  a second MCP server whose PATH holds no `sh`: a workflow's exec state still runs (the engine
+#              finds the shell itself: Git for Windows' `sh.exe` on Windows, `/bin/sh` elsewhere)
 #   dashboard  one GET against the server's dashboard (a free port, never the live 3100)
 #   wf-run     the pool CLI against the temp pool: --status, a lease around a command, --usage
 #   wf-queue   getting-started's demo queue: --add, --batch-size, --dry-run --explain, as the page prints them
@@ -349,6 +351,9 @@ export SMOKE_CLONE
 mkdir -p "$PROJ/.claude"
 runlog "$LOGS/mcp.log" fresh SMOKE_CLONE="$CLONE" node "$driver" mcp "$CLONE" "$PROJ" "$FHOME" "$PORT" "$T/sids.txt"
 relay "$LOGS/mcp.log" mcp
+# A server whose PATH holds no `sh` (the mcp step's server has ended; the project is trusted in $FHOME): an exec state runs.
+runlog "$LOGS/exec-no-sh.log" fresh SMOKE_CLONE="$CLONE" node "$driver" exec-no-sh "$CLONE" "$PROJ" "$FHOME" "$PORT"
+relay "$LOGS/exec-no-sh.log" exec-sh-off-path
 
 # --- the pool CLI -----------------------------------------------------------------------------------------
 runlog "$LOGS/pool.log" fresh "$CLONE/scripts/wf-run" --status

@@ -54,7 +54,7 @@ function spawnDarwinSupervisor(lib: ReturnType<typeof koffi.load>): Promise<numb
     if (initActions(actions) !== 0)
       throw new Error("cannot initialize Codex supervisor descriptors");
     try {
-      // Explicitly inherit stdio and the signal channel. The measuring shell owns fd 3.
+      // Explicitly inherit stdio and the signal channel; fd 3 is an unused slot.
       for (const fd of [0, 1, 2, 4]) {
         if (inherit(actions, fd) !== 0) throw new Error(`cannot inherit Codex supervisor fd ${fd}`);
       }

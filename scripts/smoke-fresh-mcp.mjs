@@ -10,6 +10,8 @@
 //   node smoke-fresh-mcp.mjs plugin-start <plugin-dir> <project> <home> <port>
 //       the server a git-sourced install runs: the command of the plugin's own .mcp.json, started in the plugin
 //       directory as Claude Code leaves it (release tree, dependencies installed), one initialize + tools/list
+//   node smoke-fresh-mcp.mjs exec-no-sh <clone> <project> <home> <port>
+//       a second server whose PATH holds no `sh` (the project is trusted by the mcp step): a workflow's exec state runs
 //   node smoke-fresh-mcp.mjs block     <markdown> <needle>
 //       the first fenced yaml block of <markdown> that contains <needle>
 //   node smoke-fresh-mcp.mjs tasks     <markdown> <needle>
@@ -19,6 +21,7 @@
 // PASS / FAIL line. Exit 0 whenever the checks ran (a FAIL is a line, not an exit code), 2 on usage.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -239,6 +242,76 @@ async function pluginStart([plugin, project, home, port]) {
   });
 }
 
+// A launcher that hands the server a PATH with no `sh` (Windows: Claude Code puts Git's `cmd` on PATH, not its `bin`):
+// a workflow's exec state must still run, the engine finding the shell itself (src/posix-shell.ts).
+async function execNoSh([clone, project, home, port]) {
+  await step("exec-sh-off-path", async () => {
+    const wfDir = path.join(project, ".claude", "workflows");
+    fs.mkdirSync(wfDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(wfDir, "offpath.yaml"),
+      [
+        "name: offpath",
+        'description: "an exec state with sh off PATH"',
+        "initial: plan",
+        "states:",
+        "  plan:",
+        '    prompt: "go"',
+        "    transitions:",
+        "      go: run",
+        "  run:",
+        "    type: exec",
+        '    command: "echo wf-off-path-ok"',
+        "    on_success: finish",
+        "    on_error: broke",
+        "  finish:",
+        "    terminal: true",
+        "    outcome: complete",
+        "  broke:",
+        "    terminal: true",
+        "    outcome: fail",
+        "",
+      ].join("\n"),
+    );
+    const sdk = "@modelcontextprotocol/sdk/dist/esm/client";
+    const { Client } = await fromClone(clone, `${sdk}/index.js`);
+    const { StdioClientTransport } = await fromClone(clone, `${sdk}/stdio.js`);
+    const noPath = fs.mkdtempSync(path.join(os.tmpdir(), "smoke-no-path-"));
+    const stderr = [];
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [path.join(clone, "build", "index.js")],
+      cwd: project,
+      env: {
+        PATH: noPath,
+        HOME: home,
+        TMPDIR: process.env.TMPDIR ?? "",
+        STATE_DIR: path.join(home, ".claude", "workflow-state"),
+        WF_POOL_DIR: path.join(home, ".claude", "workflow-pool"),
+        DASHBOARD_PORT: port,
+      },
+      stderr: "pipe",
+    });
+    transport.stderr?.on("data", d => stderr.push(String(d)));
+    const client = new Client({ name: "smoke-fresh-no-sh", version: "1" });
+    try {
+      await client.connect(transport);
+      const call = async (name, args) =>
+        (await client.callTool({ name, arguments: args })).content.map(c => c.text ?? "").join("\n");
+      const out = await call("start", { workflow: "offpath", force: "smoke: second root" });
+      const sid = /^SESSION: ([0-9a-f]+)/m.exec(out)?.[1];
+      must(sid !== undefined, `start offpath answered: ${out.slice(0, 160)}`);
+      const done = await call("transition", { session_id: sid, transition: "go" });
+      must(!/not available|broke|failed/i.test(done), `the exec state did not run: ${done.slice(0, 200)}; stderr: ${stderr.join("").slice(0, 200)}`);
+      must(/complete|finish/i.test(done), `the session did not end at finish: ${done.slice(0, 200)}`);
+      return "an exec state ran and routed to its end with no sh on the server's PATH";
+    } finally {
+      await client.close().catch(() => {});
+      fs.rmSync(noPath, { recursive: true, force: true });
+    }
+  });
+}
+
 async function manifest([clone]) {
   const json = rel => JSON.parse(fs.readFileSync(path.join(clone, rel), "utf8"));
   await step("manifest", async () => {
@@ -320,6 +393,9 @@ switch (mode) {
   case "plugin-start":
     await pluginStart(argv);
     break;
+  case "exec-no-sh":
+    await execNoSh(argv);
+    break;
   case "manifest":
     await manifest(argv);
     break;
@@ -335,6 +411,6 @@ switch (mode) {
     break;
   }
   default:
-    process.stderr.write("usage: smoke-fresh-mcp.mjs mcp|plugin-start|manifest|pack|block|tasks …\n");
+    process.stderr.write("usage: smoke-fresh-mcp.mjs mcp|plugin-start|exec-no-sh|manifest|pack|block|tasks …\n");
     process.exit(2);
 }

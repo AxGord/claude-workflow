@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Executor } from "./executor.js";
+import { PWD, shellForm } from "./test-posix-shell.js";
 import type { StateDefinition } from "./types.js";
 
 describe("Executor", () => {
@@ -68,7 +69,7 @@ describe("Executor", () => {
       // Generate ~15KB of output
       const state: StateDefinition = {
         type: "exec",
-        command: "python3 -c \"print('x' * 15000)\"",
+        command: "head -c 15000 /dev/zero | tr '\\0' x",
       };
       const result = await executor.execute(state, {});
       expect(result.success).toBe(true);
@@ -224,12 +225,12 @@ describe("Executor — ENG-1a", () => {
     const r = await executor.execute(
       {
         type: "exec",
-        command: 'pwd -P; echo "$WF_SESSION_ID/$WF_PARENT_SESSION_ID/$WF_ROOT_SESSION_ID"',
+        command: `${PWD}; echo "$WF_SESSION_ID/$WF_PARENT_SESSION_ID/$WF_ROOT_SESSION_ID"`,
       },
       {},
       { sessionId: "s", rootSessionId: "s", cwd: fs.realpathSync(os.tmpdir()) },
     );
-    expect(r.stdout!.trim().split("\n")).toEqual([fs.realpathSync(os.tmpdir()), "s//s"]);
+    expect(r.stdout!.trim().split("\n")).toEqual([shellForm(fs.realpathSync(os.tmpdir())), "s//s"]);
   });
 
   it("a timeout kills the whole group, including the shell's children", async () => {

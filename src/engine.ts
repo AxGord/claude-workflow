@@ -64,6 +64,7 @@ import type { Loader } from "./loader.js";
 import type { ExecContext } from "./executor.js";
 import type { ExecPhase } from "./progress.js";
 import { Executor } from "./executor.js";
+import { SHELL_MISSING, shellCommand } from "./posix-shell.js";
 import { actionContextSet, actionRoute, withResult } from "./action-outcome.js";
 import { OWNER_START_KEY, killProcessGroup, ownerAlive, processStart } from "./process.js";
 import { otherServerAlive, ownerConversation, ownerPid, thisServer } from "./owner-pid.js";
@@ -1768,7 +1769,7 @@ export class Engine {
           (queue && own ? resolveRepo(queue, own) : null) ??
           (typeof s.context.project_root === "string" ? s.context.project_root : process.cwd());
         met =
-          spawnSync("sh", ["-c", hold.value], {
+          spawnSync(shellCommand(process.env, undefined, cwd), ["-c", hold.value], {
             cwd,
             timeout: HOLD_CMD_TIMEOUT_MS,
             stdio: "ignore",
@@ -2614,7 +2615,7 @@ export class Engine {
         ?.resume;
       if (command === undefined) return { ...session, human_resume_warning: undefined };
       const result = spawnSync(
-        "sh",
+        shellCommand(process.env, undefined, Engine._cwdOf(session) ?? process.cwd()),
         ["-c", render(command, this._buildTemplateVars(session, false))],
         {
           cwd: Engine._cwdOf(session) ?? process.cwd(),
@@ -4246,6 +4247,16 @@ export class Engine {
     const actionPrompt = promptTemplate
       ? render(promptTemplate, withResult(vars, result))
       : undefined;
+    // A host with no shell to run the command in: the reply says so whatever state the exec routes to (a failure
+    // terminal with no prompt would answer only "Workflow failed.").
+    const shellNote = (status: StatusResult): StatusResult =>
+      result.error === SHELL_MISSING
+        ? {
+            ...status,
+            prompt: [SHELL_MISSING, status.prompt].join(TERMINAL_PROMPT_DIVIDER),
+            forcePrompt: true,
+          }
+        : status;
 
     const updatedFrame: StackFrame = {
       ...frame,
@@ -4350,11 +4361,11 @@ export class Engine {
         targetState.transitions && Object.keys(targetState.transitions).length > 0;
       if (!hasTransitions) {
         const outcome = targetState.outcome === "fail" ? "fail" : "complete";
-        return this._popStack(updated, outcome, taskOps);
+        return shellNote(await this._popStack(updated, outcome, taskOps));
       }
       updated = { ...updated, soft_terminal: true };
       await this._storage.write(session.session_id, updated);
-      return this._buildStatus(updated, taskOps, actionPrompt);
+      return shellNote(this._buildStatus(updated, taskOps, actionPrompt));
     }
 
     if (this._isSkillGate(targetState)) {
@@ -4375,7 +4386,7 @@ export class Engine {
 
     if (targetState?.human) return this._enterHuman(updated, targetState, taskOps, actionPrompt);
 
-    return this._buildStatus(updated, taskOps, actionPrompt);
+    return shellNote(this._buildStatus(updated, taskOps, actionPrompt));
   }
 
   private async _pushSubWorkflow(

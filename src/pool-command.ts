@@ -3,6 +3,7 @@ import type { Writable } from "node:stream";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { shellCommand } from "./posix-shell.js";
 import { CPU_MEASURE_SCRIPT, parseChildCpuMs } from "./pool-usage.js";
 import { isGroupAlive, killProcessGroup } from "./process.js";
 import { projectDefaultPriority } from "./project-settings.js";
@@ -82,9 +83,19 @@ export function runCommand(
   if (threads !== undefined && threads > 0) env.WF_THREADS = String(threads);
   env.WF_PRIORITY = String(opts.priority);
   if (opts.level) env.WF_PRIORITY_LEVEL = opts.level;
+  let shell = "sh";
+  if (measure) {
+    try {
+      shell = shellCommand(env, undefined, io?.cwd ?? process.cwd());
+    } catch (err) {
+      (io?.stderr ?? ((s: string) => process.stderr.write(s)))(
+        `wf-run: ${(err as Error).message}\n`,
+      );
+      return Promise.resolve({ code: 127 });
+    }
+  }
   const scratch = measure ? fs.mkdtempSync(path.join(os.tmpdir(), "wf-run-")) : undefined;
   const timesFile = scratch === undefined ? undefined : path.join(scratch, "times");
-  const timesFd = timesFile === undefined ? undefined : fs.openSync(timesFile, "w");
   const cpuMs = (): number | undefined => {
     if (timesFile === undefined) return undefined;
     try {
@@ -98,21 +109,19 @@ export function runCommand(
   return new Promise((resolve, reject) => {
     const stdio = io ? "pipe" : "inherit";
     const options = { detached: true, cwd: io?.cwd, env };
+    // `$0` of the measuring shell is the times file (see CPU_MEASURE_SCRIPT)
     const measureArgs = io?.measuringShellPidEnv
-      ? ['export "$1=$$"; shift; ' + CPU_MEASURE_SCRIPT, "wf-run", io.measuringShellPidEnv]
-      : [CPU_MEASURE_SCRIPT, "wf-run"];
+      ? ['export "$1=$$"; shift; ' + CPU_MEASURE_SCRIPT, timesFile!, io.measuringShellPidEnv]
+      : [CPU_MEASURE_SCRIPT, timesFile!];
     const child =
-      timesFd === undefined
+      timesFile === undefined
         ? spawn(cmd, args, { ...options, stdio })
-        : spawn("sh", ["-c", ...measureArgs, cmd, ...args], {
+        : spawn(shell, ["-c", ...measureArgs, cmd, ...args], {
             ...options,
-            stdio: [
-              stdio,
-              stdio,
-              stdio,
-              timesFd,
-              ...(io?.measuringShellPidEnv ? ["pipe" as const] : []),
-            ],
+            // The supervisor's signal channel is fd 4; fd 3 is a placeholder.
+            stdio: io?.measuringShellPidEnv
+              ? [stdio, stdio, stdio, "ignore", "pipe"]
+              : [stdio, stdio, stdio],
           });
     // The supervisor is outside the shell group and relays signals to Codex.
     const control = child.stdio[4] as Writable | undefined;
@@ -127,7 +136,6 @@ export function runCommand(
       });
       child.stdin!.end(io.input);
     }
-    if (timesFd !== undefined) fs.closeSync(timesFd);
     const recorded =
       child.pid && onSpawn
         ? onSpawn(child.pid).catch(err =>

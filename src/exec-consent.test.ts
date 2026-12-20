@@ -29,7 +29,8 @@ afterEach(() => {
 
 /** What the exec writes: its marker file shows whether the command ran. */
 function touching(marker: string): string {
-  return `touch ${marker}`;
+  // forward slashes: a `sh` reads the backslashes of a Windows path as escapes
+  return `touch ${marker.replaceAll("\\", "/")}`;
 }
 
 /** A project's workflows dir with `<name>.yaml` per workflow, a bundled tier and a global one. */
@@ -271,7 +272,10 @@ describe("a project workflow file's exec states need the user's approval", () =>
     expect(status.currentStateName).toBe("a");
     expect(fs.existsSync(marker)).toBe(false);
     expect(loader.untrusted().map(u => u.name)).toEqual(["master"]);
-    expect(engine.untrustedNote("master", undefined)).toContain(`wf-trust ${t.projectRoot}`);
+    // the command and the project are each quoted when the host's path needs it (a Windows path does)
+    const note = engine.untrustedNote("master", undefined);
+    expect(note).toMatch(/wf-trust'? /);
+    expect(note).toContain(t.projectRoot);
   });
 
   it("a project-only untrusted workflow is not found, and the error says how the USER approves it", async () => {
@@ -503,7 +507,7 @@ describe("a human wait's stop command needs the same consent as an exec state", 
     expect(loader.get("look")).toBeUndefined();
     expect(loader.untrusted().map(u => u.name)).toEqual(["look"]);
     expect(actionFilesIn(t.project, t.store, t.projectRoot)[0]?.lines).toEqual([
-      `hold (human wait stop): touch ${marker}`,
+      `hold (human wait stop): ${touching(marker)}`,
     ]);
   });
 

@@ -214,6 +214,7 @@ describe("smoke:fresh", () => {
       "wf-skills",
       "path-link",
       "mcp-",
+      "exec-sh-off-path",
       "dashboard",
       "wf-run",
       "wf-queue",

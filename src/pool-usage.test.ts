@@ -403,7 +403,8 @@ describe("wf-run measures the cpu of its command", () => {
     expect(run.status).toBe(7);
     const [rec1] = readUsage(dir);
     expect(rec1.label).toBe("cpu probe");
-    expect(rec1.cpu_ms).toBeGreaterThanOrEqual(550);
+    // Git for Windows' `times` counts only part of what its native children (node) burned: a reading, not the total
+    expect(rec1.cpu_ms).toBeGreaterThanOrEqual(process.platform === "win32" ? 1 : 550);
     expect(rec1.cpu_ms).toBeLessThan(5000);
     expect(rec1.waited_ms).toBeLessThan(5000);
   });
@@ -422,16 +423,23 @@ describe("wf-run measures the cpu of its command", () => {
     expect(run.stdout).toBe("x");
   });
 
-  it("the measuring shell hands the command no fd 3", () => {
-    expect(CPU_MEASURE_SCRIPT).toMatch(/\(exec "\$@"\) 3>&-/);
+  it("the measuring shell writes times to the file it is named by, over no descriptor above 2 (Git's sh has no fd 3), and leaves the command's environment as it was", () => {
+    // Git for Windows' `sh` answers `3: Bad file descriptor` to a redirect to fd 3 that Node handed it.
+    expect(CPU_MEASURE_SCRIPT).not.toMatch(/&\d/);
+    const dir = poolDir();
+    const timesFile = path.join(dir, "times");
+    // an exported `t` (and `c`, the exit code the script keeps) reaches the command intact
     const r = spawnSync(
       "sh",
-      ["-c", CPU_MEASURE_SCRIPT, "t", "sh", "-c", "echo x >&3 || echo closed"],
+      ["-c", CPU_MEASURE_SCRIPT, timesFile, "sh", "-c", 'echo "$t/$c"; exit 3'],
       {
-        stdio: ["ignore", "pipe", "ignore", "ignore"],
+        stdio: ["ignore", "pipe", "ignore"],
         encoding: "utf8",
+        env: { ...process.env, t: "mine", c: "keep" },
       },
     );
-    expect(r.stdout).toBe("closed\n");
+    expect(r.stdout).toBe("mine/keep\n");
+    expect(r.status).toBe(3);
+    expect(parseChildCpuMs(fs.readFileSync(timesFile, "utf8"))).toBeTypeOf("number");
   });
 });

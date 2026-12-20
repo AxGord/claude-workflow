@@ -39,11 +39,13 @@ const PARENT = {
 
 describe("driver (pure)", () => {
   it("a bare name is a shipped driver, ~/ is home, anything else a path from the session's cwd", () => {
-    expect(resolveDriverRef("task-driver", "/p", "/ship")).toBe("/ship/task-driver.md");
+    expect(resolveDriverRef("task-driver", "/p", "/ship")).toBe(
+      path.join("/ship", "task-driver.md"),
+    );
     expect(resolveDriverRef("~/d.md", "/p")).toBe(path.join(os.homedir(), "d.md"));
-    expect(resolveDriverRef(".claude/d.md", "/p")).toBe("/p/.claude/d.md");
-    expect(resolveDriverRef("d.md", "/p")).toBe("/p/d.md");
-    expect(resolveDriverRef("/abs/d.md", "/p")).toBe("/abs/d.md");
+    expect(resolveDriverRef(".claude/d.md", "/p")).toBe(path.resolve("/p", ".claude/d.md"));
+    expect(resolveDriverRef("d.md", "/p")).toBe(path.resolve("/p", "d.md"));
+    expect(resolveDriverRef("/abs/d.md", "/p")).toBe(path.resolve("/abs/d.md"));
     expect(fs.existsSync(resolveDriverRef("task-driver", "/p"))).toBe(true);
   });
 
@@ -60,7 +62,9 @@ describe("driver (pure)", () => {
     );
     for (const ref of ["a/b", "~/b.md", "~", "nope.md"]) {
       expect(driverRefError({ ...d, prompt_ref: ref })).toBeNull();
-      expect(resolveDriverRef(ref, "/p", "/ship").startsWith("/ship/")).toBe(false);
+      expect(resolveDriverRef(ref, "/p", "/ship").startsWith(path.join("/ship") + path.sep)).toBe(
+        false,
+      );
     }
   });
 
@@ -311,7 +315,7 @@ describe("driver (loader + engine)", () => {
     });
     const m = await e2.start("task", undefined, undefined, empty);
     expect(m.driverCall).toContain(
-      `WARNING: the driver's instructions ${empty}/lib/none.md do not exist`,
+      `WARNING: the driver's instructions ${path.resolve(empty, "lib/none.md")} do not exist`,
     );
   });
 });

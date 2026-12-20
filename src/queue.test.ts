@@ -222,7 +222,7 @@ describe("queue repo:", () => {
     fs.mkdirSync(path.join(path.dirname(file), "..", "..", "..", "sib"));
     const r = planPick(readQueue(file));
     expect(Object.fromEntries(r.admitted.map(a => [a.id, a.repo]))).toEqual({
-      A: "/abs/x",
+      A: path.resolve("/abs/x"),
       B: "/src/lib",
       C: path.join(path.dirname(file), "..", "..", "..", "sib"),
     });
@@ -1559,7 +1559,7 @@ describe("queue names", () => {
     expect(resolveQueueFile({ queue: "wave-D" }, main)).toBe(
       path.join(main, ".claude", "batch", "wave-D.yaml"),
     );
-    expect(resolveQueueFile({ file: "/x/y/q.yaml" }, main)).toBe("/x/y/q.yaml");
+    expect(resolveQueueFile({ file: "/x/y/q.yaml" }, main)).toBe(path.resolve("/x/y/q.yaml"));
     expect(() => resolveQueueFile({ queue: "../evil" }, main)).toThrow("refused queue name");
     expect(() => resolveQueueFile({ queue: "wave-D.yaml" }, main)).toThrow(
       'the stem without .yaml: "wave-D"',

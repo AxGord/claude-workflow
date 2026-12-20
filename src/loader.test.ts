@@ -205,7 +205,7 @@ describe("Loader strict schema", () => {
     });
     expect(loader.get("typo")).toBeUndefined();
     expect(errors).toContain(
-      `${dir}/typo.yaml: state "run": unknown key "comand" — did you mean "command"?`,
+      `${path.join(dir, "typo.yaml")}: state "run": unknown key "comand" — did you mean "command"?`,
     );
   });
 

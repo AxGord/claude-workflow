@@ -12,6 +12,7 @@ import {
   type PriorityLevel,
 } from "./types.js";
 import { render } from "./template.js";
+import { shellCommand } from "./posix-shell.js";
 import { EXIT_CODE_TIMEOUT } from "./action-outcome.js";
 import { bootTimeMs, isGroupAlive, killProcessGroup, sameBoot } from "./process.js";
 import { OWNER_PID_ENV, ownerPid } from "./owner-pid.js";
@@ -58,10 +59,12 @@ const WAIT_STORE_STEP_MS = 1_000;
 // A starved wait is noticed within this long of crossing the pool's `starve_after`.
 const STARVE_CHECK_MS = 10_000;
 const NO_EXIT_CODE = "Process ended without writing its exit code (killed)";
-// Runs the command ($1) in a child shell and writes its exit code to $2 when
-// it ends, so a run whose server died still leaves its result behind.
+// Runs the command ($1) in a child shell ($3) and writes its exit code to $2 when it ends, so a run whose server
+// died still leaves its result behind. $3 is the shell that runs this wrapper, so a POSIX PATH without `sh` still
+// has one; on Windows it is the plain `sh` of Git's own PATH, never the path of Git's `bin\sh.exe`: that is a native
+// launcher, and an MSYS shell that starts it rewrites every POSIX-looking path of the environment it passes on.
 const EXEC_WRAPPER =
-  'sh -c "$1"; rc=$?; printf "%s\\n" "$rc" > "$2.tmp" && mv "$2.tmp" "$2"; exit $rc';
+  '"$3" -c "$1"; rc=$?; printf "%s\\n" "$rc" > "$2.tmp" && mv "$2.tmp" "$2"; exit $rc';
 
 /** One instance of a `fanout:` exec: its id and the env that tells it which one it is. */
 interface Shard {
@@ -668,6 +671,15 @@ export class Executor {
     };
   }
 
+  /** The shell an exec runs through, or the failed result that names what is missing (Git for Windows' `sh`). */
+  private static _shell(env: NodeJS.ProcessEnv, cwd?: string): string | ActionResult {
+    try {
+      return shellCommand(env, undefined, cwd);
+    } catch (err) {
+      return { type: "exec", success: false, error: (err as Error).message };
+    }
+  }
+
   /**
    * A foreground exec: `sh -c` in its own process group, detached from the
    * server — output to files, exit code to a file — so it survives the
@@ -686,6 +698,9 @@ export class Executor {
     const cwd = this._cwd(state, vars, ctx);
     const timeout = state.timeout ?? DEFAULT_EXEC_TIMEOUT;
     const maxOutput = state.max_output ?? DEFAULT_MAX_OUTPUT;
+    const env = this._buildEnv(state, vars, ctx, leased);
+    const shell = Executor._shell(env, cwd);
+    if (typeof shell !== "string") return Promise.resolve(shell);
     // run output may hold anything a command prints: owner-only
     fs.mkdirSync(this.runDir, { recursive: true, mode: 0o700 });
     const base = path.join(
@@ -701,9 +716,10 @@ export class Executor {
       const errFd = fs.openSync(files.err, "w");
       let child;
       try {
-        child = spawn("sh", ["-c", EXEC_WRAPPER, "wf-exec", command, files.rc], {
+        const inner = process.platform === "win32" ? "sh" : shell;
+        child = spawn(shell, ["-c", EXEC_WRAPPER, "wf-exec", command, files.rc, inner], {
           cwd,
-          env: this._buildEnv(state, vars, ctx, leased),
+          env,
           stdio: ["ignore", outFd, errFd],
           detached: true,
         });
@@ -984,15 +1000,18 @@ export class Executor {
   ): Promise<ActionResult> {
     const command = render(state.command!, vars);
     const cwd = this._cwd(state, vars, ctx);
+    const env = this._buildEnv(state, vars, ctx);
+    const shell = Executor._shell(env, cwd);
+    if (typeof shell !== "string") return Promise.resolve(shell);
 
     const logFile = path.join(os.tmpdir(), `wf-bg-${Date.now()}.log`);
     const out = fs.openSync(logFile, "a");
 
     let child;
     try {
-      child = spawn("sh", ["-c", command], {
+      child = spawn(shell, ["-c", command], {
         cwd,
-        env: this._buildEnv(state, vars, ctx),
+        env,
         detached: true,
         stdio: ["ignore", out, out],
       });

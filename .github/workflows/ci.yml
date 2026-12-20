@@ -32,9 +32,9 @@ jobs:
 
   # The suite on Windows, on the lowest supported node. NOT YET a verdict: `continue-on-error` keeps its red from
   # failing the workflow, which scripts/ci-green.sh reads, so a release is not held by a Windows failure that a line
-  # of the queue still owns: the hooks/*.sh (ENG-WIN-HOOKS-NODE), the ps/lsof checks (ENG-WIN-PROC), jq (ENG-WIN-JQ)
-  # and the engine's own `sh -c` exec wrapper (the proposed follow-up ENG-WIN-EXEC-SH). Remove `continue-on-error`
-  # when all four have landed. The runner's Git for Windows has `sh` and `bash` on PATH; src/test-posix-shell.ts
+  # of the queue still owns: the hooks/*.sh (ENG-WIN-HOOKS-NODE), the ps/lsof checks (ENG-WIN-PROC) and jq
+  # (ENG-WIN-JQ); the engine's own `sh -c` (ENG-WIN-EXEC-SH) has landed. Remove `continue-on-error` when the three
+  # have landed too. The runner's Git for Windows has `sh` and `bash` on PATH; src/test-posix-shell.ts
   # finds them on a host (a VM) whose PATH has only Git.
   test-windows:
     runs-on: windows-latest

@@ -7,7 +7,7 @@ description: Install the plugin, then use it two ways (one task, or a queue) and
 
 ## Quick Start
 
-**Prerequisites.** Claude Code and Node.js 22 or newer. The plugin's hooks are node scripts (see [Hooks](/hooks#how-a-hook-runs)): no `sh`, `bash` or `jq` is needed, on Windows either.
+**Prerequisites.** Claude Code and Node.js 22 or newer. The plugin's hooks are node scripts (see [Hooks](/hooks#how-a-hook-runs)): no `sh`, `bash` or `jq` is needed, on Windows either. An `exec` state and `wf-run` run their command through `sh`; on Windows that is the `sh.exe` of the Git for Windows that Claude Code needs anyway, found with or without its `bin` directory on `PATH` ([Action States](/action-states)).
 
 **A git install gets the latest release, built.** Claude Code never builds a plugin at install: it copies the files and installs the dependencies with install scripts off. `master` has no `build/` (it is gitignored), so this repository's marketplace takes the plugin from the repository's `release` branch, which the release workflow makes: `master`'s release commit plus the compiled `build/*.js`. A plain clone of `master` has no server until you run `npm run build`.
 

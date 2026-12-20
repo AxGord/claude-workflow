@@ -5,6 +5,7 @@ import os from "node:os";
 import { fileURLToPath } from "node:url";
 import { Engine } from "./engine.js";
 import { Executor } from "./executor.js";
+import { PWD, shellForm } from "./test-posix-shell.js";
 import { formatStatus } from "./tools.js";
 import {
   InMemoryStorage,
@@ -845,7 +846,7 @@ describe("Engine — session cwd, ids, outcome, accounting (ENG-1a)", () => {
       start: { prompt: "go", transitions: { next: "pwd" } },
       pwd: {
         type: "exec",
-        command: 'pwd -P; echo "$WF_SESSION_ID|$WF_PARENT_SESSION_ID|$WF_ROOT_SESSION_ID"',
+        command: `${PWD}; echo "$WF_SESSION_ID|$WF_PARENT_SESSION_ID|$WF_ROOT_SESSION_ID"`,
         on_success: "show",
         on_error: "show",
         success_prompt: "{{stdout}}",
@@ -864,7 +865,7 @@ describe("Engine — session cwd, ids, outcome, accounting (ENG-1a)", () => {
     const { sessionId } = await engine.start("pwd", undefined, undefined, worktree);
     expect(storage.read(sessionId)!.context.cwd).toBe(worktree);
     const r = await engine.transition(sessionId, "next");
-    expect(r.prompt.split("\n")[0]).toBe(worktree);
+    expect(r.prompt.split("\n")[0]).toBe(shellForm(worktree));
   });
 
   it("start stores the project name: a removed worktree keeps its main checkout's name", async () => {
@@ -1008,7 +1009,7 @@ describe("Engine — session cwd, ids, outcome, accounting (ENG-1a)", () => {
         states: {
           run: {
             type: "exec",
-            command: "pwd -P",
+            command: PWD,
             cwd: "sub",
             on_success: "show",
             on_error: "show",
@@ -1022,7 +1023,7 @@ describe("Engine — session cwd, ids, outcome, accounting (ENG-1a)", () => {
     const worktree = tmpDir();
     fs.mkdirSync(path.join(worktree, "sub"));
     const r = await engine.start("rel", undefined, undefined, worktree);
-    expect(r.prompt.trim()).toBe(path.join(worktree, "sub"));
+    expect(r.prompt.trim()).toBe(shellForm(path.join(worktree, "sub")));
   });
 
   it("start cwd: without the parameter the session keeps the server cwd", async () => {

@@ -30,6 +30,7 @@ import {
   stagePicks,
 } from "./curator-tuning.js";
 import { historyGitDir, historyLog } from "./curator-history.js";
+import { shellCommand } from "./posix-shell.js";
 import type { LedgerEntry } from "./ledger.js";
 import { EDIT_KEYS, owedDueLines, type Queue } from "./queue.js";
 import {
@@ -876,7 +877,7 @@ export function countJob(input: CountInput): { readonly json: unknown; readonly 
           json: { job: job.name, prompt: job.options.prompt },
           summary: `${job.name}: no command`,
         };
-      const r = spawnSync("sh", ["-c", command], {
+      const r = spawnSync(shellCommand(process.env, undefined, project), ["-c", command], {
         cwd: project,
         encoding: "utf8",
         timeout: 120_000,

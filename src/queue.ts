@@ -512,7 +512,7 @@ export function parseQueue(
   }
   const bases = top.base === undefined || top.base === null ? [] : [top.base].flat();
   const baseRepos = bases
-    .map(b => /^(\/\S*?)=\S+$/.exec(str(b))?.[1])
+    .map(b => /^((?:\/|[A-Za-z]:[\\/])\S*?)=\S+$/.exec(str(b))?.[1])
     .filter((r): r is string => r !== undefined);
   const ov = (header.overlap ?? "paths").trim();
   const known = (OVERLAP_MODES as readonly string[]).includes(ov);
@@ -3631,7 +3631,11 @@ function checkHeaderValue(key: string, value: HeaderValue): void {
       );
   } else if (key === "base" || key === "review_base") {
     const list = typeof value === "string" ? [value] : value;
-    if (typeof list === "number" || list.length === 0 || !list.every(b => /^\/\S*=\S+$/.test(b)))
+    if (
+      typeof list === "number" ||
+      list.length === 0 ||
+      !list.every(b => /^(?:\/|[A-Za-z]:[\\/])\S*=\S+$/.test(b))
+    )
       throw new QueueError(
         `${key} is a list of <absolute repo path>=<sha> entries (null removes it), not ${String(value)}`,
       );

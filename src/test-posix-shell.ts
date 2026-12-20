@@ -4,9 +4,9 @@
 // of the test host, not of the product (ENG-WIN-CI). The directory that holds the missing shell is appended to
 // PATH, after everything else: it must never shadow a tool the host already has (Git's `usr/bin` would take
 // `find` and `sort` from Windows). Git's own `sh` adds its POSIX tools (grep, sed, awk) to the PATH it hands on.
-import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { gitDerivedDirs, standardGitDirs } from "./posix-shell.js";
 
 const SHELLS = ["sh", "bash"];
 
@@ -18,19 +18,7 @@ function onPath(name: string, dirs: string[], exts: string[]): boolean {
 /** The directories that may hold Git's shell: beside the one `git --exec-path` lives under, and the default install. */
 function candidateDirs(env: NodeJS.ProcessEnv, windows: boolean): string[] {
   if (!windows) return ["/bin", "/usr/bin"];
-  const found: string[] = [];
-  const exec = spawnSync("git", ["--exec-path"], { encoding: "utf8", env }).stdout?.trim();
-  for (
-    let dir = exec ? path.resolve(exec) : "";
-    dir && path.dirname(dir) !== dir;
-    dir = path.dirname(dir)
-  ) {
-    found.push(path.join(dir, "bin"), path.join(dir, "usr", "bin"));
-  }
-  for (const root of [env.ProgramW6432, env.ProgramFiles, env["ProgramFiles(x86)"]]) {
-    if (root) found.push(path.join(root, "Git", "bin"), path.join(root, "Git", "usr", "bin"));
-  }
-  return found;
+  return [...gitDerivedDirs(env), ...standardGitDirs(env)];
 }
 
 /**
@@ -83,6 +71,21 @@ export function shellPath(name: "sh" | "bash" = "sh"): string {
   }
   return name;
 }
+
+/**
+ * A host path in the form Git for Windows' `sh` takes and `pwd -W` prints: `C:\Users\x` is `C:/Users/x` (backslashes
+ * are escapes to a shell). The path itself on a POSIX host. A command that names a path writes this form, and a test
+ * that compares what such a command printed with a path it built compares this form.
+ */
+export function shellForm(p: string): string {
+  return process.platform === "win32" ? p.replaceAll("\\", "/") : p;
+}
+
+/**
+ * The command that prints the physical working directory as `shellForm` spells it. Git's `pwd -P` prints an MSYS
+ * mount (`/tmp`, `/c/Users/x`), which no test can derive from the host path.
+ */
+export const PWD = process.platform === "win32" ? "pwd -W" : "pwd -P";
 
 /**
  * The vitest entry point of a checkout. A test that starts a child vitest runs `process.execPath` on it: `npx` and

@@ -185,16 +185,17 @@ PLAYWRIGHT_BROWSERS_PATH=<worktree>-browsers npx playwright install <browser>
 
 `.github/workflows/ci.yml` runs the suite on `windows-latest` (node 22) beside the Linux matrix, as the job `test-windows`.
 
-- It is `continue-on-error`: its red does not fail the workflow that `scripts/ci-green.sh` reads, so it holds no release. Remove that key when `ENG-WIN-HOOKS-NODE`, `ENG-WIN-PROC`, `ENG-WIN-JQ` and the proposed `ENG-WIN-EXEC-SH` have landed.
+- It is `continue-on-error`: its red does not fail the workflow that `scripts/ci-green.sh` reads, so it holds no release. `ENG-WIN-EXEC-SH` has landed. Remove that key when `ENG-WIN-HOOKS-NODE`, `ENG-WIN-PROC` and `ENG-WIN-JQ` have too.
 - The job turns `core.autocrlf` off before the checkout: a CRLF script does not run under `sh`.
 - Red tests that remain are not the test host's, with one harness exception. The groups, file by file, are in the CHANGELOG entry of ENG-WIN-CI. Owners:
   - the `ps` and `lsof` checks, pid files and signals: `ENG-WIN-PROC`;
   - the `hooks/*.sh` under Git's `sh`: `ENG-WIN-HOOKS-NODE` (`hook-no-jq-visible`: `ENG-WIN-JQ`);
-  - the engine's own `sh -c` exec wrapper (`src/executor.ts`, `scripts/wf-run`): no line yet, proposed as `ENG-WIN-EXEC-SH`;
-  - tests that compare a path with a POSIX literal: no line yet;
   - on the VM only, tests that need a `.git` its copy lacks: a follow-up on `scripts/test-windows.sh`;
   - the exception: the nested-vitest tests (`test-git-no-sign`, `test-child-spawn-cleanup`) run out of their 270 s budget on the emulated VM before any result is read.
 - A test of the host is not a product failure. `src/test-posix-shell.ts` (a vitest setup file) appends the directory of Git for Windows' `sh` and `bash` to `PATH` when the host has Git but not its shell, as the VM does.
+- The engine's own `sh -c` (an exec state, `wf-run`'s measuring shell, a hold, a human wait) goes through `shellCommand()` in `src/posix-shell.ts`, never a bare `spawn("sh")` (`src/posix-shell.test.ts` pins it). On Windows it finds Git for Windows' `sh.exe` as Claude Code finds its bash: `CLAUDE_CODE_GIT_BASH_PATH`, `sh.exe` on `PATH`, the standard install folders, then beside the `git` that `git --exec-path` names. None found: one line that names what is missing.
+- The measuring shell of `wf-run` writes `times` to a file, not to fd 3: Git's `sh` cannot use a descriptor above 2 that Node hands it.
+- A test that compares what a command printed (`pwd`) with a path it built compares `shellForm(path)`; one that compares a path the code resolved builds the expected value with `path.resolve` or `path.join`, never a POSIX literal. A `sh` command that names a Windows path writes it with forward slashes.
 - A child vitest starts as `process.execPath` on `vitestEntry(root)`, never `npx` or `node_modules/.bin/vitest`; a `scripts/wf-*` shim starts as `shellPath()` on the script. A path from `import.meta.url` goes through `fileURLToPath`.
 - A test that sets its own `PATH` uses `barePath(stub)`, never `${stub}:/usr/bin:/bin`: Windows has neither directory and reads `:` as a drive letter. `shellPath()` gives the shell for a child whose `PATH` lacks it.
 - A scratch directory comes from `os.tmpdir()`, never a literal `/tmp`: Windows resolves that to `C:\tmp`, which does not exist.

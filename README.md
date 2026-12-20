@@ -59,7 +59,8 @@ Claude Code to restore the gate, including for a same-version cache. See
 ## Install
 
 **Prerequisites:** Claude Code and Node.js 22 or newer. The plugin's hooks are node scripts: they need no `sh`,
-`bash` or `jq`, so they run the same on macOS, Linux and Windows.
+`bash` or `jq`, so they run the same on macOS, Linux and Windows. An `exec` state's command runs through `sh`: on
+Windows the `sh.exe` of the Git for Windows that Claude Code needs, found even when its `bin` is not on `PATH`.
 
 ```bash
 /plugin marketplace add AxGord/claude-workflow

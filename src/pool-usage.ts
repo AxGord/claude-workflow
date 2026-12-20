@@ -128,13 +128,15 @@ export function usageRecord(
 /**
  * The shell a measured `wf-run` runs its command through: the command, then `times` (the POSIX
  * builtin: user and system cpu of the shell and, on its second line, of every child it waited
- * for) written to fd 3, the exit code kept. The command does not inherit fd 3. The shell traps the
- * signals `wf-run` forwards to the group (a handler, not ignoring: the command still gets them with
- * their default action) so it outlives the command and the command's own exit code, not 128+signal
- * of the shell, is the result.
+ * for) written to the file the shell is named by (`$0`), the exit code kept. A file and not an
+ * inherited descriptor: Git for Windows' `sh` cannot use a descriptor above 2 that Node hands it
+ * (`3: Bad file descriptor`). The name lives in `$0`, not a variable, so the command's own
+ * environment is left as it was. The shell traps the signals `wf-run` forwards to the group (a handler, not ignoring:
+ * the command still gets them with their default action) so it outlives the command and the
+ * command's own exit code, not 128+signal of the shell, is the result.
  */
 export const CPU_MEASURE_SCRIPT =
-  'trap : TERM INT HUP; (exec "$@") 3>&-; c=$?; times >&3 2>/dev/null; exit $c';
+  'trap : TERM INT HUP; (exec "$@"); c=$?; times >"$0" 2>/dev/null; exit $c';
 
 /**
  * The cpu ms (user + system) of the children on the second line of `times` output

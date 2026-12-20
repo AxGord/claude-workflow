@@ -4,6 +4,7 @@
 // every pending one, and a fresh driver takes the answer's route. A driver that takes the route before the pick does
 // gets a slot only where the pick would give one. Shared by the engine, the tool and the dashboard.
 import { spawnSync } from "node:child_process";
+import { shellCommand } from "./posix-shell.js";
 import { markAnswered, QueueError } from "./queue.js";
 import type { Storage } from "./storage.js";
 import { dispatcherHandoffOf } from "./takeover.js";
@@ -186,13 +187,17 @@ export function answerNudge(sessions: readonly SessionState[], file: string): st
 export function stopHumanHolds(holds: readonly HumanHold[] | undefined): string[] {
   const out: string[] = [];
   for (const h of holds ?? []) {
-    const r = spawnSync("sh", ["-c", h.command], {
-      cwd: h.cwd,
-      encoding: "utf8",
-      timeout: HUMAN_STOP_TIMEOUT_MS,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    out.push(`${h.state}: stop exited ${r.status ?? r.signal ?? "?"}`);
+    try {
+      const r = spawnSync(shellCommand(process.env, undefined, h.cwd), ["-c", h.command], {
+        cwd: h.cwd,
+        encoding: "utf8",
+        timeout: HUMAN_STOP_TIMEOUT_MS,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      out.push(`${h.state}: stop exited ${r.status ?? r.signal ?? "?"}`);
+    } catch (err) {
+      out.push(`${h.state}: stop not run: ${(err as Error).message}`);
+    }
   }
   return out;
 }
