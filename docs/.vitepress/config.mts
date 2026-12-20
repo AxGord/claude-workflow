@@ -69,8 +69,8 @@ export default defineConfig({
       meta("name", "twitter:description", description),
     ];
   },
-  // The worker guide and the decisions record are for the agents working on this repository, not pages of the site.
-  srcExclude: ["**/*.test.*", "worker-guide.md", "decisions.md"],
+  // The worker guide, the decisions record and the research readings are for the agents working on this repository, not pages of the site.
+  srcExclude: ["**/*.test.*", "worker-guide.md", "decisions.md", "research/**"],
   markdown: {
     // The text is full of `{{mustache}}` examples; Vue must not read them as interpolations.
     config(md) {

@@ -13,7 +13,7 @@ const STALE_MS = 3 * 24 * 3600 * 1000
 const LIMIT_WAKE_READ_MS = 8 * 24 * 3600 * 1000
 
 // Bump the tag when Snapshot changes shape: a reload then declines the old value.
-const snap = atom({ plugin: 'workflow', key: 'snapshot' } as const, null, { shape: 'snap-18' })
+const snap = atom({ plugin: 'workflow', key: 'snapshot' } as const, null, { shape: 'snap-19' })
 const view = atom({ plugin: 'workflow', key: 'view' } as const, 'plan', { shape: 'view-1' })
 /** Whether the pane is open: the band above the prompt hides while it is (the pane holds the same and more). */
 const paneOpen = atom({ plugin: 'workflow', key: 'paneOpen' } as const, false, { shape: 'pane-open-1' })
@@ -978,6 +978,7 @@ async function refresh($: any, recoverWindow = true): Promise<Snapshot> {
       if (wake?.recoveryNeeded && s.queue?.windowWakePending) s = { ...s, windowWakeRecovery: true }
     }
   }
+  if (wakesWaitingForUser.size > 0) s = { ...s, wakeWaiting: [...new Set(wakesWaitingForUser.values())] }
   await update($, snap, () => s)
   // a day's fold key leaves with the day: the folded atom does not grow
   await update($, folded, f => pruneLandFolds(f, new Set(s.lands.map(l => l.at.slice(0, 5)))))
@@ -1120,6 +1121,12 @@ export function wakesOwed(rows: readonly SessionRow[], sentKeys: ReadonlySet<str
 /** The owed wakes already sent, so a refresh that still reads the same `wake_owed` sends nothing twice; it keeps only keys a session still carries. */
 const wakesSent = new Set<string>()
 
+/** The owed wakes the host refuses until the user asks, by key: the pane draws a line for each, and none is retried or handed to main. */
+const wakesWaitingForUser = new Map<string, string>()
+
+/** The wakes that failed to land and were not handed over, logged once per key and reason. */
+const wakesLogged = new Set<string>()
+
 type WakeCommand = (action: 'claim' | 'prepare' | 'release' | 'confirm', token?: string) => string[]
 type WakeFinalization = { argv: string[]; running: boolean }
 const wakeFinalizations = new Set<WakeFinalization>()
@@ -1245,17 +1252,39 @@ function resumeDispatcher(row: SessionRow, agent: string, text: string): string 
   return `Dispatcher session ${row.id} still needs a wake. Read status({ session_id: ${JSON.stringify(row.id)} }) to verify that this wake is still needed and the same agent is linked. Resume it with SendMessage({ to: ${JSON.stringify(agent)}, message: ${JSON.stringify(text)} }).`
 }
 
-async function endedDispatcher($: any, agent: string): Promise<boolean> {
+/** `ended`: the host lists the agent as finished; `absent`: a long-ended agent the host dropped from its list; undefined: listed live, or no list. */
+async function dispatcherEnd($: any, agent: string): Promise<'ended' | 'absent' | undefined> {
   const agents: { id: string; status: string }[] | undefined = await $.agent.list().catch(() => undefined)
-  return agents?.some(a => a.id === agent && ['completed', 'failed', 'killed'].includes(a.status)) ?? false
+  if (!agents) return undefined
+  const listed = agents.find(a => a.id === agent)
+  if (listed === undefined) return 'absent'
+  return ['completed', 'failed', 'killed'].includes(listed.status) ? 'ended' : undefined
+}
+
+/** The host refuses even main's resume until the user asks: no main handoff can help, only the owner. */
+export function stoppedUntilUserAsks(reason: string): boolean {
+  return reason.includes('stays stopped until the user asks')
+}
+
+/** A refusal that says the message resumed nothing: main's own SendMessage is the way back. */
+export function notResumed(reason: string): boolean {
+  return reason.includes('was not resumed')
 }
 
 const wakesSending = new Set<string>()
+
+function logWakeOnce($: any, key: string, line: string): void {
+  if (wakesLogged.has(key)) return
+  wakesLogged.add(key)
+  $.ui.log(`plan pane wake ${key}: ${line}`)
+}
 
 /** A queued agent send keeps its prepared claim until refresh sees progress or the CLI asks for a main wake. */
 async function sendOwedWakes($: any, sessions: readonly SessionRow[]): Promise<boolean> {
   const live = new Set(sessions.flatMap(r => (r.wake !== undefined ? [`${r.id}:${r.wake}`] : [])))
   for (const k of wakesSent) if (!live.has(k)) wakesSent.delete(k)
+  for (const k of wakesWaitingForUser.keys()) if (!live.has(k)) wakesWaitingForUser.delete(k)
+  for (const k of wakesLogged) if (!live.has(k)) wakesLogged.delete(k)
   let pending = false
   for (const w of wakesOwed(sessions, wakesSent)) {
     if (wakesSending.has(w.key)) {
@@ -1285,11 +1314,21 @@ async function sendOwedWakes($: any, sessions: readonly SessionRow[]): Promise<b
         if (result?.isDelivered === true) continue
         await finishWake($, command, token, false)
         const reason = result?.reason ?? ''
-        if (reason.includes('was not resumed:') || (ready && await endedDispatcher($, agent)))
-          handoff = resumeDispatcher(row, agent, message)
+        if (stoppedUntilUserAsks(reason)) {
+          wakesWaitingForUser.set(w.key, agent)
+          wakesSent.add(w.key)
+          logWakeOnce($, w.key, `agent ${agent} stays stopped until the user asks; no main handoff can resume it`)
+          continue
+        }
+        const end = ready ? await dispatcherEnd($, agent) : undefined
+        if (notResumed(reason) || end === 'ended') handoff = resumeDispatcher(row, agent, message)
         else if (reason.includes('no live teammate of this session has the address') &&
                  (row.state === 'dispatch' || row.state === 'collect')) handoff = replaceDispatcher(row, message)
-        else continue
+        else if (end === 'absent') handoff = resumeDispatcher(row, agent, message)
+        else {
+          logWakeOnce($, w.key, `agent ${agent} not woken, retried on refresh: ${reason || 'the send threw'}`)
+          continue
+        }
       }
       const main = await ownerWakeCommand($, row.id, `agent-main:${row.wake}`)
       if (!main) continue

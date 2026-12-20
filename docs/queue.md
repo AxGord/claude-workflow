@@ -256,6 +256,7 @@ Each admitted task is set `running` under the queue's lock (`<file>.lock`, an at
     - At `dispatch` or `pick` the line says to send it once the session stands at `collect`; at another state, or for a shrunk window, nothing is added.
     - No hook does it: a PostToolUse hook cannot `SendMessage` an agent, and a `transition` it made would hand the next prompt to the hook instead of the agent that drives the session. The caller of `queue_header` sends.
     - The plan pane uses `$.session.send` for agent nudges and `$.prompt.submit` for a wake owed to its own conversation.
+    - A send to an agent the user stopped is refused by the host ("Only Claude's own message from the main conversation can resume it", or "stays stopped until the user asks"); only the main fallback, or in the second case only the owner, wakes it.
     - A hand edit of the queue file is noticed by nothing (and an agent's is refused, § Hand edits are refused): send the dispatcher the same message yourself.
   - One call sets the window, a key or several; a set of one leaves the other keys as they are. The window and the keys listed above are all that is settable here; any other header key is set by the user in a terminal.
 
@@ -269,7 +270,10 @@ An MCP queue write or human-wait answer that opens admission runs or queues a pi
   - At `dispatch` or `pick`, the engine records `slot_owed`. The next pick runs when the dispatcher returns to `collect` with no parent answer held.
 - The module scans for wakes on sessions with its conversation ID before reading the pane's dashboard and queue data. It claims the record and uses `$.session.send` to deliver `dispatch`. A CLI window raise may use `lines added` at `collect`.
   - A queued send stays unconfirmed until the workflow session shows progress. After 30 seconds without progress, the next refresh asks main to resume the linked agent with `SendMessage`.
-  - A refused send remains owed. If the host reports that the linked agent has ended and could not resume, the module asks main to resume it. If the host reports that it is gone, the module asks main to spawn and link a replacement. The handoff to main is recorded separately from dispatcher progress.
+  - A refused send remains owed. A refusal that says the agent "was not resumed", or an agent that is ended or gone from the host's list, makes the module ask main to resume it.
+  - A refusal that says the work stays stopped until the user asks gets no main handoff, since main cannot resume it either. The pane shows a line naming the agent and logs it once.
+  - Any other refusal of a listed live agent is retried on refresh and logged once.
+  - If the host reports that the link is gone, the module asks main to spawn and link a replacement. The handoff to main is recorded separately from dispatcher progress.
   - The dispatcher's next transition normally clears the wake. Relaying the last held parent answer clears an answer wake even when the dispatcher stays at collect.
   - Automatic delivery requires a conversation ID and a workflow module that supports dispatcher wakes. If delivery is unavailable or unconfirmed, use the manual wake named in the reply from the conversation that spawned the dispatcher.
   - The watchdog uses the same wake for each new stale episode at `collect`, even without queue writes. The dispatcher reads `status` and hands up the `NEEDS-PARENT … reason=stale` lines.

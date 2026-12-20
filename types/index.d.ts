@@ -168,6 +168,8 @@ export type Snapshot = {
   pickupWake?: true
   /** The queue has an unowned dispatcher-start wake that the user can recover. */
   windowWakeRecovery?: true
+  /** Agents the host refuses to resume until the user asks: no main handoff can wake them. */
+  wakeWaiting?: readonly string[]
   lands: Land[]
   /** the branch `lands` was read from (the queue header's `land_branch:`, else the queue repo's checked-out branch, else `main`) */
   landBranch?: string
