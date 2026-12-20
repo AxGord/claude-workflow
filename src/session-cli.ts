@@ -3,8 +3,10 @@
 //   node build/session-cli.js active <state-dir> <claude-pid>
 //   node build/session-cli.js restamp <state-dir> <old-id> <new-id> <claude-pid>
 //   node build/session-cli.js record-turn <state-dir> ended|running   (hook payload on stdin)
+//   node build/session-cli.js claim-owner-notice|release-owner-notice <state-dir> <line-id> <session> <since>   (the pane)
 // and prints what it prints. No server is involved: the hook runs before the
 // new process's server answers, and writes go through Storage's file locks.
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import lockfile from "proper-lockfile";
@@ -368,6 +370,55 @@ function pickupWakeRoots(
   return roots.filter(root => holdsRunningWork(storage, root));
 }
 
+const OWNER_NOTICE_DIR = "owner-notified";
+const OWNER_NOTICE_KEEP_MS = 30 * 24 * 3600 * 1000;
+
+function ownerNoticeFile(stateDir: string, id: string, session: string, since: string): string {
+  const key = JSON.stringify([id, session, since]);
+  return path.join(
+    stateDir,
+    OWNER_NOTICE_DIR,
+    createHash("sha256").update(key).digest("hex").slice(0, 32),
+  );
+}
+
+/**
+ * The record that the owner was told of ONE human wait (a line id, the wait's session and its start).
+ * `claim` creates it atomically and answers `claimed` to the one process that did, so a pane refresh,
+ * a restarted module and a second window never notify twice; `release` takes it back when the
+ * notification itself could not go out. Records older than a month are dropped on a claim.
+ */
+function ownerNotice(
+  stateDir: string,
+  action: "claim" | "release",
+  id: string,
+  session: string,
+  since: string,
+): string {
+  const file = ownerNoticeFile(stateDir, id, session, since);
+  if (action === "release") {
+    fs.rmSync(file, { force: true });
+    return "";
+  }
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  try {
+    fs.closeSync(fs.openSync(file, "wx"));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") return "";
+    throw error;
+  }
+  for (const name of fs.readdirSync(path.dirname(file))) {
+    const old = path.join(path.dirname(file), name);
+    try {
+      if (Date.now() - fs.statSync(old).mtimeMs > OWNER_NOTICE_KEEP_MS)
+        fs.rmSync(old, { force: true });
+    } catch {
+      // a record another process removed meanwhile
+    }
+  }
+  return "claimed";
+}
+
 type PickupWake = { roots: string[]; claim?: unknown; preparedRoots?: string[] };
 
 function pickupWakeFile(stateDir: string, owner: string, pid: number): string {
@@ -510,6 +561,17 @@ export async function cliReport(argv: readonly string[]): Promise<string> {
       if (!(error instanceof SyntaxError)) throw error;
     }
     return "";
+  }
+  if (command === "claim-owner-notice" || command === "release-owner-notice") {
+    if (!stateDir || rest.length !== 3 || !rest.every(Boolean))
+      throw new Error(`usage: session-cli.js ${command} <state-dir> <line-id> <session> <since>`);
+    return ownerNotice(
+      stateDir,
+      command === "claim-owner-notice" ? "claim" : "release",
+      rest[0],
+      rest[1],
+      rest[2],
+    );
   }
   const [, action, kind] =
     /^(claim|prepare|release|confirm)-(owner|pickup)-wake$/.exec(command) ?? [];

@@ -85,6 +85,10 @@ let appendWakePrompt: ((door: 'queue' | 'prompt', text: string) => Promise<unkno
 let submitWake: ((text: string) => Promise<{ drop?: string }>) | undefined
 const toasts: string[] = []
 const logs: string[] = []
+/** Every `ui.notify` of the pane, and the answer the host gives it; the durable owner-notice records, shared by every pane of the test. */
+const notices: { text: string; title?: string }[] = []
+let noticeAnswer: unknown = { isSent: true, channel: 'client' }
+const noticeRecords = new Set<string>()
 /** Command names `command.register` refuses (a built-in holds them). */
 const takenNames = new Set<string>()
 
@@ -113,6 +117,9 @@ function engine(on: any, withQueue: boolean | 'recorded', landed?: { git: string
   submitWake = undefined
   toasts.splice(0)
   logs.splice(0)
+  notices.splice(0)
+  noticeAnswer = { isSent: true, channel: 'client' }
+  noticeRecords.clear()
   takenNames.clear()
   wfQueue = undefined
   sessionCli = undefined
@@ -181,6 +188,11 @@ function engine(on: any, withQueue: boolean | 'recorded', landed?: { git: string
     logs.push(e.text)
     return { value: undefined }
   })
+  on('ui.notify', (_: unknown, e: { text: string; title?: string }) => {
+    if (noticeAnswer instanceof Error) throw noticeAnswer
+    notices.push({ text: e.text, ...(e.title !== undefined ? { title: e.title } : {}) })
+    return { value: noticeAnswer }
+  })
   const agentClaims = new Set<string>()
   on('process.run', async (_: unknown, e: unknown) => {
     ran.push(JSON.stringify(e))
@@ -191,6 +203,13 @@ function engine(on: any, withQueue: boolean | 'recorded', landed?: { git: string
     }
     if (argv[0]?.endsWith('/scripts/wf-run') && wfRun) return { value: wfRun(argv) }
     if (argv[1]?.endsWith('/build/session-cli.js')) {
+      if (argv[2] === 'claim-owner-notice' || argv[2] === 'release-owner-notice') {
+        const record = argv.slice(4).join('|')
+        const claimed = argv[2] === 'claim-owner-notice' && !noticeRecords.has(record)
+        if (argv[2] === 'release-owner-notice') noticeRecords.delete(record)
+        else noticeRecords.add(record)
+        return { value: { exitCode: 0, stdout: claimed ? 'claimed' : '', stderr: '' } }
+      }
       if (sessionCli) return { value: sessionCli(argv) }
       const key = argv[6] ?? ''
       let stdout = 'ok'
@@ -3136,4 +3155,99 @@ test('exposes an explicit question wake even with a linked agent', () => {
   expect(parseSession(JSON.stringify(base))?.row?.mainWake).toBeUndefined()
   base.context.main_wake_owed = { ...base.context.main_wake_owed, allowAgent: true } as typeof base.context.main_wake_owed
   expect(parseSession(JSON.stringify(base))?.row?.mainWake).toEqual({ id: 'wake', message: 'question' })
+})
+
+/** An `awaiting` line of the engine's /api/queue answer; `answered` marks the owner's answer as recorded. */
+const owedWait = (id: string, since: string, question = 'Which route?\nsecond line', answered = false) => ({
+  ...TREE_BASE, id, status: 'awaiting', admitOrder: undefined, reason: undefined,
+  humanWait: { since, session: `s-${id}`, state: 'ask', question, show: [], ...(answered ? { answered: 'a', route: 'ok' } : {}) },
+})
+const answerWith = (...lines: object[]) => {
+  queueReply = { status: 200, text: JSON.stringify({ ...API_QUEUE, lines: [...API_QUEUE.lines, ...lines] }) }
+}
+const noticeRuns = (action: string) => ran.filter(r => r.includes(`"${action}-owner-notice"`)).length
+const SINCE = '2026-11-07T10:03:00Z'
+
+test('ENG-PANE-OWNER-NOTIFY: one new owner wait raises one notification with the task id and the question\'s first line; refreshes raise none and ask no record', async ($, on) => {
+  const clock = engine(on, true, undefined, true)!
+  answerWith(owedWait('ASK-1', SINCE))
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  await clock.settle()
+  expect(notices).toEqual([{ text: 'ASK-1: Which route?', title: 'Awaiting you' }])
+  // the pane log pairs the awaiting mark with the notification: the wait was marked 2 minutes before the pane's clock
+  expect(logs.filter(l => l.includes('owner notify ASK-1'))).toEqual(['plan pane owner notify ASK-1: awaiting marked 2026-11-07T10:03:00.000Z, notified 2026-11-07T10:05:00.000Z (120 s after the mark)'])
+  await clock.advance(15000)
+  await clock.advance(15000)
+  expect(notices).toHaveLength(1)
+  expect(noticeRuns('claim')).toBe(1)
+  await clock.settle()
+})
+
+test('ENG-PANE-OWNER-NOTIFY: a wait already announced (by a restarted module or a second window) raises nothing; a later wait of the same line is new', async ($, on) => {
+  const clock = engine(on, true, undefined, true)!
+  // another pane took the record of this wait before this one read the queue
+  noticeRecords.add(`ASK-2|s-ASK-2|${Date.parse(SINCE)}`)
+  answerWith(owedWait('ASK-2', SINCE))
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  await clock.settle()
+  await clock.advance(15000)
+  expect(notices).toEqual([])
+  expect(noticeRuns('claim')).toBe(1)
+  // the same line waits again later: a new wait start, a new notification
+  answerWith(owedWait('ASK-2', '2026-11-07T10:06:00Z', 'Again?'))
+  await clock.advance(15000)
+  expect(notices).toEqual([{ text: 'ASK-2: Again?', title: 'Awaiting you' }])
+  await clock.settle()
+})
+
+test('ENG-PANE-OWNER-NOTIFY: an answered wait and a wait that was left never notify', async ($, on) => {
+  const clock = engine(on, true, undefined, true)!
+  answerWith(owedWait('ASK-3', SINCE, 'Answered?', true), { ...TREE_BASE, id: 'ASK-4', status: 'pending' })
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  await clock.settle()
+  await clock.advance(15000)
+  expect(notices).toEqual([])
+  expect(noticeRuns('claim')).toBe(0)
+  // a wait answered before the next refresh: announced once while open, silent once answered
+  answerWith(owedWait('ASK-5', SINCE))
+  await clock.advance(15000)
+  answerWith(owedWait('ASK-5', SINCE, 'Which route?\nsecond line', true))
+  await clock.advance(15000)
+  answerWith()
+  await clock.advance(15000)
+  expect(notices.map(n => n.text)).toEqual(['ASK-5: Which route?'])
+  await clock.settle()
+})
+
+test('ENG-PANE-OWNER-NOTIFY: a notification the host could not raise is asked again only when it may succeed', async ($, on) => {
+  const clock = engine(on, true, undefined, true)!
+  answerWith(owedWait('ASK-6', SINCE))
+  noticeAnswer = { isSent: false, reason: 'no-surface' }
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  await clock.settle()
+  // no surface yet: the record is released and the next refresh tries again
+  expect(noticeRecords.size).toBe(0)
+  noticeAnswer = { isSent: true, channel: 'client' }
+  await clock.advance(15000)
+  expect(notices).toHaveLength(2)
+  expect(noticeRecords.size).toBe(1)
+  // a person who turned notifications off: the wait stays recorded, no retry every refresh
+  answerWith(owedWait('ASK-7', SINCE))
+  noticeAnswer = { isSent: false, reason: 'disabled' }
+  await clock.advance(15000)
+  await clock.advance(15000)
+  expect(notices.filter(n => n.text.startsWith('ASK-7'))).toHaveLength(1)
+  expect(logs.some(l => l.includes('ASK-7: not sent (disabled)'))).toBe(true)
+  await clock.settle()
+})
+
+test('ENG-PANE-OWNER-NOTIFY: a long first line reaches the host whole, the routes it ends with included; only the first line is sent', async ($, on) => {
+  const clock = engine(on, true, undefined, true)!
+  const first = `owner_look: compare the preview at /Users/axg/dev/claude/.wt/mcp-workflow-engine/ENG-SOME-LONG-SLICE-NAME-FOR-A-WORKTREE/preview and answer ${'because the details matter, '.repeat(6)}go to land, fix to send it back with your words, close to block it`
+  expect(first.length).toBeGreaterThan(248)
+  answerWith(owedWait('ASK-8', SINCE, `${first}\nsecond line`))
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  await clock.settle()
+  expect(notices).toEqual([{ text: `ASK-8: ${first}`, title: 'Awaiting you' }])
+  await clock.settle()
 })

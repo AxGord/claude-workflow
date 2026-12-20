@@ -954,6 +954,63 @@ async function build($: any, source?: Awaited<ReturnType<typeof ownedSessions>>)
   }
 }
 
+/** The human waits this module has dealt with, as `[id, session, since]`: a refresh asks the durable record at most once per wait. */
+const noticed = new Set<string>()
+
+/** The first non-empty line of a question, whole: the host cuts a notification to its own limit, and the routes a question names come last. */
+function firstLineOf(question: string): string {
+  return question.split('\n').map(l => l.trim()).find(l => l !== '') ?? ''
+}
+
+/**
+ * Raises a native notification for every owner wait not yet announced: a queue line `awaiting` with an unanswered human wait.
+ * The durable record (`claim-owner-notice`, an atomic file per id + session + wait start) makes a refresh, a restarted module
+ * and a second window announce a wait once; an answered wait is never announced. The log line pairs the wait's mark time with the notification's.
+ */
+async function notifyOwnerWaits($: any, queue: QueueView | null): Promise<void> {
+  // a wait that is answered or gone leaves the memory (the durable record keeps it from being announced again); a refresh with no queue read drops nothing
+  if (queue) {
+    const open = new Set(queue.awaiting.map(w => JSON.stringify([w.id, w.session, w.since])))
+    for (const k of noticed) if (!open.has(k)) noticed.delete(k)
+  }
+  const fresh = (queue?.awaiting ?? []).filter(w => w.answered === undefined && !noticed.has(JSON.stringify([w.id, w.session, w.since])))
+  if (fresh.length === 0) return
+  const root = (await $.process.hookEnv())?.CLAUDE_PLUGIN_ROOT
+  const dir = await paneStateDir($)
+  for (const w of fresh) {
+    const key = JSON.stringify([w.id, w.session, w.since])
+    if (noticed.has(key)) continue
+    noticed.add(key)
+    const record = (action: 'claim' | 'release') => runWakeCommand($, ['node', `${root}/build/session-cli.js`, `${action}-owner-notice`, dir, w.id, w.session, String(w.since)])
+    try {
+      if (root) {
+        const claimed = await record('claim')
+        // undefined: the record could not be read or written (logged), asked again on the next refresh
+        if (claimed === undefined) { noticed.delete(key); continue }
+        if (claimed !== 'claimed') continue
+      }
+      const first = firstLineOf(w.question)
+      const result = await $.ui.notify(first === '' ? w.id : `${w.id}: ${first}`, { title: 'Awaiting you', key: `awaiting:${w.id}:${w.since}` })
+      const at = await $.clock.now()
+      const marked = w.since > 0 ? new Date(w.since).toISOString() : 'unknown'
+      if (result?.isSent === true) {
+        await $.ui.log(`plan pane owner notify ${w.id}: awaiting marked ${marked}, notified ${new Date(at).toISOString()}${w.since > 0 ? ` (${Math.max(0, Math.round((at - w.since) / 1000))} s after the mark)` : ''}`)
+        continue
+      }
+      await $.ui.log(`plan pane owner notify ${w.id}: not sent (${String(result?.reason)}), awaiting marked ${marked}`)
+      // no session or surface to raise it on yet: ask again; a notification the person turned off stays unsent
+      if (result?.reason === 'no-surface') {
+        if (root) await record('release')
+        noticed.delete(key)
+      }
+    } catch (err) {
+      noticed.delete(key)
+      if (root) await record('release')
+      await $.ui.log(`plan pane owner notify ${w.id}: ${String(err).split('\n')[0]}`)
+    }
+  }
+}
+
 async function refresh($: any, recoverWindow = true): Promise<Snapshot> {
   const owned = await ownedSessions($)
   for (const pending of [...wakeFinalizations]) await finalizeWake($, pending)
@@ -980,6 +1037,7 @@ async function refresh($: any, recoverWindow = true): Promise<Snapshot> {
   }
   if (wakesWaitingForUser.size > 0) s = { ...s, wakeWaiting: [...new Set(wakesWaitingForUser.values())] }
   await update($, snap, () => s)
+  await notifyOwnerWaits($, s.queue)
   // a day's fold key leaves with the day: the folded atom does not grow
   await update($, folded, f => pruneLandFolds(f, new Set(s.lands.map(l => l.at.slice(0, 5)))))
   // an Awaiting row's fold key leaves with the wait; a snapshot with no queue read drops nothing

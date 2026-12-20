@@ -367,6 +367,7 @@ A task that needs its owner's look (a preview to compare, a decision only the us
 **What a waiting task holds**
 
 - The session keeps its worktree, context and stack. Its driver ends with `AWAITING task=<ID> session=<P> question=…`, which the dispatcher hands to main.
+- The owner's plan pane raises one host notification, `<ID>: <first line of the question>`, per new unanswered wait (no agent relays it): the state directory's `owner-notified/` holds one record per line, session and wait start, so a refresh, a restarted module or a second window announces it once, and an answered or left wait never does. The pane log pairs the mark time with the notification time.
 - The wait's `stop:` command (a preview server) is the session's: the pool does not count it. It runs when the session ends.
 - An abort at the wait, or the suspended session's expiry, fails the awaiting line with a note.
 
