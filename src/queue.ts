@@ -19,7 +19,7 @@
 // meanwhile, so the running ones drain and it starts; other repos are not held, and the header's `exclusive_hold: no` turns the hold off. The header's `overlap: files` narrows
 // `touches:` to its FILE entries (a regular file under the task's repo, or a path that does not
 // exist whose last segment holds a `.`): a directory or glob entry is a hint that conflicts with
-// nothing. A bad `overlap:` refuses the pick only; marks and edits still work. `workflow:` names the
+// nothing. A shared FILE entry the task's repo merges with `merge=union` (`git check-attr merge`, read once per pick per repo) never conflicts. A bad `overlap:` refuses the pick only; marks and edits still work. `workflow:` names the
 // task's own workflow, else the header's, else a research default or the dispatcher's default; `difficulty:` (1..10) is what a
 // task workflow's `model_table` maps to model/effort; `kind:` (`bug|feature|research`, absent = feature) is the
 // task's type, reported by the pick; `executor: codex` (the line's, else the header's) runs its table's Codex rows (else the engine's default Codex rows) as Codex. `backlog` tasks are never picked. A write that leaves a pending
@@ -294,6 +294,8 @@ export interface PickResult {
   readonly gateHints?: readonly string[];
   /** Pending lines whose `after:` names a failed or dropped line with no `split_into`: they can never be admitted. */
   readonly deadAfter?: readonly { readonly id: string; readonly dead: readonly string[] }[];
+  /** Shared `touches:` files the overlap check skipped because their repo merges them with `merge=union`, sorted. */
+  readonly unionIgnored?: readonly string[];
 }
 
 /** `unknown key priority on X: ignored by this server` — one line per task with unknown keys. */
@@ -790,6 +792,49 @@ function ignoredByRepo(
   return new Map([...want].map(([repo, set]) => [repo, gitIgnoredSet(repo, [...set])]));
 }
 
+/** Count of `git check-attr` processes spawned for the `merge=union` read (a test seam: one per repo per plan). */
+export const unionProbes = { count: 0 };
+
+/** The entries of `rels` whose `merge` attribute is `union` in `repo`: ONE `git check-attr -z --stdin`; empty when it fails. */
+function gitUnionSet(repo: string, rels: readonly string[]): ReadonlySet<string> {
+  const out = new Set<string>();
+  if (rels.length === 0) return out;
+  unionProbes.count++;
+  const r = spawnSync("git", ["-C", repo, "check-attr", "-z", "--stdin", "merge"], {
+    input: `${rels.join("\0")}\0`,
+    encoding: "utf8",
+  });
+  if (r.status !== 0) return out;
+  const f = (r.stdout ?? "").split("\0");
+  for (let i = 0; i + 2 < f.length; i += 3) if (f[i + 2] === "union") out.add(f[i] ?? "");
+  return out;
+}
+
+/**
+ * repo key -> its `touches:` FILE entries that the repo merges with `merge=union` (a land never conflicts on them),
+ * over the lines that hold or want a claim. Only an entry two lines of one repo share is asked about: one git
+ * process per repo, read for this plan only.
+ */
+function unionMergedByRepo(queue: Queue): Map<string, ReadonlySet<string>> {
+  const shared = new Map<string, Map<string, number>>();
+  for (const l of queue.lines) {
+    if (l.status !== "pending" && l.status !== "running" && l.status !== "awaiting") continue;
+    const key = repoKey(resolveRepo(queue, l));
+    if (key === null) continue;
+    const seen = shared.get(key) ?? new Map<string, number>();
+    for (const t of new Set(touchesOf(l) ?? []))
+      if (!isGlob(t) && insideRepo(key, t)) seen.set(t, (seen.get(t) ?? 0) + 1);
+    shared.set(key, seen);
+  }
+  const out = new Map<string, ReadonlySet<string>>();
+  for (const [key, seen] of shared) {
+    const both = [...seen].filter(([, n]) => n > 1).map(([t]) => t);
+    const set = gitUnionSet(key, both);
+    if (set.size > 0) out.set(key, set);
+  }
+  return out;
+}
+
 /** The first `touches:` entry of a line that its repo's ignored set holds, or null. */
 function ignoredTouch(line: QueueLine, ignored: ReadonlySet<string> | undefined): string | null {
   return (touchesOf(line) ?? []).find(t => ignored?.has(t) === true) ?? null;
@@ -862,6 +907,8 @@ function conflict(
   mode: OverlapMode,
   repoA: string | null,
   repoB: string | null,
+  union: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
+  skipped: Set<string> = new Set(),
 ): { reason: string; touch?: string } | null {
   const sameRepo = sameRepoKey(repoA, repoB);
   if (sameRepo && exclusiveOf(a)) return { reason: `exclusive ${a.id}` };
@@ -872,8 +919,15 @@ function conflict(
     if (ta === null || tb === null) return { reason: "no touches:" };
     const fa = mode === "files" ? ta.filter(p => isFileEntry(p, repoA)) : ta;
     const fb = mode === "files" ? tb.filter(p => isFileEntry(p, repoB)) : tb;
+    const merged = union.get(repoA ?? repoB ?? "");
+    const isMerged = (p: string): boolean => merged?.has(p) === true;
     for (const x of fa)
-      for (const y of fb) if (pathOverlap(x, y)) return { reason: `touches ${x} ~ ${y}`, touch: x };
+      for (const y of fb)
+        if (pathOverlap(x, y)) {
+          // two claims on the same file the repo merges with `merge=union` never conflict a land: skipped, and named in the pick's explain; a directory claim over it still conflicts
+          if (x === y && isMerged(x)) skipped.add(x);
+          else return { reason: `touches ${x} ~ ${y}`, touch: x };
+        }
   }
   const oa = ownerOf(a);
   const ob = ownerOf(b);
@@ -1134,6 +1188,8 @@ export function planPick(
     queue,
     opts.only === undefined ? queue.lines.filter(l => l.status === "pending") : [],
   );
+  const unionMerged = unionMergedByRepo(queue);
+  const unionSkipped = new Set<string>();
   const order = [...queue.lines].sort(admissionOrder);
   for (const l of order) {
     if (l.status !== "pending") continue;
@@ -1205,7 +1261,15 @@ export function planPick(
         }
         let overlapped = false;
         for (const t of why === null ? taken : []) {
-          const c = conflict(l, t, queue.overlap, key, repoKeys.get(t) ?? null);
+          const c = conflict(
+            l,
+            t,
+            queue.overlap,
+            key,
+            repoKeys.get(t) ?? null,
+            unionMerged,
+            unionSkipped,
+          );
           if (c !== null) {
             why = `overlaps ${t.id} (${c.reason})`;
             block = {
@@ -1293,6 +1357,7 @@ export function planPick(
     ...(waitingLeft.length > 0 ? { awaiting: waitingLeft } : {}),
     ...(gateHints.length > 0 ? { gateHints } : {}),
     ...(deadAfter.length > 0 ? { deadAfter } : {}),
+    ...(unionSkipped.size > 0 ? { unionIgnored: [...unionSkipped].sort() } : {}),
     reasons: reasons.sort((a, b) => a.index - b.index).map(({ id, why }) => ({ id, why })),
     unknownKeys: queue.lines
       .filter(l => l.unknownKeys.length > 0)
@@ -3753,6 +3818,8 @@ export function formatPickSummary(r: PickResult, explain: boolean | "all"): stri
   for (const g of r.gateHints ?? []) out.push(`warning: ${g}`);
   if (r.curator !== undefined) out.push(r.curator);
   out.push(...explainLines(r.reasons, explain));
+  if (explain !== false && r.unionIgnored !== undefined && r.unionIgnored.length > 0)
+    out.push(`  ignored (merge=union): ${r.unionIgnored.join(", ")}`);
   for (const u of r.unknownKeys) out.push(unknownKeyNotice(u.id, u.keys));
   return out.join("\n");
 }
