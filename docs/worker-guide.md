@@ -5,17 +5,18 @@ description: What an agent working on this repository's code needs on its first 
 
 # Engine worker guide
 
-For a worker, reviewer or investigator of an engine slice. The engine repo is TypeScript and public. A session started in another project (a Haxe project, say) loads that project's rules: its language, linter, `hxq` and `.hx` gates do not apply to this code. `CLAUDE.md` in this repo holds the full map and is not loaded for you, so read its section on the area you touch.
+For a worker, reviewer or investigator of an engine slice. The engine repo is TypeScript and public. A session started in another project loads that project's rules: its language, linter, `hxq` and `.hx` gates do not apply to this code. `CLAUDE.md` in this repo holds the full map and is not loaded for you, so read its section on the area you touch.
 
 ## First
 
-1. Read this file, then the engine's memory index, `MEMORY.md` under `~/.claude/projects/<main checkout path, every / and . written as ->/memory/`. It lists short rule files; open the ones your line touches. The index may be absent on another machine.
-2. Read your brief once. Check the tree before you edit: work already applied is reconciled, not done twice.
+1. Read this file, then the engine's memory index, `MEMORY.md` under `~/.claude/projects/<main checkout path, every / and . written as ->/memory/`. It lists short rule files; open the ones your line touches.
+2. Check the tree before you edit: work already applied is reconciled, not done twice.
+3. Edit and create files ONLY with the Edit/Write tools; never through an interpreter script, `sed -i` or a heredoc redirect: a hook `ask` stalls a background agent. Wait-procedure logs and markers are the exception.
 
 ## Build and check
 
 - `npm run build` compiles `src/` to `build/`. `npm test` runs Vitest.
-- The host gate runs `npm run check` (static checks, Vitest, pane tests and `check:ci` with a clean environment). Claude workers run it before committing. Use `<main checkout>/scripts/check-leased.sh` from the worktree to lease cores.
+- The host gate runs `npm run check` (`check:ci` included). Claude workers run it before committing. Use `<main checkout>/scripts/check-leased.sh` from the worktree to lease cores.
 - Codex workers run `npm run check:static` and targeted `npm test -- <file> --configLoader runner --no-cache --maxWorkers 1`. Report tests that need the host. The full gate runs after the commit and sends failures to the fix round.
 - Windows: `scripts/test-windows.sh <your task's test files>` runs them on the VM (`docs/development.md` § Tests on the Windows VM); the full suite is CI's. Exit 69: VM down, report it.
 - Re-record fixed eslint findings with `npm run lint:baseline`. Name each new regression test in CHANGELOG and verify that it fails with its code removed.
@@ -26,7 +27,7 @@ For a worker, reviewer or investigator of an engine slice. The engine repo is Ty
 - The same commit carries a `CHANGELOG.md` entry under `## Unreleased`, and README, the bundled skills and any key list, comment or tool description that enumerates the feature.
 - Edit `CLAUDE.md` only when your line names the row. Otherwise put the row and its exact new text in your report.
 - No `git stash`, no `pkill -f`. A clean worktree at the end.
-- The pre-commit hook refuses a commit on the main checkout that carries anything but a `docs/decisions.md` line (`scripts/check-commit-scope.sh`); your worktree commit is never refused by it. Never set `WF_ENGINE_USER_COMMIT`: it is the user's. A drift of a live skill blocks only a commit that touches `templates/skills*/`; see `docs/development.md` § The pre-commit hook.
+- The pre-commit hook refuses a commit on the main checkout that carries anything but a `docs/decisions.md` line (`scripts/check-commit-scope.sh`). Never set `WF_ENGINE_USER_COMMIT`: it is the user's. A drift of a live skill blocks only a commit that touches `templates/skills*/`; see `docs/development.md` § The pre-commit hook.
 
 ## What is public
 

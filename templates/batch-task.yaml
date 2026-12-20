@@ -146,7 +146,10 @@ states:
            in every call; every `transition` reply IS the next prompt — never call `status` after it. Work
            ONLY inside {{context.wt}} (branch `batch/{{context.task}}`): ONE commit on that branch, a clean
            worktree at the end; never touch {{context.cwd}} itself; never push. Check the on-disk state
-           first — work already applied is reconciled, not done twice. Your report is a FILE: write
+           first — work already applied is reconciled, not done twice. Edit and create files ONLY with the
+           Edit/Write tools; never through an interpreter script, `sed -i` or a heredoc redirect (the log, pid and marker files of the Waits procedure are the one exception): a hook
+           `ask` stalls a background agent (nobody answers it), and code that merely mentions a guarded
+           path draws one. Your report is a FILE: write
            {{context.wt}}.log/report.md (what changed and why, the checks run; then the sections
            `## Follow-up not done`, `## Tool defect found`, `## Open` — each a short list, `none` when empty;
            mkdir -p the dir), and {{context.wt}}.log/handoff.md when you stop unfinished (the same three sections). On a fix
@@ -722,6 +725,8 @@ states:
 
          Drive session W to its terminal.
          {{context.codex_brief}}
+         Edit and create files ONLY with the Edit/Write tools; never through an interpreter script, `sed -i` or a
+         heredoc redirect (the log, pid and marker files of the Waits procedure are the one exception): a hook `ask` stalls a background agent (nobody answers it).
          {{rules.worker_waits}}
 
       On DONE → `check`, passing any LESSONS JSON in `set.lessons`. On BLOCKED → `blocked`.
