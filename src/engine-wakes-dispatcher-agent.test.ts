@@ -215,6 +215,33 @@ it.each([
   expect(reply).toContain(`SendMessage({ to: "${dispatcherAgent}", message: "dispatch" })`);
 });
 
+it("an answer recorded while the window is full wakes no dispatcher until the line is admitted", async () => {
+  const { call, dir, engine, queue, sessionId, state, storage } = await dispatcherAtCollect();
+  const task = await engine.start("look", dispatcherAgent, sessionId, dir, undefined, {
+    queue_file: queue,
+    task: "RUN",
+  });
+  await engine.transition(task.sessionId, "review");
+  expect(readQueue(queue).lines[0]?.status).toBe("awaiting");
+  // another line took the one slot while RUN waited for its owner
+  fs.writeFileSync(
+    queue,
+    `${fs.readFileSync(queue, "utf8").replace("batch_size: 2", "batch_size: 1")}  - {id: OTHER, status: running, repo: ${dir}, touches: [other.ts], difficulty: 3}\n`,
+  );
+
+  const reply = await call("answer", {
+    session_id: task.sessionId,
+    route: "approve",
+    text: "Approved",
+  });
+
+  expect(reply).toContain(`Answer approve recorded on ${task.sessionId} (task RUN)`);
+  expect(state()).toBe("collect");
+  expect(storage.read(sessionId)?.context[WAKE_OWED_KEY] ?? "").toBe("");
+  expect(reply).not.toContain("dispatcher wake is queued");
+  expect(readQueue(queue).lines.find(line => line.id === "RUN")?.status).toBe("awaiting");
+});
+
 it("context_set queues a dispatcher wake until the held parent answer is cleared", async () => {
   const { call, dir, engine, queue, sessionId, state, storage } = await dispatcherAtCollect();
   const task = await engine.start("look", dispatcherAgent, sessionId, dir, undefined, {

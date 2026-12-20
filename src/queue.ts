@@ -3706,12 +3706,25 @@ export function explainLines(reasons: PickResult["reasons"], mode: boolean | "al
   return out;
 }
 
+/** The window as the pick summary's first line spells it: `batch_size N` and, above 0, ` (+R reserve)`. */
+export function pickWindowText(batchSize: number, reserveSlots: number | undefined): string {
+  return `batch_size ${batchSize}${reserveSlots === undefined || reserveSlots === 0 ? "" : ` (+${reserveSlots} reserve)`}`;
+}
+
+/** The window the first line of a pick summary was computed under; undefined when the text is no pick summary. */
+export function pickSummaryWindow(
+  summary: string,
+): { readonly batchSize: number; readonly reserveSlots: number } | undefined {
+  const m = /^queue [^\n]*?: batch_size (\d+)(?: \(\+(\d+) reserve\))?, running /u.exec(summary);
+  return m ? { batchSize: Number(m[1]), reserveSlots: Number(m[2] ?? 0) } : undefined;
+}
+
 /** The pick's summary: counts, a pause, why nothing was admitted, and (with `explain`) why pending lines wait. */
 export function formatPickSummary(r: PickResult, explain: boolean | "all"): string {
   const out: string[] = [];
   const running = r.running.length > 0 ? ` (${r.running.join(", ")})` : "";
   out.push(
-    `queue ${r.file}: batch_size ${r.batchSize}${r.reserveSlots === undefined ? "" : ` (+${r.reserveSlots} reserve)`}, running ${r.running.length}${running}, ` +
+    `queue ${r.file}: ${pickWindowText(r.batchSize, r.reserveSlots)}, running ${r.running.length}${running}, ` +
       `pending ${r.pending}, admitted ${r.admitted.length}${r.dryRun ? " (dry run)" : ""}`,
   );
   if (r.batchSize === 0)

@@ -83,7 +83,8 @@ const cases = [
 ];
 
 for (const { name, at, linked, pending, dispatcher, optIn, dead } of cases) {
-  const needsHostExec = linked && at === "report";
+  // the engine's own pick runs at a linked report and, for a pane window raise, at a linked collect
+  const needsHostExec = linked && (at === "report" || at === "collect");
   it.skipIf(!hasClaude || (needsHostExec && !canRunHostExec()))(
     name,
     () => {
@@ -187,7 +188,7 @@ process.stdout.write(token);`,
           );
         }
         if (!linked) expect(stdout).not.toContain("SendMessage");
-        if (linked && at === "report") {
+        if (linked && (at === "report" || at === "collect")) {
           expect(stdout).toContain("the plan pane sends its owed wake");
           expect(fs.readFileSync(queue, "utf8")).toMatch(/status: running/);
         } else if (pending) expect(cli("--dry-run")).toMatch(/^NEXT\t/m);
@@ -476,7 +477,8 @@ test('pane window write delivers the routed wake once', async ($, on) => {
             'status({ session_id: "wf-root", key: "dispatcher_call" })',
           );
         } else if (linked) {
-          expect(wakes[0].text).toBe(at === "report" ? "dispatch" : "lines added");
+          // the engine's pick admitted the line, so the agent gets the dispatch wake, never `lines added`
+          expect(wakes[0].text).toBe("dispatch");
         } else if (dispatcher) {
           expect(wakes[0].text).toContain(sessionId);
           expect(wakes[0].text).toContain('transition: "refill"');

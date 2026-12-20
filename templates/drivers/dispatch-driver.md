@@ -149,6 +149,10 @@ Act on a driver's SendMessage report or `[Subagent hand-back]` at once. Its late
     ended, so `tasks` and `lessons_pending` stay as they are. At any other state, end the turn.
     If the heir's `collect` has no `refill`, hand back
     `NEEDS-PARENT task=? session=<D> reason=refill refused (heir collect has no refill) see=state collect`.
+    The `Last pick:` block of `status` at `collect` names when it was computed and the window it was computed under; a
+    `stale: header changed since` there means its counts are out of date (the window was changed after it): they say
+    nothing about now, so `refill` once, never answer "window full" from it. The engine itself takes the `refill` of a
+    window raise at `collect` and wakes you at `dispatch` only when that pick admitted lines.
   - `retry` (at `paused` only: main raised the window; `queue_header` answers with this call) → ONE call:
     `transition({session_id: D, transition: "retry"})`, no `set`. The reply is the next `dispatch` (new lines
     admitted: start them first), `collect` or `paused` again (nothing to admit: hand back no second HANDOVER).

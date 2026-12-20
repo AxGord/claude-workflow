@@ -114,6 +114,8 @@ import {
   landedShaOf,
   deadAfterDueLines,
   owedDueLines,
+  pickSummaryWindow,
+  pickWindowText,
   planPick,
   readQueue,
   resolveRepo,
@@ -174,7 +176,7 @@ const SLOT_OWED_KEY = "slot_owed";
 /**
  * The dispatcher's context key set when the engine ran a pick for a queue write while the dispatcher agent was idle at
  * `collect` or `report`: its value is the time of the pick, the session now stands at `dispatch` and its agent has to be woken to
- * start the admitted lines. A CLI window raise can also wake a dispatcher at `collect` or `dispatch`.
+ * start the admitted lines. A CLI window raise wakes a dispatcher at `dispatch`; at `collect` the pane's raise is picked by the engine, and the wake is owed only when that pick reached `dispatch` (a dispatcher with no pick route there still owes `window-refill:`).
  * The owning conversation's workflow module sends that wake, including wakes for held parent answers.
  */
 export const WAKE_OWED_KEY = "wake_owed";
@@ -1451,8 +1453,11 @@ export class Engine {
         if (outcome.kind === "owed") return head + "the pick is owed.";
         return head + (outcome.message ?? "inspect its status for recovery.");
       });
+      // With the window and reserve full the answered line stays queued for the next eligible slot: no wake until admission.
+      const admissible = planPick(readQueue(answer.queueFile)).admitted.length > 0;
       for (const dispatcher of dispatcherSessionsOf(this._storage.readAll(), answer.queueFile)) {
-        if (outcomes.some(outcome => outcome.session === dispatcher.session_id)) continue;
+        if (!admissible || outcomes.some(outcome => outcome.session === dispatcher.session_id))
+          continue;
         const marked = await this._oweAnswerWake(dispatcher.session_id);
         if (marked)
           notes.push(
@@ -1961,9 +1966,15 @@ export class Engine {
         }
         continue;
       }
+      // A pane window wake at `collect` is the module's own pick (below); only a session with no pick route there
+      // still owes its agent the `window-refill` wake.
+      const modulePick =
+        paneWindowWake && at === "collect" && Boolean(windowWakeId) && admitNow > 0
+          ? this._collectPickRoute(d, "refill")
+          : undefined;
       if (
         agent &&
-        (at === "dispatch" || (paneWindowWake && at === "collect")) &&
+        (at === "dispatch" || (paneWindowWake && at === "collect" && !modulePick)) &&
         windowWakeId &&
         admitNow > 0
       ) {
@@ -2002,7 +2013,8 @@ export class Engine {
         continue;
       }
       const recover = at === "pick" && this.hasOrphanedExec(id);
-      if (reportOnly && !(windowWakeId && recover && d.wake_on_dispatch)) continue;
+      if (reportOnly && !(windowWakeId && ((recover && d.wake_on_dispatch) || modulePick)))
+        continue;
       if (admitNow === 0 && !recover) continue;
       if (at === "collect" && !this._collectPickRoute(d)) {
         out.push({
@@ -2030,7 +2042,8 @@ export class Engine {
             : owed;
         });
       let moved: StatusResult | null | undefined;
-      if (at === "collect") moved = await this.settleOwedSlot(id);
+      if (at === "collect")
+        moved = await this.settleOwedSlot(id, modulePick ? "refill" : undefined);
       else if (recover) {
         moved = await this.adoptOrphanedExec(id, true);
         if (moved) moved = (await this.settleOwedSlot(id)) ?? moved;
@@ -2263,10 +2276,15 @@ export class Engine {
     return parent ? this.settleOwedSlot(parent) : undefined;
   }
 
-  private _collectPickRoute(session: SessionState): "slot_free" | "refill" | undefined {
+  /** The route the engine takes the pick by at `collect`: `slot_free`, else `refill: pick`; `prefer: "refill"` (a window raise) puts `refill` first. */
+  private _collectPickRoute(
+    session: SessionState,
+    prefer?: "refill",
+  ): "slot_free" | "refill" | undefined {
     const frame = session.stack[session.active_frame];
     const collect = this._resolveState(session, frame.workflow, "collect");
     if (collect?.human) return undefined;
+    if (prefer === "refill" && collect?.transitions?.refill === "pick") return "refill";
     if (collect?.transitions?.slot_free) return "slot_free";
     if (collect?.transitions?.refill === "pick") return "refill";
   }
@@ -2276,7 +2294,10 @@ export class Engine {
    * answer held; the flag is cleared before the pick, so a pick that admits a line leaves nothing owed. Returns the
    * status of the move, or undefined when nothing was owed or the move is not possible yet.
    */
-  public async settleOwedSlot(dispatcherId: string): Promise<StatusResult | undefined> {
+  public async settleOwedSlot(
+    dispatcherId: string,
+    prefer?: "refill",
+  ): Promise<StatusResult | undefined> {
     if (this._storage.read(dispatcherId)?.context[SLOT_OWED_KEY] !== "1") return;
     let move: ReturnType<Engine["_prepareTransition"]> | undefined;
     try {
@@ -2290,7 +2311,7 @@ export class Engine {
           return null;
         const frame = current.stack[current.active_frame];
         if (frame.current_state !== "collect") return null;
-        const route = this._collectPickRoute(current);
+        const route = this._collectPickRoute(current, prefer);
         if (!route || (route === "refill" && this.parentAnswerLines(dispatcherId).length))
           return null;
         const cleared = this._withKey(current, SLOT_OWED_KEY, "", "engine");
@@ -3762,6 +3783,33 @@ export class Engine {
     }
   }
 
+  /**
+   * The pick summary a dispatcher shows at `collect` (`Last pick:`), headed by when it was computed and the window it was
+   * computed under; once the queue header's window differs it says `stale: header changed since`, so an agent never reads
+   * the old counts as current. Any other stderr, or a session outside `collect`, is returned unchanged.
+   */
+  private _labelLastPick(session: SessionState, stderr: string): string {
+    const frame = session.stack[session.active_frame];
+    const was = pickSummaryWindow(stderr);
+    if (!was || frame.current_state !== "collect") return stderr;
+    // `last_action_result` is the stderr's source: the newest action entry stamped it, whatever state it led to
+    const entry = [...session.history].reverse().find(h => h.event === "action");
+    const head = `(computed ${entry?.at ?? "at an unknown time"} under ${pickWindowText(was.batchSize, was.reserveSlots)})`;
+    const file = session.context.queue_file;
+    let now: { batchSize: number; reserveSlots: number } | undefined;
+    try {
+      now = typeof file === "string" ? readQueue(file) : undefined;
+    } catch {
+      now = undefined;
+    }
+    if (!now || (now.batchSize === was.batchSize && now.reserveSlots === was.reserveSlots))
+      return `${head}\n${stderr}`;
+    return (
+      `${head} stale: header changed since — it is now ${pickWindowText(now.batchSize, now.reserveSlots)}; ` +
+      `the counts below describe the old window: take \`refill\` for a current pick, never read them as the state now\n${stderr}`
+    );
+  }
+
   private _buildTemplateVars(session: SessionState, withResume = true): Record<string, unknown> {
     const frame = session.stack[session.active_frame];
     // visits/root_workflow let action states route on engine-known facts
@@ -3824,7 +3872,7 @@ export class Engine {
     if (ar) {
       if (ar.stdout !== undefined) vars.stdout = ar.stdout;
       Object.defineProperty(vars, "stdout_lines", { get: () => ar.stdout?.split(/\r?\n/) });
-      if (ar.stderr !== undefined) vars.stderr = ar.stderr;
+      if (ar.stderr !== undefined) vars.stderr = this._labelLastPick(session, ar.stderr);
       if (ar.exit_code !== undefined) vars.exit_code = ar.exit_code;
       if (ar.status !== undefined) vars.status = ar.status;
       if (ar.body !== undefined) vars.body = ar.body;
