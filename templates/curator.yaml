@@ -277,7 +277,7 @@ states:
   present:
     prompt: |-
       The curator run is recorded; its report is {{context.present}}.
-      Do this in order, each its own call: transition `done`, then SubagentHandback with EXACTLY this one line (the parent reads the named file; nothing is asked of it, and the dispatcher frees the slot itself):
+      Do this in order, each its own call: `context_set` the key `report_line` on THIS session to EXACTLY the line below (the engine records it for the parent), transition `done`, then SubagentHandback with the same one line (the parent reads the named file; nothing is asked of it, and the dispatcher frees the slot itself):
       REPORT task={{context.task}} session={{session_id}} see={{context.present}}
     transitions:
       done: presented

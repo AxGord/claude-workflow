@@ -3100,6 +3100,131 @@ test('refresh recovers an owner wake after reload cancels its scheduled delivery
   expect(sent).toMatchObject([{ to: SID, text: 'refill the dispatcher\n\nWake ID: reloaded-owner' }])
 })
 
+/** The engine's record of a hand-back on the dispatching session, as `context.handbacks` holds it. */
+const handbackRecord = (id: string, text: string, extra: Record<string, unknown> = {}) =>
+  ({ id, kind: 'OWED', at: '2026-11-07T10:04:00Z', text, ...extra })
+
+test('ENG-HANDBACK-ENGINE-RECORD: a recorded hand-back reaches main once through claim, prepare and confirm, and is not sent again', async ($, on) => {
+  const clock = engine(on, true, undefined, true)!
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  await clock.settle()
+  const session = JSON.parse(SESSION)
+  session.context.handbacks = [
+    handbackRecord('OWED:A', 'OWED task=A status=done sha=abc1234: tell sibling'),
+    handbackRecord('OWED:B', 'OWED task=B status=done sha=def5678: tell other', { acked: '2026-11-07T10:05:00Z' }),
+  ]
+  sessionText = JSON.stringify(session)
+  sessionTouch++
+  const calls: string[][] = []
+  let acked = false
+  sessionCli = argv => {
+    if (!argv[2]!.endsWith('-handback')) return { exitCode: 0, stdout: 'ok', stderr: '' }
+    calls.push(argv.slice(2))
+    if (argv[2] === 'confirm-handback') acked = true
+    const claimedAgain = argv[2] === 'claim-handback' && acked
+    return { exitCode: 0, stdout: claimedAgain ? '' : argv[2] === 'claim-handback' ? 'token' : 'ok', stderr: '' }
+  }
+  await clock.advance(15_000)
+  await clock.settle()
+  expect(calls.map(c => c[0])).toEqual(['claim-handback', 'prepare-handback', 'prepare-handback', 'confirm-handback'])
+  for (const c of calls) expect(c.slice(1, 5)).toEqual([STATE_DIR, SID, 'wf-root', 'OWED:A'])
+  expect(calls[3]![5]).toBe('token')
+  expect(sent).toMatchObject([{ to: SID, text: 'OWED task=A status=done sha=abc1234: tell sibling\n\nWake ID: OWED:A' }])
+  // the acknowledged record B is never listed, and A, now acknowledged by the engine, is not sent again
+  session.context.handbacks[0].acked = '2026-11-07T10:06:00Z'
+  sessionText = JSON.stringify(session)
+  sessionTouch++
+  await clock.advance(15_000)
+  await clock.advance(15_000)
+  expect(sent).toHaveLength(1)
+  expect(calls).toHaveLength(4)
+})
+
+test('ENG-HANDBACK-ENGINE-RECORD: a hand-back the host refused stays recorded and is delivered again; a claim held elsewhere sends nothing', async ($, on) => {
+  const clock = engine(on, true, undefined, true)!
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  await clock.settle()
+  const session = JSON.parse(SESSION)
+  session.context.handbacks = [handbackRecord('LESSONS:1', 'LESSONS lands=2')]
+  sessionText = JSON.stringify(session)
+  sessionTouch++
+  const actions: string[] = []
+  let held = true
+  sessionCli = argv => {
+    const action = argv[2]!
+    if (!action.endsWith('-handback')) return { exitCode: 0, stdout: 'ok', stderr: '' }
+    actions.push(action)
+    if (action === 'claim-handback') return { exitCode: 0, stdout: held ? '' : 'token', stderr: '' }
+    return { exitCode: 0, stdout: 'ok', stderr: '' }
+  }
+  await clock.advance(15_000)
+  expect(actions).toEqual(['claim-handback'])
+  expect(sent).toEqual([])
+  held = false
+  let submissions = 0
+  submitWake = async () => ++submissions === 1 ? { drop: 'prompt refused' } : {}
+  await clock.advance(15_000)
+  await clock.settle()
+  expect(actions.slice(1)).toEqual(['claim-handback', 'prepare-handback', 'prepare-handback', 'release-handback'])
+  expect(sent).toEqual([])
+  await clock.advance(15_000)
+  await clock.settle()
+  expect(actions.slice(5)).toEqual(['claim-handback', 'prepare-handback', 'prepare-handback', 'confirm-handback'])
+  expect(sent).toMatchObject([{ to: SID, text: 'LESSONS lands=2\n\nWake ID: LESSONS:1' }])
+})
+
+test('ENG-HANDBACK-ENGINE-RECORD: a pane reloaded over one unacknowledged record (a dead holder\'s claim) and one acknowledged record delivers only the first, once', async ($, on) => {
+  const clock = engine(on, true, undefined, true)!
+  // the records are on disk before this module instance starts: a cold pane over what an earlier one left
+  const session = JSON.parse(SESSION)
+  const deadClaim = { token: 'old', pid: 1, at: 1, sent: true }
+  session.context.handbacks = [
+    handbackRecord('AWAITING:t:1', 'AWAITING task=T session=t question=look', { claim: deadClaim }),
+    handbackRecord('OWED:Z', 'OWED task=Z', { acked: '2026-11-07T10:05:00Z' }),
+  ]
+  sessionText = JSON.stringify(session)
+  const asked: string[] = []
+  sessionCli = argv => {
+    const action = argv[2]!
+    if (!action.endsWith('-handback')) return { exitCode: 0, stdout: 'ok', stderr: '' }
+    asked.push(`${action}:${argv[6]}`)
+    if (action === 'confirm-handback') {
+      session.context.handbacks[0] = { ...session.context.handbacks[0], acked: '2026-11-07T10:06:00Z', claim: undefined }
+      sessionText = JSON.stringify(session)
+      sessionTouch++
+    }
+    return { exitCode: 0, stdout: action === 'claim-handback' ? 'token' : 'ok', stderr: '' }
+  }
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  await clock.settle()
+  // the first refresh of the cold pane takes the record the dead holder left; later refreshes find it acknowledged
+  for (let i = 0; i < 4; i++) await clock.advance(15_000)
+  expect(asked).toEqual([
+    'claim-handback:AWAITING:t:1', 'prepare-handback:AWAITING:t:1', 'prepare-handback:AWAITING:t:1', 'confirm-handback:AWAITING:t:1',
+  ])
+  expect(sent).toMatchObject([{ to: SID, text: 'AWAITING task=T session=t question=look\n\nWake ID: AWAITING:t:1' }])
+})
+
+test('ENG-HANDBACK-ENGINE-RECORD: a hand-back of a suspended session is not delivered', async ($, on) => {
+  const clock = engine(on, true, undefined, true)!
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  await clock.settle()
+  const session = JSON.parse(SESSION)
+  session.context.handbacks = [handbackRecord('OWED:A', 'OWED task=A')]
+  session.suspended_at = '2026-11-07T10:00:00Z'
+  sessionText = JSON.stringify(session)
+  sessionTouch++
+  const actions: string[] = []
+  sessionCli = argv => {
+    actions.push(argv[2]!)
+    return { exitCode: 0, stdout: 'ok', stderr: '' }
+  }
+  await clock.advance(15_000)
+  await clock.settle()
+  expect(actions.filter(a => a.endsWith('-handback'))).toEqual([])
+  expect(sent).toEqual([])
+})
+
 test('lowering the window to zero while a start prompt waits prevents dispatcher-start instructions', async ($, on) => {
   const clock = engine(on, true, undefined, true)!
   mockWakeTurns($, on)

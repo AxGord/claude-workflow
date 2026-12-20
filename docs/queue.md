@@ -64,7 +64,7 @@ human_gate, human_passed, human_wait, exclusive, breaking, parked, ended, restor
 
 - `on_end_tell_parent` is a step the parent owes when the line ends (one non-empty line, set by `queue_add` / `queue_edit`, durable in the file): `on_end_tell_parent: after this lands, tell the sibling project`.
   - Dispatcher mode: when the line reaches done or failed (a `dropped` line is the parent's own call and owes nothing), the engine shows `OWED-DUE: task=<ID> status=<done|failed> sha=<landed sha|none>: <text>` in the `collect` prompt and on the next `transition` / `status` reply.
-  - The dispatcher hands the parent one `OWED task=… status=… sha=…: <text>` message and then sets its context key `owed_handed` to the id; the engine writes `owed_handed: <date>` on the queue line (engine-written, refused as input).
+  - The engine records one `OWED task=… status=… sha=…: <text>` hand-back for the parent, and writes `owed_handed: <date>` on the queue line once the pane delivered it (engine-written, refused as input). A main-driven dispatcher may set its context key `owed_handed` to the id itself.
   - Recording an already handed step is a no-op and does not rewrite the queue. The record is on the line, so a later dispatcher session on the same queue does not hand it again. Send-then-record makes it at least once: a crash between the two hands it again. A line without the field yields none.
   - `GET /api/queue` carries it as `onEndTellParent`; the pick ignores it. Without a dispatcher agent, the `collect` prompt tells the main conversation to do the step.
 
@@ -75,8 +75,8 @@ An `after:` that names a line which ended `failed` or `dropped` with no `split_i
 - `queue_add` and `queue_edit` refuse an `after:` that names such a line, with the same fix. A split line (`split_into` set) is still accepted: the dependent waits for its slices.
 - The pick's summary (`queue_next`, `wf-queue`) counts the lines blocked this way under their own reason, `N line(s) blocked by a dead after:`, after the `nothing admitted` line.
 - Dispatcher mode: the `collect` prompt and the next `transition` / `status` reply show `DEAD-AFTER-DUE: task=<ID> after=<dead ids>: <fix>`.
-  - The dispatcher hands the parent one `DEAD-AFTER task=… after=…: <fix>` message, then sets its context key `dead_after_handed` to the id.
-  - The engine writes `dead_after_handed: <dead ids>` on the queue line (engine-written, refused as input), so the line is told once.
+  - The engine records one `DEAD-AFTER task=… after=…: <fix>` hand-back for the parent, and a later failure of the same dependency (after a retry) is a new one.
+  - The engine writes `dead_after_handed: <dead ids>` on the queue line once it was delivered (engine-written, refused as input), so the line is told once per failure. An undelivered record is retired when the dependency is revived or removed.
   - Recording the same dead dependencies again is a no-op and does not rewrite the queue.
   - It is told again when its `after:` names another dead line, or when the named line is retried and fails again (a retry clears the record).
 - `sweep` is the command a line runs over a whole tree (a lint rule's `--fix` over many files): one non-empty line, e.g. `sweep: hxq lint --rule r --fix src test`.
@@ -278,7 +278,7 @@ An MCP queue write or human-wait answer that opens admission runs or queues a pi
   - If the host reports that the link is gone, the module asks main to spawn and link a replacement. The handoff to main is recorded separately from dispatcher progress.
   - The dispatcher's next transition normally clears the wake. Relaying the last held parent answer clears an answer wake even when the dispatcher stays at collect.
   - Automatic delivery requires a conversation ID and a workflow module that supports dispatcher wakes. If delivery is unavailable or unconfirmed, use the manual wake named in the reply from the conversation that spawned the dispatcher.
-  - The watchdog uses the same wake for each new stale episode at `collect`, even without queue writes. The dispatcher reads `status` and hands up the `NEEDS-PARENT … reason=stale` lines.
+  - The watchdog uses the same wake for each new stale episode at `collect`, even without queue writes. The engine records the `NEEDS-PARENT … reason=stale` line for main; the dispatcher only reads `status` for the stale session itself.
 
 - For a dispatcher at `report`, `collect` or `dispatch` without a linked agent, the engine records `main_wake_owed` with the action for the main conversation that owns the session.
   - The pane claims the wake ID under the session lock and records the sender’s PID and process start time. It holds the claim until the prompt starts a turn. A refused or dropped prompt releases the claim. The pane logs and retries a failed release or confirmation on refresh.
@@ -366,7 +366,7 @@ A task that needs its owner's look (a preview to compare, a decision only the us
 
 **What a waiting task holds**
 
-- The session keeps its worktree, context and stack. Its driver ends with `AWAITING task=<ID> session=<P> question=…`, which the dispatcher hands to main.
+- The session keeps its worktree, context and stack. Its driver ends with `AWAITING task=<ID> session=<P> question=…`. The engine records that line itself when the session enters the wait (a hand-back, see "What reaches the main conversation"), so no agent relays it.
 - The owner's plan pane raises one host notification, `<ID>: <first line of the question>`, per new unanswered wait (no agent relays it): the state directory's `owner-notified/` holds one record per line, session and wait start, so a refresh, a restarted module or a second window announces it once, and an answered or left wait never does. The pane log pairs the mark time with the notification time.
 - The wait's `stop:` command (a preview server) is the session's: the pool does not count it. It runs when the session ends.
 - An abort at the wait, or the suspended session's expiry, fails the awaiting line with a note.
@@ -662,7 +662,7 @@ Set `codex.on_failure` to `claude` (default) or `wait` in the project settings. 
 - In `wait` mode, exit 76 requires a usage-limit answer from every entry during this attempt. The result carries `limit_answers` (account, reason and reported reset) and `limit.resets_at` (the earliest reported reset, if any). An incompatible entry or another failure can exhaust the chain and block the stage.
 - `engine-task` carries the earliest reported reset in `codex_retry_at`. If every account reports a reset, it sleeps until that time. If any account omits its reset, it probes the chain every 30 minutes. `wf-codex --probe-until ISO` caps the probe at a reported reset, so that reset or a successful probe retries the stage with the full chain.
 - The active wait appears in the plan pane, dashboard, `sessions` and `status` as `codex limit wait: <stage> — <accounts and resets>; retry <time>`. The line says when an account omitted its reset and disappears when the stage runs again.
-- When a reported reset is more than an hour away, the dispatcher hands the parent a `CODEX-WAIT` line once per wait. The task keeps running and needs no answer.
+- When a reported reset is more than an hour away, the engine records a `CODEX-WAIT` hand-back for the parent once per wait. The task keeps running and needs no answer.
 - To retry immediately, set `parent_answer` to `retry` on the waiting task session with `context_set`. The engine stops that session's sleeper and retries the configured chain through the wait's success route, without spending a fix round. The answer is refused outside a Codex limit wait. Ending the session also stops its sleeper.
 - On upgrade, the engine retires legacy sleepers and preserves the pending action during replacement.
   Recovery can retry the stage if the server stops during that handoff.
@@ -1104,16 +1104,16 @@ dispatcher:
 
 - `dispatch`: one `start` per admitted line, the task driver's DRIVER block with `SPAWNER_DISPATCHER=<id>` appended to the spawn prompt, `link_agent`, then `dispatched` with the `tasks` key in the transition's `set`. A `tasks` entry (here or in `context_set`) whose `driver=` is not the agent linked with role `driver` to that task session is refused, and the error names that id; `driver=-` and a session with no linked driver are not checked.
 - `dispatched` is refused while a running queue line has no active child task session; the error names the lines to start.
-- `collect`: on a driver's `REPORT` line (a curator or research task that ended with nothing to route) it hands the line to the main conversation as a notice; no `CLOSED` message of the parent is awaited.
+- `collect`: on a driver's `REPORT` line (a curator or research task that ended with nothing to route) the engine has recorded the line for the main conversation as a notice (the driver's `report_line`); no `CLOSED` message of the parent is awaited.
 - The engine drops a task session that ended completed from `tasks` at its end (a failed end keeps its entry and slot).
   - The dispatcher standing at `collect`, the engine takes `slot_free` for it: the pick runs at once. If the pick reaches `dispatch`, the engine records `wake_owed` so the dispatcher is woken.
   - At `dispatch`, or while a task holds an unrelayed `parent_answer`, the engine records the slot as owed (`slot_owed`) and runs the pick when the dispatcher next enters `collect` or the last answer is cleared.
 - The agent so reads `tasks` first and calls its own `slot_free` only for a task still listed.
-- `collect`: on a driver's `LANDED` or `CLOSED` line it first reads `tasks`: a task still listed gets `slot_free` with `tasks` and `lessons_pending` in the `set`, a task the engine already freed (it ended completed) gets `context_set` of `lessons_pending` and no `slot_free`; a `CLOSED` line for a `stopped` task also sends `LESSONS` at once.
+- `collect`: on a driver's `LANDED` or `CLOSED` line it first reads `tasks`: a task still listed gets `slot_free` with `tasks` in the `set`, a task the engine already freed (it ended completed) gets no `slot_free`. The engine holds the lines for the next LESSONS record and records it at once for a `stopped` task, with its reason and repo state.
 - `paused`, on main's message `retry` (`queue_header` names it when it raises the window) it takes `retry` with no `set`; every other message at a state it does not drive stays main's `continue`.
 - At `collect`, `lines added` (a window raise without the pane) requests `refill` with no `set`. Recording a human-wait answer runs or queues a pick in the engine.
 - `collect` or `dispatch`, on the message `dispatch` (the plan pane sends it after the engine picked a queue write, § Queue write picks) it reads `status` of D and starts the admitted lines first.
-  - A project heir with its own `collect` must add `refill: pick` to its transitions (the state is replaced whole); without it the transition is refused and the dispatcher hands back `NEEDS-PARENT`.
+  - A project heir with its own `collect` must add `refill: pick` to its transitions (the state is replaced whole); without it the transition is refused and the dispatcher writes a `NEEDS-PARENT` notice for main.
   - `collect` absorbs `WAITING` lines and notifications, and relays a stray worker or reviewer line to that task's driver.
 - A Claude usage-limit stop from a root or nested campaign's linked dispatcher, a task driver, or a worker linked at the task's current step records a wake on the campaign. The workflow module submits it to the owning conversation after the five-hour or weekly reset, even when main was idle and the plan pane is closed.
   - The reset comes from Claude's stop text or an exhausted window's reported `resets_at`. If no reset is available, the wake waits `stale_task_after` minutes (default 60). A statusline update can refine a fallback that is still pending.
@@ -1122,20 +1122,32 @@ dispatcher:
 - A driver that ended with no last line (a notification that it finished, or "ended without delivering a report") is not gone: a driver waiting on its worker ends this way.
   - The dispatcher waits while `status` shows a STALE line or a linked worker, wakes only the driver, and spawns a fresh one from `driver_call` only after a `SendMessage` to the driver fails with an error.
   - A STALE line that says `SendMessage the driver: wake your agent` (the worker was linked before the stale window, as after an API usage limit killed it) is the exception: the dispatcher tells the driver to `SendMessage` its worker "Continue from your transcript and files".
-- When a task session ends `stopped` or `closed`, the terminal `queue_mark:` fails a running line it still owns. Its driver's last line after a stop is `CLOSED … reason=stopped: … see=state stopped`, the dispatcher frees the slot like any `CLOSED` line and sends `LESSONS` at once so the main conversation sees the stop. `stop` (which ends the whole batch session) is taken only on the main conversation's word.
-- A `NEEDS-PARENT` is handed to the main conversation with ` driver=<agent id> routes=<a|b|c>` appended (the task's driver from `tasks`, the routes from `status` key `routes`). Main records `parent_answer` on the task session. The linked dispatcher wakes and relays the decision to the driver.
+- When a task session ends `stopped` or `closed`, the terminal `queue_mark:` fails a running line it still owns.
+  - Its driver's last line after a stop is `CLOSED … reason=stopped: … see=state stopped`; the dispatcher frees the slot like any `CLOSED` line.
+  - The engine records `LESSONS` at once, with the reason and the repo state in the line, so the main conversation sees the stop.
+  - `stop` (which ends the whole batch session) is taken only on the main conversation's word.
+- A `NEEDS-PARENT` reaches the main conversation through the engine (a task's `ask_parent`, or a stale, unanswered or hold line the engine records), and the routes are read from `status` key `routes`. Main records `parent_answer` on the task session. The linked dispatcher wakes and relays the decision to the driver.
 - Its only calls on a task session are `start`, `link_agent` and `status` with `driver_call` or `routes`.
 - It decides nothing and has no `abort`, `delete`, `queue_mark`, `queue_edit` or `queue_add`.
 
-**What reaches the main conversation**, each as one `SendMessage` to `main` while the agent keeps running (Claude Code accepts a single `SubagentHandback` per result and refuses the second, so the dispatcher never uses it for these):
+**What reaches the main conversation.** The dispatcher agent sends main nothing; the engine records each hand-back when it arises.
+
+- A record lives in `context.handbacks` of the dispatching session: `{id, kind, at, text}` under a stable id (a source that records again adds nothing), kept 7 days once acknowledged.
+- The plan pane of the owning conversation delivers each record as one prompt through its own durable claim (`claim`, `prepare`, `confirm-handback` in `session-cli`). The record is acknowledged only after the host took the prompt.
+- A claim whose holder died or is older than 120 seconds is taken again: a restart of the module redelivers an unacknowledged record and never an acknowledged one.
+- The engine retires a record that became moot: an AWAITING when the owner answers or the session ends, a NEEDS-PARENT when the task is answered or ended.
+- A delivered OWED or DEAD-AFTER record marks its queue line (`owed_handed`, `dead_after_handed`); a CODEX-WAIT record marks the dispatching session (`codex_waits_handed`) and is informational.
+- The dispatcher writes the context key `handback_notice` on its session only for a case no engine record can see (a stray line, a refused close). A driver writes `report_line` on its session before a `REPORT` last line.
 
 | Message | When | The main conversation's answer |
 |---|---|---|
-| a driver's `NEEDS-PARENT … driver=<id> routes=<a\|b\|c>` line | a task needs a decision (the dispatcher repeats it once, with `reason=unanswered <n>`, when no answer moved the task and no driver acked one for over 10 minutes) | `context_set` of `parent_answer` on the task session (a route only from `routes=`); the workflow module wakes the dispatcher. The engine holds the answer until relayed |
+| `AWAITING task=<ID> session=<P> question=… answers: <routes>` | a task session entered a human wait (once per wait) | the owner `answer`s the session, or tells the user |
+| a driver's `NEEDS-PARENT task=<ID> session=<P> …` line (`ask_parent`: the engine's own main wake, with the routes) | a task needs a decision; the engine records a repeat, with `reason=unanswered <n>`, once per ask when no answer moved the task and no driver acked one for over 10 minutes | `context_set` of `parent_answer` on the task session (a route only from `routes=`); the workflow module wakes the dispatcher. The engine holds the answer until relayed |
 | `NEEDS-PARENT task=<ID> session=<P> reason=hold condition met: …` (or `reason=hold <age>, condition not met: …; still hold?` past the deadline) | the condition of the parent's hold on a blocked task is met, or its deadline passed unmet | a route as for any `NEEDS-PARENT`; or `hold` again |
-| `NEEDS-PARENT task=<ID> session=<P> reason=stale …` | a task session stale for `stale_task_after` minutes (queue header, whole number of 1 or more, default 60); `collect` lists it after the `STALE:` line, handed back once per session | `status` of P, answer its driver, or tell the user |
-| `REPORT task=<ID> session=<P> see=<file>` | a curator or research task ended with nothing to route; the dispatcher already freed its slot | read the file and tell the user; nothing to answer |
-| `LESSONS lands=<n> session=<D>` + drivers' last lines | Every `lessons_every` lands | Judge each line |
+| `NEEDS-PARENT task=<ID> session=<P> reason=stale …` | a task session stale for `stale_task_after` minutes (queue header, whole number of 1 or more, default 60); the engine records it once per stale episode | `status` of P, answer its driver, or tell the user |
+| `REPORT task=<ID> session=<P> see=<file>` | a curator or research task ended with nothing to route (the driver's `report_line`); the slot is already free | read the file and tell the user; nothing to answer |
+| `LESSONS lands=<n> session=<D>` + drivers' last lines | Every `lessons_every` lands, and at once for a stopped task (the engine holds the lines in `handback_lands`) | Judge each line |
+| `OWED task=<ID> …` and `DEAD-AFTER task=<ID> after=…` | a line ended with `on_end_tell_parent`; a waiting line whose `after:` can never be met | do the step; the delivery writes `owed_handed` or `dead_after_handed` |
 | `HANDOVER session=<D> state=<s> …` | a state it does not drive: `paused`, `pick_failed`, `cross_check`, `report` | drive that state; back at `dispatch` or `collect`, send `continue` |
 
 `lessons_every` is a whole number of 1 or more, default 5. Set it with `queue_header` or
@@ -1143,7 +1155,7 @@ dispatcher:
 For each LESSONS line, follow the `collect` prompt for a landed task.
 
 - A decision that still reaches the dispatcher, `task=<ID>: <decision>`, is relayed to the driver as `MAIN DECISION (quoted, the main conversation's own word): task=<ID>: <decision>`. The driver takes a decision in that form as the parent's own answer to its NEEDS-PARENT (a bare relay was once read as the dispatcher asking, and answered with a second NEEDS-PARENT).
-- The lessons are copied, never judged or turned into queue lines by the agent. The last block handed is also in the context key `lessons_handed`.
+- The lessons are copied, never judged or turned into queue lines by the agent. A `CLOSED` line of a closed or released task reaches main in the same record: its driver writes it as `report_line`, and the engine swaps it for the line it held.
 - A `LANDED` line that ends `lessons=filed N, triage M` needs no reading: its records are already filed. Only the triage file's rows are judged, in a batch; the line names the file (`triage_file=<path>`) when M > 0.
 - A worker's, reviewer's or driver's line that reaches the main conversation is sent verbatim to the dispatcher.
 - The turn-end line `DISPATCHING session=<D> running=<n>` is plain text, never sent. A `[handback-send-enforce]` prompt is answered with that line only.
@@ -1161,8 +1173,8 @@ For each LESSONS line, follow the `collect` prompt for a landed task.
     - It probes each driver once with `DISPATCHER CHANGED: your dispatcher is now <id>; nothing to do.`. Reports use the current link even before the probe. A replacement resumed by a driver message may run deeper; a message from the main conversation resumes it at the top level and restores depth.
     - The driver sends one `REBOUND task=<ID> session=<P> dispatcher=<id>` to the currently linked dispatcher. A driver mid-flow then refreshes its task status and continues. A driver awaiting an agent, NEEDS-PARENT, or AWAITING ends its turn after the acknowledgment. An earlier NEEDS-PARENT stays handed up.
     - The dispatcher then records `dispatcher_rebound`, which ends the list. The task sessions already carry the new `dispatcher_agent`.
-  - A bundled task's done prompt renders the queue's recorded SHA in its LANDED line. Following a manual replacement, the engine saves that line in the dispatcher's `landed_reports`, even if the driver cannot deliver it. Include the saved lines in LESSONS or HANDOVER. Setting `lessons_handed` acknowledges the exact lines included in the message.
-  - Everything a fresh dispatcher needs is in the session's context keys and the queue: `tasks`, `lessons_pending`, `landed_reports`, `lessons_handed`, `asks_reminded`, `stale_reminded` (`P=<idle minutes>` of each stale session handed back), `drivers_respawned` (task ids whose driver was re-spawned once); held parent answers and owed steps are the engine's. A stray wake of the old agent can start nothing twice: `start` of a running task is refused.
+  - A bundled task's done prompt renders the queue's recorded SHA in its LANDED line. Following a manual replacement, the engine saves that line in the dispatcher's `landed_reports`, even if the driver cannot deliver it. The engine includes the saved lines in its LESSONS record and clears them with it.
+  - Everything a fresh dispatcher needs is in the session's context keys and the queue: `tasks`, `landed_reports`, `handbacks` and `handback_lands` (the engine's), `drivers_respawned` (task ids whose driver was re-spawned once); held parent answers and owed steps are the engine's. A stray wake of the old agent can start nothing twice: `start` of a running task is refused.
 
 **Switching it on mid-campaign**
 

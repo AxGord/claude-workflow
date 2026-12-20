@@ -2763,7 +2763,11 @@ export async function markOwedHanded(file: string, id: string): Promise<boolean>
 }
 
 /** Records on the line, under the queue lock, that its dead `after:` was handed to the parent (`dead_after_handed: <the dead ids>`); a line with no dead after, or already recorded, is left as it is. */
-export async function markDeadAfterHanded(file: string, id: string): Promise<boolean> {
+export async function markDeadAfterHanded(
+  file: string,
+  id: string,
+  expected?: string,
+): Promise<boolean> {
   if (!ID_RE.test(id)) throw new QueueError(`refused task id "${id}"`);
   return writing(
     file,
@@ -2772,6 +2776,8 @@ export async function markDeadAfterHanded(file: string, id: string): Promise<boo
       const byId = new Map(e.queue.lines.map(l => [l.id, l]));
       const dead = afterIdsOf(line.meta.after, byId).filter(i => isDeadAfter(byId.get(i)));
       if (dead.length === 0 || line.meta.dead_after_handed === dead.join(",")) return false;
+      // a notice about other dead ids than these is obsolete: marking now would suppress the one that names these
+      if (expected !== undefined && expected !== dead.join(",")) return false;
       setOrdered(e, taskNode(e, line), "dead_after_handed", dead.join(","));
       return true;
     },

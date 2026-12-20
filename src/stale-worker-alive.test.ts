@@ -98,7 +98,7 @@ describe("stale task with a linked worker", () => {
     const driver = fs.readFileSync(path.join(templates, "drivers/dispatch-driver.md"), "utf8");
     const section = driver.split("**Stale sessions**")[1].split("**A replaced dispatcher**")[0];
     expect(section).toContain("never offer close, stop or abort for staleness");
-    expect(section).toContain("verbatim with no remedy added");
+    expect(section).toContain("you add no remedy");
     const handoff = fs.readFileSync(path.join(templates, "../src/driver.ts"), "utf8");
     expect(handoff).toContain("answer a stale line with wait or a driver respawn, never close");
   });

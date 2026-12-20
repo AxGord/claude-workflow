@@ -36,6 +36,7 @@ import {
 import { activeParents, askStanding, askStandingNote, staleNote } from "./stale.js";
 import { scopeVerdict } from "./session-scope.js";
 import { ownerPid } from "./owner-pid.js";
+import { HANDBACKS_KEY } from "./handback.js";
 import {
   dispatcherHandoffOf,
   RESUME_TOOL,
@@ -259,7 +260,10 @@ export function formatContext(context: Record<string, unknown>): string[] {
 
 /** The lines of `formatContext` after its header, each with the key it shows (`…` for the folded rest). */
 function contextEntries(context: Record<string, unknown>): { key: string; line: string }[] {
-  const keys = Object.keys(context).filter(key => key !== "codex_limit_wait");
+  // the hand-back records are delivered to main by the pane: status key="handbacks" reads them, the dump does not repeat them
+  const keys = Object.keys(context).filter(
+    key => key !== "codex_limit_wait" && key !== HANDBACKS_KEY,
+  );
   const entries: { key: string; line: string }[] = [];
   for (const key of keys.slice(0, CONTEXT_KEY_LIMIT)) {
     const raw = context[key];

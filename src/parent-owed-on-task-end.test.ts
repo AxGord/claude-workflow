@@ -149,16 +149,16 @@ describe("the engine names an owed step once, at the end of its line", () => {
 });
 
 describe("the instructions name the field and the hand-back", () => {
-  it("the dispatcher's rules hand back OWED once per task, keyed by owed_handed", () => {
+  it("the engine records OWED once per task and marks owed_handed itself: the dispatcher hands nothing back", () => {
     const rules = fs.readFileSync(path.join(TEMPLATES, "drivers", "dispatch-driver.md"), "utf8");
     expect(rules).toContain("OWED-DUE:");
     expect(rules).toContain("owed_handed");
-    expect(rules).toContain("at least once");
+    expect(rules).toContain("at least once, never lost");
+    expect(rules).toContain("you hand it back nothing and write no `owed_handed`");
     expect(fs.readFileSync(path.join(ROOT, "agents", "dispatcher.md"), "utf8")).toContain("OWED");
     expect(fs.readFileSync(path.join(TEMPLATES, "batch.yaml"), "utf8")).toContain(
       "an OWED message",
     );
-    expect(rules).toContain("OWED task=<ID> status=<done|failed> sha=<sha|none>: <text>");
   });
 });
 

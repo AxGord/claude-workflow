@@ -340,7 +340,7 @@ describe("the shipped dispatcher agent type", () => {
     for (const t of ["SendMessage", "SubagentHandback", "Read"]) expect(rules).toContain(t);
   });
 
-  it("the instructions ask for no tool the type lacks, and name the four hand-backs", () => {
+  it("the instructions ask for no tool the type lacks, and name the hand-backs the engine records", () => {
     const rules = read("templates/drivers/dispatch-driver.md");
     for (const name of [
       "abort",
@@ -353,11 +353,14 @@ describe("the shipped dispatcher agent type", () => {
       expect(rules).not.toMatch(new RegExp(`\\b${name}\\(`, "u"));
     for (const line of [
       "NEEDS-PARENT",
-      "LESSONS lands=<n> session=<D>",
-      "HANDOVER session=<D>",
-      "OWED task=<ID>",
+      "LESSONS (the lands held in `handback_lands`",
+      "HANDOVER (D at",
+      "OWED",
+      'key: "handback_notice"',
     ])
       expect(rules).toContain(line);
+    // the dispatcher relays nothing to main: no SendMessage of its own to it
+    expect(rules).toContain("You never `SendMessage` main");
     expect(rules).toContain("DISPATCHING session=<D> running=");
     expect(rules).toContain("lessons_every");
     expect(read("agents/dispatcher.md")).toContain("templates/drivers/dispatch-driver.md");

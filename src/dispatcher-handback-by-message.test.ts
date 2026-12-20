@@ -48,20 +48,22 @@ async function renderedBlock(): Promise<{ block: string; instructions: string }>
   return { block, instructions: fs.readFileSync(file, "utf8") };
 }
 
-describe("the dispatcher's hand-backs go by SendMessage to main", () => {
+describe("the dispatcher's hand-backs are the engine's records, not messages to main", () => {
   it("the DRIVER block does not call each of the three messages 'one hand-back'", async () => {
     const { block } = await renderedBlock();
     expect(block).not.toMatch(/each as one hand-back/u);
   });
 
-  it("the instructions: NEEDS-PARENT, LESSONS and HANDOVER are SendMessage to main, not SubagentHandback", async () => {
+  it("the instructions: the dispatcher sends NEEDS-PARENT, LESSONS and HANDOVER nowhere: the engine records them", async () => {
     const { instructions } = await renderedBlock();
     const section = instructions.slice(
       instructions.indexOf("## Hand-backs"),
       instructions.indexOf("## Turn end"),
     );
     expect(section).not.toMatch(/ONE `SubagentHandback` call/u);
-    expect(section).toMatch(/SendMessage[^\n]*`?main`?/u);
+    // the engine records them: the dispatcher sends main nothing, neither by message nor by hand-back
+    expect(section).toMatch(/You never `SendMessage` main/u);
+    expect(section).not.toMatch(/SendMessage\(\{\s*to:\s*"main"/u);
     expect(section).not.toMatch(/You are NOT finished after it/u);
   });
 
@@ -85,7 +87,9 @@ describe("the dispatcher's hand-backs go by SendMessage to main", () => {
   it("the agent type does not tell the dispatcher to end a hand-back with a SubagentHandback call", () => {
     const agent = fs.readFileSync(path.join(ROOT, "agents", "dispatcher.md"), "utf8");
     expect(agent).not.toMatch(/ONE `SubagentHandback` call/u);
-    expect(agent).toMatch(/SendMessage[^\n]*never by `SubagentHandback`/u);
+    expect(agent).toMatch(
+      /you never `SendMessage` main for one, and never use `SubagentHandback` for it/u,
+    );
   });
 
   it("the instructions say what a blocked bundled task's decision is and who ends an orphan child session", async () => {

@@ -4,6 +4,7 @@
 //   node build/session-cli.js restamp <state-dir> <old-id> <new-id> <claude-pid>
 //   node build/session-cli.js record-turn <state-dir> ended|running   (hook payload on stdin)
 //   node build/session-cli.js claim-owner-notice|release-owner-notice <state-dir> <line-id> <session> <since>   (the pane)
+//   node build/session-cli.js claim|prepare|release|confirm-handback <state-dir> <conversation> <session> <hand-back id> [token]   (the pane)
 // and prints what it prints. No server is involved: the hook runs before the
 // new process's server answers, and writes go through Storage's file locks.
 import { createHash } from "node:crypto";
@@ -23,6 +24,7 @@ import {
   type ClaudeLimitWake,
 } from "./claude-limit-wake.js";
 import { Executor } from "./executor.js";
+import { handbackWake, type HandbackAction } from "./handback.js";
 import { changeWakeClaim, type WakeAction, type WakeClaim } from "./wake-claim.js";
 import {
   PickupFailure,
@@ -571,6 +573,22 @@ export async function cliReport(argv: readonly string[]): Promise<string> {
       rest[0],
       rest[1],
       rest[2],
+    );
+  }
+  const handback = /^(claim|prepare|release|confirm)-handback$/.exec(command);
+  if (handback) {
+    const action = handback[1] as HandbackAction;
+    if (!stateDir || rest.length !== (action === "claim" ? 3 : 4) || !rest.every(Boolean))
+      throw new Error(
+        `usage: session-cli.js ${command} <state-dir> <conversation> <session> <hand-back id>${action === "claim" ? "" : " <token>"}`,
+      );
+    return handbackWake(
+      new Storage(stateDir, { eventLog: false }),
+      action,
+      rest[0],
+      rest[1],
+      rest[2],
+      rest[3],
     );
   }
   const [, action, kind] =

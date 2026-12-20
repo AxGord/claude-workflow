@@ -4,6 +4,7 @@
 // every pending one, and a fresh driver takes the answer's route. A driver that takes the route before the pick does
 // gets a slot only where the pick would give one. Shared by the engine, the tool and the dashboard.
 import { spawnSync } from "node:child_process";
+import { retireHandbacks } from "./handback.js";
 import { shellCommand } from "./posix-shell.js";
 import { markAnswered, QueueError } from "./queue.js";
 import type { Storage } from "./storage.js";
@@ -67,7 +68,7 @@ export function humanWaitBlock(
   if (a === undefined) {
     lines.push(
       task
-        ? `No answer yet. The queue line is \`awaiting\`: its window slot is free. A driver: end with ONE line \`AWAITING task=${task} session=${id} question=${firstLine(wait.question)}\` and stop; the dispatcher resumes the task on a fresh driver once the answer is recorded. Without a dispatcher: ask the user, then \`answer({session_id: "${id}", route, text})\`.`
+        ? `No answer yet. The queue line is \`awaiting\`: its window slot is free. A driver: end with ONE line \`AWAITING task=${task} session=${id} question=${firstLine(wait.question)}\` and stop; the engine has recorded the hand-back for main already (the plan pane delivers it once), and the dispatcher resumes the task on a fresh driver once the answer is recorded. Without a dispatcher: ask the user, then \`answer({session_id: "${id}", route, text})\`.`
         : `No answer yet: ask the user, then \`answer({session_id: "${id}", route, text})\`; the move out of this state is refused until then.`,
     );
     return lines.join("\n");
@@ -84,7 +85,8 @@ export function humanWaitBlock(
   return lines.join("\n");
 }
 
-const firstLine = (s: string): string => {
+/** The first line of `s`, cut to 120 characters: what an AWAITING line carries of a question. */
+export const firstLine = (s: string): string => {
   const l = s.trim().split("\n")[0] ?? "";
   return l.length > 120 ? `${l.slice(0, 119)}…` : l;
 };
@@ -145,6 +147,12 @@ export async function recordHumanAnswer(
     };
   });
   if (stored === null) throw new Error(refusal ?? `Session "${sessionId}" not found`);
+  // the wait is answered: its AWAITING hand-back, delivered or not, is no longer the owner's to act on
+  await retireHandbacks(
+    storage,
+    stored.parent_session_id,
+    h => h.kind === "AWAITING" && h.session === sessionId,
+  );
   const file = stored.context.queue_file;
   const task = stored.context.task;
   if (typeof file !== "string" || typeof task !== "string")

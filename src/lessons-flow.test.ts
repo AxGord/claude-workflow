@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { Executor } from "./executor.js";
+import { handbackPrompt } from "./handback.js";
 import { Loader } from "./loader.js";
 import type { StateDefinition } from "./types.js";
 
@@ -204,11 +205,14 @@ describe("the lessons_file exec", () => {
 describe("the dispatcher agent and the docs reach the triage file", () => {
   const read = (p: string): string => flat(fs.readFileSync(path.join(ROOT, p), "utf8"));
 
-  it("dispatch-driver copies a LANDED line with triage_file whole and tells main to take it with --lessons-take", () => {
-    const md = read("templates/drivers/dispatch-driver.md");
-    expect(md).toContain("`lessons=filed N, triage M triage_file=<path>` is copied whole");
-    expect(md).toContain(
+  it("the LESSONS hand-back copies a LANDED line with triage_file whole and tells main to take it with --lessons-take", () => {
+    const prompt = flat(handbackPrompt({ id: "L", kind: "LESSONS", text: "LESSONS lands=1" }));
+    expect(prompt).toContain("`lessons=filed N, triage M triage_file=<path>`");
+    expect(prompt).toContain(
       "`wf-queue <queue> --lessons-take --triage <path>` (never per land, never by hand)",
+    );
+    expect(read("templates/drivers/dispatch-driver.md")).toContain(
+      "LESSONS (the lands held in `handback_lands`",
     );
   });
 

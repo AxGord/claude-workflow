@@ -111,10 +111,11 @@ const statusOf = (file: string, id: string): string =>
 describe("(1) a NEEDS-PARENT carries what main needs to answer: the driver and the state's routes", () => {
   it("the dispatcher reads routes with status key `routes`, appends driver= and routes=, and main answers through the engine", () => {
     const md = read("templates/drivers/dispatch-driver.md");
-    expect(md).toContain("` driver=<the agent id of that task in `tasks`>`");
+    // the engine records the NEEDS-PARENT with the driver; main reads the routes from the state (no dispatcher appends them)
     expect(md).toContain('`status({session_id: <P>, key: "routes"})`');
-    expect(md).toContain("` routes=<a|b|c>`");
-    expect(md).toContain("Main answers by recording `parent_answer` on that task's session");
+    expect(md.replace(/\s+/g, " ")).toContain(
+      "Main answers a NEEDS-PARENT by recording `parent_answer` on that task's session",
+    );
     expect(md).toContain("`driver_call` or `routes` key");
   });
 
@@ -144,7 +145,8 @@ describe("(1) a NEEDS-PARENT carries what main needs to answer: the driver and t
     process.env.WF_DISPATCHER = "1";
     const m = mount(new Loader(TEMPLATES, tmp(), null));
     const block = (await m.call("start", { workflow: "batch" })).text;
-    expect(block).toContain("`NEEDS-PARENT … driver=<agent id> routes=<a|b|c>` line");
+    expect(block).toContain("`NEEDS-PARENT task=<ID> session=<P> … driver=<agent id>` line");
+    expect(block).toContain('status({session_id: <its session=>, key: "routes"})');
     expect(block).toContain(
       'record the answer in the engine: `context_set({session_id: <its session=>, key: "parent_answer"',
     );
@@ -293,8 +295,7 @@ describe("(3) a task session that ends stopped or closed fails its own queue lin
 
   it("the dispatcher treats a stopped driver's CLOSED line as a freed slot and tells main at once", () => {
     const md = read("templates/drivers/dispatch-driver.md");
-    expect(md).toContain("`CLOSED` line whose `reason=` starts `stopped`");
-    expect(md).toContain("whatever `lessons_pending` holds");
+    expect(md.replace(/\s+/g, " ")).toContain("and at once for a task that ended `stopped`");
     expect(md).toContain("`CLOSED … reason=stopped: … see=state stopped`");
     expect(md).not.toContain("`NEEDS-PARENT … see=state stopped`");
     expect(read("templates/batch-task.yaml")).toContain(
@@ -451,11 +452,11 @@ describe("(5) an answer that never reached a driver is visible on the next event
     expect(m.engine.unansweredAskLines(d)).toEqual([]);
   });
 
-  it("the dispatcher reports each ask once: it keeps the asked= values it handed back", () => {
+  it("the engine reports each ask once: the dispatcher keeps no asked= values and sends nothing", () => {
     const md = read("templates/drivers/dispatch-driver.md");
     expect(md).toContain("`UNANSWERED: task=<ID> session=<P> driver=<id> asked=<time>");
-    expect(md).toContain("`asks_reminded`");
-    expect(md).toContain("`reason=` starting `unanswered <n>:`");
+    expect(md).toContain("once per ask: you send nothing");
+    expect(md).not.toContain('key: "asks_reminded"');
   });
 });
 

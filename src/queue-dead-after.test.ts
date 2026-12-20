@@ -178,8 +178,8 @@ describe("the pick and the dispatcher surface a dead after", () => {
   it("the dispatcher's own description and rules name DEAD-AFTER beside OWED", () => {
     const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
     const agent = fs.readFileSync(path.join(root, "agents", "dispatcher.md"), "utf8");
-    expect(agent).toContain("OWED lines, DEAD-AFTER lines and a HANDOVER");
-    expect(agent).toContain("OWED, DEAD-AFTER or HANDOVER message");
+    expect(agent).toContain("OWED, DEAD-AFTER, AWAITING, HANDOVER and CODEX-WAIT hand-back");
+    expect(agent).toContain("OWED, DEAD-AFTER or HANDOVER hand-back is the engine's record");
     expect(fs.readFileSync(path.join(root, "templates", "batch.yaml"), "utf8")).toContain(
       "a DEAD-AFTER message",
     );

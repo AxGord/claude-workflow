@@ -13,7 +13,7 @@ const STALE_MS = 3 * 24 * 3600 * 1000
 const LIMIT_WAKE_READ_MS = 8 * 24 * 3600 * 1000
 
 // Bump the tag when Snapshot changes shape: a reload then declines the old value.
-const snap = atom({ plugin: 'workflow', key: 'snapshot' } as const, null, { shape: 'snap-19' })
+const snap = atom({ plugin: 'workflow', key: 'snapshot' } as const, null, { shape: 'snap-20' })
 const view = atom({ plugin: 'workflow', key: 'view' } as const, 'plan', { shape: 'view-1' })
 /** Whether the pane is open: the band above the prompt hides while it is (the pane holds the same and more). */
 const paneOpen = atom({ plugin: 'workflow', key: 'paneOpen' } as const, false, { shape: 'pane-open-1' })
@@ -140,6 +140,12 @@ export function parseSession(text: string): Parsed | null {
   // the parent's hold on a blocked task (`context.parent_hold`): its condition, until the task leaves `blocked`
   const hold = ctx.parent_hold as { text?: unknown } | undefined
   const held = state === 'blocked' && typeof hold?.text === 'string' && hold.text !== '' ? hold.text : ''
+  // the hand-backs the engine recorded on this session that the owner was not told yet; an acknowledged one is never listed again
+  const handbacks = !j.suspended_at && Array.isArray(ctx.handbacks)
+    ? (ctx.handbacks as { id?: unknown; text?: unknown; acked?: unknown }[])
+        .filter(h => typeof h?.id === 'string' && typeof h?.text === 'string' && h.acked === undefined)
+        .map(h => ({ id: h.id as string, text: h.text as string }))
+    : []
   return {
     ...(limitDueAt !== undefined ? { limitDueAt } : {}),
     mtime: 0,
@@ -160,6 +166,7 @@ export function parseSession(text: string): Parsed | null {
       ...(answerRoute ? { answerRoute } : {}),
       ...(codexWait ? { codexWait } : {}),
       ...(held !== '' ? { held } : {}),
+      ...(handbacks.length > 0 ? { handbacks } : {}),
       ...(!j.suspended_at && (!agent || (mainWake as { allowAgent?: boolean })?.allowAgent === true) && typeof mainWake?.id === 'string' && typeof mainWake?.message === 'string' && ctx.owner_wake_claimed !== `main:${mainWake.id}` ? { mainWake: { id: mainWake.id, message: mainWake.message } } : {}),
       ...(!j.suspended_at && typeof wake === 'string' && wake !== '' &&
         receipt !== `agent-moved:${wake}` && receipt !== `agent-main:${wake}` &&
@@ -888,7 +895,8 @@ async function ownedSessions($: any) {
       p = { ...parsed, mtime: f.mtimeMs }
       cache.set(f.name, p)
     }
-    if (p.claude !== sid || !p.row || (now - f.mtimeMs > STALE_MS && p.limitDueAt === undefined)) continue
+    // a record the owner was not told of keeps its session readable however long the file stood still
+    if (p.claude !== sid || !p.row || (now - f.mtimeMs > STALE_MS && p.limitDueAt === undefined && p.row.handbacks === undefined)) continue
     owned.push({ ...p, row: p.row })
   }
   return { now, dir, pickupWake, owned }
@@ -1060,6 +1068,7 @@ async function refresh($: any, recoverWindow = true): Promise<Snapshot> {
     })
   }
   await sendMainWakes($, s.sessions)
+  await sendHandbacks($, s.sessions)
   // clear Claude Code's own status line text; the pane holds the detail
   $.ui.status(undefined)
   // last: the pool read (about 0.6 s) delays nothing above; only the caller waits for it
@@ -1278,6 +1287,33 @@ async function sendMainWakes($: any, rows: readonly SessionRow[]): Promise<void>
     if (!wake) continue
     const command = await ownerWakeCommand($, row.id, `main:${wake.id}`)
     if (command) await sendMainWake($, command, wake.message, wake.id)
+  }
+}
+
+/** The hand-backs being delivered by this module right now, as `session:id`: one send in flight per record. */
+const handbacksSending = new Set<string>()
+
+/**
+ * Delivers the hand-backs the engine recorded on the owner's dispatching sessions (`context.handbacks`): each goes to the
+ * owning conversation as one prompt, through its own durable claim, and is acknowledged only after the host took it. A
+ * record already acknowledged is not listed again, and one claimed but never acknowledged (the module died) is taken again.
+ */
+async function sendHandbacks($: any, rows: readonly SessionRow[]): Promise<void> {
+  const live = new Set(rows.flatMap(r => (r.handbacks ?? []).map(h => `${r.id}:${h.id}`)))
+  for (const k of handbacksSending) if (!live.has(k)) handbacksSending.delete(k)
+  if (live.size === 0) return
+  const root = (await $.process.hookEnv())?.CLAUDE_PLUGIN_ROOT
+  if (!root) return
+  const [dir, owner] = await Promise.all([paneStateDir($), $.session.id()])
+  for (const row of rows) {
+    for (const h of row.handbacks ?? []) {
+      const key = `${row.id}:${h.id}`
+      if (handbacksSending.has(key)) continue
+      handbacksSending.add(key)
+      const command: WakeCommand = (action, token) => ['node', `${root}/build/session-cli.js`, `${action}-handback`, dir, owner, row.id, h.id, ...(token ? [token] : [])]
+      const scheduled = await sendMainWake($, command, h.text, h.id, () => { handbacksSending.delete(key) })
+      if (!scheduled) handbacksSending.delete(key)
+    }
   }
 }
 

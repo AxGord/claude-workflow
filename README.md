@@ -188,6 +188,9 @@ and pending continuation follow the new ID; sessions owned by other processes st
 
 The queue documentation covers `queue_next`, `queue_add_batch`, `wf-queue`, and the refusal of hand edits.
 Repeated owed-step or dead-dependency hand-back records leave the queue file untouched.
+The engine records every hand-back to the main conversation (a human wait, an owed step, a dead dependency,
+lessons, a report, a handover) in the dispatching session when it arises; the plan pane delivers each once and
+redelivers an unacknowledged one after a restart. The dispatcher agent sends main nothing.
 A blocked task can retry in the same session and follow the usual worktree preparation.
 While a newer session owns a running queue line, closing the earlier session leaves the line
 running and records which session owns it.

@@ -163,12 +163,19 @@ to the LANDED line.
 - the same tool call failed twice, or you are unsure what the prompt wants.
 The dispatcher answers by SendMessage; continue from the prompt you stopped at.
 Before the line, ONE `context_set({session_id: P, key: "ask_parent", value: "<the reason, one line>"})`: the
-live map draws the question as a line from P's lane to the parent rail. Then deliver the line at once (§ Delivering reports).
+live map draws the question as a line from P's lane to the parent rail, and the ENGINE wakes the main conversation with
+the question (the dispatcher relays nothing to it). Then deliver the line at once (§ Delivering reports).
+Before a `REPORT task=<ID> session=<P> see=<file>` last line, ONE `context_set({session_id: P, key: "report_line", value: "<that line>"})`:
+the engine records it for main, the same way.
+Before a `CLOSED task=<ID> reason=<short> lessons=…` last line of a session that ended `closed` or `released`, the same call
+with that line: the engine swaps it for the line it held for that end, so its `lessons=` reach main in the next LESSONS record.
+A `stopped` end needs none: the engine already handed main the reason and the repo state at once.
 
 ## A human wait — hand back AWAITING, then stop
 A reply with a `HUMAN WAIT … session=<P>` block that says `No answer yet` (a state with `human:`, e.g. `owner_look`): the task
 waits for its owner, and its queue line no longer holds a window slot. Take no transition: the engine refuses every one until the
-owner answers. Hand back ONE line, the block's own `AWAITING task=<ID> session=<P> question=<…>`, and stop.
+owner answers. Hand back ONE line, the block's own `AWAITING task=<ID> session=<P> question=<…>`, and stop (the engine
+recorded the wait for the main conversation already; the line lets the dispatcher free the slot).
 The dispatcher wakes this same driver once the answer is recorded. Call `status` on P; it shows `HUMAN-ANSWER route=<r> …`. Take
 exactly transition `<r>`, no `set` (the engine writes the owner's words into the state's answer key), then drive on as usual.
 

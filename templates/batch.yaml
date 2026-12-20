@@ -270,8 +270,8 @@ states:
         Either mark applies only to a still-running line the task session owns.
         Then decide whether to `queue_add` a follow-up line; anything that needs the user → tell the user, keep the slot. Never take over the task's work.
         A `reason=hold condition met: …` line is the engine's: a blocked task the parent held (`parent_answer` `hold until_done: <ID>` /
-        `hold until_cmd: <command>`) has its condition met: hand it back once like any NEEDS-PARENT. `reason=hold <age>, condition not met: …;
-        still hold?` is the hold's deadline passed: hand it back each visit. While a hold is unmet and inside its deadline the engine lists no stale line for that task.
+        `hold until_cmd: <command>`) has its condition met: the engine records it once for main, like any NEEDS-PARENT (a dispatcher agent sends
+        nothing). `reason=hold <age>, condition not met: …; still hold?` is the hold's deadline passed: the engine records it again per deadline. While a hold is unmet and inside its deadline the engine lists no stale line for that task.
       - a worker or reviewer whose spawner is a driver → its driver handles it: ignore it while the driver
         runs. After a restart the line may reach you instead: relay it by SendMessage to the driver linked
         to P. Only when that SendMessage fails (the driver is gone), re-spawn from `driver_call` and send
@@ -297,22 +297,23 @@ states:
       task session stale past the queue header's `stale_task_after: N` (minutes, default 60): treat it as a
       NEEDS-PARENT line of that task (above) once — look at its agent and state, then answer or tell the user.
       A `CODEX-WAIT task=<ID> session=<P> notice=<token>: …` line reports a Codex limit wait with a reset
-      more than an hour away. Hand it up verbatim, then append its token to the space-separated
-      `codex_waits_handed` on this dispatcher. If you drive the dispatcher yourself, tell the user and
-      record the token. The task keeps its slot and can continue automatically.
+      more than an hour away. The engine records it for main and marks its token itself (a dispatcher agent sends nothing
+      and writes no `codex_waits_handed`). If you drive the dispatcher yourself, tell the user. The task keeps its slot and can
+      continue automatically.
 
       Owed steps (a queue line carrying `on_end_tell_parent: <text>` has ended, done or failed, and its step is not yet handed
-      over; the engine writes `owed_handed:` on the queue line when you `context_set` the key `owed_handed` to its id):
+      over; the engine records an OWED hand-back for main and writes `owed_handed:` on the queue line once it is delivered):
       {{owed_steps}}
-      Each `OWED-DUE: task=<ID> status=<s> sha=<sha>: <text>` line is the user's / the parent's own step: do it (a main-driven
-      dispatcher: tell the user), then `context_set` `owed_handed` to `<ID>`. Never twice.
+      Each `OWED-DUE: task=<ID> status=<s> sha=<sha>: <text>` line is the user's / the parent's own step. A dispatcher agent
+      does nothing with it. If you drive the dispatcher yourself, do the step (or tell the user), then `context_set`
+      `owed_handed` to `<ID>`. Never twice.
 
       Dead afters (a waiting queue line whose `after:` names a line that failed or was dropped with no `split_into`: it can
-      never be admitted; the engine writes `dead_after_handed:` on the queue line when you `context_set` the key
-      `dead_after_handed` to its id):
+      never be admitted; the engine records a DEAD-AFTER hand-back for main and writes `dead_after_handed:` on the queue line
+      once it is delivered):
       {{dead_afters}}
-      Each `DEAD-AFTER-DUE: task=<ID> after=<dead ids>: <instruction>` line is the user's / the parent's own call: hand it
-      back like an owed step (a main-driven dispatcher: tell the user), then `context_set` `dead_after_handed` to `<ID>`. Never twice.
+      Each `DEAD-AFTER-DUE: task=<ID> after=<dead ids>: <instruction>` line is the user's / the parent's own call. A dispatcher agent
+      does nothing with it. If you drive the dispatcher yourself, tell the user, then `context_set` `dead_after_handed` to `<ID>`. Never twice.
 
       Parent answers the engine holds (the parent's answer to a task's NEEDS-PARENT, recorded as the task session's `parent_answer`
       key; `slot_free` and `stalled` are refused while one stands):
@@ -327,7 +328,7 @@ states:
 
       Land reports saved during and after a manual replacement (`landed_reports`):
       {{landed_reports}}
-      Include these in your next LESSONS or HANDOVER. The engine clears the included lines when you record `lessons_handed`.
+      The engine includes these in its next LESSONS or HANDOVER record and clears the lines when it is acknowledged.
 
       Route this session:
       - a task session reached its terminal (`done` / `closed` / `released`), or handed back AWAITING → update `tasks`, then

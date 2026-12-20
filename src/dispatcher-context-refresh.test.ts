@@ -294,11 +294,13 @@ describe("the instructions no rotation rests on", () => {
     expect(rules).toContain("After a context summary");
     expect(rules).toContain('status({session_id: D, key: "dispatcher_call"})');
     expect(rules).toContain("TRIAL OVERRIDES");
-    expect(rules).toContain("the only six things main gets");
+    expect(rules).toContain("the engine records them, you send main nothing");
   });
-  it("what the dispatcher kept only in its transcript is in context keys", () => {
-    expect(rules).toContain('key: "stale_reminded"');
-    expect(rules).toContain("(the context key, never your memory)");
+  it("what the dispatcher kept only in its transcript is in context keys, and the hand-back bookkeeping is the engine's", () => {
+    // ENG-HANDBACK-ENGINE-RECORD: the reminders and handed marks the dispatcher kept are the engine's records now
+    expect(rules).not.toContain('key: "stale_reminded"');
+    expect(rules).not.toContain('key: "asks_reminded"');
+    expect(rules).not.toContain('key: "lessons_handed"');
     expect(rules).toContain("`drivers_respawned`");
     expect(rules).not.toContain("do not repeat it on later wakes unless the idle time doubled");
     expect(rules).not.toContain("lands_done");
@@ -347,7 +349,8 @@ describe("the instructions no rotation rests on", () => {
   });
   it("the DRIVER block lists the supported messages", () => {
     const driver = read("src/driver.ts");
-    expect(driver).toContain("It sends you the following messages");
+    expect(driver).toContain("The dispatcher sends you no message");
+    expect(driver).toContain("The ENGINE records every hand-back below when it arises");
     expect(driver).toContain("CODEX-WAIT task=<ID>");
     expect(driver).not.toContain("REFRESH");
   });

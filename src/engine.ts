@@ -93,6 +93,7 @@ import {
 import { render } from "./template.js";
 import {
   answerKeyOf,
+  firstLine,
   humanWaitBlock,
   liveHumanWait,
   recordHumanAnswer,
@@ -114,6 +115,7 @@ import {
   archivePath,
   landedShaOf,
   deadAfterDueLines,
+  lessonsEvery,
   owedDueLines,
   pickSummaryWindow,
   pickWindowText,
@@ -165,6 +167,21 @@ import {
   type Staleness,
 } from "./stale.js";
 import { ASK_KEY, openAsk } from "./event-fold.js";
+import {
+  HANDBACK_LANDS_KEY,
+  HANDBACK_NOTICE_KEY,
+  HANDBACK_REPORT_KEY,
+  LESSONS_EVERY_DEFAULT,
+  dispatcherIdOf,
+  handbacksOf,
+  noticeKindOf,
+  retireHandbacks,
+  textId,
+  withHandback,
+  type Handback,
+  type HandbackKind,
+  type NewHandback,
+} from "./handback.js";
 
 /**
  * The moves out of `collect` taken once a task has ended or the window has run dry (the pick then refills or ends
@@ -182,6 +199,57 @@ const SLOT_OWED_KEY = "slot_owed";
  */
 export const WAKE_OWED_KEY = "wake_owed";
 const LANDED_REPORTS_KEY = "landed_reports";
+/** The hand-backs about a task session that are moot once it ended: its wait, its question, its Codex wait. */
+const RETIRED_AT_END: ReadonlySet<HandbackKind> = new Set([
+  "AWAITING",
+  "NEEDS-PARENT",
+  "CODEX-WAIT",
+]);
+/** The states of a dispatching session its agent does not drive: reaching one is a HANDOVER to main. */
+const HANDOVER_STATES: ReadonlySet<string> = new Set([
+  "paused",
+  "pick_failed",
+  "cross_check",
+  "report",
+]);
+/** The states the dispatcher agent drives, and the two main drives before it is linked: never a HANDOVER. */
+const DISPATCHER_STATES: ReadonlySet<string> = new Set([
+  "dispatch",
+  "collect",
+  "load_skills",
+  "plan_queue",
+]);
+/** The terminals that end a task session without a land: each is one `CLOSED` line for the next LESSONS record. */
+const CLOSING_TERMINALS: ReadonlySet<string> = new Set(["closed", "released", "stopped"]);
+
+/** A `git log --oneline` line: an abbreviated hash, then the subject. */
+const COMMIT_LINE = /^[0-9a-f]{7,40} /;
+
+/**
+ * A multi-line repo state (the last commits and the changed files) as one line: every line kept, a commit subject
+ * cut at 120 characters, a changed-file entry always whole.
+ */
+function repoOneLine(repo: string): string {
+  // only a commit line is cut, and on its own: a long subject must not push the changed files out, and a path is never shortened
+  return repo
+    .split("\n")
+    .map(l => l.trimEnd())
+    .filter(l => l.trim() !== "")
+    .map(l => (COMMIT_LINE.test(l) && l.length > 120 ? `${l.slice(0, 119)}…` : l))
+    .join(" | ");
+}
+
+/** The line the engine holds for a task session that ended without landing: the reason and, for a stop, the repo state. */
+function closedLine(ended: SessionState, terminal: string): string {
+  const note = ended.context.fail_note;
+  const why = typeof note === "string" && note.trim() !== "" ? `: ${firstLine(note)}` : "";
+  const repo = ended.context.repo_state;
+  const state =
+    terminal === "stopped" && typeof repo === "string" && repo.trim() !== ""
+      ? ` repo=${repoOneLine(repo)}`
+      : "";
+  return `CLOSED task=${String(ended.context.task)} reason=${terminal}${why}${state} lessons=none see=state ${terminal} session=${ended.session_id}`;
+}
 export const MAIN_WAKE_OWED_KEY = "main_wake_owed";
 export const OWNER_WAKE_CLAIM_KEY = "owner_wake_claimed";
 
@@ -1395,6 +1463,15 @@ export class Engine {
         note = `note: queue line ${task} was not marked awaiting (${(err as Error).message}): it keeps its window slot.`;
       }
     }
+    // under a dispatcher the wait is a hand-back the ENGINE records, so no relay can lose it (recorded once per wait start)
+    const id = updated.session_id;
+    await this.recordHandback(dispatcherIdOf(this._storage, updated), {
+      id: `AWAITING:${id}:${now}`,
+      kind: "AWAITING",
+      session: id,
+      ...(typeof task === "string" ? { task } : {}),
+      text: `AWAITING task=${typeof task === "string" ? task : "?"} session=${id} question=${firstLine(question)}\n  answers: ${updated.human_wait?.routes.join(" | ")}`,
+    });
     const status = this._buildStatus(updated, taskOps, actionPrompt);
     return note === undefined ? status : { ...status, prompt: `${status.prompt}\n${note}` };
   }
@@ -1477,6 +1554,12 @@ export class Engine {
    */
   private async _endHuman(session: SessionState, why: string): Promise<void> {
     if (session.human_holds?.length) stopHumanHolds(session.human_holds);
+    // what the ended session still asked of main (its wait, its question, its Codex wait) is moot now
+    await retireHandbacks(
+      this._storage,
+      session.parent_session_id,
+      h => h.session === session.session_id && RETIRED_AT_END.has(h.kind),
+    ).catch(() => undefined);
     const wait = session.human_wait;
     const file = session.context.queue_file;
     const task = session.context.task;
@@ -1791,7 +1874,12 @@ export class Engine {
     for (const id of activeSubtree(this._storage, sessionId).slice(1)) {
       const s = this._storage.read(id);
       const v = s ? this._holdVerdict(s, now) : undefined;
-      if (s && v?.kind === "met" && text.includes(v.line)) this._handHold(s);
+      if (s && v?.kind === "met" && text.includes(v.line)) {
+        this._handHold(s);
+        // the line is handed to the dispatcher's reply only: the engine records it for main, so it is never lost there
+        const rec = this._holdHandback(s, v, now, this._taskDriverId(sessionId, id));
+        if (rec) void this.recordHandback(sessionId, rec).catch(() => undefined);
+      }
     }
   }
 
@@ -1933,6 +2021,8 @@ export class Engine {
       const frame = d.stack[d.active_frame];
       const at = frame.current_state;
       const agent = dispatcherHandoffOf(d)?.agent_id;
+      // a queue write can end a line that owes a step or strand a waiting one: main hears of it from the engine
+      await this.recordDueHandbacks(id).catch(() => 0);
       if (d.suspended_at) {
         if (!reportOnly && agent && admitNow > 0)
           out.push({
@@ -2185,6 +2275,10 @@ export class Engine {
    */
   public async watchdogPass(now: number = Date.now()): Promise<string[]> {
     const woken: string[] = [];
+    // every hand-back that has come due is recorded for main, whatever state the dispatching session stands at
+    for (const d of this._storage.readAll())
+      if (d.stack.length > 0 && !d.suspended_at && typeof d.context.task_workflow === "string")
+        await this.recordDueHandbacks(d.session_id, true, now).catch(() => 0);
     for (const d of this._storage.readAll()) {
       if (
         d.stack.length === 0 ||
@@ -2244,6 +2338,346 @@ export class Engine {
       woken.push(d.session_id);
     }
     return woken;
+  }
+
+  /**
+   * Records a hand-back for the main conversation on dispatching session `dispatcherId`: durable, under a stable id.
+   * False when that id is recorded already (delivered or not) or the session is gone, so every source can call it freely.
+   */
+  public async recordHandback(
+    dispatcherId: string | undefined,
+    rec: NewHandback,
+  ): Promise<boolean> {
+    if (dispatcherId === undefined) return false;
+    let added = false;
+    await this._storage.update(dispatcherId, cur => {
+      added = false;
+      if (!cur?.stack.length) return null;
+      const context = withHandback(cur.context, rec);
+      if (!context) return null;
+      added = true;
+      return { ...cur, context };
+    });
+    return added;
+  }
+
+  /** The agent driving task session `task` under dispatching session `dispatcherId`: its `tasks` entry, else the linked agent. */
+  private _taskDriverId(dispatcherId: string, task: string): string {
+    const entry = taskEntries(this._storage.read(dispatcherId)?.context.tasks).find(
+      e => e.session === task,
+    );
+    return entry?.driver ?? this._storage.read(task)?.agent_id ?? "none";
+  }
+
+  /**
+   * Whether dispatching session `d` stands at a state its agent does not drive: the bundled ones main drives, and any
+   * prompt state a project's heir added (neither terminal nor run by the engine, nor one of the agent's own).
+   */
+  private _isHandoverState(d: SessionState, workflow: string, state: string): boolean {
+    if (HANDOVER_STATES.has(state)) return true;
+    if (DISPATCHER_STATES.has(state)) return false;
+    let def: StateDefinition | undefined;
+    try {
+      def = this._resolveState(d, workflow, state);
+    } catch {
+      return false;
+    }
+    return (
+      def !== undefined &&
+      def.terminal !== true &&
+      (def.type ?? "prompt") === "prompt" &&
+      // a skill gate (`skills:`) waits for someone to load the skill: main, when the agent is not the one
+      (def.prompt !== undefined || def.skills !== undefined)
+    );
+  }
+
+  /**
+   * A task session's `ask_parent` under a dispatching session, recorded as its own NEEDS-PARENT hand-back (task, driver,
+   * the question): each ask is delivered once and no later ask repeats it. False when the parent is no dispatching
+   * session, so the ask rides the single main wake of its parent instead.
+   */
+  private async _askHandback(
+    updated: SessionState,
+    before: SessionState,
+    question: string,
+  ): Promise<boolean> {
+    const parentId = dispatcherIdOf(this._storage, updated);
+    const task = updated.context.task;
+    const parent = parentId === undefined ? undefined : this._storage.read(parentId);
+    if (
+      parentId === undefined ||
+      typeof task !== "string" ||
+      parent?.parent_session_id !== undefined ||
+      typeof parent?.context.task_workflow !== "string" ||
+      parent.suspended_at
+    )
+      return false;
+    const sid = updated.session_id;
+    const ask = textId(question);
+    // the same open question written again is no second ask
+    const open = handbacksOf(this._storage.read(parentId)?.context ?? {}).some(
+      h => h.session === sid && h.id.startsWith(`NEEDS-PARENT:${sid}:ask:${ask}:`),
+    );
+    if (open && openAsk(before)) return true;
+    await this.recordHandback(parentId, {
+      id: `NEEDS-PARENT:${sid}:ask:${ask}:${Date.now()}`,
+      kind: "NEEDS-PARENT",
+      task,
+      session: sid,
+      text: `NEEDS-PARENT task=${task} session=${sid} driver=${this._taskDriverId(parentId, sid)} question=${question}\n  Run status({ session_id: "${sid}" }) for the question and routes (key "routes"), and status({ session_id: "${parentId}" }) for other task updates.`,
+    });
+    return true;
+  }
+
+  /** The hand-back of a parent's hold on task `s`: its condition met, or past its deadline. */
+  private _holdHandback(
+    s: SessionState,
+    verdict: HoldVerdict,
+    now: number,
+    driver: string,
+  ): NewHandback | undefined {
+    const hold = holdOf(s.context);
+    const task = s.context.task;
+    if (!hold || verdict.kind === "silent" || typeof task !== "string") return undefined;
+    const over = Math.floor((now - Date.parse(hold.since)) / 1000 / Math.max(hold.deadline_s, 600));
+    return {
+      id: `NEEDS-PARENT:${s.session_id}:hold-${verdict.kind}:${hold.since}${verdict.kind === "overdue" ? `:${over}` : ""}`,
+      kind: "NEEDS-PARENT",
+      task,
+      session: s.session_id,
+      text: `${verdict.line} driver=${driver}`,
+    };
+  }
+
+  /**
+   * Records every hand-back the engine can see is due on dispatching session `dispatcherId`: owed steps and dead `after:`
+   * lines and, with `watch`, a state its agent does not drive and the stale, held, unanswered and Codex-wait tasks below
+   * it. Each has a stable id, so a pass that finds one again records nothing; the plan pane delivers what it recorded.
+   * Returns how many records it made.
+   */
+  public async recordDueHandbacks(
+    dispatcherId: string,
+    watch = false,
+    now: number = Date.now(),
+  ): Promise<number> {
+    const d = this._storage.read(dispatcherId);
+    if (
+      !d ||
+      d.stack.length === 0 ||
+      d.parent_session_id !== undefined ||
+      typeof d.context.task_workflow !== "string" ||
+      d.context.task !== undefined
+    )
+      return 0;
+    const due: NewHandback[] = [];
+    for (const line of this.owedLines(dispatcherId)) {
+      const m = /^OWED-DUE: task=(\S+) (.*)$/s.exec(line);
+      if (m)
+        due.push({
+          id: `OWED:${m[1]}`,
+          kind: "OWED",
+          task: m[1],
+          text: `OWED task=${m[1]} ${m[2]}`,
+          then: { owed: m[1] },
+        });
+    }
+    const deadLines = this._deadAfterDue(dispatcherId);
+    const deadDue = new Map<string, string>();
+    const have = handbacksOf(d.context);
+    for (const line of deadLines ?? []) {
+      const m = /^DEAD-AFTER-DUE: task=(\S+) after=(.*?): (.*)$/s.exec(line);
+      if (!m) continue;
+      // the dead ids the queue will mark handed (`dead_after_handed: <ids>`), as the record names them
+      const ids = m[2]
+        .split(", ")
+        .map(s => s.replace(/ \(.*$/, ""))
+        .join(",");
+      deadDue.set(m[1], ids);
+      // the queue clears a line's handed mark when its dead dependency is revived, so a line due again after a delivery
+      // is a new failure episode: its own record, never suppressed by the acknowledged one of the last
+      const base = `DEAD-AFTER:${m[1]}:${textId(m[2])}`;
+      const episodes = have.filter(h => h.id === base || h.id.startsWith(`${base}:`));
+      if (episodes.some(h => h.acked === undefined)) continue;
+      due.push({
+        id: episodes.length === 0 ? base : `${base}:${episodes.length}`,
+        kind: "DEAD-AFTER",
+        task: m[1],
+        text: `DEAD-AFTER task=${m[1]} after=${m[2]}: ${m[3]}`,
+        then: { deadAfter: m[1], deadIds: ids },
+      });
+    }
+    // a dependency revived or removed since the record, or the set of dead ones changed: the notice is moot, and a
+    // replacement names the dependencies that are dead now
+    const moot = (h: Handback): boolean =>
+      h.kind === "DEAD-AFTER" &&
+      h.task !== undefined &&
+      (!deadDue.has(h.task) ||
+        (h.then?.deadIds !== undefined && h.then.deadIds !== deadDue.get(h.task)));
+    if (deadLines !== undefined && have.some(h => h.acked === undefined && moot(h)))
+      await retireHandbacks(this._storage, dispatcherId, moot);
+    const frame = d.stack[d.active_frame];
+    if (watch && this._isHandoverState(d, frame.workflow, frame.current_state)) {
+      // a state the agent does not drive: the lands held for the next LESSONS go with it
+      if (typeof d.context[HANDBACK_LANDS_KEY] === "string" && d.context[HANDBACK_LANDS_KEY] !== "")
+        await this._holdLands(dispatcherId, undefined, true);
+      due.push({
+        id: `HANDOVER:${dispatcherId}:${frame.current_state}:${frame.state_visits[frame.current_state] ?? 0}`,
+        kind: "HANDOVER",
+        session: dispatcherId,
+        text: `HANDOVER session=${dispatcherId} state=${frame.current_state} reason=${frame.current_state}`,
+      });
+    }
+    if (watch) {
+      for (const line of this.staleLines(dispatcherId, true, now)) {
+        const wait = /^CODEX-WAIT task=(\S+) session=(\S+) notice=([^:]+): /.exec(line);
+        if (wait) {
+          due.push({
+            id: `CODEX-WAIT:${wait[3]}`,
+            kind: "CODEX-WAIT",
+            task: wait[1],
+            session: wait[2],
+            text: line,
+            then: { codexNotice: wait[3] },
+          });
+          continue;
+        }
+        const stale =
+          /^NEEDS-PARENT task=(\S+) session=(\w+) reason=stale .*no engine call since (\S+) /.exec(
+            line,
+          );
+        if (stale)
+          due.push({
+            id: `NEEDS-PARENT:${stale[2]}:stale:${stale[3]}`,
+            kind: "NEEDS-PARENT",
+            task: stale[1],
+            session: stale[2],
+            text: `${line} driver=${this._taskDriverId(dispatcherId, stale[2])}`,
+          });
+      }
+      for (const id of activeSubtree(this._storage, dispatcherId).slice(1)) {
+        const s = this._storage.read(id);
+        const verdict = s && this._holdVerdict(s, now);
+        const rec =
+          s && verdict && this._holdHandback(s, verdict, now, this._taskDriverId(dispatcherId, id));
+        if (rec) due.push(rec);
+      }
+      for (const line of this.unansweredAskLines(dispatcherId, now)) {
+        const m =
+          /^UNANSWERED: task=(\S+) session=(\w+)(?: driver=(\S+))? asked=(\S+) \((.*?) ago\): (.*)$/s.exec(
+            line,
+          );
+        if (m)
+          due.push({
+            id: `NEEDS-PARENT:${m[2]}:unanswered:${m[4]}`,
+            kind: "NEEDS-PARENT",
+            task: m[1],
+            session: m[2],
+            text: `NEEDS-PARENT task=${m[1]} session=${m[2]} driver=${m[3] ?? "none"} reason=unanswered ${m[5]}: ${m[6]}`,
+          });
+      }
+    }
+    // a record already on the session is skipped by a read, so a pass over a settled queue writes nothing
+    const known = new Set(
+      handbacksOf(this._storage.read(dispatcherId)?.context ?? {}).map(h => h.id),
+    );
+    let made = 0;
+    for (const rec of due)
+      if (!known.has(rec.id) && (await this.recordHandback(dispatcherId, rec))) made++;
+    return made;
+  }
+
+  /**
+   * An ended task session's land (or stop) joins the lines its dispatching session holds for the next LESSONS record:
+   * `lessons_every` lands (the queue header, else 5) or a stopped task make the record, at once for a stop.
+   */
+  private async _noteEnd(ended: SessionState, terminal: string, report?: string): Promise<void> {
+    const parentId = dispatcherIdOf(this._storage, ended);
+    const task = ended.context.task;
+    if (parentId === undefined || typeof task !== "string") return;
+    const stopped = terminal === "stopped";
+    const line =
+      report ?? (CLOSING_TERMINALS.has(terminal) ? closedLine(ended, terminal) : undefined);
+    if (line !== undefined) await this._holdLands(parentId, line, stopped);
+    await this.recordDueHandbacks(parentId);
+  }
+
+  /**
+   * The driver's own `CLOSED` last line of an ended task session (`report_line`) replaces the line the engine held for
+   * that end, so the lessons it names reach main; one already flushed, and a stop (its details went out at once), keep it.
+   */
+  private async _swapClosedLine(ended: SessionState, line: string): Promise<void> {
+    const parentId = dispatcherIdOf(this._storage, ended);
+    const task = ended.context.task;
+    if (parentId === undefined || typeof task !== "string" || /\breason=stopped\b/u.test(line))
+      return;
+    const mine = ` session=${ended.session_id}`;
+    await this._storage.update(parentId, cur => {
+      const raw = cur?.context[HANDBACK_LANDS_KEY];
+      if (!cur?.stack.length || typeof raw !== "string") return null;
+      const held = raw.split("\n");
+      const at = held.findIndex(l => l.startsWith(`CLOSED task=${task} `) && l.endsWith(mine));
+      if (at < 0) return null;
+      held[at] = `${line.trim()}${mine}`;
+      return { ...cur, context: { ...cur.context, [HANDBACK_LANDS_KEY]: held.join("\n") } };
+    });
+  }
+
+  /** Adds `line` to the lands held on `dispatcherId`; flushes them as one LESSONS record at the threshold, or when `force`. */
+  private async _holdLands(
+    dispatcherId: string,
+    line: string | undefined,
+    force: boolean,
+  ): Promise<void> {
+    await this._storage.update(dispatcherId, cur => {
+      if (!cur?.stack.length) return null;
+      const raw = cur.context[HANDBACK_LANDS_KEY];
+      const held = typeof raw === "string" ? raw.split("\n").filter(Boolean) : [];
+      const lines = line === undefined || held.includes(line) ? held : [...held, line];
+      if (lines.length === 0) return null;
+      const lands = lines.filter(l => l.startsWith("LANDED ")).length;
+      if (!force && lands < this._lessonsEvery(cur)) {
+        return lines === held
+          ? null
+          : { ...cur, context: { ...cur.context, [HANDBACK_LANDS_KEY]: lines.join("\n") } };
+      }
+      const body = lines.join("\n");
+      const context = withHandback(cur.context, {
+        id: `LESSONS:${cur.session_id}:${textId(body)}`,
+        kind: "LESSONS",
+        session: cur.session_id,
+        text: `LESSONS lands=${lands} session=${cur.session_id}\n${body}`,
+      });
+      // the saved land reports this record carries are handed with it, as `lessons_handed` once cleared them
+      const saved = cur.context[LANDED_REPORTS_KEY];
+      const left =
+        typeof saved === "string"
+          ? saved
+              .split("\n")
+              .filter(l => !lines.includes(l))
+              .join("\n")
+          : undefined;
+      return {
+        ...cur,
+        context: {
+          ...(context ?? cur.context),
+          [HANDBACK_LANDS_KEY]: "",
+          ...(left !== undefined && left !== saved ? { [LANDED_REPORTS_KEY]: left } : {}),
+        },
+      };
+    });
+  }
+
+  /** How many lands pass between two LESSONS records of a dispatching session: its queue's `lessons_every`, else the default. */
+  private _lessonsEvery(d: SessionState): number {
+    const file = d.context.queue_file;
+    try {
+      return (
+        (typeof file === "string" ? lessonsEvery(readQueue(file)) : undefined) ??
+        LESSONS_EVERY_DEFAULT
+      );
+    } catch {
+      return LESSONS_EVERY_DEFAULT;
+    }
   }
 
   /** Starts the task watchdog's timer once (an unref'd interval that never keeps the process alive). */
@@ -2381,13 +2815,18 @@ export class Engine {
    * `dead_after_handed:` on the queue line (written by `setContext` of `dead_after_handed`), so it is told once.
    */
   public deadAfterLines(sessionId: string): string[] {
+    return this._deadAfterDue(sessionId) ?? [];
+  }
+
+  /** `deadAfterLines`, or undefined when the queue cannot be read (so nothing may be concluded from its silence). */
+  private _deadAfterDue(sessionId: string): string[] | undefined {
     const ctx = this._storage.read(sessionId)?.context;
     const file = ctx?.queue_file;
-    if (typeof file !== "string" || typeof ctx?.task_workflow !== "string") return [];
+    if (typeof file !== "string" || typeof ctx?.task_workflow !== "string") return undefined;
     try {
       return deadAfterDueLines(readQueue(file));
     } catch {
-      return [];
+      return undefined;
     }
   }
 
@@ -3053,6 +3492,14 @@ export class Engine {
       key === "ask_parent" &&
       typeof value === "string" &&
       value.trim() &&
+      updated.parent_session_id &&
+      (await this._askHandback(updated, session, value.trim()))
+    ) {
+      // recorded as its own hand-back under a dispatcher: nothing of an earlier ask rides along in a later wake
+    } else if (
+      key === "ask_parent" &&
+      typeof value === "string" &&
+      value.trim() &&
       updated.parent_session_id
     ) {
       await this._storage.update(updated.parent_session_id, parent => {
@@ -3104,6 +3551,37 @@ export class Engine {
           },
         };
       });
+    }
+    // a parent's answer settles the question its NEEDS-PARENT records stood for
+    if (key === "parent_answer" && typeof value === "string" && value.trim() !== "")
+      await retireHandbacks(
+        this._storage,
+        updated.parent_session_id,
+        h => h.kind === "NEEDS-PARENT" && h.session === sessionId,
+      );
+    // a driver's REPORT last line is a hand-back of its dispatching session; a dispatcher's own notice is one of its own
+    if (typeof value === "string" && value.trim() !== "") {
+      const task = updated.context.task;
+      if (key === HANDBACK_REPORT_KEY && value.trim().startsWith("CLOSED "))
+        await this._swapClosedLine(updated, value);
+      else if (key === HANDBACK_REPORT_KEY)
+        await this.recordHandback(dispatcherIdOf(this._storage, updated), {
+          id: `REPORT:${sessionId}`,
+          kind: "REPORT",
+          session: sessionId,
+          ...(typeof task === "string" ? { task } : {}),
+          text: value.trim(),
+        });
+      if (key === HANDBACK_NOTICE_KEY) {
+        const text = value.trim();
+        const kind = noticeKindOf(text);
+        await this.recordHandback(sessionId, {
+          id: `${kind}:${textId(text)}`,
+          kind,
+          session: sessionId,
+          text,
+        });
+      }
     }
     // the dispatcher's `owed_handed` (the ids it handed to the parent) is recorded on the queue lines themselves
     const queueFile = session.context.queue_file;
@@ -4661,6 +5139,11 @@ export class Engine {
       await this._finalize(updated);
       await this._cascadeAbandonChildren(session.session_id);
       const recorded = outcome === "complete" && (await this._dropEndedTask(updated, report));
+      await this._noteEnd(
+        updated,
+        session.stack[session.active_frame]?.current_state ?? "",
+        outcome === "complete" ? report : undefined,
+      ).catch(() => undefined);
       this._pruneTerminal();
       const result = this._buildStatus(updated, taskOps);
       return recorded
