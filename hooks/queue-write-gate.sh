@@ -4,11 +4,12 @@
 # denied with the names of the tools that write it (`queue_add` / `queue_edit` / `queue_mark` /
 # `queue_header`, `wf-queue`). A read passes; the engine's own writers are no Edit / Write call. It
 # only decides, never rewrites the call. Fast path, no node: a payload that names no `.yaml` / `.yml`
-# file cannot reach a queue file. Never breaks the call: no node / no build / a failing gate → the
+# file (in any case of its extension) cannot reach a queue file. Never breaks the call: no node / no build / a failing gate → the
 # call passes as it is with one line on stderr.
 p=$(cat)
-case $p in
-  *.yaml*|*.yml*|*.YAML*|*.YML*) ;;
+lc=$(printf '%s' "$p" | tr 'A-Z' 'a-z')
+case $lc in
+  *.yaml*|*.yml*) ;;
   *) exit 0 ;;
 esac
 root=$(cd "$(dirname "$0")/.." && pwd -P)

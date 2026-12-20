@@ -4,11 +4,12 @@
 # default ~/.claude/workflows) is answered `ask`, so the user confirms it; in that directory only the
 # workflow and settings YAML, legacy settings JSON and the directory itself. It only decides, never
 # rewrites the call. Fast path, no node: with WORKFLOW_DIR unset, a payload that names neither
-# `trusted-workflows` nor `workflows` cannot reach either place. Never breaks the call: no node /
+# `trusted-workflows` nor `workflows` (in any case: NTFS folds it) cannot reach either place. Never breaks the call: no node /
 # no build / a failing gate → the call passes as it is with one line on stderr.
 p=$(cat)
 if [ -z "${WORKFLOW_DIR:-}" ]; then
-  case $p in
+  lc=$(printf '%s' "$p" | tr 'A-Z' 'a-z')
+  case $lc in
     *trusted-workflows*|*workflows*) ;;
     *) exit 0 ;;
   esac

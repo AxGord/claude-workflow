@@ -26,7 +26,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { projectMemoryWriteGate, type MemoryWriteGateMode } from "./project-settings.js";
-import { canon, commandPlace, placeOf, type Guard } from "./trust-write-gate.js";
+import { below, canon, sameName } from "./path-canon.js";
+import { commandPlace, placeOf, type Guard } from "./trust-write-gate.js";
 
 export interface KnowledgeWritePayload {
   readonly tool_name?: unknown;
@@ -64,7 +65,7 @@ const TOOL_PATH: Readonly<Record<string, string>> = {
 
 /** The `.md` file a gate guards: no lower-case letter in the name means an index (`MEMORY.md`). */
 function isTopicFile(name: string): boolean {
-  return name.endsWith(".md") && /[a-z]/.test(name.slice(0, -3));
+  return sameName(name.slice(-3), ".md") && /[a-z]/.test(name.slice(0, -3));
 }
 
 /** The frontmatter block of a text, undefined when it does not open with one. */
@@ -98,10 +99,11 @@ function memoryGuard(env: NodeJS.ProcessEnv): Guard<string> {
   const root = projectsDir(env);
   return {
     at(c) {
-      if (!c.startsWith(root + path.sep)) return undefined;
+      const under = below(c, root);
+      if (under === undefined) return undefined;
       // <project>/memory/<file...>
-      const [project, dir, ...rest] = c.slice(root.length + 1).split(path.sep);
-      if (!project || dir !== "memory" || rest.length === 0) return undefined;
+      const [project, dir, ...rest] = under.split(path.sep);
+      if (!project || !sameName(dir, "memory") || rest.length === 0) return undefined;
       if (!isTopicFile(rest[rest.length - 1]) || exists(c)) return undefined;
       return c;
     },

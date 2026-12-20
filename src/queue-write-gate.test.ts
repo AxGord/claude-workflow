@@ -5,6 +5,9 @@ import os from "node:os";
 import path from "node:path";
 import { decideQueueWrite } from "./queue-write-gate.js";
 
+// A path as Git Bash is given it in a command: `C:/x/y`. An unquoted backslash path is mangled by the shell, so no agent writes one.
+const sh = (p: string): string => p.replace(/\\/g, "/");
+
 // ENG-TASKFILE-WRITE-HOOK: a hand edit of a queue file is denied with the names of the queue's
 // writers; a read, the engine's own writers and every other file pass.
 const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "wf-queue-write-")));
@@ -51,27 +54,27 @@ describe("queue-write-gate: forms denied", () => {
   });
 
   it.each([
-    `sed -i s/pending/done/ ${QUEUE}`,
-    `sed -i '' 's/a/b/' ${QUEUE}`,
-    `perl -pi -e 's/a/b/' ${QUEUE}`,
-    `echo x >> ${QUEUE}`,
+    `sed -i s/pending/done/ ${sh(QUEUE)}`,
+    `sed -i '' 's/a/b/' ${sh(QUEUE)}`,
+    `perl -pi -e 's/a/b/' ${sh(QUEUE)}`,
+    `echo x >> ${sh(QUEUE)}`,
     `echo x > .claude/batch/queue.yaml`,
-    `cat /tmp/new.yaml > ${QUEUE}`,
-    `printf x>${QUEUE}`,
-    `echo x | tee -a ${QUEUE}`,
-    `tee ${NAMED} < /tmp/x`,
-    `cp /tmp/new.yaml ${QUEUE}`,
-    `mv /tmp/new.yaml ${QUEUE}`,
-    `mv ${QUEUE} /tmp/gone.yaml`,
-    `rm ${QUEUE}`,
-    `touch ${BATCH}/fresh.yaml`,
-    `sh -c 'echo x > ${QUEUE}'`,
-    `cd ${BATCH} && echo x > queue.yaml`,
-    `cd ${PROJECT} && sed -i s/a/b/ .claude/batch/queue.yaml`,
-    `echo x > ${ELSEWHERE}`,
-    `cat <<EOF > ${QUEUE}\nbatch_size: 1\nEOF`,
-    `bash <<EOF\necho x > ${QUEUE}\nEOF`,
-    `if true; then cp /tmp/n.yaml ${QUEUE}; fi`,
+    `cat /tmp/new.yaml > ${sh(QUEUE)}`,
+    `printf x>${sh(QUEUE)}`,
+    `echo x | tee -a ${sh(QUEUE)}`,
+    `tee ${sh(NAMED)} < /tmp/x`,
+    `cp /tmp/new.yaml ${sh(QUEUE)}`,
+    `mv /tmp/new.yaml ${sh(QUEUE)}`,
+    `mv ${sh(QUEUE)} /tmp/gone.yaml`,
+    `rm ${sh(QUEUE)}`,
+    `touch ${sh(BATCH)}/fresh.yaml`,
+    `sh -c 'echo x > ${sh(QUEUE)}'`,
+    `cd ${sh(BATCH)} && echo x > queue.yaml`,
+    `cd ${sh(PROJECT)} && sed -i s/a/b/ .claude/batch/queue.yaml`,
+    `echo x > ${sh(ELSEWHERE)}`,
+    `cat <<EOF > ${sh(QUEUE)}\nbatch_size: 1\nEOF`,
+    `bash <<EOF\necho x > ${sh(QUEUE)}\nEOF`,
+    `if true; then cp /tmp/n.yaml ${sh(QUEUE)}; fi`,
   ])("Bash: %s", command => {
     expect(bash(command)).toBe("deny");
   });
@@ -91,31 +94,31 @@ describe("queue-write-gate: forms denied", () => {
 
 describe("queue-write-gate: forms left alone", () => {
   it.each([
-    `cat ${QUEUE}`,
-    `grep -n 'id: T1' ${QUEUE}`,
-    `sed -n 1,5p ${QUEUE}`,
+    `cat ${sh(QUEUE)}`,
+    `grep -n 'id: T1' ${sh(QUEUE)}`,
+    `sed -n 1,5p ${sh(QUEUE)}`,
     `head -20 .claude/batch/queue.yaml`,
-    `diff ${QUEUE} ${NAMED}`,
-    `cp ${QUEUE} /tmp/queue-copy.yaml`,
-    `cp ${QUEUE} ${QUEUE}.bak`,
-    `ls ${BATCH}`,
-    `wf-queue ${QUEUE} --add '{id: T2, text: a > b}'`,
+    `diff ${sh(QUEUE)} ${sh(NAMED)}`,
+    `cp ${sh(QUEUE)} /tmp/queue-copy.yaml`,
+    `cp ${sh(QUEUE)} ${sh(QUEUE)}.bak`,
+    `ls ${sh(BATCH)}`,
+    `wf-queue ${sh(QUEUE)} --add '{id: T2, text: a > b}'`,
     `wf-queue --queue side --edit T1 --set difficulty=3`,
-    `wf-queue ${QUEUE} --done T1 --note x`,
-    `wf-queue ${QUEUE} --batch-size 0 --reason pause`,
-    `/some/plugin/scripts/wf-queue ${ELSEWHERE} --header batch_size`,
-    `node build/queue-cli.js ${QUEUE} --path`,
-    `node -e "console.log(require('fs').readFileSync('${QUEUE}','utf8'))"`,
-    `python3 -c "import yaml; print(yaml.safe_load(open('${QUEUE}')))"`,
+    `wf-queue ${sh(QUEUE)} --done T1 --note x`,
+    `wf-queue ${sh(QUEUE)} --batch-size 0 --reason pause`,
+    `/some/plugin/scripts/wf-queue ${sh(ELSEWHERE)} --header batch_size`,
+    `node build/queue-cli.js ${sh(QUEUE)} --path`,
+    `node -e "console.log(require('fs').readFileSync('${sh(QUEUE)}','utf8'))"`,
+    `python3 -c "import yaml; print(yaml.safe_load(open('${sh(QUEUE)}')))"`,
     `echo x > /tmp/out.txt`,
-    `echo x > ${PLAIN}`,
-    `echo x > ${WORKFLOW}`,
-    `sed -i s/a/b/ ${PLAIN}`,
-    `echo x > ${BATCH}/notes.md`,
-    `echo x > ${BATCH}/sub/inner.yaml`,
-    `echo "see ${QUEUE}" > /tmp/note.txt`,
-    `git commit -F - <<EOF\nthe file ${QUEUE} changed\nEOF`,
-    `cd ${BATCH} && cp queue.yaml /tmp/x.yaml`,
+    `echo x > ${sh(PLAIN)}`,
+    `echo x > ${sh(WORKFLOW)}`,
+    `sed -i s/a/b/ ${sh(PLAIN)}`,
+    `echo x > ${sh(BATCH)}/notes.md`,
+    `echo x > ${sh(BATCH)}/sub/inner.yaml`,
+    `echo "see ${sh(QUEUE)}" > /tmp/note.txt`,
+    `git commit -F - <<EOF\nthe file ${sh(QUEUE)} changed\nEOF`,
+    `cd ${sh(BATCH)} && cp queue.yaml /tmp/x.yaml`,
   ])("Bash: %s", command => {
     expect(bash(command)).toBeUndefined();
   });

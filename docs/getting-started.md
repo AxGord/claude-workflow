@@ -399,6 +399,8 @@ Two of them are guarded. The plugin's PreToolUse hook (`hooks/trust-write-gate.s
 
 Reading either stays free (`Read`, `cat`, `ls`, `cp` out of the directory), with one exception below, and `wf-trust` run by you in a terminal is not a tool call, so it is not asked. The paths come from the same `STATE_DIR` and `WORKFLOW_DIR` the engine reads.
 
+On Windows a file has many spellings, and the guards read them as one: `C:\work\x`, `C:/work/x`, `c:\WORK\x` (NTFS ignores case) and `/c/work/x`, the form Git Bash gives a command. A `~` or `$HOME` that Git Bash expands to the `/c/...` form counts too. The same holds for the queue-file, memory and read-only guards below.
+
 In a Bash command the hook catches:
 
 - a redirect onto the path, spaced or glued to a word (`echo hi>file`);

@@ -22,8 +22,8 @@
 // The command walk is generic over the places it guards (`Guard`, `commandPlace`): the knowledge
 // write gate (`knowledge-write-gate.ts`) and the queue write gate (`queue-write-gate.ts`) walk the
 // same commands for the memory directories and the queue files.
-import fs from "node:fs";
 import path from "node:path";
+import { below, canon, fold, msysForm, resolveIn, samePath } from "./path-canon.js";
 import { basename, splitSegments, type Segment } from "./pool-gate.js";
 import { legacySettingsTarget } from "./model-table-source.js";
 import { TRUST_FILE, wfTrustCommand } from "./trust.js";
@@ -104,23 +104,6 @@ const WRAPPERS = new Set([
   "rtk",
 ]);
 
-/** The path as the filesystem sees it: absolute, with the nearest existing ancestor's symlinks resolved. */
-export function canon(p: string): string {
-  const abs = path.resolve(p);
-  let head = abs;
-  const rest: string[] = [];
-  for (;;) {
-    try {
-      return path.join(fs.realpathSync(head), ...rest);
-    } catch {
-      const up = path.dirname(head);
-      if (up === head) return abs;
-      rest.unshift(path.basename(head));
-      head = up;
-    }
-  }
-}
-
 /** `~`, `$HOME`, `${NAME}` and `$NAME` of a shell word that the environment answers; the rest stays as written. */
 function expand(word: string, env: NodeJS.ProcessEnv): string {
   const home = env.HOME ?? "";
@@ -150,33 +133,42 @@ export function placeOf<P>(
   g: Guard<P>,
 ): P | undefined {
   if (raw === "" || raw.startsWith("-")) return undefined;
-  return g.at(canon(path.resolve(cwd, expand(raw, env))));
+  return g.at(canon(resolveIn(cwd, expand(raw, env))));
 }
 
 /** The guard of exec consent: the trust record and the global workflows directory. */
 function trustGuard(g: Guarded): Guard<Place> {
   return {
     at(c) {
-      if (c === g.trust) return "trust";
+      if (samePath(c, g.trust)) return "trust";
       // The directory itself (a move or removal takes every workflow in it) always asks.
-      if (c === g.global) return "global";
-      if (c.startsWith(g.global + path.sep) && engineReads(path.basename(c))) return "global";
+      if (samePath(c, g.global)) return "global";
+      if (below(c, g.global) !== undefined && engineReads(path.basename(c))) return "global";
       return undefined;
     },
     mentionedIn(text, cwd) {
       const expanded = withoutUnreadFiles(text, g, cwd);
-      if (expanded.includes(TRUST_FILE)) return "trust";
-      for (const dir of [g.global, path.resolve(cwd, g.global)])
-        if (expanded.includes(dir)) return "global";
+      if (expanded.includes(fold(TRUST_FILE))) return "trust";
+      for (const dir of globalSpellings(g, cwd)) if (expanded.includes(dir)) return "global";
       return undefined;
     },
   };
 }
 
-/** `text` without the spelled-out paths of files in the global directory that the engine never reads. */
+/** The global directory as a text can spell it, folded: the host form and (on Windows) the MSYS form. */
+function globalSpellings(g: Guarded, cwd: string): Set<string> {
+  const out = new Set<string>();
+  for (const dir of [g.global, resolveIn(cwd, g.global)]) {
+    out.add(fold(dir));
+    out.add(fold(msysForm(dir)));
+  }
+  return out;
+}
+
+/** `text` (folded: the spelling a path is compared in) without the spelled-out paths of files in the global directory that the engine never reads. */
 function withoutUnreadFiles(text: string, g: Guarded, cwd: string): string {
-  let out = text;
-  for (const dir of new Set([g.global, path.resolve(cwd, g.global)])) {
+  let out = fold(text);
+  for (const dir of globalSpellings(g, cwd)) {
     const esc = dir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     out = out.replace(
       new RegExp(`${esc}/([^\\s'"\`;|&<>()=/]+)(?![^\\s'"\`;|&<>()=])`, "g"),
@@ -293,7 +285,7 @@ function segmentPlace<P>(
   if (name === "cd" || name === "pushd") {
     const to = operands[0] ?? env.HOME;
     return {
-      cwd: to === undefined || to === "-" ? cwd : path.resolve(cwd, expand(to, env)),
+      cwd: to === undefined || to === "-" ? cwd : resolveIn(cwd, expand(to, env)),
       name,
     };
   }

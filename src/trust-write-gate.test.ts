@@ -4,6 +4,9 @@ import os from "node:os";
 import path from "node:path";
 import { decideTrustWrite } from "./trust-write-gate.js";
 
+// A path as Git Bash is given it in a command: `C:/x/y`. An unquoted backslash path is mangled by the shell, so no agent writes one.
+const sh = (p: string): string => p.replace(/\\/g, "/");
+
 // The guard's decision on the forms it names (and the ones it must leave alone), in a scratch home.
 const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "wf-trust-write-")));
 afterAll(() => fs.rmSync(scratch, { recursive: true, force: true }));
@@ -41,7 +44,7 @@ describe("trust-write-gate: forms asked", () => {
     "a write of the project settings file %s in the global directory",
     name => {
       expect(tool("Write", "file_path", path.join(GLOBAL, name))).toBe("ask");
-      expect(bash(`echo '{}' > ${GLOBAL}/${name}`)).toBe("ask");
+      expect(bash(`echo '{}' > ${sh(GLOBAL)}/${name}`)).toBe("ask");
     },
   );
 
@@ -52,46 +55,46 @@ describe("trust-write-gate: forms asked", () => {
   });
 
   it.each([
-    `echo '{}' >> ${TRUST}`,
-    `echo '{}' >${TRUST}`,
-    `echo '{}' 2>/dev/null >| ${TRUST}`,
-    `printf x &> ${GLOBAL}/a.yaml`,
-    `mv /tmp/x ${TRUST}`,
-    `mv ${TRUST} /tmp/x`,
-    `rm ${TRUST}`,
-    `cp -t ${GLOBAL} /tmp/x.yaml`,
-    `install -m 644 /tmp/x ${GLOBAL}/x.yaml`,
-    `dd if=/tmp/x of=${TRUST}`,
-    `sed -i.bak s/a/b/ ${TRUST}`,
-    `perl -pi -e 's/a/b/' ${TRUST}`,
-    `echo x | tee -a ${GLOBAL}/x.yaml`,
-    `touch ${GLOBAL}/x.yaml`,
+    `echo '{}' >> ${sh(TRUST)}`,
+    `echo '{}' >${sh(TRUST)}`,
+    `echo '{}' 2>/dev/null >| ${sh(TRUST)}`,
+    `printf x &> ${sh(GLOBAL)}/a.yaml`,
+    `mv /tmp/x ${sh(TRUST)}`,
+    `mv ${sh(TRUST)} /tmp/x`,
+    `rm ${sh(TRUST)}`,
+    `cp -t ${sh(GLOBAL)} /tmp/x.yaml`,
+    `install -m 644 /tmp/x ${sh(GLOBAL)}/x.yaml`,
+    `dd if=/tmp/x of=${sh(TRUST)}`,
+    `sed -i.bak s/a/b/ ${sh(TRUST)}`,
+    `perl -pi -e 's/a/b/' ${sh(TRUST)}`,
+    `echo x | tee -a ${sh(GLOBAL)}/x.yaml`,
+    `touch ${sh(GLOBAL)}/x.yaml`,
     `cd /tmp && echo x > ~/.claude/workflows/x.yaml`,
     `echo x > $HOME/.claude/workflows/x.yaml`,
-    `echo x > "${GLOBAL}/x.yaml"`,
-    `sh -c 'echo x > ${TRUST}'`,
-    `bash -lc "cp /tmp/x ${GLOBAL}/"`,
-    `sudo cp /tmp/x ${GLOBAL}/`,
-    `env A=1 tee ${TRUST}`,
-    `node -e "require('fs').writeFileSync('${TRUST}','{}')"`,
-    `python3 -c "open('${GLOBAL}/x.yaml','w')"`,
-    `cat <<EOF > ${TRUST}\n{}\nEOF`,
+    `echo x > "${sh(GLOBAL)}/x.yaml"`,
+    `sh -c 'echo x > ${sh(TRUST)}'`,
+    `bash -lc "cp /tmp/x ${sh(GLOBAL)}/"`,
+    `sudo cp /tmp/x ${sh(GLOBAL)}/`,
+    `env A=1 tee ${sh(TRUST)}`,
+    `node -e "require('fs').writeFileSync('${sh(TRUST)}','{}')"`,
+    `python3 -c "open('${sh(GLOBAL)}/x.yaml','w')"`,
+    `cat <<EOF > ${sh(TRUST)}\n{}\nEOF`,
     `echo hi>~/.claude/workflows/x.yaml`,
-    `echo hi>>${TRUST}`,
-    `echo hi 2>${GLOBAL}/x.yaml`,
-    `tee<in ${TRUST}`,
-    `if true; then cp /tmp/x ${GLOBAL}/x.yaml; fi`,
-    `for f in a; do cp $f ${GLOBAL}/; done`,
-    `! cp /tmp/x ${GLOBAL}/`,
-    `{ cp /tmp/x ${GLOBAL}/; }`,
-    `while true; do echo x > ${TRUST}; done`,
-    `cd ${GLOBAL} && cp /tmp/x x.yaml`,
-    `cd ${GLOBAL}; echo x > x.yaml`,
-    `(cd ${STATE} && echo x > trusted-workflows.json)`,
-    `pushd ${GLOBAL} >/dev/null && tee x.yaml`,
+    `echo hi>>${sh(TRUST)}`,
+    `echo hi 2>${sh(GLOBAL)}/x.yaml`,
+    `tee<in ${sh(TRUST)}`,
+    `if true; then cp /tmp/x ${sh(GLOBAL)}/x.yaml; fi`,
+    `for f in a; do cp $f ${sh(GLOBAL)}/; done`,
+    `! cp /tmp/x ${sh(GLOBAL)}/`,
+    `{ cp /tmp/x ${sh(GLOBAL)}/; }`,
+    `while true; do echo x > ${sh(TRUST)}; done`,
+    `cd ${sh(GLOBAL)} && cp /tmp/x x.yaml`,
+    `cd ${sh(GLOBAL)}; echo x > x.yaml`,
+    `(cd ${sh(STATE)} && echo x > trusted-workflows.json)`,
+    `pushd ${sh(GLOBAL)} >/dev/null && tee x.yaml`,
     `cd ~/.claude/workflows && touch x.yaml`,
-    `python3 - <<EOF\nopen('${GLOBAL}/x.yaml','w')\nEOF`,
-    `bash <<EOF\necho x > ${TRUST}\nEOF`,
+    `python3 - <<EOF\nopen('${sh(GLOBAL)}/x.yaml','w')\nEOF`,
+    `bash <<EOF\necho x > ${sh(TRUST)}\nEOF`,
   ])("Bash: %s", command => {
     expect(bash(command)).toBe("ask");
   });
@@ -102,32 +105,32 @@ describe("trust-write-gate: forms asked", () => {
       STATE_DIR: path.join(scratch, "st"),
       WORKFLOW_DIR: path.join(scratch, "wfs"),
     };
-    expect(bash(`echo x > ${scratch}/st/trusted-workflows.json`, moved)).toBe("ask");
-    expect(bash(`echo x > ${scratch}/wfs/a.yaml`, moved)).toBe("ask");
-    expect(bash(`echo x > ${TRUST}`, moved)).toBeUndefined();
-    expect(bash(`echo x > ${GLOBAL}/a.yaml`, moved)).toBeUndefined();
+    expect(bash(`echo x > ${sh(scratch)}/st/trusted-workflows.json`, moved)).toBe("ask");
+    expect(bash(`echo x > ${sh(scratch)}/wfs/a.yaml`, moved)).toBe("ask");
+    expect(bash(`echo x > ${sh(TRUST)}`, moved)).toBeUndefined();
+    expect(bash(`echo x > ${sh(GLOBAL)}/a.yaml`, moved)).toBeUndefined();
   });
 });
 
 describe("trust-write-gate: forms left alone", () => {
   it.each([
-    `cat ${TRUST}`,
-    `ls ${GLOBAL}`,
-    `grep exec ${GLOBAL}/x.yaml`,
-    `cp ${GLOBAL}/x.yaml /tmp/copy.yaml`,
-    `sed -n 1,5p ${TRUST}`,
-    `diff ${TRUST} /tmp/other`,
+    `cat ${sh(TRUST)}`,
+    `ls ${sh(GLOBAL)}`,
+    `grep exec ${sh(GLOBAL)}/x.yaml`,
+    `cp ${sh(GLOBAL)}/x.yaml /tmp/copy.yaml`,
+    `sed -n 1,5p ${sh(TRUST)}`,
+    `diff ${sh(TRUST)} /tmp/other`,
     `echo x > /tmp/out.txt`,
-    `echo x > ${PROJECT}/.claude/workflows/local.yaml`,
+    `echo x > ${sh(PROJECT)}/.claude/workflows/local.yaml`,
     `wf-trust --list`,
-    `wf-trust ${PROJECT}`,
-    `echo "see ${TRUST}" > /tmp/note.txt`,
+    `wf-trust ${sh(PROJECT)}`,
+    `echo "see ${sh(TRUST)}" > /tmp/note.txt`,
     `node script.js`,
-    `rm ${HOME}/.claude/workflow-state/other.json`,
-    `cat <<EOF > /tmp/note.md\nsee ${TRUST} and ${GLOBAL}\nEOF`,
+    `rm ${sh(HOME)}/.claude/workflow-state/other.json`,
+    `cat <<EOF > /tmp/note.md\nsee ${sh(TRUST)} and ${sh(GLOBAL)}\nEOF`,
     `git commit -F - <<EOF\nmention trusted-workflows.json\nEOF`,
-    `cd ${GLOBAL} && cp x.yaml /tmp/x.yaml`,
-    `cd ${GLOBAL} && cd /tmp && echo x > x.yaml`,
+    `cd ${sh(GLOBAL)} && cp x.yaml /tmp/x.yaml`,
+    `cd ${sh(GLOBAL)} && cd /tmp && echo x > x.yaml`,
     `cd /tmp && echo x > x.yaml`,
     `echo a>/tmp/a.txt`,
     `echo "a>b" > /tmp/a.txt`,
@@ -162,7 +165,7 @@ describe("trust-write-gate: the reason", () => {
     expect(rec?.permissionDecisionReason).toContain(TRUST);
     expect(rec?.permissionDecisionReason).toContain("wf-trust");
     const dir = decideTrustWrite(
-      { tool_name: "Write", cwd: PROJECT, tool_input: { file_path: `${GLOBAL}/a.yaml` } },
+      { tool_name: "Write", cwd: PROJECT, tool_input: { file_path: `${sh(GLOBAL)}/a.yaml` } },
       env,
     );
     expect(dir?.permissionDecisionReason).toContain("without a consent step");

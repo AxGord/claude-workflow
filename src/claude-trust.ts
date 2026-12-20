@@ -10,6 +10,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fold, isWithin, samePath } from "./path-canon.js";
 
 const TRUST_FLAG = "hasTrustDialogAccepted";
 const IGNORE_ENV = "CLAUDE_CODE_IGNORE_PERSISTED_TRUST";
@@ -20,10 +21,6 @@ function canonical(p: string): string {
   } catch {
     return path.resolve(p);
   }
-}
-
-function isWithin(dir: string, root: string): boolean {
-  return dir === root || dir.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
 }
 
 /** A file's first line, trimmed; throws when it cannot be read. */
@@ -83,7 +80,7 @@ function trustRootOf(dir: string): string | undefined {
  * the home directory or above; a linked worktree whose pointer is mutual (see `linkedMainOf`) has the main checkout's key alone.
  */
 export function folderTrustKeys(dir: string, home: string = os.homedir()): string[] {
-  const homes = new Set([path.resolve(home), canonical(home)]);
+  const homes = new Set([path.resolve(home), canonical(home)].map(fold));
   const keys = new Set<string>();
   for (const start of new Set([canonical(dir), path.resolve(dir)])) {
     const git = trustRootOf(start);
@@ -91,9 +88,9 @@ export function folderTrustKeys(dir: string, home: string = os.homedir()): strin
       keys.add(git);
       continue;
     }
-    for (let d = start; !homes.has(d) && path.dirname(d) !== d; d = path.dirname(d)) {
+    for (let d = start; !homes.has(fold(d)) && path.dirname(d) !== d; d = path.dirname(d)) {
       keys.add(d);
-      if (d === git) break;
+      if (git !== undefined && samePath(d, git)) break;
     }
   }
   return [...keys];
@@ -135,10 +132,13 @@ export class ClaudeFolderTrust {
       return false;
     }
     if (typeof projects !== "object" || projects === null) return false;
+    // Compared in one spelling: Windows has `C:\\x`, `C:/x` and any case for one folder, and Claude
+    // Code's own spelling of a key there is not a documented interface.
+    const byKey = new Map(
+      Object.entries(projects as Record<string, unknown>).map(([k, v]) => [fold(k), v] as const),
+    );
     return folderTrustKeys(dir, this._home).some(key => {
-      const entry = Object.hasOwn(projects, key)
-        ? (projects as Record<string, unknown>)[key]
-        : null;
+      const entry = byKey.get(fold(key));
       return (
         typeof entry === "object" &&
         entry !== null &&

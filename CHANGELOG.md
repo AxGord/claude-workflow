@@ -13,6 +13,30 @@
   code removed. Policy in `docs/development.md` and the worker guide: a worker runs only its own
   task's tests there; the full Windows suite belongs to the `windows-latest` CI job. README and the
   bundled `wf-yaml-authoring` skill carry the command; sync the live skill.
+- The write guards no longer let a Windows path spelling through. The trust-write gate, the
+  queue-file, memory and read-only gates and the folder-trust lookup compare paths through one
+  canonicaliser, `src/path-canon.ts`. It reads `/c/x` (Git Bash), `C:\x` and `C:/x` as one path,
+  ignores case on Windows (NTFS), and takes a `~` or `$HOME` that Git Bash gives in the `/c/...`
+  form. Before, a `Write` to a lower-case drive letter, an upper-cased path or the `/c/...` form
+  of `~/.claude/workflows/x.yaml`, a Bash `rm` of `/c/.../workflow-state/trusted-workflows.json`
+  and `~/.claude/workflows/` with such a `HOME` passed with no question. The read-only gate also
+  accepts a Windows report path (and Git Bash's `/tmp`) instead of refusing every `Write`, and
+  `ClaudeFolderTrust` matches a `~/.claude.json` project key in either slash form and any case on
+  Windows. A linked worktree's `.git` pointer (`C:/x/.git/worktrees/n`) resolves to its main
+  checkout on Windows too (`projectRoot`). Vitest's setup now also sets `TEMP` and `TMP`, so a
+  test's scratch directory lies under the test home on Windows. The write-gate tests no longer
+  build Bash commands with unquoted backslash paths, which Git Bash mangles: they use `C:/...`.
+  `trust-write-gate-windows-forms.test.ts` runs every Windows form on any OS (16 of its 30 cases
+  fail with the gates' use of `path-canon.ts` removed) and `trust-claude-folder.test.ts` pins the
+  key spellings; the worktree pointer is pinned by that file's worktree test on a Windows host.
+  The pre-filters of `hooks/trust-write-gate.sh`, `knowledge-write-gate.sh` and
+  `queue-write-gate.sh` now fold case too (an upper-case `WORKFLOWS` or `MEMORY` path no longer
+  exits before the gate runs), and the memory gate reads a `.MD` extension in any case;
+  `write-gate-hook-prefilter.test.ts` runs each hook against a stub gate (4 of its 11 cases
+  fail without the fix; on Windows it runs the hooks in Git for Windows' `sh.exe`, and all 11 pass on
+  the VM). On the Windows VM the six gate test files went from 102 failed of 379 to 6
+  failed of 395 (the baseline run also had fewer cases); those need `sh`
+  (`hooks/*.sh`, exec states) and belong to ENG-WIN-HOOKS-NODE. Restart Claude Code.
 
 - The restart pickup now starts its wake turn only when the previous process was cut off
   mid-turn. Resuming a conversation whose last turn ended normally (the window was waiting

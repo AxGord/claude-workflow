@@ -10,7 +10,7 @@ import { ClaudeFolderTrust, folderTrustKeys } from "./claude-trust.js";
 import { Engine } from "./engine.js";
 import { Executor } from "./executor.js";
 import { Loader } from "./loader.js";
-import { TrustStore, strictFromEnv } from "./trust.js";
+import { TrustStore, strictFromEnv, trustHint } from "./trust.js";
 import { runTrust, type TrustIO } from "./trust-run.js";
 import { InMemoryStorage, cleanupDir } from "./test-helpers.js";
 
@@ -28,7 +28,12 @@ afterEach(() => {
 const execFlow = (marker: string) => ({
   initial: "run",
   states: {
-    run: { type: "exec", command: `touch ${marker}`, on_success: "done", on_error: "done" },
+    run: {
+      type: "exec",
+      command: `touch ${marker.replace(/\\/g, "/")}`,
+      on_success: "done",
+      on_error: "done",
+    },
     done: { terminal: true, outcome: "complete" },
   },
 });
@@ -122,14 +127,17 @@ describe("Claude Code's folder trust gates a project's exec states", () => {
       const w = world();
       const proj = path.join(w.root, "proj");
       const wd = projectWith(proj, { deploy: execFlow("/never") });
-      w.config(projects && JSON.parse(JSON.stringify(projects).replaceAll("<P>", proj)));
+      w.config(
+        projects &&
+          JSON.parse(JSON.stringify(projects).replaceAll("<P>", JSON.stringify(proj).slice(1, -1))),
+      );
       const loader = loaderOf(w, wd);
       expect(loader.get("deploy")).toBeUndefined();
       const note = loader.untrustedNote();
       expect(note).toContain(proj);
       expect(note).toContain("no Claude Code folder trust is recorded");
       expect(note).toContain("accept its trust question");
-      expect(note).toContain(`wf-trust ${proj}`);
+      expect(note).toContain(trustHint(proj));
     },
   );
 
@@ -332,6 +340,25 @@ describe("how Claude Code keys the folder-trust answer", () => {
     expect(w.claude.trusted(w.home)).toBe(false);
     expect(folderTrustKeys(proj, w.home)).toEqual([proj]);
     expect(folderTrustKeys(w.home, w.home)).toEqual([]);
+  });
+
+  it("on Windows a key matches in either slash form and any case; elsewhere it is exact", () => {
+    const w = world();
+    const proj = path.join(w.root, "proj");
+    fs.mkdirSync(proj);
+    const spellings = [proj.toUpperCase(), proj.replaceAll("/", "\\"), proj.toLowerCase()];
+    const platform = Object.getOwnPropertyDescriptor(process, "platform") as PropertyDescriptor;
+    try {
+      for (const key of spellings) {
+        w.config(trusted(key));
+        Object.defineProperty(process, "platform", { value: "linux" });
+        expect(w.claude.trusted(proj), `${key} on linux`).toBe(key === proj);
+        Object.defineProperty(process, "platform", { value: "win32" });
+        expect(w.claude.trusted(proj), `${key} on win32`).toBe(true);
+      }
+    } finally {
+      Object.defineProperty(process, "platform", platform);
+    }
   });
 });
 

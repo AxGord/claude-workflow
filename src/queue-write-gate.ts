@@ -20,6 +20,7 @@
 // a terminal.
 import fs from "node:fs";
 import path from "node:path";
+import { sameName } from "./path-canon.js";
 import { commandPlace, placeOf, TOOL_PATH, type Guard } from "./trust-write-gate.js";
 
 export interface QueueWritePayload {
@@ -55,7 +56,10 @@ export function queueFileAt(canonical: string): string | undefined {
   const name = path.basename(canonical);
   if (!isYaml(name)) return undefined;
   const dir = path.dirname(canonical);
-  if (path.basename(dir) === "batch" && path.basename(path.dirname(dir)) === ".claude")
+  if (
+    sameName(path.basename(dir), "batch") &&
+    sameName(path.basename(path.dirname(dir)), ".claude")
+  )
     return canonical;
   return holdsQueue(canonical) ? canonical : undefined;
 }

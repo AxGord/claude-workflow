@@ -490,8 +490,11 @@ export function projectRoot(cwd: string): string {
     if (stat?.isDirectory()) return dir;
     if (stat?.isFile()) {
       const gitdir = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(dotGit, "utf8"))?.[1].trim();
-      const main = gitdir && /^(.*)\/\.git\/worktrees\/[^/]+$/.exec(path.resolve(dir, gitdir))?.[1];
-      return main || dir;
+      // Git writes `C:/x/.git/worktrees/n`; `path.resolve` answers with backslashes on Windows.
+      let resolved = gitdir ? path.resolve(dir, gitdir) : "";
+      if (process.platform === "win32") resolved = resolved.replace(/\\/g, "/");
+      const main = /^(.*)\/\.git\/worktrees\/[^/]+$/.exec(resolved)?.[1];
+      return main ? path.normalize(main) : dir;
     }
     if (path.dirname(dir) === dir) return path.resolve(cwd);
   }

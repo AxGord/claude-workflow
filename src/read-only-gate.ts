@@ -9,6 +9,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { canon, fold, msysToWindows } from "./path-canon.js";
 import { parseYaml, warnLeftoverJson } from "./yaml-config.js";
 import { basename, commandOf, splitSegments, type Command } from "./pool-gate.js";
 
@@ -159,6 +160,31 @@ const FILE_WRITERS = new Set([
 ]);
 const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh"]);
 const SCRATCH = [os.tmpdir(), "/tmp", "/private/tmp", "/var/folders", "/private/var/folders"];
+
+/**
+ * The scratch roots in the form `absForm` gives. On Windows only the temp directory is one: `/tmp` of a
+ * Git Bash is a mount of it, which `absForm` maps.
+ */
+function scratchRoots(): string[] {
+  return process.platform === "win32" ? [fold(canon(os.tmpdir()))] : SCRATCH;
+}
+
+/**
+ * An absolute path in the form the scratch test compares, undefined for a relative one. POSIX: normalized.
+ * Windows: the path canonicaliser's, whatever spelling it came in (`C:\x`, `C:/x`, `/c/x`), folded to `/`.
+ */
+function absForm(raw: string): string | undefined {
+  if (process.platform !== "win32")
+    return raw.startsWith("/") ? path.posix.normalize(raw) : undefined;
+  const tmp = /^\/tmp(?=\/|$)/.test(raw) ? os.tmpdir() + raw.slice("/tmp".length) : raw;
+  const w = msysToWindows(tmp);
+  return path.win32.isAbsolute(w) ? fold(canon(w)) : undefined;
+}
+
+/** Whether a path text has a `..` segment (on Windows either separator splits). */
+function hasDotDot(raw: string): boolean {
+  return raw.split(process.platform === "win32" ? /[\\/]/ : "/").includes("..");
+}
 
 /** The git subcommand, past the global options that take a value. */
 function gitSub(cmd: Command): string | undefined {
@@ -489,8 +515,9 @@ function matchingBrace(command: string, open: number): number {
 
 /** Is `target` inside a git work tree (a `.git` entry in an ancestor below the scratch root)? */
 function insideWorkTree(target: string): boolean {
+  const roots = scratchRoots();
   for (let dir = path.dirname(target); dir !== path.dirname(dir); dir = path.dirname(dir)) {
-    if (SCRATCH.includes(dir)) return false;
+    if (roots.includes(fold(dir))) return false;
     if (fs.existsSync(path.join(dir, ".git"))) return true;
   }
   return false;
@@ -525,13 +552,15 @@ export function redirectsToFile(command: string): string | undefined {
       const m = /^[^\s;&|()<>]+/.exec(command.slice(j));
       const raw = (m?.[0] ?? "").replace(/^["']|["']$/g, "");
       if (/[$*?[{~`]/.test(raw)) return `redirect > ${raw} has a variable or glob target`;
-      const target = raw.startsWith("/") ? path.posix.normalize(raw) : raw;
+      const target = absForm(raw) ?? raw;
+      // `/dev/null` is no file on any host: its POSIX spelling is read before the Windows mapping.
+      const devTarget = raw.startsWith("/") ? path.posix.normalize(raw) : raw;
       i = j;
       if (
         target === "" ||
-        target.startsWith("/dev/") ||
-        (!raw.split("/").includes("..") &&
-          SCRATCH.some(s => target === s || target.startsWith(s + "/")) &&
+        devTarget.startsWith("/dev/") ||
+        (!hasDotDot(raw) &&
+          scratchRoots().some(s => target === s || target.startsWith(s + "/")) &&
           !insideWorkTree(target))
       )
         continue;
@@ -704,15 +733,17 @@ export interface ReadOnlyPayload {
  * `<name>.log` or `<name>-logs` directory in it (the task's report directory), and no `..`.
  */
 export function writeToolReason(filePath: unknown): string | undefined {
-  if (typeof filePath !== "string" || !filePath.startsWith("/"))
+  const target = typeof filePath === "string" ? absForm(filePath) : undefined;
+  if (typeof filePath !== "string" || target === undefined)
     return "Write needs an absolute file_path";
-  const target = path.posix.normalize(filePath);
   const dirs = target.split("/").slice(0, -1);
-  if (filePath.split("/").includes("..")) return `Write ${filePath} has a .. segment`;
-  if (!SCRATCH.some(s => target.startsWith(s + "/")) || insideWorkTree(target))
-    return `Write ${target} is outside the report directories (scratch space, not in a git work tree)`;
+  if (hasDotDot(filePath)) return `Write ${filePath} has a .. segment`;
+  // The path as written: the folded form is only for comparing.
+  const shown = process.platform === "win32" ? filePath : target;
+  if (!scratchRoots().some(s => target.startsWith(s + "/")) || insideWorkTree(target))
+    return `Write ${shown} is outside the report directories (scratch space, not in a git work tree)`;
   if (!dirs.some(d => d.endsWith(".log") || d.endsWith("-logs")))
-    return `Write ${target} is not in a <task>.log or <task>-logs directory`;
+    return `Write ${shown} is not in a <task>.log or <task>-logs directory`;
   return undefined;
 }
 

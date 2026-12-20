@@ -4,10 +4,11 @@
 # `why-memory: 7|6 <reason>` line, in a project whose .claude/workflows/settings.yaml sets
 # `memory_write_gate: "deny"|"ask"` (absent = off). An edit of an existing file is not gated. It only
 # decides, never rewrites the call. Fast path, no node: a payload that does not contain `memory`
-# cannot reach a memory directory. Never breaks the call: no node / no build / a failing gate → the
+# (in any case: NTFS folds it) cannot reach a memory directory. Never breaks the call: no node / no build / a failing gate → the
 # call passes as it is with one line on stderr.
 p=$(cat)
-case $p in
+lc=$(printf '%s' "$p" | tr 'A-Z' 'a-z')
+case $lc in
   *memory*) ;;
   *) exit 0 ;;
 esac

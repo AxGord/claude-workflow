@@ -17,6 +17,9 @@ if (!process.env.PLAYWRIGHT_BROWSERS_PATH) {
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "wf-test-home-"));
 process.env.WF_TEST_FIXTURES_ROOT = root;
 process.env.TMPDIR = root;
+// Windows reads TEMP / TMP, not TMPDIR: without them a test's scratch directory is outside the fixtures root.
+process.env.TEMP = root;
+process.env.TMP = root;
 process.env.HOME = root;
 process.env.CLAUDE_CONFIG_DIR = path.join(root, ".claude");
 process.env.CODEX_HOME = path.join(root, ".codex");

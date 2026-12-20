@@ -5,6 +5,9 @@ import os from "node:os";
 import path from "node:path";
 import { decideKnowledgeWrite, PLACEMENT_ROWS } from "./knowledge-write-gate.js";
 
+// A path as Git Bash is given it in a command: `C:/x/y`. An unquoted backslash path is mangled by the shell, so no agent writes one.
+const sh = (p: string): string => p.replace(/\\/g, "/");
+
 // ENG-MEMORY-WRITE-GATE: the creation of a new memory file asks or denies unless its frontmatter
 // names a placement reason; everything else (an edit, an index, a project that never opted in) passes.
 const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "wf-knowledge-gate-")));
@@ -159,7 +162,7 @@ describe("knowledge-write-gate: opt-in per project", () => {
   it("no settings file, or a file with no memory_write_gate key: no gate", () => {
     for (const cwd of [OTHER, path.join(scratch, "noKey")]) {
       expect(write(NEW, "x", cwd)).toBeUndefined();
-      expect(bash(`echo x > ${NEW}`, cwd)).toBeUndefined();
+      expect(bash(`echo x > ${sh(NEW)}`, cwd)).toBeUndefined();
     }
   });
 
@@ -174,47 +177,47 @@ describe("knowledge-write-gate: opt-in per project", () => {
 
 describe("knowledge-write-gate: Bash", () => {
   it.each([
-    `echo x > ${NEW}`,
-    `echo x >> ${NEW}`,
-    `cat > ${NEW} <<EOF\n---\nname: n\n---\nEOF`,
-    `printf 'a' | tee ${NEW}`,
-    `touch ${NEW}`,
-    `cp /tmp/x.md ${NEW}`,
-    `mv /tmp/x.md ${NEW}`,
-    `install -m 644 /tmp/x.md ${NEW}`,
-    `sh -c 'echo x > ${NEW}'`,
-    `cd ${MEM} && echo x > new_note.md`,
+    `echo x > ${sh(NEW)}`,
+    `echo x >> ${sh(NEW)}`,
+    `cat > ${sh(NEW)} <<EOF\n---\nname: n\n---\nEOF`,
+    `printf 'a' | tee ${sh(NEW)}`,
+    `touch ${sh(NEW)}`,
+    `cp /tmp/x.md ${sh(NEW)}`,
+    `mv /tmp/x.md ${sh(NEW)}`,
+    `install -m 644 /tmp/x.md ${sh(NEW)}`,
+    `sh -c 'echo x > ${sh(NEW)}'`,
+    `cd ${sh(MEM)} && echo x > new_note.md`,
     `echo x > $HOME/.claude/projects/-some-project/memory/var.md`,
-    `python3 -c "open('${NEW}','w').write('x')"`,
+    `python3 -c "open('${sh(NEW)}','w').write('x')"`,
   ])("is denied: %s", command => {
     expect(bash(command)).toBe("deny");
   });
 
   it("passes when the command's own text carries the why-memory line", () => {
     expect(
-      bash(`cat > ${NEW} <<EOF\n---\nwhy-memory: 7 not in the tree\n---\nEOF`),
+      bash(`cat > ${sh(NEW)} <<EOF\n---\nwhy-memory: 7 not in the tree\n---\nEOF`),
     ).toBeUndefined();
-    expect(bash(`printf -- '---\\nwhy-memory: 6 the map\\n---\\n' > ${NEW}`)).toBeUndefined();
-    expect(bash(`printf -- '---\\nwhy-memory: 5 x\\n---\\n' > ${NEW}`)).toBe("deny");
+    expect(bash(`printf -- '---\\nwhy-memory: 6 the map\\n---\\n' > ${sh(NEW)}`)).toBeUndefined();
+    expect(bash(`printf -- '---\\nwhy-memory: 5 x\\n---\\n' > ${sh(NEW)}`)).toBe("deny");
   });
 
   it.each([
-    `cat ${EXISTING}`,
-    `ls ${MEM}`,
-    `grep why ${MEM}/existing.md`,
-    `echo x >> ${EXISTING}`,
-    `sed -i s/old/new/ ${EXISTING}`,
-    `mv ${EXISTING} /tmp/moved.md`,
-    `mv ${EXISTING} ${MEM}/MEMORY.md`,
-    `rm ${NEW}`,
-    `rm -f ${MEM}/never_there.md`,
-    `unlink ${NEW}`,
-    `cp ${EXISTING} /tmp/copy.md`,
-    `echo x > ${MEM}/note.txt`,
+    `cat ${sh(EXISTING)}`,
+    `ls ${sh(MEM)}`,
+    `grep why ${sh(MEM)}/existing.md`,
+    `echo x >> ${sh(EXISTING)}`,
+    `sed -i s/old/new/ ${sh(EXISTING)}`,
+    `mv ${sh(EXISTING)} /tmp/moved.md`,
+    `mv ${sh(EXISTING)} ${sh(MEM)}/MEMORY.md`,
+    `rm ${sh(NEW)}`,
+    `rm -f ${sh(MEM)}/never_there.md`,
+    `unlink ${sh(NEW)}`,
+    `cp ${sh(EXISTING)} /tmp/copy.md`,
+    `echo x > ${sh(MEM)}/note.txt`,
     `echo x > /tmp/new_note.md`,
     `node build.js`,
-    `python3 ${MEM}/check_index.py`,
-    `git commit -m "memory: ${NEW}"`,
+    `python3 ${sh(MEM)}/check_index.py`,
+    `git commit -m "memory: ${sh(NEW)}"`,
   ])("passes: %s", command => {
     expect(bash(command)).toBeUndefined();
   });
