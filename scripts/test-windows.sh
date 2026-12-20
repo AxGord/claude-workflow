@@ -18,12 +18,15 @@
 #    failed vitest run keeps both, a failed build keeps the install's hash only, a failed install records nothing.
 # 3. RUN. vitest runs on the VM, its output streams back, its exit code is this script's exit code.
 # 4. ONE JOB AT A TIME. The whole run holds the named lock $WF_WIN_LOCK (default windows-vm) of the engine's pool
-#    through wf-run, so a second agent waits for the first instead of colliding on the one VM.
+#    through wf-run, so a second agent waits for the first instead of colliding on the one VM. It also leases
+#    $WF_WIN_THREADS pool threads (default 4): a vitest run makes the VM's vmware-vmx process burn about 3.4 host
+#    cores, which the pool must count in its budget, else the machine runs over it.
 # 5. UNREACHABLE VM. One line on stderr and exit 69; never a pass. The VM is encrypted: only the user starts it.
 #
 # Exit codes: vitest's (or npm's) own on the VM; 64 usage; 69 VM unreachable; 70 the sync or the wf-run lock failed.
 # Environment: WF_WIN_HOST (ssh target, default build@192.168.175.128), WF_WIN_BASE (the VM's parent directory of the
-# per-worktree directories), WF_WIN_NODE (node's directory on the VM; it is not on the ssh PATH), WF_WIN_SSH (the ssh
+# per-worktree directories), WF_WIN_THREADS (the pool threads the run leases: N, or MIN-MAX to accept fewer when the
+# pool is busy; at most 8, the VM's vCPUs; default 4), WF_WIN_NODE (node's directory on the VM; it is not on the ssh PATH), WF_WIN_SSH (the ssh
 # command, default ssh), WF_WIN_LOCK, WF_WIN_WAIT (seconds to wait for the lock, default 7200), WF_WIN_CONNECT_TIMEOUT
 # (seconds, default 8), WF_RUN (the wf-run to use; default the checkout's own, else the main checkout's).
 
@@ -34,6 +37,8 @@ ssh_cmd=${WF_WIN_SSH:-ssh}
 lock=${WF_WIN_LOCK:-windows-vm}
 wait_sec=${WF_WIN_WAIT:-7200}
 connect_timeout=${WF_WIN_CONNECT_TIMEOUT:-8}
+threads=${WF_WIN_THREADS:-4}
+max_threads=8
 self=$0
 case $self in /*) ;; *) self=$(pwd)/$self ;; esac
 
@@ -77,6 +82,16 @@ for a in "$@"; do
   cmd_args="$cmd_args \"$a\""
 done
 
+# The VM's host load: N or MIN-MAX, no larger than the VM's vCPUs (a bigger ask could never be what it burns).
+case $threads in
+  [1-9] | [1-9]-[1-9]) ;;
+  *) say "WF_WIN_THREADS must be N or MIN-MAX of 1 to $max_threads, got: $threads"; exit 64 ;;
+esac
+case $threads in
+  *-*) [ "${threads%-*}" -le "${threads#*-}" ] || { say "WF_WIN_THREADS: the min exceeds the max: $threads"; exit 64; } ;;
+esac
+[ "${threads#*-}" -le "$max_threads" ] || { say "WF_WIN_THREADS above the VM's $max_threads vCPUs: $threads"; exit 64; }
+
 # --- under the lock -----------------------------------------------------------------------------------------------
 if [ -z "$WF_WIN_LOCKED" ]; then
   reachable || unreachable
@@ -92,7 +107,7 @@ if [ -z "$WF_WIN_LOCKED" ]; then
     say "no wf-run with a build found (set WF_RUN): the VM is one slot and cannot be used without its lock"
     exit 70
   fi
-  WF_WIN_LOCKED=1 exec "$run" --lock "$lock" --wait-timeout "$wait_sec" --label test-windows -- sh "$self" "$@"
+  WF_WIN_LOCKED=1 exec "$run" --threads "$threads" --lock "$lock" --wait-timeout "$wait_sec" --label test-windows -- sh "$self" "$@"
 fi
 
 # --- the sync -------------------------------------------------------------------------------------------------------

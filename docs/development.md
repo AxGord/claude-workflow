@@ -174,9 +174,11 @@ PLAYWRIGHT_BROWSERS_PATH=<worktree>-browsers npx playwright install <browser>
 - `npm ci` runs only when `package-lock.json` differs from the hash recorded after the directory's last install. `npm run build` runs only when `src/` or `tsconfig*.json` differs from the hash recorded after its last build. Each hash is written right after its own step succeeds. A failed vitest run keeps both. A failed build keeps the install's hash and records no build hash. A failed install records nothing.
 - The args follow `vitest run` on the VM. Its output streams back and its exit code is the script's. A `"`, a `%` or a trailing `\` in an argument is refused (exit 64): cmd cannot carry it.
 - One job at a time: the run holds the pool lock `windows-vm` through `wf-run --lock`, so a second agent waits. The `wf-run` is the checkout's own, else the main checkout's (a task worktree has no `build/`); `WF_RUN` overrides.
+- It also leases pool threads, `--threads $WF_WIN_THREADS` (default 4): a vitest run makes the VM's `vmware-vmx` process burn about 3.4 host cores (measured: 255-340% CPU), which a lock-only lease left outside the pool's budget. `WF_WIN_THREADS` is `N` or `MIN-MAX` (the run then accepts fewer when the pool is busy), at most 8, the VM's vCPUs; anything else exits 64.
 - An unreachable VM prints `Windows VM unreachable — start it in VMware Fusion` and exits 69, never a pass. It is encrypted: only the user starts it.
 - Policy: a worker runs only its own task's test files there, since the emulated machine is slow. The full Windows suite runs in the `windows-latest` CI job.
-- `WF_WIN_HOST`, `WF_WIN_BASE`, `WF_WIN_NODE`, `WF_WIN_SSH`, `WF_WIN_LOCK`, `WF_WIN_WAIT` and `WF_WIN_CONNECT_TIMEOUT` override the defaults, listed in the script's header.
+- `WF_WIN_HOST`, `WF_WIN_BASE`, `WF_WIN_NODE`, `WF_WIN_SSH`, `WF_WIN_LOCK`, `WF_WIN_THREADS`, `WF_WIN_WAIT` and `WF_WIN_CONNECT_TIMEOUT` override the defaults, listed in the script's header.
+- `src/test-windows-lease-threads.test.ts` pins the `--threads` argv: the default, `WF_WIN_THREADS`, a range, and the refusal of a malformed or too large ask.
 - `src/test-windows-script.test.ts` pins the change detection, the install and build decisions, the lock, the unreachable path (a fake host and a refusing port) and the exit-code pass-through, with a fake `ssh` standing in for the VM.
 
 **The Windows job and the test host**

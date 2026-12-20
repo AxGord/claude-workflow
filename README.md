@@ -261,9 +261,10 @@ See [Codex stages](docs/queue.md#codex-paths-in-batch-task) for the routes.
 ## Contributing
 
 Run the full leased check before committing. A test of your change that must pass on Windows runs on the Windows VM
-with `scripts/test-windows.sh <test files>` (your own task's files only, one job at a time; exit 69 means the VM is
-down); the full Windows suite is the `windows-latest` CI job (informational, `continue-on-error`, until
-`ENG-WIN-HOOKS-NODE`, `ENG-WIN-PROC`, `ENG-WIN-JQ` and the proposed `ENG-WIN-EXEC-SH` have landed). README prose is
+with `scripts/test-windows.sh <test files>` (your own task's files only, one job at a time; it leases
+`WF_WIN_THREADS` pool threads, default 4, for the VM's load; exit 69 means the VM is down); the full Windows
+suite is the `windows-latest` CI job (informational, `continue-on-error`, until `ENG-WIN-HOOKS-NODE`,
+`ENG-WIN-PROC`, `ENG-WIN-JQ` and the proposed `ENG-WIN-EXEC-SH` have landed). README prose is
 checked with `node scripts/check-docs-width.mjs README.md`. See
 [Development](docs/development.md). The hook tests use an isolated
 linked worktree so they exercise the width check in both CI and local checkouts.
