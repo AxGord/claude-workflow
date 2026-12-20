@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { poolGateOutput } from "./pool-gate-run.js";
+import { barePath } from "./test-posix-shell.js";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pgd-"));
 afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
@@ -22,7 +23,7 @@ const target = project(
 );
 
 const run = (command: string, cwd: string) =>
-  poolGateOutput(command, { command }, cwd, { PATH: "/usr/bin:/bin" }, () => {});
+  poolGateOutput(command, { command }, cwd, { PATH: barePath() }, () => {});
 
 describe("deny of the session's project survives a cd into a worktree with its own config", () => {
   it("control: the deny applies without a cd", () => {
@@ -41,9 +42,7 @@ describe("deny of the session's project survives a cd into a worktree with its o
     const lines: string[] = [];
     const runLogged = (command: string, cwd: string) => {
       lines.length = 0;
-      return poolGateOutput(command, { command }, cwd, { PATH: "/usr/bin:/bin" }, l =>
-        lines.push(l),
-      );
+      return poolGateOutput(command, { command }, cwd, { PATH: barePath() }, l => lines.push(l));
     };
 
     it("a malformed caller config: the target's deny still refuses, one stderr line", () => {

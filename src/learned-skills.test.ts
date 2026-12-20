@@ -21,6 +21,7 @@ import {
   writeManifest,
   type SkillsContext,
 } from "./skills.js";
+import { shellPath } from "./test-posix-shell.js";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const flat = (p: string): string =>
@@ -267,6 +268,8 @@ describe("wf-skills list and split, built as installed", () => {
       const env = {
         ...process.env,
         HOME: path.join(base, "home"),
+        // os.homedir() reads USERPROFILE on Windows
+        USERPROFILE: path.join(base, "home"),
         STATE_DIR: path.join(base, "state"),
         WF_POOL_DIR: path.join(base, "pool"),
         CLAUDE_CONFIG_DIR: path.join(base, "config"),
@@ -274,7 +277,10 @@ describe("wf-skills list and split, built as installed", () => {
       };
       delete (env as Record<string, string | undefined>).CLAUDE_SKILLS_DIR;
       const cli = (...args: string[]) =>
-        spawnSync(path.join(BUILD, "scripts", "wf-skills"), args, { env, encoding: "utf8" });
+        spawnSync(shellPath(), [path.join(BUILD, "scripts", "wf-skills"), ...args], {
+          env,
+          encoding: "utf8",
+        });
       const skills = path.join(base, "home", ".claude", "skills");
       fs.mkdirSync(path.join(skills, "a"), { recursive: true });
       fs.writeFileSync(path.join(skills, "a", "SKILL.md"), `${SHIPPED}\n## Mine\n\nlesson\n`);

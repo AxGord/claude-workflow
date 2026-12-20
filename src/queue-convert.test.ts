@@ -5,12 +5,13 @@ import { afterEach, describe, expect, it } from "vitest";
 import YAML from "yaml";
 import { appendMarkdown, convertLine, jsonToYaml, markdownToYaml } from "./queue-convert.js";
 import { markQueue, parseQueue, planPick, readQueue, today } from "./queue.js";
+import { fileURLToPath } from "node:url";
 import { parseConfig } from "./pool-gate.js";
 import { parseReadOnlyConfig } from "./read-only-gate.js";
 import { parseYaml } from "./yaml-config.js";
 
 const FIXTURE = path.join(
-  path.dirname(new URL(import.meta.url).pathname),
+  path.dirname(fileURLToPath(import.meta.url)),
   "fixtures",
   "wave-excerpt.md",
 );

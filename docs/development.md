@@ -179,6 +179,25 @@ PLAYWRIGHT_BROWSERS_PATH=<worktree>-browsers npx playwright install <browser>
 - `WF_WIN_HOST`, `WF_WIN_BASE`, `WF_WIN_NODE`, `WF_WIN_SSH`, `WF_WIN_LOCK`, `WF_WIN_WAIT` and `WF_WIN_CONNECT_TIMEOUT` override the defaults, listed in the script's header.
 - `src/test-windows-script.test.ts` pins the change detection, the install and build decisions, the lock, the unreachable path (a fake host and a refusing port) and the exit-code pass-through, with a fake `ssh` standing in for the VM.
 
+**The Windows job and the test host**
+
+`.github/workflows/ci.yml` runs the suite on `windows-latest` (node 22) beside the Linux matrix, as the job `test-windows`.
+
+- It is `continue-on-error`: its red does not fail the workflow that `scripts/ci-green.sh` reads, so it holds no release. Remove that key when `ENG-WIN-HOOKS-NODE`, `ENG-WIN-PROC`, `ENG-WIN-JQ` and the proposed `ENG-WIN-EXEC-SH` have landed.
+- The job turns `core.autocrlf` off before the checkout: a CRLF script does not run under `sh`.
+- Red tests that remain are not the test host's, with one harness exception. The groups, file by file, are in the CHANGELOG entry of ENG-WIN-CI. Owners:
+  - the `ps` and `lsof` checks, pid files and signals: `ENG-WIN-PROC`;
+  - the `hooks/*.sh` under Git's `sh`: `ENG-WIN-HOOKS-NODE` (`hook-no-jq-visible`: `ENG-WIN-JQ`);
+  - the engine's own `sh -c` exec wrapper (`src/executor.ts`, `scripts/wf-run`): no line yet, proposed as `ENG-WIN-EXEC-SH`;
+  - tests that compare a path with a POSIX literal: no line yet;
+  - on the VM only, tests that need a `.git` its copy lacks: a follow-up on `scripts/test-windows.sh`;
+  - the exception: the nested-vitest tests (`test-git-no-sign`, `test-child-spawn-cleanup`) run out of their 270 s budget on the emulated VM before any result is read.
+- A test of the host is not a product failure. `src/test-posix-shell.ts` (a vitest setup file) appends the directory of Git for Windows' `sh` and `bash` to `PATH` when the host has Git but not its shell, as the VM does.
+- A child vitest starts as `process.execPath` on `vitestEntry(root)`, never `npx` or `node_modules/.bin/vitest`; a `scripts/wf-*` shim starts as `shellPath()` on the script. A path from `import.meta.url` goes through `fileURLToPath`.
+- A test that sets its own `PATH` uses `barePath(stub)`, never `${stub}:/usr/bin:/bin`: Windows has neither directory and reads `:` as a drive letter. `shellPath()` gives the shell for a child whose `PATH` lacks it.
+- A scratch directory comes from `os.tmpdir()`, never a literal `/tmp`: Windows resolves that to `C:\tmp`, which does not exist.
+- `src/windows-test-infra.test.ts` pins this: a child vitest on a `PATH` of node and git alone sees no `spawnSync sh ENOENT`; the shell lookup, `barePath` and the two literal-path rules.
+
 **A land that conflicts**
 
 - A land whose rebase onto a moved master conflicts (`project_rebase` exit 1) goes through `rebase_conflict` (an exec state, `max_visits: 2`) straight to `rebase_fix`, with no parent and no driver choice.
@@ -578,6 +597,7 @@ The suite runs once per commit, in `.github/workflows/ci.yml`, on a node matrix 
 
 - `package.json` `engines.node` is the lowest version of that matrix (`>=22.0.0`); 20 and 18 are past end of life and untested, so not claimed;
 - a new node version goes into the matrix first, and a raised `engines` follows the matrix, never the other way round.
+- the `test-windows` job (`windows-latest`, node 22) is outside the matrix and informational: `continue-on-error` keeps its red out of the verdict `ci-green.sh` reads (see "The Windows job and the test host").
 
 A push to `master` that changes `package.json` runs `.github/workflows/publish.yml`: the `ci-green` gate, version check, build (no tests), `npm publish`, then the git channel.
 

@@ -1,13 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { spawnChild } from "./test-helpers.js";
+import path from "node:path";
+import { vitestEntry } from "./test-posix-shell.js";
 
 // CI exports CHROME_BIN for a Chrome that may not start. That alone must not run the opt-in browser
 // tests; and when opted in with a Chrome that cannot start, the failure names it, not a raw ENOENT.
 function run(extra: Record<string, string>): string {
   const r = spawnChild(
-    "npx",
+    process.execPath,
     [
-      "vitest",
+      vitestEntry(path.resolve(import.meta.dirname, "..")),
       "run",
       "--maxWorkers=1",
       "src/dashboard-browser.test.ts",
@@ -15,7 +17,11 @@ function run(extra: Record<string, string>): string {
       "takes a refresh in place",
     ],
     {
-      env: { ...process.env, CHROME_BIN: "/usr/bin/false", ...extra },
+      env: {
+        ...process.env,
+        CHROME_BIN: process.platform === "win32" ? process.execPath : "/usr/bin/false",
+        ...extra,
+      },
       timeout: 120_000,
     },
   );

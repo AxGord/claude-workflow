@@ -11,8 +11,17 @@ import { ROOT } from "./site-browser-helpers.js";
 // missing chromium. The engine-task worker prompt forbids the bare install and prescribes a per-worktree
 // PLAYWRIGHT_BROWSERS_PATH; --dry-run prints the directories an install would replace, without touching them.
 
-const shared = path.join(os.homedir(), "Library/Caches/ms-playwright");
-const wt = "/tmp/wf-SOME-SLICE";
+const shared =
+  process.platform === "win32"
+    ? path.join(process.env.LOCALAPPDATA ?? os.homedir(), "ms-playwright")
+    : path.join(os.homedir(), "Library/Caches/ms-playwright");
+// Windows has no /tmp, and its temp directory may be a short (8.3) name: the install location Playwright prints is the long one.
+const wt = path.join(realpathSync.native(os.tmpdir()), "wf-SOME-SLICE");
+// Windows paths compare without case, and drive-qualified paths of one place may differ in separators.
+// The cleanup guard compares WT with the forward-slash paths git prints, so a Windows path is handed over in that form.
+const forSh = (p: string): string => p.replace(/\\/g, "/");
+const norm = (p: string): string =>
+  process.platform === "win32" ? path.resolve(p).toLowerCase() : path.resolve(p);
 
 const workPrompt = (
   parse(readFileSync(path.join(ROOT, ".claude/workflows/engine-task.yaml"), "utf8")) as {
@@ -25,6 +34,8 @@ function installTargets(env: NodeJS.ProcessEnv): string[] {
     cwd: ROOT,
     encoding: "utf8",
     env,
+    // On Windows npx is a `.cmd` shim, which node starts only through a shell.
+    shell: process.platform === "win32",
   });
   return [...out.matchAll(/Install location:\s+(\S+)/g)].map(m => m[1] ?? "");
 }
@@ -44,8 +55,8 @@ describe("a worker's playwright install", () => {
     const dir = (m?.[1] ?? "").replace("{{context.wt}}", wt);
     const targets = installTargets({ ...process.env, PLAYWRIGHT_BROWSERS_PATH: dir });
     expect(targets.length).toBeGreaterThan(0);
-    expect(targets.filter(t => path.resolve(t).startsWith(shared + path.sep))).toEqual([]);
-    expect(targets.every(t => path.resolve(t).startsWith(dir + path.sep))).toBe(true);
+    expect(targets.filter(t => norm(t).startsWith(norm(shared) + path.sep))).toEqual([]);
+    expect(targets.every(t => norm(t).startsWith(norm(dir) + path.sep))).toBe(true);
   });
 });
 
@@ -109,8 +120,9 @@ describe("the cleanup exec", () => {
 
   it("removes the worktree, its -browsers directory and its branch together", () => {
     const task = `BROWSERS-PIN-${process.pid}`;
-    const wt = `/tmp/wf-${task}`;
-    const main = mkdtempSync(path.join(os.tmpdir(), "cl-main-"));
+    const main = realpathSync(mkdtempSync(path.join(os.tmpdir(), "cl-main-")));
+    // the worktree beside the repo, the path cleanup admits on every host (a literal /tmp/wf-<ID> is POSIX only)
+    const wt = path.join(path.dirname(main), ".wt", path.basename(main), task);
     try {
       git(main, "init", "-q", "-b", "master");
       git(main, "commit", "-q", "--allow-empty", "-m", "base");
@@ -119,13 +131,17 @@ describe("the cleanup exec", () => {
       const r = spawnSync("sh", ["-c", cleanup], {
         cwd: main,
         encoding: "utf8",
-        env: { ...process.env, TASK: task, WT: wt, BRANCH: "eng/x" },
+        env: { ...process.env, TASK: task, WT: forSh(wt), BRANCH: "eng/x" },
       });
       expect(r.status, r.stdout + r.stderr).toBe(0);
       expect(existsSync(wt)).toBe(false);
       expect(existsSync(`${wt}-browsers`)).toBe(false);
     } finally {
       rmSync(`${wt}-browsers`, { recursive: true, force: true });
+      rmSync(path.join(path.dirname(main), ".wt", path.basename(main)), {
+        recursive: true,
+        force: true,
+      });
       rmSync(main, { recursive: true, force: true });
     }
   });
@@ -144,7 +160,7 @@ describe("the cleanup exec", () => {
         spawnSync("sh", ["-c", cleanup], {
           cwd: main,
           encoding: "utf8",
-          env: { ...process.env, TASK: task, WT: w, BRANCH: "eng/x" },
+          env: { ...process.env, TASK: task, WT: forSh(w), BRANCH: "eng/x" },
         });
       const refused = run(path.join(base, "elsewhere", task));
       expect(refused.status).toBe(2);

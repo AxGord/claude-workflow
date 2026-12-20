@@ -3,13 +3,14 @@ import { spawnSync } from "node:child_process";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { trustHint, untrustedReason, TrustStore } from "./trust.js";
+import { barePath } from "./test-posix-shell.js";
 
 // ENG-PLUGIN-WF-COMMANDS-ON-PATH: a plugin install puts no `wf-*` script on the user's PATH, so the command the
 // engine prints for the user to copy (the exec-consent hint) must resolve in a shell whose PATH holds nothing of
 // the plugin. The hint is executed through `command -v`, not read as text.
 
 const PLUGIN_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const BARE_PATH = "/usr/bin:/bin";
+const BARE_PATH = barePath();
 
 /** The words of the first backtick-quoted `wf-trust ...` / `<path>/wf-trust ...` command of a printed message, split the way a shell splits the line the user copies. */
 function printedWords(message: string): string[] {

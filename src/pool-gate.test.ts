@@ -6,6 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { decide, parseConfig, splitSegments, type GateConfig } from "./pool-gate.js";
+import { barePath, shellPath } from "./test-posix-shell.js";
 
 const SRC = path.dirname(fileURLToPath(import.meta.url));
 const WF = "/plug/scripts/wf-run";
@@ -402,7 +403,7 @@ describe("pool-gate hook (real processes)", () => {
   /** A bin dir holding only `node` (and what a test adds): no real rtk, no caller's tools. */
   let bin = "";
   const cleanEnv = (extra: Record<string, string> = {}) => ({
-    PATH: `${bin}:/usr/bin:/bin`,
+    PATH: barePath(bin),
     HOME: tmp("wf-gate-home-"),
     ...extra,
   });
@@ -598,7 +599,7 @@ describe("pool-gate hook (real processes)", () => {
   it("no pool-gate.yaml → node is never started", () => {
     const mark = path.join(tmp("wf-gate-mark-"), "node-ran");
     const dir = stubBin("node", `touch '${mark}'\nexec '${process.execPath}' "$@"`);
-    const env = { ...cleanEnv(), PATH: `${dir}:/usr/bin:/bin` };
+    const env = { ...cleanEnv(), PATH: barePath(dir) };
     expect(hook(path.join(project(), "sub"), "haxe b.hxml", env)).toEqual({
       code: 0,
       stdout: "",
@@ -617,7 +618,7 @@ describe("pool-gate hook (real processes)", () => {
         `[ "$1" = rewrite ] || exit 9\n${code === 0 || code === 3 ? `printf 'rtk %s\\n' "$2"\n` : ""}exit ${code}`,
       );
     const run = (code: number) =>
-      hook(dir, "node -e 1", { ...cleanEnv(), PATH: `${rtk(code)}:/usr/bin:/bin` });
+      hook(dir, "node -e 1", { ...cleanEnv(), PATH: barePath(rtk(code)) });
     const wf = path.join(plugin, "scripts", "wf-run");
     const cmd = (body: string) =>
       `${wf} --fail-open --threads 1-2 --label 'node -e 1' -- sh -c '${body}'`;
@@ -639,8 +640,17 @@ describe("pool-gate hook (real processes)", () => {
     // Keep the host checkout's settings out of these pool failure cases.
     const wfRun = (cwd: string, pool: string, ...flags: string[]) =>
       spawnSync(
-        path.join(plugin, "scripts", "wf-run"),
-        [...flags, "--threads", "2-3", "--", "sh", "-c", 'echo "t=$WF_THREADS"; exit 4'],
+        shellPath(),
+        [
+          path.join(plugin, "scripts", "wf-run"),
+          ...flags,
+          "--threads",
+          "2-3",
+          "--",
+          "sh",
+          "-c",
+          'echo "t=$WF_THREADS"; exit 4',
+        ],
         { cwd, env: cleanEnv({ WF_POOL_DIR: pool }), encoding: "utf8" },
       );
     const readOnly = () => {

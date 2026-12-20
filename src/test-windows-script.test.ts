@@ -14,8 +14,9 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { barePath } from "./test-posix-shell.js";
 
 const SCRIPT = join(import.meta.dirname, "..", "scripts", "test-windows.sh");
 const dirs: string[] = [];
@@ -100,7 +101,7 @@ function fixture(): Fixture {
   writeFileSync(join(bin, "fake-wf-run"), FAKE_WF_RUN);
   chmodSync(join(bin, "fake-wf-run"), 0o755);
   const env: Record<string, string> = {
-    PATH: `${bin}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+    PATH: [bin, process.env.PATH ?? barePath()].join(delimiter),
     HOME: root,
     TMPDIR: root,
     FAKE: fake,
@@ -168,7 +169,7 @@ describe("scripts/test-windows.sh", () => {
     };
     const r = fx.run(["src/b.test.ts"], {
       ...noFake,
-      PATH: process.env.PATH ?? "/usr/bin:/bin",
+      PATH: process.env.PATH ?? barePath(),
       WF_WIN_HOST: "wf@127.0.0.1",
     });
     expect(r.status).toBe(69);

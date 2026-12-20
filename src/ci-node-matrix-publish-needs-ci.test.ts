@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { barePath } from "./test-posix-shell.js";
 
 // ENG-CI-NODE-MATRIX-PUBLISH-NEEDS-CI: the suite runs ONCE per commit, in ci.yml, on every node the engine
 // supports; publish.yml builds and publishes only when ci.yml is green for the same commit
@@ -14,6 +15,8 @@ const read = (rel: string): string => fs.readFileSync(path.join(ROOT, rel), "utf
 const SCRIPT = path.join(ROOT, "scripts", "ci-green.sh");
 
 interface Job {
+  "runs-on"?: string;
+  "continue-on-error"?: boolean;
   needs?: string | string[];
   strategy?: { matrix?: { node?: string[] } };
   permissions?: Record<string, string>;
@@ -45,6 +48,18 @@ describe("ci.yml: the node matrix", () => {
     const setup = test?.steps?.find(s => s.uses?.startsWith("actions/setup-node"));
     expect(setup?.with?.["node-version"]).toBe("${{ matrix.node }}");
     expect(read(".github/workflows/ci.yml")).toContain("fail-fast: false");
+  });
+
+  it("runs the suite on windows-latest without letting its red fail the workflow ci-green.sh reads", () => {
+    const win = workflow("ci.yml").jobs["test-windows"];
+    expect(win?.["runs-on"]).toBe("windows-latest");
+    expect(win?.["continue-on-error"]).toBe(true);
+    const steps = win?.steps ?? [];
+    expect(steps.some(s => s.run === "npm test")).toBe(true);
+    // a CRLF checkout breaks every shell script: autocrlf is off before the checkout
+    const off = steps.findIndex(s => s.run === "git config --global core.autocrlf false");
+    expect(off).toBeGreaterThanOrEqual(0);
+    expect(off).toBeLessThan(steps.findIndex(s => s.uses?.startsWith("actions/checkout")));
   });
 
   it("the fresh-install smoke runs on the lowest version, and the smoke script refuses a lower one", () => {
@@ -131,7 +146,7 @@ cat "$f"
   );
   const r = spawnSync("sh", [SCRIPT, ...args], {
     env: {
-      PATH: `${path.join(d, "bin")}:/usr/bin:/bin`,
+      PATH: barePath(path.join(d, "bin")),
       CI_GREEN_POLL: "0",
       CI_GREEN_TIMEOUT: "5",
       CI_GREEN_START_GRACE: "0",
@@ -148,7 +163,8 @@ cat "$f"
 
 describe("scripts/ci-green.sh", () => {
   it("is executable and asks for the push runs of ci.yml for exactly that commit", () => {
-    expect(fs.statSync(SCRIPT).mode & 0o111).not.toBe(0);
+    // Windows has no execute bit: the mode git records is what publish.yml runs on Linux.
+    if (process.platform !== "win32") expect(fs.statSync(SCRIPT).mode & 0o111).not.toBe(0);
     const r = run(["1 completed success\n"]);
     expect(r.status, r.out).toBe(0);
     expect(r.calls).toContain("repos/o/r/actions/workflows/ci.yml/runs?head_sha=abc123&event=push");

@@ -11,6 +11,7 @@ import { Loader } from "./loader.js";
 import { Engine } from "./engine.js";
 import { InMemoryStorage, trustStoreFor } from "./test-helpers.js";
 import type { StateDefinition } from "./types.js";
+import { barePath } from "./test-posix-shell.js";
 
 // Runs the bundled templates' routing exec states as the engine would and
 // resolves the route they pick (cases → default).
@@ -215,10 +216,10 @@ describe("review lint pass: probe without a lease, the pass under one", () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
   const withHxq = () => {
-    process.env.PATH = `${path.join(dir, "bin")}:${outerPath}`;
+    process.env.PATH = [path.join(dir, "bin"), outerPath].join(path.delimiter);
   };
   const withoutHxq = () => {
-    process.env.PATH = "/usr/bin:/bin";
+    process.env.PATH = barePath();
   };
   const ctx = (files: string) => ({ context: { file_path: files } });
 

@@ -29,6 +29,7 @@ import {
   writeManifest,
   type SkillsContext,
 } from "./skills.js";
+import { shellPath } from "./test-posix-shell.js";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -571,6 +572,8 @@ describe("the hook and wf-skills on a scratch HOME, built as installed", () => {
     const env = {
       ...process.env,
       HOME: home,
+      // os.homedir() reads USERPROFILE on Windows
+      USERPROFILE: home,
       STATE_DIR: path.join(base, "state"),
       WF_POOL_DIR: path.join(base, "pool"),
       CLAUDE_CONFIG_DIR: path.join(base, "config"),
@@ -589,7 +592,10 @@ describe("the hook and wf-skills on a scratch HOME, built as installed", () => {
       return r.stdout;
     };
     const cli = (...args: string[]) =>
-      spawnSync(path.join(root, "scripts", "wf-skills"), args, { env, encoding: "utf8" });
+      spawnSync(shellPath(), [path.join(root, "scripts", "wf-skills"), ...args], {
+        env,
+        encoding: "utf8",
+      });
     const skillsDir = path.join(home, ".claude", "skills");
     const ctx: SkillsContext = { root, skillsDir, stateDir: env.STATE_DIR, version: "1.0.0" };
     return { base, root, home, skills: skillsDir, env, hook, cli, ctx };
@@ -606,10 +612,14 @@ describe("the hook and wf-skills on a scratch HOME, built as installed", () => {
     expect(fs.readlinkSync(path.join(t.env.STATE_DIR, CLI_LINK))).toBe(
       path.join(t.root, "scripts", "wf-skills"),
     );
-    const viaLink = spawnSync(path.join(t.env.STATE_DIR, CLI_LINK), ["list", "--json"], {
-      env: t.env,
-      encoding: "utf8",
-    });
+    const viaLink = spawnSync(
+      shellPath(),
+      [path.join(t.env.STATE_DIR, CLI_LINK), "list", "--json"],
+      {
+        env: t.env,
+        encoding: "utf8",
+      },
+    );
     expect(JSON.parse(viaLink.stdout)).toEqual([
       { name: "a", shipped: true, pack: false, installed: false, state: "served" },
       { name: "lang-x", shipped: true, pack: true, installed: false, state: "served" },
@@ -746,10 +756,14 @@ describe("the hook and wf-skills on a scratch HOME, built as installed", () => {
     expect(t.cli("sync").status).toBe(2);
     expect(t.cli("remove", "--bogus").status).toBe(2);
     // the scratch HOME stands in for the real one: the child's os.homedir() is this directory
-    const r = spawnSync(path.join(t.root, "scripts", "wf-skills"), ["remove", "--state"], {
-      env: { ...t.env, STATE_DIR: t.home },
-      encoding: "utf8",
-    });
+    const r = spawnSync(
+      shellPath(),
+      [path.join(t.root, "scripts", "wf-skills"), "remove", "--state"],
+      {
+        env: { ...t.env, STATE_DIR: t.home },
+        encoding: "utf8",
+      },
+    );
     expect(r.status).toBe(2);
     expect(fs.existsSync(t.home)).toBe(true);
   });

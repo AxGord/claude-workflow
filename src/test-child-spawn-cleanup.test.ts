@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { spawnChild } from "./test-helpers.js";
+import { vitestEntry } from "./test-posix-shell.js";
 
 // ENG-TEST-CHILD-SPAWN-TIMEOUT-CLEANUP: the tests that spawn a child vitest must remove the temp
 // directories they make and give the child a timeout that fails with its own output. This runs
@@ -16,9 +17,9 @@ describe("tests that spawn a child vitest clean up after themselves", () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "wf-spawncleanup-"));
     try {
       const r = spawnChild(
-        "npx",
+        process.execPath,
         [
-          "vitest",
+          vitestEntry(ROOT),
           "run",
           "--configLoader=runner",
           "--no-cache",

@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -128,7 +129,7 @@ describe("the plan pane's recorded /api/queue answer", () => {
         .join("/proj/.claude/batch/queue.yaml"),
     ) as unknown;
     const rec = path.join(
-      path.dirname(new URL(import.meta.url).pathname),
+      path.dirname(fileURLToPath(import.meta.url)),
       "..",
       "hooks",
       "fixtures",
@@ -175,7 +176,7 @@ describe("dashboard paths", () => {
 
   it("the page carries no hash routing", () => {
     const html = fs.readFileSync(
-      path.join(path.dirname(new URL(import.meta.url).pathname), "..", "dashboard", "index.html"),
+      path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "dashboard", "index.html"),
       "utf8",
     );
     expect(html).not.toMatch(/hashchange|location\.hash|#session=/);

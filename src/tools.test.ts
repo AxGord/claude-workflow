@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -212,7 +213,7 @@ describe("registerTools mutation serialization", () => {
     const moved = text(await call("transition", { session_id: sid, transition: "go" }));
     const norm = (t: string) => t.split(sid).join("SID");
     const file = path.join(
-      path.dirname(new URL(import.meta.url).pathname),
+      path.dirname(fileURLToPath(import.meta.url)),
       "..",
       "hooks",
       "fixtures",

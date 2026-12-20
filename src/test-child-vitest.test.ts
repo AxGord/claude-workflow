@@ -10,6 +10,7 @@ import {
   PROBE_SOURCE,
   type ProbeRec,
 } from "./test-child-vitest-probe.js";
+import { vitestEntry } from "./test-posix-shell.js";
 
 // ENG-TEST-CHILD-VITEST-OUTPUT-AND-WORKERS: a test that spawns a child `vitest` must (1) not depend on
 // the child's stdout being nothing but the JSON report, and (2) run the child on one worker, not at
@@ -37,9 +38,9 @@ beforeAll(() => {
   fs.writeFileSync(probe, PROBE_SOURCE);
   // below the 600 s hook guard; the child itself runs a child vitest of up to 270 s
   const child = spawnChild(
-    "npx",
+    process.execPath,
     [
-      "vitest",
+      vitestEntry(ROOT),
       "run",
       "--configLoader=runner",
       "--no-cache",

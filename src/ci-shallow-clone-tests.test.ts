@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnChild } from "./test-helpers.js";
+import { vitestEntry } from "./test-posix-shell.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -62,8 +63,8 @@ describe("CI checks out with depth 1, so a test must not need this repo's histor
     const clone = singleCommitCopy();
     // one worker, and a timeout below the test's own, so a hung child fails with its own output
     const r = spawnChild(
-      path.join(clone, "node_modules", ".bin", "vitest"),
-      ["run", "--maxWorkers=1", "src/skill-rename-workflow-authoring.test.ts"],
+      process.execPath,
+      [vitestEntry(clone), "run", "--maxWorkers=1", "src/skill-rename-workflow-authoring.test.ts"],
       { cwd: clone, env: { ...process.env, CI: "1" }, timeout: 150_000 },
     );
     expect(r.stdout + r.stderr).not.toContain("AssertionError");

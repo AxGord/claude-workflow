@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { spawnChild } from "./test-helpers.js";
+import { vitestEntry } from "./test-posix-shell.js";
 
 // ENG-TEST-GIT-NO-SIGN-GUARD: the user's global git config signs commits, and the gpg agent fails
 // under the gate's parallel load. A test that commits in a temp fixture must not depend on it.
@@ -31,9 +32,9 @@ describe("a test that runs git commit or git tag does not sign", () => {
       const out = path.join(dir, "report.json");
       // below the 300 s test guard, so a hung child fails with its own output
       const child = spawnChild(
-        "npx",
+        process.execPath,
         [
-          "vitest",
+          vitestEntry(path.resolve(import.meta.dirname, "..")),
           "run",
           "--configLoader=runner",
           "--no-cache",

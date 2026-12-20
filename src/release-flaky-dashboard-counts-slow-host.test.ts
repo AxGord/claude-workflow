@@ -1,9 +1,10 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import { spawnChild } from "./test-helpers.js";
+import { vitestEntry } from "./test-posix-shell.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -23,12 +24,16 @@ describe("dashboard.test.ts on a host whose HTTP round trip takes 450 ms", () =>
           "globalThis.fetch = async (...a) => { await new Promise(r => setTimeout(r, 450)); return real(...a); };\n",
       );
       const r = spawnChild(
-        "npx",
-        ["vitest", "run", "src/dashboard.test.ts", "-t", "with no measuring window"],
+        process.execPath,
+        [vitestEntry(ROOT), "run", "src/dashboard.test.ts", "-t", "with no measuring window"],
         {
           cwd: ROOT,
           timeout: 120_000,
-          env: { ...process.env, NODE_OPTIONS: `--import=${preload}`, VITEST_MAX_WORKERS: "1" },
+          env: {
+            ...process.env,
+            NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
+            VITEST_MAX_WORKERS: "1",
+          },
         },
       );
       const out = `${r.stdout}\n${r.stderr}`;

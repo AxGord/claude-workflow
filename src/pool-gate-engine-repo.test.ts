@@ -6,13 +6,14 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { poolGateOutput } from "./pool-gate-run.js";
 import { spawnChild } from "./test-helpers.js";
+import { barePath } from "./test-posix-shell.js";
 
 // The engine repo's own worktrees (/tmp/wf-*) are git checkouts of this tree: the gate must
 // find a tracked .claude/workflows/pool-gate.yaml from there and lease the test runs, sized by
 // what each really uses (held = used).
 const worktree = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 // no rtk on PATH: its rewrite of the body is not what this file pins
-const env = { PATH: "/usr/bin:/bin" };
+const env = { PATH: barePath() };
 
 function gate(command: string, e: NodeJS.ProcessEnv = env): string | undefined {
   const out = poolGateOutput(command, { command }, worktree, e, () => {});

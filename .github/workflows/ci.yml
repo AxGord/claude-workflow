@@ -30,6 +30,26 @@ jobs:
       - run: npm run build
       - run: npm test
 
+  # The suite on Windows, on the lowest supported node. NOT YET a verdict: `continue-on-error` keeps its red from
+  # failing the workflow, which scripts/ci-green.sh reads, so a release is not held by a Windows failure that a line
+  # of the queue still owns: the hooks/*.sh (ENG-WIN-HOOKS-NODE), the ps/lsof checks (ENG-WIN-PROC), jq (ENG-WIN-JQ)
+  # and the engine's own `sh -c` exec wrapper (the proposed follow-up ENG-WIN-EXEC-SH). Remove `continue-on-error`
+  # when all four have landed. The runner's Git for Windows has `sh` and `bash` on PATH; src/test-posix-shell.ts
+  # finds them on a host (a VM) whose PATH has only Git.
+  test-windows:
+    runs-on: windows-latest
+    continue-on-error: true
+    steps:
+      # Git's default CRLF checkout would break every shell script of the tree.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - run: npm ci
+      - run: npm run build
+      - run: npm test
+
   # What a new user gets: a fresh clone, `npm ci`, the build, the hook, the server, the docs' commands, in a temp
   # HOME (scripts/smoke-fresh-install.sh). About a minute on a cold cache. On the lowest supported node.
   smoke-fresh:

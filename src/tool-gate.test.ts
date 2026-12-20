@@ -1,13 +1,17 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { barePath, shellPath } from "./test-posix-shell.js";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-// The payload contains the fixture cwd. Keep it independent of TMPDIR (which can include ".hx").
-const tmp = fs.mkdtempSync("/tmp/wf-tools-");
+// The payload contains the fixture cwd. Keep it independent of TMPDIR (which can include ".hx"); Windows has no /tmp.
+const tmp = fs.mkdtempSync(
+  path.join(process.platform === "win32" ? os.tmpdir() : "/tmp", "wf-tools-"),
+);
 const built = path.join(tmp, "built");
 const fixtures: string[] = [];
 
@@ -56,7 +60,7 @@ function fixture() {
   const trace = path.join(project, "trace");
   const received = path.join(project, "payload");
   const env = {
-    PATH: `${bin}:/usr/bin:/bin`,
+    PATH: barePath(bin),
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_CONFIG_GLOBAL: "/dev/null",
     GIT_CEILING_DIRECTORIES: tmp,
@@ -102,7 +106,7 @@ function fixture() {
     );
   }
   function runHook(payload: string, extra: NodeJS.ProcessEnv = {}, hook = "tool-gate.sh") {
-    return spawnSync("/bin/sh", [path.join(plugin, "hooks", hook)], {
+    return spawnSync(shellPath(), [path.join(plugin, "hooks", hook)], {
       cwd: project,
       env: { ...env, ...extra },
       encoding: "utf8",
@@ -309,7 +313,7 @@ it("advertises a capable gate in the language menu and keeps the skill availabil
   fs.mkdirSync(source);
   fs.writeFileSync(path.join(source, "A.hx"), "class A {}\n");
   const scan = (probeStatus: string) =>
-    spawnSync("/bin/sh", [path.join(f.plugin, "scripts/scan-project.sh"), source], {
+    spawnSync(shellPath(), [path.join(f.plugin, "scripts/scan-project.sh"), source], {
       env: { ...f.env, PROBE_STATUS: probeStatus },
       encoding: "utf8",
     });

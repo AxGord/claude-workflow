@@ -13,6 +13,7 @@ import {
   type Dest,
   type WakeSource,
 } from "./routing-census.js";
+import { shellPath } from "./test-posix-shell.js";
 
 // ENG-ROUTING-CENSUS-COMMAND: the census over a project's Claude Code transcripts, on a hand-made tree. The
 // shape of a line is the one the real transcripts have (checked against them); every test builds only the
@@ -554,11 +555,16 @@ describe("routing census: the command", () => {
     expect(pkg.bin["wf-routing-census"]).toBe("build/routing-census.js");
     const shim = path.join(ROOT, "scripts", "wf-routing-census");
     expect(fs.readFileSync(shim, "utf8")).toContain('/build/routing-census.js" "$@"');
-    expect(fs.statSync(shim).mode & 0o111).not.toBe(0);
+    // Windows has no execute bit: the mode git records is what Linux runs.
+    if (process.platform !== "win32") expect(fs.statSync(shim).mode & 0o111).not.toBe(0);
     const plugin = tempPlugin();
-    const out = execFileSync(path.join(plugin, "scripts", "wf-routing-census"), ["--help"], {
-      encoding: "utf8",
-    });
+    const out = execFileSync(
+      shellPath(),
+      [path.join(plugin, "scripts", "wf-routing-census"), "--help"],
+      {
+        encoding: "utf8",
+      },
+    );
     expect(out).toContain("usage: wf-routing-census");
   }, 60_000);
 
