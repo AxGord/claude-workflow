@@ -1,5 +1,6 @@
 import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
+import { type AttemptMember, readWindowsAttempt } from "./host-tools.js";
 
 export const SUPERVISOR_ENV = "WF_CODEX_SUPERVISOR";
 export const SUPERVISOR_PARENT_ENV = "WF_CODEX_SUPERVISOR_PARENT";
@@ -20,37 +21,49 @@ export function publishCodexLaunch(env: NodeJS.ProcessEnv): void {
 }
 
 /** One host sweep. A subsequent empty scan confirms delivery before the account can run again. */
-export function killAttemptMembers(id: string): boolean {
+export function killAttemptMembers(
+  id: string,
+  platform: NodeJS.Platform = process.platform,
+  scanWindows: (id: string) => AttemptMember[] = readWindowsAttempt,
+): boolean {
   if (!/^[a-f0-9-]{36}$/.test(id)) throw new Error("invalid Codex attempt id");
-  const marker = new RegExp(`(?:^|\\s)WF_CODEX_ATTEMPT=${id}(?:\\s|$)`);
-  const supervisor = new RegExp(`(?:^|\\s)${SUPERVISOR_ENV}=${id}(?:\\s|$)`);
-  const args =
-    process.platform === "darwin"
-      ? ["-xEww", "-o", "pid=,stat=,command="]
-      : ["xeww", "-o", "pid=,stat=,args="];
-  let table: string;
-  try {
-    // ps sees exec-time environments even when a worker's sandbox denied its own process probes.
-    // Only the marker is used. Process arguments and environment values never enter the run log.
-    table = execFileSync("ps", args, {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-      maxBuffer: 32 << 20,
-      timeout: 2000,
-    });
-  } catch (err) {
-    const { code, status } = err as NodeJS.ErrnoException & { status?: number };
-    throw new Error(`cannot inspect subprocesses on the host (ps ${code ?? status})`);
-  }
   let supervising = false;
-  const survivors = [];
-  for (const row of table.split("\n")) {
-    const fields = /^\s*(\d+)\s+(\S+)\s+(.*)$/.exec(row);
-    if (!fields || fields[2].startsWith("Z")) continue;
-    if (supervisor.test(fields[3])) supervising = true;
-    if (!marker.test(fields[3])) continue;
-    const pid = Number(fields[1]);
-    if (pid > 1 && pid !== process.pid) survivors.push(pid);
+  const survivors: number[] = [];
+  if (platform === "win32") {
+    // Windows has no `ps`: the environments are read from each process's own memory.
+    for (const m of scanWindows(id)) {
+      if (m.supervisor) supervising = true;
+      if (m.attempt && m.pid > 4 && m.pid !== process.pid) survivors.push(m.pid);
+    }
+  } else {
+    const marker = new RegExp(`(?:^|\\s)WF_CODEX_ATTEMPT=${id}(?:\\s|$)`);
+    const supervisor = new RegExp(`(?:^|\\s)${SUPERVISOR_ENV}=${id}(?:\\s|$)`);
+    const args =
+      process.platform === "darwin"
+        ? ["-xEww", "-o", "pid=,stat=,command="]
+        : ["xeww", "-o", "pid=,stat=,args="];
+    let table: string;
+    try {
+      // ps sees exec-time environments even when a worker's sandbox denied its own process probes.
+      // Only the marker is used. Process arguments and environment values never enter the run log.
+      table = execFileSync("ps", args, {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+        maxBuffer: 32 << 20,
+        timeout: 2000,
+      });
+    } catch (err) {
+      const { code, status } = err as NodeJS.ErrnoException & { status?: number };
+      throw new Error(`cannot inspect subprocesses on the host (ps ${code ?? status})`);
+    }
+    for (const row of table.split("\n")) {
+      const fields = /^\s*(\d+)\s+(\S+)\s+(.*)$/.exec(row);
+      if (!fields || fields[2].startsWith("Z")) continue;
+      if (supervisor.test(fields[3])) supervising = true;
+      if (!marker.test(fields[3])) continue;
+      const pid = Number(fields[1]);
+      if (pid > 1 && pid !== process.pid) survivors.push(pid);
+    }
   }
   for (const pid of survivors) {
     try {

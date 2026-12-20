@@ -261,6 +261,17 @@ the branch, and review the exact synced tip. Heirs that keep the bundled repair 
 also pass the brief in the transition. Custom repair actions can consume a stored brief.
 See [Codex stages](docs/queue.md#codex-paths-in-batch-task) for the routes.
 
+### Process checks on Windows
+
+Windows has no `ps` and no `lsof`. There the engine reads the process table, a process's start time and its
+parent from the PowerShell every Windows ships (`Win32_Process`), and ends a group with `taskkill /T /F`.
+The start time still tells a reused pid from the owner that died. `wf-orphans` reads each process's working
+directory from that process's own memory, and the sweep for marked Codex descendants reads their environments
+the same way. macOS and Linux keep their `ps` and `lsof` calls unchanged.
+
+A process of another user, or a protected one, cannot be read this way: `wf-orphans` then lists it by its
+command line only.
+
 ## Contributing
 
 Run the full leased check before committing. A test of your change that must pass on Windows runs on the Windows VM

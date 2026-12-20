@@ -12,6 +12,7 @@ import { parseYaml, warnLeftoverJson, withYamlKey } from "./yaml-config.js";
 import lockfile from "proper-lockfile";
 import { LOCK_NAME_PATTERN, LOCK_STALE_MS, PRIORITY_LEVELS, type PriorityLevel } from "./types.js";
 import { killAttemptMembers } from "./codex-processes.js";
+import { readWindowsTable } from "./host-tools.js";
 import { p90 } from "./estimate.js";
 import { EXPRESS_CPU_RESERVE, EXPRESS_MAX_THREADS, EXPRESS_WINDOW_MS } from "./express-lane.js";
 import {
@@ -98,9 +99,9 @@ export interface PoolProbes {
   cpuTicks(): CpuTicks;
   isAlive(pid: number): boolean;
   isGroupAlive(pgid: number): boolean;
-  /** The process table (`ps`); throws when it cannot be read. Absent: no lease's own load is measured. */
+  /** The process table (`ps`; PowerShell on Windows); throws when it cannot be read. Absent: no lease's own load is measured. */
   processes?(): readonly ProcSample[];
-  /** When a process started (`ps -o lstart`), undefined when gone. Absent: a reaped group's leader is not re-identified. */
+  /** When a process started (`ps -o lstart`; its creation time on Windows), undefined when gone. Absent: a reaped group's leader is not re-identified. */
   processStart?(pid: number): string | undefined;
   /** Signal marked descendants of a dead Codex launcher. True once its attempt is empty. */
   killAttemptMembers?(attempt: string): boolean;
@@ -116,7 +117,21 @@ export interface ProcSample {
   readonly cpu: number;
 }
 
+/**
+ * Windows has no process group: each process counts as its own group, so a lease's group is its leader plus
+ * what the leader started (the walk by parent pid). `ps` is not there; the load is each process's lifetime average, as on Linux.
+ */
+function readWindowsProcesses(): readonly ProcSample[] {
+  return readWindowsTable().map(p => ({
+    pid: p.pid,
+    ppid: p.ppid,
+    pgid: p.pid,
+    cpu: p.cpu ?? 0,
+  }));
+}
+
 function readProcesses(): readonly ProcSample[] {
+  if (process.platform === "win32") return readWindowsProcesses();
   const out = execFileSync("ps", ["-A", "-o", "pid=,ppid=,pgid=,%cpu="], {
     encoding: "utf8",
     timeout: 2000,

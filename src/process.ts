@@ -1,6 +1,7 @@
 import { execFileSync, type ExecFileSyncOptionsWithStringEncoding } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
+import { windowsKillTree, windowsProcessStart } from "./host-tools.js";
 
 // Boot times read from uptime drift by clock adjustments: within this, two readings are one boot.
 const SAME_BOOT_TOLERANCE_MS = 60_000;
@@ -54,9 +55,18 @@ export function readBootId(
   return undefined;
 }
 
-/** When the process started, as `ps -o lstart` prints it; undefined when it is gone or `ps` fails. */
-export function processStart(pid: number): string | undefined {
+/**
+ * When the process started: `ps -o lstart` on macOS and Linux, its creation time from PowerShell on Windows (no
+ * `ps` there). An opaque identity, compared only with an earlier reading of the same kind; undefined when the
+ * process is gone or the reading fails.
+ */
+export function processStart(
+  pid: number,
+  platform: NodeJS.Platform = process.platform,
+  exec: Parameters<typeof windowsProcessStart>[1] = execFileSync,
+): string | undefined {
   if (!Number.isInteger(pid) || pid <= 0) return undefined;
+  if (platform === "win32") return windowsProcessStart(pid, exec);
   try {
     const out = execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], {
       encoding: "utf8",
@@ -74,10 +84,17 @@ export function processStart(pid: number): string | undefined {
  * so `sh -c` and everything it started die together. Falls back to the bare
  * pid for a process that is not a group leader.
  */
-export function killProcessGroup(pid: number, signal: NodeJS.Signals = "SIGTERM"): void {
+export function killProcessGroup(
+  pid: number,
+  signal: NodeJS.Signals = "SIGTERM",
+  platform: NodeJS.Platform = process.platform,
+  killTree: (pid: number) => boolean = windowsKillTree,
+): void {
   // pids come from session JSON: kill(-1) would signal every process of the
   // user, kill(0) / kill(-0) the server's own group.
   if (!Number.isInteger(pid) || pid <= 1) return;
+  // Windows has no process group to signal: `taskkill /T` ends the leader and what it started.
+  if (platform === "win32" && killTree(pid)) return;
   try {
     process.kill(-pid, signal);
     return;
@@ -103,8 +120,10 @@ export function isPidAlive(pid: number): boolean {
 }
 
 /** Some process of the group is alive. */
-export function isGroupAlive(pgid: number): boolean {
+export function isGroupAlive(pgid: number, platform: NodeJS.Platform = process.platform): boolean {
   if (!Number.isInteger(pgid) || pgid <= 1) return false;
+  // Windows has no group id: the group is its leader's pid, alive while the leader is.
+  if (platform === "win32") return isPidAlive(pgid);
   try {
     process.kill(-pgid, 0);
     return true;

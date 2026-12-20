@@ -182,6 +182,7 @@ Size a range's `max` from a measurement of held against used (`LC_ALL=C ps`), no
     - `budget_ask_share`: default 0.75, in (0, 1] — the share of `budget` a `threads: budget` ask gets (rounded down, at least 1); `1` asks for the whole budget.
 - **A lease's own load**: a lease records its command's process group (`wf-run`'s child, an exec's `sh -c`).
   - Each pass reads the process table (`ps`, at most once a second per process, outside the pool lock; a failed read is not retried for 30 s and leaves the trees unmeasured) and sums the busy cpus of the group's members and their descendants. Another lease's group is excluded, so a `wf-run` nested in a leased exec counts once, as its own lease.
+  - On Windows the table comes from PowerShell's `Win32_Process`: each process is its own group, the tree is found by parent pid, and a process's load is its lifetime average.
   - That tree is the lease's own load, never `external`. A lease of 4 threads whose command spawns twelve busy compilers no longer reads as 8 cores of foreign load that admits nobody (the incident behind this: `budget 10, held 4, load 13.77 (external 7.8)`, seven waiters for two hours).
   - A tree below its threads still counts as its threads; a lock-only lease takes no threads, so what it runs stays external.
   - A tree that runs at least `max(2, threads/2)` cpus over its threads is OVERRUN:

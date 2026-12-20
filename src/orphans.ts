@@ -7,10 +7,11 @@
 // The caller's own chain is never listed: this process, its ancestors (the exec's shell, the engine, a
 // worker's shell) and what it spawned to read the process table.
 // Exit: 0 nothing alive there · 1 at least one process (one `pid N cwd|cmd <command>` line each) · 2 usage.
-import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { spawnSync } from "node:child_process";
+import { readWindowsTable } from "./host-tools.js";
 
 export const ORPHANS_USAGE = "usage: wf-orphans <worktree>";
 
@@ -18,7 +19,7 @@ export const ORPHANS_USAGE = "usage: wf-orphans <worktree>";
 export interface ProcRow {
   readonly pid: number;
   readonly ppid: number;
-  /** The `ps` state letters; a `Z` is a process that has already ended and only awaits its parent. */
+  /** The `ps` state letters; a `Z` is a process that has already ended and only awaits its parent. Empty on Windows. */
   readonly stat: string;
   readonly command: string;
 }
@@ -32,14 +33,23 @@ export interface Orphan {
 
 const PATH_CHAR = "A-Za-z0-9._~-";
 
-/** `root` as a whole path inside `command`: not the tail of a longer path, not the prefix of a sibling (`<root>-x`). */
-function namesPath(command: string, root: string): boolean {
-  const escaped = root.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`(?<![/${PATH_CHAR}])${escaped}(?![${PATH_CHAR}])`).test(command);
+/** On Windows a path has two slash forms and NTFS ignores case: one spelling to compare. */
+function winSpelling(text: string): string {
+  return text.replace(/\\/g, "/").toLowerCase();
 }
 
-function inside(dir: string, root: string): boolean {
-  return dir === root || dir.startsWith(`${root}/`);
+/**
+ * `root` as a whole path inside `command`: not the tail of a longer path, not the prefix of a sibling (`<root>-x`).
+ */
+function namesPath(command: string, root: string, win: boolean): boolean {
+  const [text, dir] = win ? [winSpelling(command), winSpelling(root)] : [command, root];
+  const escaped = dir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?<![/${PATH_CHAR}])${escaped}(?![${PATH_CHAR}])`).test(text);
+}
+
+function inside(dir: string, root: string, win: boolean): boolean {
+  const [d, r] = win ? [winSpelling(dir), winSpelling(root)] : [dir, root];
+  return d === r || d.startsWith(`${r}/`);
 }
 
 /** The pids of `self`, its ancestors and everything below it in the table. */
@@ -69,15 +79,16 @@ export function selectOrphans(
   cwdOf: ReadonlyMap<number, string>,
   roots: readonly string[],
   self: number,
+  win: boolean = process.platform === "win32",
 ): Orphan[] {
   const skip = ownChain(table, self);
   const found: Orphan[] = [];
   for (const row of table) {
     if (skip.has(row.pid) || row.stat.startsWith("Z")) continue;
     const cwd = cwdOf.get(row.pid);
-    if (cwd !== undefined && roots.some(r => inside(cwd, r)))
+    if (cwd !== undefined && roots.some(r => inside(cwd, r, win)))
       found.push({ pid: row.pid, by: "cwd", command: row.command });
-    else if (roots.some(r => namesPath(row.command, r)))
+    else if (roots.some(r => namesPath(row.command, r, win)))
       found.push({ pid: row.pid, by: "cmd", command: row.command });
   }
   return found;
@@ -106,6 +117,7 @@ export function parseLsofCwd(text: string): Map<number, string> {
   return map;
 }
 
+/** The process table: `ps` on macOS and Linux. */
 function readTable(): ProcRow[] {
   const r = spawnSync("ps", ["-axww", "-o", "pid=,ppid=,stat=,command="], {
     encoding: "utf8",
@@ -137,6 +149,23 @@ function readCwds(pids: readonly number[]): Map<number, string> {
   return parseLsofCwd(r.stdout);
 }
 
+/**
+ * The process table and every working directory: `ps` and `/proc` or `lsof` on macOS and Linux; on Windows one
+ * PowerShell reading of `Win32_Process`, each process's current directory taken from its own memory (a process
+ * of another user, or a protected one, has none and is listed by its command line only).
+ */
+function readSnapshot(): { table: ProcRow[]; cwds: Map<number, string> } {
+  if (process.platform === "win32") {
+    const procs = readWindowsTable(true);
+    return {
+      table: procs.map(p => ({ pid: p.pid, ppid: p.ppid, stat: "", command: p.command })),
+      cwds: new Map(procs.flatMap(p => (p.cwd === undefined ? [] : [[p.pid, p.cwd] as const]))),
+    };
+  }
+  const table = readTable();
+  return { table, cwds: readCwds(table.map(r => r.pid)) };
+}
+
 /** The processes alive inside `worktree` now, reading the machine's process table. */
 export function listOrphans(worktree: string, self: number = process.pid): Orphan[] {
   const given = path.resolve(worktree);
@@ -146,8 +175,8 @@ export function listOrphans(worktree: string, self: number = process.pid): Orpha
   } catch {
     // a worktree already removed: nothing can have it as cwd, a command line may still name it
   }
-  const table = readTable();
-  return selectOrphans(table, readCwds(table.map(r => r.pid)), [...new Set([real, given])], self);
+  const { table, cwds } = readSnapshot();
+  return selectOrphans(table, cwds, [...new Set([real, given])], self);
 }
 
 export interface OrphansResult {

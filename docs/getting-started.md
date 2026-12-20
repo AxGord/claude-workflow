@@ -157,6 +157,7 @@ settings documents with YAML.
 - One line per process, `pid <n> cwd|cmd <command>`, and exit 1. Exit 0 when nothing is alive there, 2 on a bad argument or a path that is not a directory.
 - The caller's own chain is never listed: the process itself, its ancestors (the exec's shell, the engine, a worker's shell) and what it started to read the process table. Zombies are skipped.
 - It reads `ps` and the working directories (`/proc` on Linux, `lsof` on macOS) and signals nothing: stopping a process stays the caller's.
+- On Windows it reads the process table through PowerShell (`Win32_Process`) and each working directory from the process's own memory. A process of another user, or a protected one, has no readable directory and is listed by its command line only (`cmd`).
 
 ## Recommended CLAUDE.md Snippet
 
