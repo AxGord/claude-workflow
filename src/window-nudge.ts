@@ -4,6 +4,7 @@
 // one call that makes it pick. Both use Engine.pickOnQueueWrite for report refills and wakes owed to main.
 import path from "node:path";
 import type { HeaderResult } from "./queue.js";
+import { MODULE_DISPATCHER_ID } from "./driver.js";
 import { dispatcherHandoffOf, where } from "./takeover.js";
 import type { SessionState } from "./types.js";
 
@@ -19,6 +20,8 @@ export function dispatcherWakeNote(
 ): string {
   const agent = session && dispatcherHandoffOf(session)?.agent_id;
   if (!session || !agent) return "inspect its status for the current dispatcher handoff.";
+  if (agent === MODULE_DISPATCHER_ID)
+    return "the workflow module of the owning Claude Code conversation takes it at its next pass (every 15 s while that window is open); send nothing.";
   const manual = `SendMessage({ to: "${agent}", message: "${message}" })`;
   if (!session.claude_session_id)
     return `automatic delivery is unavailable because the dispatcher session has no owning Claude Code conversation ID. Run ${manual} from the conversation that spawned the dispatcher.`;
@@ -78,10 +81,13 @@ export function windowNudge(
     const at = s.stack[s.active_frame].current_state;
     const id = s.session_id;
     const agent = dispatcherHandoffOf(s)?.agent_id;
+    // the module takes a refill at collect itself; a pause is lifted by main's own `retry`
     const send = (message: string, transition: string): string =>
-      agent !== undefined
-        ? `SendMessage({ to: "${agent}", message: "${message}" })`
-        : `transition({ session_id: "${id}", transition: "${transition}" })`;
+      agent === MODULE_DISPATCHER_ID && transition !== "retry"
+        ? "the workflow module takes `refill` at its next pass; send nothing"
+        : agent !== undefined && agent !== MODULE_DISPATCHER_ID
+          ? `SendMessage({ to: "${agent}", message: "${message}" })`
+          : `transition({ session_id: "${id}", transition: "${transition}" })`;
     const head = `note: batch_size ${r.from} → ${r.to}; dispatcher session ${id} (${where(s)}) holds this queue`;
     if (at === "paused") {
       out.push(

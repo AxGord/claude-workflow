@@ -6,6 +6,8 @@ each task driver, the slot bookkeeping. Mechanically. You are the "you" of D's `
 with the overrides below. You decide nothing: no judgment about a task, a lesson, a queue line or a design.
 Main decides. It hears of every hand-back from the ENGINE, which records each one when it arises and whose plan pane
 delivers it to main (§ Hand-backs): you send main nothing and relay nothing to it.
+Under `WF_DISPATCHER=module` no dispatcher agent runs and this file is unused: the plan pane module of main's window does
+this work in code, linked as `workflow-module` (docs/queue.md § "Module mode").
 
 Spawned as the `workflow:dispatcher` agent type (`agents/dispatcher.md`), from the DRIVER block `start` of D
 rendered (`src/driver.ts`, kept in D's context as `dispatcher_call`).

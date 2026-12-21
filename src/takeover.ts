@@ -6,7 +6,12 @@ import type { SessionState, StackFrame } from "./types.js";
 import { OWNER_START_KEY, ownerAlive, processStart } from "./process.js";
 import { Executor } from "./executor.js";
 import { currentStep, listedStanding, type IsRoute } from "./agent-link.js";
-import { DISPATCHER_AFTER_KEY, DISPATCHER_CALL_KEY, DRIVER_CALL_KEY } from "./driver.js";
+import {
+  DISPATCHER_AFTER_KEY,
+  DISPATCHER_CALL_KEY,
+  DRIVER_CALL_KEY,
+  MODULE_DISPATCHER_ID,
+} from "./driver.js";
 
 export const RESUME_TOOL = "mcp__plugin_workflow_wf__resume";
 export const STATUS_TOOL = "mcp__plugin_workflow_wf__status";
@@ -378,8 +383,12 @@ export function dispatcherTaskSessions(root: SessionState): Set<string> {
 export function dispatcherWakeLines(root: SessionState, indent: string, below: number): string[] {
   if (!dispatcherHolds(root)) return [];
   const id = root.session_id;
-  const head = `${indent}DISPATCHER — a dispatcher agent drives ${id}: wake ONLY it; the ${below} session(s) of its \`tasks\` key and below them are its to wake, never yours:`;
   const agent = dispatcherHandoffOf(root)?.agent_id;
+  if (agent === MODULE_DISPATCHER_ID)
+    return [
+      `${indent}DISPATCH MODULE — this conversation's workflow module drives ${id}: it wakes the drivers of the ${below} session(s) of its \`tasks\` key and below them itself (a send, else a fresh driver from \`driver_call\`); wake none of them and send nothing.`,
+    ];
+  const head = `${indent}DISPATCHER — a dispatcher agent drives ${id}: wake ONLY it; the ${below} session(s) of its \`tasks\` key and below them are its to wake, never yours:`;
   if (!agent)
     return [
       head,

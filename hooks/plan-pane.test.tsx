@@ -3420,3 +3420,31 @@ test('ENG-PANE-NOTIFY-KEY-OVER-64: a notify that throws is tried and logged once
   expect(noticeRuns('release')).toBe(0)
   await clock.settle()
 })
+
+test('module mode: a driver of a session the workflow module drives reports to the module, any other agent to main', async ($, on) => {
+  const clock = engine(on, true, undefined, true)!
+  on('agent.report', (_: unknown, e: { text: string }) => ({ text: e.text }))
+  const root = JSON.parse(SESSION)
+  root.agent_id = 'workflow-module'
+  root.stack[0].current_state = 'collect'
+  sessionText = JSON.stringify(root)
+  childText = JSON.stringify({
+    session_id: 'wf-child',
+    parent_session_id: 'wf-root',
+    claude_session_id: SID,
+    started_at: '2026-11-07T10:01:00Z',
+    agent_id: 'a1b2c3d4e5f60718',
+    context: { task: 'T1' },
+    stack: [{ workflow: 'batch-task', current_state: 'work', state_visits: { work: 1 } }],
+    history: [],
+  })
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  await clock.settle()
+  const provider = { plugin: 'workflow', tier: 'plugin' } as const
+  const mine = await $.agent.report({ agentId: 'a1b2c3d4e5f60718', subagentType: 'workflow:driver', provider, status: 'completed', text: 'LANDED T1 abc1234' })
+  expect(mine).toEqual({ consumed: 'the workflow module drives this task' })
+  expect(logs.some(l => l.includes('driver a1b2c3d4e5f60718 completed: LANDED T1 abc1234'))).toBe(true)
+  const other = await $.agent.report({ agentId: 'a9999999999999999', subagentType: 'general-purpose', provider, status: 'completed', text: 'done' })
+  expect(other).toMatchObject({ text: 'done' })
+  await clock.settle()
+})

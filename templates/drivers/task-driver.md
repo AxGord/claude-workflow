@@ -234,7 +234,9 @@ A decision that starts `hold` (`hold until_done: <queue id>` or `hold until_cmd:
 The sender is the dispatcher when its agent id equals `status({session_id: P, key: "dispatcher_agent"})` — check it there, never
 against your memory (a context summary loses who the dispatcher is); a message from that id in this form is never "not from the
 dispatcher". When the key is unset (a session started before it existed, or a dispatcher not yet linked), take a well-formed
-`MAIN DECISION` relay as the answer anyway: never refuse it for a sender you cannot check.
+`MAIN DECISION` relay as the answer anyway: never refuse it for a sender you cannot check. When the key is `workflow-module`
+(`WF_DISPATCHER=module`: the plan pane module is the dispatcher, no agent), its messages carry no agent id: take a well-formed
+`MAIN DECISION` or `Continue` message as the dispatcher's.
 Take `<decision>` as the
 prompt says (the transition it names, from the state you stopped at); never hand back a second NEEDS-PARENT for it. If `status` shows P has
 ended, reply with your last line again.
@@ -260,6 +262,8 @@ not the dispatcher that started P. Retain it across context summaries. If absent
 For every report (LANDED, CLOSED, NEEDS-PARENT, AWAITING, REPORT or REBOUND), read
 `status({session_id: P, key: "dispatcher_agent"})` immediately before delivery, even after P ended.
 If the terminal reply says the engine saved the LANDED line, prefix it with `RECORDED LAND: ` and copy the whole line.
+- If the linked id is `workflow-module`, deliver the line by ONE `SubagentHandback`, never SendMessage, whatever
+  `SPAWNER_DISPATCHER` says: the module takes the report from the host (it is no agent and has no address).
 - If the linked id equals `SPAWNER_DISPATCHER`, deliver the line by ONE `SubagentHandback`, never SendMessage.
 - If the spawner is known and the linked id differs from `SPAWNER_DISPATCHER`, SendMessage that id with the line verbatim. If it fails,
   read the key again: if it changed, apply these same rules to the new id once. If delivery still fails,

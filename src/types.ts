@@ -927,11 +927,11 @@ export const WorkflowTransitionInputSchema = z.object({
   actor: z.string().optional().describe("Identity of the agent performing this action"),
 });
 
-/** The one `status` key that is not a context key: the session's current transitions (a context key of this name wins). */
+/** A `status` key that is not a context key: the session's current transitions (a context key of this name wins). */
 export const STATUS_ROUTES_KEY = "routes";
 
 export const STATUS_KEY_DESCRIPTION =
-  "Return only this context key's FULL value (status cuts every value to 200 chars). `routes` (when the context has no such key): the session's transitions at its current state, `a|b|c`";
+  "Return only this context key's FULL value (status cuts every value to 200 chars). `routes` (when the context has no such key): the session's transitions at its current state, `a|b|c`. `module_dispatch` (likewise): what the workflow module owes a dispatching session in module mode, as JSON";
 
 export const WorkflowStatusInputSchema = z.object({
   session_id: z.string().describe("Session identifier"),

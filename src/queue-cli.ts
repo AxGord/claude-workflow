@@ -36,6 +36,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import lockfile from "proper-lockfile";
 import YAML from "yaml";
+import { MODULE_DISPATCHER_ID } from "./driver.js";
 import { fileLessons, formatLessons, takeTriage } from "./lessons-file.js";
 import { appendMarkdown, jsonToYaml, markdownToYaml } from "./queue-convert.js";
 import { Engine } from "./engine.js";
@@ -208,7 +209,7 @@ async function windowNudgeLines(
     )
       lines.push(
         `note: dispatcher session ${outcome.session} is at ${outcome.state}; the plan pane sends its owed wake.` +
-          (pane
+          (pane || outcome.agent === MODULE_DISPATCHER_ID
             ? ""
             : ` Without the pane, send SendMessage({ to: "${outcome.agent}", message: "dispatch" }).`),
       );

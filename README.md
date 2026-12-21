@@ -211,6 +211,9 @@ handoff on start, status, or transition. Spawn the dispatcher, link it, then wak
 `actor` on task starts. Concurrent starts of the same line under the campaign create one
 live task session. After an upgrade, restart pickup restores a saved nested campaign's dispatcher link.
 The link ends when the campaign returns to its parent workflow.
+With `WF_DISPATCHER=module` no dispatcher agent runs: the engine links the plan pane module as
+`workflow-module` and the module starts tasks, spawns their drivers and frees slots, only while
+the main conversation's window is open ([Queue][queue]).
 When a linked dispatcher, task driver, or worker stops on a Claude usage limit,
 the workflow module wakes the owning conversation once after the reported reset,
 even with the plan pane closed. Main resumes the dispatcher, which wakes the task

@@ -4097,6 +4097,50 @@ export function formatPickSummary(r: PickResult, explain: boolean | "all"): stri
  * (`-` = no resolved workflow / `difficulty:`; `kind` is `feature` when the line has none); a resumed wait adds a
  * column `resume=<session>` and, when linked, `driver=<id>`: its session goes on; a reserve slot adds `reserve`.
  */
+/** One admitted line as `formatTask` printed it, read back; `-` columns stay `-`. */
+export interface AdmittedRow {
+  readonly id: string;
+  readonly model: string;
+  readonly effort: string;
+  readonly repo: string;
+  readonly workflow: string;
+  readonly difficulty: string;
+  readonly kind: string;
+  readonly resume?: string;
+  readonly driver?: string;
+  readonly reserve?: true;
+  readonly executor?: string;
+}
+
+/** The admitted lines of a pick's stdout (`formatTask`'s rows); any other line is skipped. */
+export function parseAdmittedRows(stdout: string): AdmittedRow[] {
+  const rows: AdmittedRow[] = [];
+  for (const line of stdout.split(/\r?\n/)) {
+    const cols = line.split("\t");
+    if (cols.length < 7 || cols.slice(0, 7).some(c => c === "")) continue;
+    const [id, model, effort, repo, workflow, difficulty, kind, ...rest] = cols;
+    const tail = (key: string) =>
+      rest.find(c => c.startsWith(`${key}=`))?.slice(key.length + 1) || undefined;
+    const resume = tail("resume");
+    const driver = tail("driver");
+    const executor = tail("executor");
+    rows.push({
+      id,
+      model,
+      effort,
+      repo,
+      workflow,
+      difficulty,
+      kind,
+      ...(resume !== undefined ? { resume } : {}),
+      ...(driver !== undefined ? { driver } : {}),
+      ...(rest.includes("reserve") ? { reserve: true as const } : {}),
+      ...(executor !== undefined ? { executor } : {}),
+    });
+  }
+  return rows;
+}
+
 export function formatTask(a: AdmittedTask, driver?: string): string {
   const row = [a.id, a.model, a.effort, a.repo, a.workflow ?? "-", a.difficulty ?? "-", a.kind];
   if (a.resume !== undefined) {

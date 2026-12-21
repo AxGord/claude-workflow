@@ -38,6 +38,7 @@ import { activeParents, askStanding, askStandingNote, staleNote } from "./stale.
 import { scopeVerdict } from "./session-scope.js";
 import { ownerPid } from "./owner-pid.js";
 import { HANDBACKS_KEY } from "./handback.js";
+import { MODULE_DISPATCH_KEY } from "./module-dispatch.js";
 import {
   dispatcherHandoffOf,
   RESUME_TOOL,
@@ -758,7 +759,7 @@ export function registerTools(
             .string()
             .optional()
             .describe(
-              "Agent performing this action. For tasks under an opted-in dispatcher, pass the dispatcher linked to the active campaign.",
+              "Agent performing this action. For tasks under an opted-in dispatcher, pass the dispatcher linked to the active campaign (`workflow-module` in module mode, where the plan pane module starts them).",
             ),
           parent_session_id: z
             .string()
@@ -867,6 +868,10 @@ export function registerTools(
         if (args.key === STATUS_ROUTES_KEY && !Object.hasOwn(status.context, args.key))
           return {
             content: [{ type: "text", text: formatRoutes(status.availableTransitions) }],
+          };
+        if (args.key === MODULE_DISPATCH_KEY && !Object.hasOwn(status.context, args.key))
+          return {
+            content: [{ type: "text", text: JSON.stringify(engine.moduleDispatchPlan(sid)) }],
           };
         if (args.key !== undefined)
           return {
@@ -1613,7 +1618,8 @@ export function registerTools(
         "`driver` (the agent that drives the session or its active dispatcher campaign) or another " +
         "(`worker`, `decider`, `reviewer`, ...), which never replaces the driver. Omitted: the first agent linked to a session is its driver, " +
         "and on a session of a `driver:` workflow a different agent linked later is a worker; a spawner of a driver (the dispatcher) passes `driver`, " +
-        "a driver linking its worker onto the task session passes `worker`. After linking a dispatcher, wake it with SendMessage before it starts work. Every agent linked stays in the session history, so " +
+        "a driver linking its worker onto the task session passes `worker`. After linking a dispatcher, wake it with SendMessage before it starts work. " +
+        "`workflow-module` (not an agent id) links the plan pane module as the driver of a dispatching session in module mode (WF_DISPATCHER=module); the engine refuses it anywhere else. Every agent linked stays in the session history, so " +
         "the ledger's spend sums a respawned worker's earlier agents too. Each call is also recorded with its time, the parent's state and the stage that state spawns on, " +
         "so the ledger splits the spend per agent and stage (a worker linked again for a fix round splits at the call).",
       annotations: ENGINE_STATE_ONLY,
@@ -1624,7 +1630,7 @@ export function registerTools(
             .string()
             .min(1)
             .describe(
-              "The Agent tool's id of that sub-agent ('a' and hex, e.g. a15bb6b2a76ef441c)",
+              "The Agent tool's id of that sub-agent ('a' and hex, e.g. a15bb6b2a76ef441c), or `workflow-module` for a dispatching session in module mode",
             ),
           role: z
             .string()

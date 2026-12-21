@@ -118,6 +118,7 @@ import {
   deadAfterDueLines,
   lessonsEvery,
   owedDueLines,
+  parseAdmittedRows,
   pickSummaryWindow,
   pickWindowText,
   planPick,
@@ -147,12 +148,25 @@ import {
   DISPATCHER_AGENT_KEY,
   DISPATCHER_CALL_KEY,
   DRIVER_CALL_KEY,
+  MODULE_DISPATCHER_ID,
   SPAWN_DEPTH_ENV,
+  dispatcherMode,
   dispatcherOn,
+  driverSpawn,
   renderDispatcherCall,
   renderDriverCall,
   resolveDriverRef,
+  type DispatcherMode,
+  type DriverSpawn,
 } from "./driver.js";
+import {
+  DRIVER_SPAWN_CLAIM_KEY,
+  DRIVER_SPAWN_CLAIM_MS,
+  DRIVERS_RESPAWNED_KEY,
+  moduleStartOf,
+  type ModuleDispatchPlan,
+  type ModuleTask,
+} from "./module-dispatch.js";
 import { currentStep, linkedAgentLines, type IsRoute } from "./agent-link.js";
 import { deliveryLine, liveDelivery, waiterWarning, withDelivery } from "./delivery.js";
 import { currentProgress, startHeartbeat } from "./progress.js";
@@ -900,7 +914,10 @@ export class Engine {
     actor: string | undefined,
     agent: string | undefined,
   ): void {
-    if ((task || hasDriver) && (!agent || actor !== agent || !isAgentId(actor))) {
+    if (
+      (task || hasDriver) &&
+      (!agent || actor !== agent || !(isAgentId(actor) || actor === MODULE_DISPATCHER_ID))
+    ) {
       const next = agent
         ? `Ask the linked dispatcher (${agent}) to call start with its agent id as actor.`
         : `Spawn and link the dispatcher using the DRIVER block in status({ session_id: "${parent.session_id}", key: "${DISPATCHER_CALL_KEY}" }).`;
@@ -966,7 +983,28 @@ export class Engine {
       instructions,
       instructionsExist: fs.existsSync(instructions),
       spawnDepth: process.env[SPAWN_DEPTH_ENV],
+      mode: Engine._dispatcherModeOf(session, dispatcher),
     });
+  }
+
+  /**
+   * Who drives a dispatching session: its link decides (the module's id, or an agent's), else the opt-in variable as it
+   * reads now; an unset or off variable with a saved call stays the agent.
+   */
+  private static _dispatcherModeOf(session: SessionState, dispatcher: Dispatcher): DispatcherMode {
+    const linked = dispatcherHandoffOf(session)?.agent_id;
+    if (linked === MODULE_DISPATCHER_ID) return "module";
+    if (linked) return "agent";
+    return dispatcherMode(dispatcher) ?? "agent";
+  }
+
+  /** The mode of the session's active dispatcher, undefined when it runs none. */
+  public dispatcherModeOf(sessionId: string): DispatcherMode | undefined {
+    const saved = this._storage.read(sessionId);
+    if (!saved || saved.stack.length === 0) return undefined;
+    const s = this.migrateNestedDispatcher(saved);
+    const dispatcher = this._activeDispatcher(s);
+    return dispatcher ? Engine._dispatcherModeOf(s, dispatcher.definition) : undefined;
   }
 
   /** Move a legacy session-level link to its nested campaign's frame. */
@@ -1084,8 +1122,13 @@ export class Engine {
     const moved = await this._transition(sessionId, transitionName, actor, set);
     await this._clearWakeOwed(sessionId, actor, before?.context[WAKE_OWED_KEY]);
     const status = (await this.settleOwedSlot(sessionId)) ?? moved;
-    if (status.dispatcherHandoff) return status;
     const call = this._dispatcherCallLeaving(sessionId, movesBefore);
+    if (call !== undefined && this.dispatcherModeOf(sessionId) === "module") {
+      // module mode: the module needs no spawn, so the engine links it the moment main hands the session over
+      await this.linkAgent(sessionId, MODULE_DISPATCHER_ID, DRIVER_ROLE);
+      return { ...this.getStatus(sessionId), driverCall: call };
+    }
+    if (status.dispatcherHandoff) return status;
     return call === undefined ? status : { ...status, driverCall: call };
   }
 
@@ -2883,6 +2926,165 @@ export class Engine {
   }
 
   /**
+   * What the workflow module owes the dispatching session `dispatcherId` now, as data: the starts of the admitted lines,
+   * the drivers to spawn, the `tasks` entries and whether their slot is free, the parent answers to relay, the
+   * deliveries a driver may sleep through. Pure: computed from the session files on every call.
+   */
+  public moduleDispatchPlan(dispatcherId: string, now: number = Date.now()): ModuleDispatchPlan {
+    const saved = this._storage.read(dispatcherId);
+    if (!saved) throw new Error(`Session "${dispatcherId}" not found`);
+    if (saved.stack.length === 0)
+      throw new Error(`Session "${dispatcherId}" has no active workflow`);
+    const d = this.migrateNestedDispatcher(saved);
+    const frame = d.stack[d.active_frame];
+    const state = frame.current_state;
+    const active = this._activeDispatcher(d);
+    let routes: string[] = [];
+    try {
+      routes = Object.keys(this._resolveState(d, frame.workflow, state)?.transitions ?? {});
+    } catch {
+      routes = [];
+    }
+    const children = this._storage.readAll().filter(s => s.parent_session_id === dispatcherId);
+    const byTask = new Map(
+      children
+        .filter(s => s.stack.length > 0 && typeof s.context.task === "string")
+        .map(s => [s.context.task as string, s]),
+    );
+    const spawnOf = (s: SessionState): DriverSpawn | undefined => {
+      const driver = this._driverOf(s);
+      if (!driver) return undefined;
+      const instructions = resolveDriverRef(driver.prompt_ref, String(s.context.cwd));
+      const str = (v: unknown): string | undefined =>
+        typeof v === "string" && v !== "" ? v : undefined;
+      return driverSpawn(
+        {
+          driver,
+          sessionId: s.session_id,
+          task: str(s.context.task),
+          queueFile: str(s.context.queue_file) ?? str(d.context.queue_file),
+          instructions,
+          instructionsExist: fs.existsSync(instructions),
+        },
+        MODULE_DISPATCHER_ID,
+      );
+    };
+    const freed = (s: SessionState | null): boolean =>
+      !s || s.stack.length === 0 || (s.human_wait !== undefined && !s.human_wait.answer);
+    const entries = taskEntries(d.context.tasks);
+    const drivers = new Map(entries.map(e => [e.session, e.driver]));
+    const taskOf = (session: string, label: string, driver: string): ModuleTask => {
+      const s = this._storage.read(session);
+      const spawn = s && s.stack.length > 0 ? spawnOf(s) : undefined;
+      return { task: label, session, driver, freed: freed(s), ...(spawn ? { spawn } : {}) };
+    };
+    const rows = state === "dispatch" ? parseAdmittedRows(d.last_action_result?.stdout ?? "") : [];
+    const claimed = (s: SessionState): boolean => {
+      const raw = s.context[DRIVER_SPAWN_CLAIM_KEY];
+      const at = typeof raw === "string" ? Date.parse(raw) : Number.NaN;
+      return Number.isFinite(at) && now - at < DRIVER_SPAWN_CLAIM_MS;
+    };
+    const relay: { task: string; session: string; driver: string; text: string }[] = [];
+    for (const id of activeSubtree(this._storage, dispatcherId).slice(1)) {
+      const s = this._storage.read(id);
+      const text = s?.context.parent_answer;
+      if (!s || typeof text !== "string" || text.trim() === "") continue;
+      relay.push({
+        task: typeof s.context.task === "string" ? s.context.task : "?",
+        session: id,
+        driver: drivers.get(id) ?? s.agent_id ?? "",
+        text: text.trim(),
+      });
+    }
+    const deliveries: { task: string; session: string; driver: string; key: string }[] = [];
+    for (const e of entries) {
+      for (const id of activeSubtree(this._storage, e.session)) {
+        const s = this._storage.read(id);
+        const delivered = s && s.stack.length > 0 ? liveDelivery(s) : undefined;
+        if (delivered)
+          deliveries.push({
+            task: e.label,
+            session: e.session,
+            driver: e.driver,
+            key: `${id}:${delivered.at}`,
+          });
+      }
+    }
+    const respawned = d.context[DRIVERS_RESPAWNED_KEY];
+    const wake = d.context[WAKE_OWED_KEY];
+    return {
+      session: dispatcherId,
+      state,
+      ...(active ? { mode: Engine._dispatcherModeOf(d, active.definition) } : {}),
+      linked: dispatcherHandoffOf(d)?.agent_id ?? "",
+      suspended: d.suspended_at !== undefined,
+      routes,
+      wake: typeof wake === "string" ? wake : "",
+      admittedNothing: state === "collect" && d.last_action_result?.exit_code === 10,
+      start: rows.filter(r => !r.resume && !byTask.has(r.id)).map(r => moduleStartOf(r, d.context)),
+      resume: rows.flatMap(r =>
+        r.resume
+          ? [taskOf(r.resume, r.id, r.driver ?? this._storage.read(r.resume)?.agent_id ?? "-")]
+          : [],
+      ),
+      tasks: entries.map(e => taskOf(e.session, e.label, e.driver)),
+      children: children
+        .filter(s => s.stack.length > 0)
+        .map(s => {
+          const spawn = spawnOf(s);
+          const task = typeof s.context.task === "string" ? s.context.task : s.session_id;
+          const driver = s.agent_id ?? (spawn ? "-" : "main");
+          return {
+            task,
+            session: s.session_id,
+            driver,
+            freed: freed(s),
+            ...(spawn ? { spawn } : {}),
+          };
+        }),
+      spawn: children
+        .filter(
+          s =>
+            s.stack.length > 0 &&
+            !s.agent_id &&
+            !claimed(s) &&
+            !(s.human_wait !== undefined && !s.human_wait.answer),
+        )
+        .flatMap(s => {
+          const spawn = spawnOf(s);
+          const task = typeof s.context.task === "string" ? s.context.task : s.session_id;
+          return spawn ? [{ task, session: s.session_id, driver: "-", freed: false, spawn }] : [];
+        }),
+      relay,
+      deliveries,
+      respawned: typeof respawned === "string" ? respawned.split(/\s+/).filter(Boolean) : [],
+      stale: state === "collect" ? this._moduleStale(dispatcherId, drivers, now) : [],
+    };
+  }
+
+  /** The stale task episodes of `moduleDispatchPlan`, read off the watchdog's own lines. */
+  private _moduleStale(
+    dispatcherId: string,
+    drivers: ReadonlyMap<string, string>,
+    now: number,
+  ): ModuleDispatchPlan["stale"] {
+    const lines = this.staleLines(dispatcherId, true, now);
+    return lines.flatMap(line => {
+      const m =
+        /^NEEDS-PARENT task=(\S+) session=(\w+) reason=stale .*no engine call since (\S+) /.exec(
+          line,
+        );
+      if (!m) return [];
+      const [, task, session, since] = m;
+      const driver = drivers.get(session) ?? this._storage.read(session)?.agent_id ?? "-";
+      const wakeAgent = lines.some(
+        l => l.startsWith(`STALE: session ${session} `) && l.includes("wake your agent"),
+      );
+      return [{ task, session, driver, key: `${session}|${since}`, wakeAgent }];
+    });
+  }
+
+  /**
    * One `OWED-DUE:` line per ended (done or failed) queue line of the session's `queue_file` that carries
    * `on_end_tell_parent:` and has no `owed_handed:` of its own: the record is on the queue line (written by
    * `setContext` of `owed_handed`), so it outlives this session and a later dispatcher on the same queue repeats nothing.
@@ -3390,7 +3592,8 @@ export class Engine {
     agentId: string,
     role?: string,
   ): Promise<AgentStep | undefined> {
-    if (!isAgentId(agentId))
+    if (agentId === MODULE_DISPATCHER_ID) this._assertModuleLink(sessionId, role);
+    else if (!isAgentId(agentId))
       throw new Error(
         `"${agentId}" is not an agent id: link_agent takes the id the Agent tool returned for the spawned sub-agent ('a' and hex, e.g. a15bb6b2a76ef441c), never a placeholder`,
       );
@@ -3470,6 +3673,21 @@ export class Engine {
           );
     }
     return step;
+  }
+
+  /** The workflow module is linked only as the driver of a dispatching session whose opt-in names module mode. */
+  private _assertModuleLink(sessionId: string, role: string | undefined): void {
+    const saved = this._storage.read(sessionId);
+    const s = saved && saved.stack.length > 0 ? this.migrateNestedDispatcher(saved) : undefined;
+    const active = s ? this._activeDispatcher(s) : undefined;
+    if (
+      !active ||
+      (role !== undefined && role !== DRIVER_ROLE) ||
+      dispatcherMode(active.definition) !== "module"
+    )
+      throw new Error(
+        `"${MODULE_DISPATCHER_ID}" is linked only with role "driver" to a dispatching session in module mode (its dispatcher's opt-in variable set to \`module\`, e.g. WF_DISPATCHER=module)`,
+      );
   }
 
   /** A `link_agent` call now: the parent's active state and the first stage it spawns on, none for a parent that is not active. */

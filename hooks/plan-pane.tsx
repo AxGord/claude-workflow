@@ -4,6 +4,8 @@ import type { Register } from 'claude-code'
 import type { AgentSeen, AwaitingLine, BlockedLine, DaySpend, FailedLine, FailedSpend, Land, PoolCounts, PoolLine, PoolState, PoolView, QueueLine, QueueView, SessionRow, Snapshot, View } from '../types'
 import { age, awaitedOf, awaitRowToggled, dayOf, DASHBOARD, endLine, FAILED_DAYS, foldFlipped, handBackLine, LAND_DAYS, landDayToggled, movesLine, PANE_TITLE, paneTree, roleOfRow, spawnLine, stagesOfState, statusBandTree, stepped, TONE, two } from './pane-view'
 import type { Move, PaneAction, PaneEl, PaneNode } from './pane-view'
+import { MODULE_DISPATCHER_ID, driverEnded, moduleMemory, modulePass, wakeDrivers } from './module-dispatch'
+import type { DriverSpawn, ModuleIO } from './module-dispatch'
 
 const PANE = 'workflow-plan'
 const PERIOD_MS = 15000
@@ -1036,6 +1038,10 @@ async function refresh($: any, recoverWindow = true): Promise<Snapshot> {
   for (const { row, limitDueAt } of owned.owned) {
     if (limitDueAt === undefined || limitDueAt > owned.now) continue
     const key = `limit:${limitDueAt}`
+    if (row.agent === MODULE_DISPATCHER_ID) {
+      await moduleLimitWake($, row, key)
+      continue
+    }
     const command = await ownerWakeCommand($, row.id, key)
     if (command) await sendMainWake($, command, resumeDispatcher(row, row.agent, "continue after Claude usage limit"), key)
   }
@@ -1080,6 +1086,7 @@ async function refresh($: any, recoverWindow = true): Promise<Snapshot> {
   }
   await sendMainWakes($, s.sessions)
   await sendHandbacks($, s.sessions)
+  await runModulePasses($, owned.owned.map(p => p.row))
   // clear Claude Code's own status line text; the pane holds the detail
   $.ui.status(undefined)
   // last: the pool read (about 0.6 s) delays nothing above; only the caller waits for it
@@ -1187,10 +1194,10 @@ export function wakesOf(stdout: string): { agent: string; message: string }[] {
 /** The agent reads its current state, admitted lines and any held parent answers. */
 export const DISPATCH_WAKE = 'dispatch'
 
-/** An answer wake waits for the dispatcher to be back at collect or dispatch. */
+/** An answer wake waits for the dispatcher to be back at collect or dispatch. A session the workflow module drives takes its wakes in its own pass. */
 export function wakesOwed(rows: readonly SessionRow[], sentKeys: ReadonlySet<string>): { key: string; agent: string }[] {
   return rows.flatMap(r => {
-    if (r.wake === undefined || r.agent === '' || sentKeys.has(`${r.id}:${r.wake}`)) return []
+    if (r.wake === undefined || r.agent === '' || r.agent === MODULE_DISPATCHER_ID || sentKeys.has(`${r.id}:${r.wake}`)) return []
     if (r.wake.startsWith('answer:') && r.state !== 'collect' && r.state !== 'dispatch') return []
     return [{ key: `${r.id}:${r.wake}`, agent: r.agent }]
   })
@@ -1447,6 +1454,105 @@ async function sendOwedWakes($: any, sessions: readonly SessionRow[]): Promise<b
     }
   }
   return pending
+}
+
+/** The workflow MCP server as the host's MCP calls name it. */
+const WF_SERVER = 'plugin:workflow:wf'
+
+/** Module mode's memory of this module instance (src/module-dispatch.ts holds the truth; a reload loses only repeats). */
+const dispatchMemory = moduleMemory()
+/** The dispatching sessions a module pass runs on now: one pass per session at a time. */
+const passing = new Set<string>()
+/** The drivers this instance spawned, by agent id → their dispatching session, until the state files show the link. */
+const spawnedDrivers = new Map<string, string>()
+
+/** The text of a workflow tool's result; an error result throws its text. */
+function mcpText(result: any): string {
+  const text = Array.isArray(result?.content)
+    ? result.content.filter((c: any) => c?.type === 'text').map((c: any) => String(c.text)).join('\n')
+    : String(result ?? '')
+  if (result?.isError) throw new Error(text)
+  return text
+}
+
+/** The host and engine calls of a module pass over dispatching session `session`. */
+export function moduleIO($: any, session: string): ModuleIO {
+  return {
+    call: async (tool, args) => mcpText(await $.mcp.call(WF_SERVER, tool, args)),
+    spawn: async (spec: DriverSpawn) => {
+      // the host takes no effort per spawn: the agent type's own applies
+      const r = await $.agent.spawn({ prompt: spec.prompt, subagentType: spec.subagentType, model: spec.model, description: spec.description })
+      if (r?.agentId) spawnedDrivers.set(r.agentId, session)
+      return r?.agentId ? { agentId: r.agentId } : { deny: r?.deny ?? 'the host started no agent' }
+    },
+    send: async (agent, text) => (await $.session.send({ to: { agentId: agent }, text })) ?? { isDelivered: false, reason: 'no answer' },
+    now: () => Date.now(),
+    log: line => void $.ui.log(`workflow module ${session}: ${line}`),
+  }
+}
+
+/** The host's view of an agent for the restart wake: listed live, listed ended, or absent from its list. */
+async function agentStatuses($: any): Promise<((agent: string) => 'live' | 'ended' | 'absent') | undefined> {
+  const agents: { id: string; status: string }[] | undefined = await $.agent.list().catch(() => undefined)
+  if (!agents) return undefined
+  const by = new Map(agents.map(a => [a.id, a.status]))
+  return agent => {
+    const status = by.get(agent)
+    if (status === undefined) return 'absent'
+    return ['completed', 'failed', 'killed'].includes(status) ? 'ended' : 'live'
+  }
+}
+
+/**
+ * Runs the module's pass, in a timer (a spawn there counts as from no hook, at depth 1), on each dispatching session of
+ * this conversation the workflow module drives: first the restart wake of drivers the host no longer lists, then the pass.
+ */
+async function runModulePasses($: any, rows: readonly SessionRow[]): Promise<void> {
+  const mine = rows.filter(r => r.agent === MODULE_DISPATCHER_ID && r.parent === '' && !passing.has(r.id))
+  if (mine.length === 0) return
+  const statusOf = await agentStatuses($)
+  for (const row of mine) {
+    passing.add(row.id)
+    const scheduled = await scheduleWake($, async () => {
+      const io = moduleIO($, row.id)
+      try {
+        if (statusOf) await wakeDrivers(io, row.id, dispatchMemory, statusOf, 'continuing after a restart')
+        const moves = await modulePass(io, row.id, dispatchMemory)
+        if (moves.length > 0) io.log(`took ${moves.join(', ')}`)
+      } catch (err) {
+        io.log(String(err).split('\n')[0] ?? '')
+      } finally {
+        passing.delete(row.id)
+      }
+    })
+    if (!scheduled) passing.delete(row.id)
+  }
+}
+
+/** A Claude usage limit has reset for a session the module drives: it wakes every running driver itself, then confirms the wake. */
+async function moduleLimitWake($: any, row: SessionRow, key: string): Promise<void> {
+  const command = await ownerWakeCommand($, row.id, key)
+  if (!command) return
+  await scheduleWake($, async () => {
+    const token = await runWakeCommand($, command('claim'))
+    if (!token) return
+    const prepared = await runWakeCommand($, command('prepare', token))
+    let woken = false
+    if (prepared === 'ok' || prepared?.startsWith('ok\n')) {
+      await wakeDrivers(moduleIO($, row.id), row.id, moduleMemory(), () => 'absent', 'continuing after the Claude usage limit reset', true).catch(() => 0)
+      woken = true
+    }
+    await finishWake($, command, token, woken)
+  })
+}
+
+/** The dispatching session the module drives for driver `agent`: its own spawn, else the state files' link. */
+function moduleDriverSession(rows: readonly SessionRow[], agent: string): string | undefined {
+  const spawned = spawnedDrivers.get(agent)
+  if (spawned) return spawned
+  const task = rows.find(r => r.agent === agent && r.parent !== '')
+  const parent = task ? rows.find(r => r.id === task.parent) : undefined
+  return parent?.agent === MODULE_DISPATCHER_ID ? parent.id : undefined
 }
 
 async function queueCli($: any): Promise<string | undefined> {
@@ -1708,6 +1814,35 @@ export const register: Register = on => {
     } finally {
       await finishWake($, command, token, delivered)
     }
+  }).catch(($, e, next) => (next.called ? undefined : next(e)))
+
+  // A driver the workflow module drives reports to the module, not to main: its one line needs nothing the engine has
+  // not recorded already (what main must hear is a hand-back), so the report is taken and the next pass frees its slot.
+  on('agent.report', async ($, e, next) => {
+    const s = await read($, snap)
+    const session = moduleDriverSession(s?.sessions ?? [], e.agentId)
+    if (!session) return next(e)
+    const line = e.text.trim().split('\n').at(-1) ?? ''
+    await $.ui.log(`workflow module ${session}: driver ${e.agentId} ${e.status}: ${line.slice(0, 200)}`)
+    await scheduleWake($, async () => {
+      const io = moduleIO($, session)
+      try {
+        await driverEnded(io, session, e.agentId, e.status, dispatchMemory)
+      } catch (err) {
+        io.log(String(err).split('\n')[0] ?? '')
+      }
+      if (!passing.has(session)) {
+        passing.add(session)
+        try {
+          await modulePass(io, session, dispatchMemory)
+        } catch (err) {
+          io.log(String(err).split('\n')[0] ?? '')
+        } finally {
+          passing.delete(session)
+        }
+      }
+    })
+    return { consumed: 'the workflow module drives this task' }
   }).catch(($, e, next) => (next.called ? undefined : next(e)))
 
   on('session.start', async ($, e, next) => {

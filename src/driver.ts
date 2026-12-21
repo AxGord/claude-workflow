@@ -81,6 +81,26 @@ export function driverPrompt(i: DriverCallInput): string {
   ].join("\n");
 }
 
+/** The driver's spawn as data: what the workflow module passes to the host's agent spawn in module mode. */
+export interface DriverSpawn {
+  readonly model: string;
+  readonly effort: string;
+  readonly subagentType: string;
+  readonly description: string;
+  readonly prompt: string;
+}
+
+/** The same call `renderDriverCall` prints, as data; `spawner` is appended to the prompt as `SPAWNER_DISPATCHER=<id>`. */
+export function driverSpawn(i: DriverCallInput, spawner?: string): DriverSpawn {
+  return {
+    model: i.driver.model,
+    effort: i.driver.effort,
+    subagentType: i.driver.agent_type ?? DEFAULT_DRIVER_AGENT_TYPE,
+    description: `drive ${i.task ?? i.sessionId}`,
+    prompt: driverPrompt(i) + (spawner ? `\nSPAWNER_DISPATCHER=${spawner}` : ""),
+  };
+}
+
 /** The block `start` appends: the Agent call to copy, then the link. */
 export function renderDriverCall(i: DriverCallInput): string {
   const prompt = driverPrompt(i)
@@ -118,10 +138,35 @@ export const SPAWN_DEPTH_NEEDED = 4;
 
 const OFF_VALUES = new Set(["", "0", "false", "off", "no"]);
 
+/** The value of a dispatcher's `env` variable that runs it as the plan pane module instead of an agent. */
+export const MODULE_MODE_VALUE = "module";
+
+/**
+ * The actor and linked "agent" of a dispatching session run by the workflow module (the plan pane module of the owning
+ * conversation): not an agent id, so nothing ever sends it a message; the engine accepts it only where module mode is on.
+ */
+export const MODULE_DISPATCHER_ID = "workflow-module";
+
+/** Who drives a `dispatcher:` workflow's `dispatch` and `collect`: a dispatcher agent, or the workflow module. */
+export type DispatcherMode = "agent" | "module";
+
+/**
+ * The mode a `dispatcher:` block is in force with: undefined when off (its `env` holds an off value); `module` when the
+ * variable holds `module`; else `agent` (no `env` = always the agent).
+ */
+export function dispatcherMode(
+  d: Dispatcher,
+  env: NodeJS.ProcessEnv = process.env,
+): DispatcherMode | undefined {
+  if (d.env === undefined) return "agent";
+  const value = (env[d.env] ?? "").trim().toLowerCase();
+  if (OFF_VALUES.has(value)) return undefined;
+  return value === MODULE_MODE_VALUE ? "module" : "agent";
+}
+
 /** Whether a `dispatcher:` block is in force: no `env` = always; else that variable holds anything but an off value. */
 export function dispatcherOn(d: Dispatcher, env: NodeJS.ProcessEnv = process.env): boolean {
-  if (d.env === undefined) return true;
-  return !OFF_VALUES.has((env[d.env] ?? "").trim().toLowerCase());
+  return dispatcherMode(d, env) !== undefined;
 }
 
 export interface DispatcherCallInput {
@@ -133,6 +178,36 @@ export interface DispatcherCallInput {
   readonly instructionsExist: boolean;
   /** What this process sees in `SPAWN_DEPTH_ENV`. */
   readonly spawnDepth: string | undefined;
+  /** `module`: the workflow module drives the session, the block names no agent. Absent: the agent. */
+  readonly mode?: DispatcherMode;
+}
+
+/**
+ * The block of a dispatching session in module mode: the workflow module of the owning conversation drives `dispatch`
+ * and `collect` from the moment the session leaves `after`, so main spawns, links and wakes nothing; what main still owes
+ * is the hand-backs, which reach it as engine records.
+ */
+export function renderModuleDispatcherCall(i: DispatcherCallInput): string {
+  const d = i.sessionId;
+  const disp = i.dispatcher;
+  const when = disp.after
+    ? `once it has left \`${disp.after}\` (the states up to it are yours)`
+    : "from here on";
+  return [
+    "---",
+    `DISPATCH MODULE${disp.env ? ` (${disp.env}=${MODULE_MODE_VALUE})` : ""}: ${when} this session is driven by this conversation's workflow module (the plan pane module), not by an agent and not by you. Spawn no dispatcher, link nothing, send it nothing, and take no transition of ${d} at \`dispatch\` or \`collect\`.`,
+    `The engine links the module itself (as \`${MODULE_DISPATCHER_ID}\`) when the session leaves that state; a session that left it before (or one an agent drove: the switch-over) is linked by one \`link_agent({session_id: "${d}", agent_id: "${MODULE_DISPATCHER_ID}", role: "driver"})\`. The module starts each admitted task (actor \`${MODULE_DISPATCHER_ID}\`), spawns and links its driver from the task's \`driver_call\`, takes the drivers' one-line reports itself (they never reach you), frees the slots, relays your recorded \`parent_answer\`s and wakes the drivers after a restart or a Claude usage limit.`,
+    "It runs only while this conversation's Claude Code window is open: with the window closed nothing is dispatched, and the run goes on when it opens again.",
+    "The ENGINE records every hand-back when it arises (a stable id each, on this session's `handbacks`), and the plan pane delivers each ONCE as a prompt `Workflow hand-back <id> (recorded by the engine; no dispatcher relays it)`: acknowledged only after the host took it. What each asks of you:",
+    '- `NEEDS-PARENT task=<ID> session=<P> …` (a driver\'s question, a stale or held task, an unanswered question, or a notice of the module) → `context_set({session_id: <its session=>, key: "parent_answer", value: "<route or decision>"})`, a route only from `status({session_id: <its session=>, key: "routes"})`; the module relays it to the driver;',
+    "- `LESSONS lands=<n> …` + the lands' LANDED or CLOSED lines → treat each as the `collect` prompt says for a landed task (`status` shows it);",
+    `- \`HANDOVER session=… state=<s> …\` → a state the module does not drive (a pause, a failed pick, the cross-check, the report): yours; once you bring ${d} back to \`dispatch\` or \`collect\`, the module carries on by itself;`,
+    "- `OWED task=<ID> …` → do the queue line's `on_end_tell_parent` step; `DEAD-AFTER task=<ID> after=<ids>: …` → `queue_edit` its `after:`;",
+    '- `CODEX-WAIT task=<ID> session=<P> …` → informational; `context_set({session_id: P, key: "parent_answer", value: "retry"})` retries at once;',
+    "- `REPORT task=<ID> session=<P> see=<file>` → read the file and tell the user; nothing to answer;",
+    "- `AWAITING task=<ID> session=<P> question=…` → ask the user, then `answer({session_id: P, route, text: <the user's words verbatim>})`; the next pick resumes the line.",
+    "A queue write or a raised window needs no message: the engine picks it and the module starts what was admitted. A driver line that reaches you anyway is informational.",
+  ].join("\n");
 }
 
 /** The dispatcher's prompt, exactly as the Agent call takes it. */
@@ -155,6 +230,7 @@ export function dispatcherPrompt(i: DispatcherCallInput): string {
 
 /** The block `start` appends (and the reply that leaves `after` repeats): the Agent call to copy, the link, what comes back. */
 export function renderDispatcherCall(i: DispatcherCallInput): string {
+  if (i.mode === "module") return renderModuleDispatcherCall(i);
   const d = i.sessionId;
   const disp = i.dispatcher;
   const prompt = dispatcherPrompt(i)

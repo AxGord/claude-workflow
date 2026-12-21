@@ -134,6 +134,7 @@ test.skipIf(!claudeAvailable)(
         "hooks.json",
         "plan-pane.tsx",
         "pane-view.ts",
+        "module-dispatch.ts",
         "workflow-limit-stop.mjs",
         "hook-lib.mjs",
       ]) {

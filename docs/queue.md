@@ -1361,6 +1361,34 @@ For each LESSONS line, follow the `collect` prompt for a landed task.
 
 Not verified by a live run yet: a `SendMessage` between two dispatchers. A live probe verified where a task driver's report goes while the dispatcher has handed back (a second task's LANDED reached the dispatcher while a NEEDS-PARENT was open) and a spawn at the fourth level.
 
+#### Module mode (`WF_DISPATCHER=module`, opt-in)
+
+The dispatcher agent's work is mechanical, so with `WF_DISPATCHER=module` no dispatcher agent runs: the plan pane module of the main conversation's window does it in code. Any other "on" value keeps the agent. Module mode is opt-in until a campaign has proven it; the agent path stays as it is.
+
+**What runs where**
+
+- The engine links the module, as the pseudo agent id `workflow-module`, when the session leaves the `after` state (bundled: `plan_queue`). `start` and that `transition` answer with a `DISPATCH MODULE` block in place of the DRIVER block: main spawns nothing. A session that left `after` before the switch is linked by one `link_agent({session_id: D, agent_id: "workflow-module", role: "driver"})`; the engine refuses that id unless `WF_DISPATCHER=module`.
+- The engine says what is due as data: `status({session_id: D, key: "module_dispatch"})` is a JSON plan (the lines the last pick admitted, the task sessions with their drivers, the ones whose slot is free, the drivers to spawn, the parent answers to relay, the wakes owed).
+- The module runs a pass on each refresh of the pane (every 15 s, and when a driver reports) through the same workflow tools an agent would call (`$.mcp.call`), plus the host's agent spawn and message:
+  - at `dispatch`: `start` of each admitted line with `actor: "workflow-module"`, then the task's driver spawned from its own `driver:` block (`SPAWNER_DISPATCHER=workflow-module` appended) and linked, then `dispatched` with `tasks`;
+  - at `collect`: `slot_free` with the rest of `tasks` once a task session has ended or stands at an unanswered human wait (the slot comes from the engine's state, not from a driver's line), `refill` for a raised window, `stalled` when nothing runs and the last pick admitted nothing;
+  - a task past the stale window (the watchdog's `reason=stale` episode) gets its driver pinged once per episode, with the dispatcher agent's ping (`wake your agent` when its worker went silent); a refused ping respawns the driver as below;
+  - a parent answer (`parent_answer`) goes to the driver as `MAIN DECISION (quoted, the main conversation's own word): task=<ID>: <answer>`, then the key is cleared; a task resumed from a human wait gets a `Continue` message.
+- A driver delivers each report by one `SubagentHandback` when its dispatcher is `workflow-module`; the module takes it from the host (`agent.report`), so main sees none. What main must hear is already an engine hand-back (`handbacks`), delivered by the pane as in agent mode; what the module cannot do (a refused start, a driver it cannot reach) becomes one too.
+- Effort: the host's spawn takes no effort, so a driver runs at its agent type's own (`agents/driver.md`), not at the `driver:` block's `effort`.
+- Spend: a module-mode task names `workflow-module` as its `dispatcher_agent`; the ledger's spend never counts it as an agent (it is code, with no transcript), so a land's agent count and cost are its real agents'.
+
+**Only while the window is open.** Module code runs inside the main conversation's Claude Code window. With that window closed nothing dispatches: running drivers go on, but no slot is freed, no line starts and no answer is relayed until it is open again; the session and its queue lose nothing meanwhile.
+
+**Restarts, limits and stopped drivers**
+
+- After a restart the module wakes, once, each driver of a running task that the host no longer lists; a driver that cannot be reached is spawned again once (`drivers_respawned`), the second time it is a hand-back for main. After a Claude usage limit resets, the module wakes every running driver.
+- A driver the user stopped (stopping background agents) is never spawned again: the host refuses messages to it, and the module hands the task to main.
+
+**Host facts this rests on** (verified live on Claude Code 2.1.354 in a scratch session): a plugin's spawns are not held by the session's start cap (109 spawns from a timer, none refused; the concurrent cap is 64); a spawn after the user stopped the background agents succeeds, while a message to a stopped agent is refused; a plugin-spawned agent's permission prompt appears in main's window, labelled with the plugin, and the agent waits for it.
+
+**Switching an in-flight run over:** at a quiet moment (no driver mid-step is safest), set `WF_DISPATCHER=module` and restart Claude Code. Then link the module with the `link_agent` call above, or start a new batch run. The old dispatcher agent ends with the restart; drivers the restart ended are woken or spawned again by the module.
+
 #### Agent types
 
 The plugin ships four subagent types in `agents/`:

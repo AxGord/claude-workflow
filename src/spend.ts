@@ -8,6 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { turnUsd } from "./calibration.js";
+import { MODULE_DISPATCHER_ID } from "./driver.js";
 import type { LedgerAgentSpend, LedgerEntry, LedgerParentSpend, LedgerSpend } from "./ledger.js";
 import type { AgentLink, SessionState } from "./types.js";
 
@@ -48,7 +49,11 @@ export function subtreeOf(root: SessionState, all: readonly SessionState[]): Ses
   return out;
 }
 
-/** Every agent id the task's sessions name (every agent ever linked, context keys), de-duplicated: an agent named twice is read once, so each turn is summed once. */
+/**
+ * Every agent id the task's sessions name (every agent ever linked, context keys), de-duplicated: an agent named twice
+ * is read once, so each turn is summed once. The workflow module (`dispatcher_agent` of a module-mode task) is code,
+ * not an agent: it has no transcript and spends nothing, so it is never counted.
+ */
 export function agentsOf(sessions: readonly SessionState[]): string[] {
   const ids = new Set<string>();
   for (const s of sessions) {
@@ -57,6 +62,7 @@ export function agentsOf(sessions: readonly SessionState[]): string[] {
     for (const l of s.agent_links ?? []) ids.add(bareId(l.agent_id));
     for (const id of contextAgents(s.context)) ids.add(id);
   }
+  ids.delete(MODULE_DISPATCHER_ID);
   return [...ids];
 }
 

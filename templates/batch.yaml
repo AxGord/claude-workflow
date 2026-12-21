@@ -17,6 +17,9 @@ max_transitions: 100000
 # Unset, nothing here applies: the main conversation dispatches as the prompts below say. An environment
 # variable, not a queue header key: `start` answers before a queue file is known, and the nesting depth the
 # agent needs (CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=4) is set in the same place. A heir inherits the block.
+# WF_DISPATCHER=module: no dispatcher agent; the engine links the plan pane module (`workflow-module`) on leaving
+# `plan_queue`, and the module drives `dispatch` and `collect` from status key `module_dispatch`, only while
+# main's window is open (docs/queue.md § "Module mode").
 dispatcher:
   model: haiku
   effort: medium

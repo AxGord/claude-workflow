@@ -59,7 +59,7 @@ function terminalWakeTest(name: string, dispatcher: boolean): void {
         fs.cpSync(entry, path.join(plugin, entry), { recursive: true });
       }
       fs.mkdirSync(path.join(plugin, "hooks"));
-      for (const name of ["plan-pane.tsx", "pane-view.ts"]) {
+      for (const name of ["plan-pane.tsx", "pane-view.ts", "module-dispatch.ts"]) {
         fs.copyFileSync(path.join("hooks", name), path.join(plugin, "hooks", name));
       }
       fs.writeFileSync(
