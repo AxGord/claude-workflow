@@ -164,6 +164,20 @@ replaced whole, not merged key by key; new states are added). `initial`, `max_tr
   run on the merged result.
 - Without `extends`, `initial` and `states` are required.
 
+**`master` is the old name of `entry`.** The bundled entry workflow (`start()` with no arguments)
+was called `master`. Until a later major release removes the alias, the old name resolves to
+`entry` in every place a workflow is named:
+
+- `extends: master` and `sub_workflow: master`, and `start({ workflow: "master" })`.
+- A project or global file whose `name` is `master` (usually `master.yaml`): it loads as an
+  override of `entry`, so `extends: entry` inside it inherits the bundled one.
+- A saved session whose stack holds `master` (`master @ run_project_sub`): it resumes as `entry`.
+
+Each use logs one deprecation line naming `entry`, once per process per source (a file, a lookup),
+never per call. `entry.yaml` and `master.yaml` in ONE directory is a load error naming both
+files and neither loads: the bundled `entry` runs until one is removed. Files in different
+tiers follow the usual order: the project tier over the global one over the bundled one.
+
 **The engine's brief rules survive a replaced state.** A bundled prompt that spawns a worker or a
 reviewer names the engine's protocol rules for that agent (waits in the foreground, the `DELIVERED`
 hand-back line) as a block: `{{rules.worker_waits}}`, `{{rules.reviewer_waits}}`. The loader expands

@@ -170,22 +170,22 @@ The engine only helps when the agent actually starts a workflow. Add this to you
 
 ## Mode 1 — one task at a time
 
-With the snippet, `start()` with no arguments opens the bundled `master` workflow. It does no work: it reads your message and routes to the workflow that fits (`bug-fix`, `coding`, `new-feature`, `explore`, `planning`, `code-review`, ... — the table in [Concepts](/concepts#bundled-workflows)). From then on the agent gets one prompt per step and moves on by calling `transition`.
+With the snippet, `start()` with no arguments opens the bundled `entry` workflow (named `master` in earlier releases; the old name still works, deprecated). It does no work: it reads your message and routes to the workflow that fits (`bug-fix`, `coding`, `new-feature`, `explore`, `planning`, `code-review`, ... — the table in [Concepts](/concepts#bundled-workflows)). From then on the agent gets one prompt per step and moves on by calling `transition`.
 
 What happened in a scratch project, on the message "the login page crashes with a null error when the password is empty":
 
-1. The agent called `start()`. The answer began `SESSION: e1477cd2` / `master @ route` and carried the routing prompt (the routing rules and the list of the workflows).
-2. It chose `bug_fix` (a concrete symptom is a bug), and one `transition` later the answer was the first prompt of `bug-fix`: `[0] master @ run_bug_fix (waiting)`, `[1] bug-fix @ classify ← ACTIVE`, "Classify the bug before proceeding", with the transitions it may take (`visual`, `logic`).
+1. The agent called `start()`. The answer began `SESSION: e1477cd2` / `entry @ route` and carried the routing prompt (the routing rules and the list of the workflows).
+2. It chose `bug_fix` (a concrete symptom is a bug), and one `transition` later the answer was the first prompt of `bug-fix`: `[0] entry @ run_bug_fix (waiting)`, `[1] bug-fix @ classify ← ACTIVE`, "Classify the bug before proceeding", with the transitions it may take (`visual`, `logic`).
 
-You see this as the agent's own messages; the session also shows in the plan pane (`/wf-plan`, its Sessions tab is the tree of `master` → `bug-fix`) and on the dashboard at `http://localhost:3100` (a live map of the workflow, the current state highlighted). See [Dashboard and plan pane](/dashboard). The route and the two answers above are the real output of a scratch run; the pane and the dashboard were not looked at for this page.
+You see this as the agent's own messages; the session also shows in the plan pane (`/wf-plan`, its Sessions tab is the tree of `entry` → `bug-fix`) and on the dashboard at `http://localhost:3100` (a live map of the workflow, the current state highlighted). See [Dashboard and plan pane](/dashboard). The route and the two answers above are the real output of a scratch run; the pane and the dashboard were not looked at for this page.
 
-To pick the workflow yourself, name it: ask "run the bug-fix workflow on this", or have the agent call `start({ workflow: "bug-fix" })`. A workflow of your own (below) is also listed in `master`'s routing prompt as a project workflow, so a message that matches its description starts it.
+To pick the workflow yourself, name it: ask "run the bug-fix workflow on this", or have the agent call `start({ workflow: "bug-fix" })`. A workflow of your own (below) is also listed in `entry`'s routing prompt as a project workflow, so a message that matches its description starts it.
 
 ## Mode 2 — a queue of tasks
 
 When there are many independent tasks, write them to a queue instead of working one by one. A queue is a YAML file, `.claude/batch/<name>.yaml`.
 
-The bundled `batch` workflow (master routes a "do all of these" message to it, or ask for it by name):
+The bundled `batch` workflow (entry routes a "do all of these" message to it, or ask for it by name):
 
 - admits lines into a window;
 - starts one `batch-task` session per line, each run by a cheap driver agent that has a worker and a reviewer do the work in a worktree and lands the result;
@@ -284,7 +284,7 @@ states:
   # ... publish_failed, cancelled, published, finish and failed ...
 ```
 
-The engine's own loader accepted it (a `Loader` over the bundled templates plus that directory: 22 workflows, `release` among the project's own), and a later `start()` in the same project listed it in `master`'s routing prompt (`Available workflows: - release — Release the npm library: ...`).
+The engine's own loader accepted it (a `Loader` over the bundled templates plus that directory: 22 workflows, `release` among the project's own), and a later `start()` in the same project listed it in `entry`'s routing prompt (`Available workflows: - release — Release the npm library: ...`).
 
 Not checked: running `release` itself (its `npm` steps need a real package), and what an interactive session shows when the Write tool asks for permission.
 
@@ -368,7 +368,7 @@ wf-trust --list                  # what is approved (projects and files)
 wf-trust --revoke <project dir | hash prefix>   # withdraw one
 ```
 
-Until a project is trusted its file with exec/fetch states is left out of the load (a bundled workflow of the same name, `master` for one, runs instead), and `list` and `start` say so in one sentence naming the project and both ways to fix it.
+Until a project is trusted its file with exec/fetch states is left out of the load (a bundled workflow of the same name, `entry` for one, runs instead), and `list` and `start` say so in one sentence naming the project and both ways to fix it.
 
 How the engine reads Claude Code's answer:
 

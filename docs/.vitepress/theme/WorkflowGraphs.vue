@@ -9,12 +9,12 @@ import { computed, onMounted, ref } from "vue";
 import { workflowClick, workflowViewHtml } from "../../../dashboard/graph.js";
 import { DASH, useDashboardCss } from "./dashboard-css";
 
-const props = withDefaults(defineProps<{ workflow?: string; picker?: boolean }>(), { workflow: "master", picker: true });
+const props = withDefaults(defineProps<{ workflow?: string; picker?: boolean }>(), { workflow: "entry", picker: true });
 
 type Definitions = Record<string, { description?: string; states: Record<string, unknown> }>;
 
 /** The workflows a reader meets first come first; the rest follow by name. */
-const FIRST = ["master", "coding"];
+const FIRST = ["entry", "coding"];
 
 const definitions = ref<Definitions | null>(null);
 const current = ref(props.workflow);

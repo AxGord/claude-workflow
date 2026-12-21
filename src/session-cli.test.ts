@@ -63,7 +63,7 @@ describe("session-cli (SessionStart hook)", () => {
         ...susp,
         pid: dead,
         stack: [
-          { workflow: "master", current_state: "route", state_visits: {}, total_transitions: 0 },
+          { workflow: "entry", current_state: "route", state_visits: {}, total_transitions: 0 },
           { workflow: "batch", current_state: "collect", state_visits: {}, total_transitions: 0 },
         ],
         active_frame: 1,
@@ -128,7 +128,7 @@ describe("session-cli (SessionStart hook)", () => {
 
     expect(text).toContain("Do NOT call start() or resume()");
     expect(text).toContain(
-      "picked up: aaaa1111 @ batch @ collect (stack: master @ route > batch @ collect)",
+      "picked up: aaaa1111 @ batch @ collect (stack: entry @ route > batch @ collect)",
     );
     expect(text).toContain("picked up: dddd4444 @ w @ s");
     expect(text).toContain("exec in flight: s — the first status() / transition()");

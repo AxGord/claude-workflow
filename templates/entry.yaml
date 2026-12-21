@@ -1,5 +1,5 @@
-name: master
-description: "Master workflow — single entry point. Analyzes task, loads knowledge skills, routes to process sub-workflows."
+name: entry
+description: "Entry workflow (formerly master) — single entry point. Analyzes task, loads knowledge skills, routes to process sub-workflows."
 initial: scan_project
 max_transitions: 100
 map: false

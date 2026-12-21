@@ -15,7 +15,7 @@ it("does not lose the master tail when starting its selected project workflow", 
     const templates = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "templates");
     const storage = new InMemoryStorage();
     const engine = new Engine(storage, new Loader(templates, cwd, null), new Executor());
-    const master = await engine.start("master", undefined, undefined, cwd);
+    const master = await engine.start("entry", undefined, undefined, cwd);
     await engine.setContext(master.sessionId, "project_workflow", "planning");
     await engine.transition(master.sessionId, "project");
 

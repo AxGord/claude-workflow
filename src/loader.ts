@@ -21,6 +21,7 @@ import { POOL_GATE_FILE } from "./pool-gate.js";
 import { isProjectSettingsFile, parseWorkflowSource } from "./model-table-source.js";
 import { modelTableErrors } from "./model-table.js";
 import { resumeErrors } from "./resume.js";
+import { ENTRY_WORKFLOW, LEGACY_ENTRY_WORKFLOW, canonicalWorkflowName } from "./entry-alias.js";
 import {
   TrustStore,
   actionStateNames,
@@ -50,6 +51,13 @@ export interface BrokenFile {
 interface BundledTier {
   readonly tier: Tier;
   readonly broken: readonly BrokenFile[];
+}
+
+const ENTRY_FILE_STEMS: ReadonlySet<string> = new Set([ENTRY_WORKFLOW, LEGACY_ENTRY_WORKFLOW]);
+
+/** The one diagnostic of a directory where two files claim the entry workflow. */
+function entryClashReason(dir: string, files: readonly string[]): string {
+  return `"${ENTRY_WORKFLOW}" is defined twice in ${dir}: ${files.join(" and ")} ("${LEGACY_ENTRY_WORKFLOW}" is the deprecated name of "${ENTRY_WORKFLOW}"): keep one of them`;
 }
 
 const OLDER_SERVER =
@@ -163,7 +171,7 @@ export class Loader {
 
   public get(name: string): WorkflowDefinition | undefined {
     this._syncTrust();
-    return this._workflows.get(name);
+    return this._workflows.get(canonicalWorkflowName(name, "a lookup by name"));
   }
 
   public getAll(): Map<string, WorkflowDefinition> {
@@ -198,7 +206,9 @@ export class Loader {
   }
 
   /** What to tell the agent about the files that failed to load (empty when none, or none named by `only`). */
-  public brokenNote(only?: string): string {
+  public brokenNote(requested?: string): string {
+    const only =
+      requested === undefined ? undefined : canonicalWorkflowName(requested, "a lookup by name");
     return this.broken()
       .filter(b => only === undefined || b.name === only)
       .map(b => `${b.file}: ${b.reason}${b.stale ? " (the last good copy keeps serving)" : ""}`)
@@ -206,7 +216,9 @@ export class Loader {
   }
 
   /** What to tell the agent about the project files left out (empty when none, or none named by `only`). */
-  public untrustedNote(only?: string): string {
+  public untrustedNote(requested?: string): string {
+    const only =
+      requested === undefined ? undefined : canonicalWorkflowName(requested, "a lookup by name");
     const left = this.untrusted().filter(u => only === undefined || u.name === only);
     if (left.length === 0 || !this._projectDir) return "";
     return (
@@ -329,18 +341,36 @@ export class Loader {
   }
 
   private _findFile(dir: string, name: string): string | null {
-    for (const ext of [".yaml", ".yml"]) {
-      const fp = path.join(dir, name + ext);
-      const parent = path.dirname(fp);
-      if (
-        dir === this._projectDir &&
-        projectOfWorkflowsDir(parent) !== parent &&
-        isProjectSettingsFile(path.basename(fp))
-      )
-        continue;
-      if (fs.existsSync(fp)) return fp;
-    }
+    // the entry workflow's file may still carry its old name: look for both, the asked one first
+    const stems = ENTRY_FILE_STEMS.has(name)
+      ? [name, ...[...ENTRY_FILE_STEMS].filter(s => s !== name)]
+      : [name];
+    for (const stem of stems)
+      for (const ext of [".yaml", ".yml"]) {
+        const fp = path.join(dir, stem + ext);
+        const parent = path.dirname(fp);
+        if (
+          dir === this._projectDir &&
+          projectOfWorkflowsDir(parent) !== parent &&
+          isProjectSettingsFile(path.basename(fp))
+        )
+          continue;
+        if (!fs.existsSync(fp)) continue;
+        // a file found under the OTHER entry name must define the entry workflow, not another one
+        if (stem === name || Loader._declaresEntry(fp)) return fp;
+      }
     return null;
+  }
+
+  private static _declaresEntry(fp: string): boolean {
+    try {
+      const declared = (
+        parseWorkflowSource(fs.readFileSync(fp, "utf-8")) as { name?: unknown } | null
+      )?.name;
+      return typeof declared === "string" && ENTRY_FILE_STEMS.has(declared);
+    } catch {
+      return false;
+    }
   }
 
   private _watchDir(dir: string): fs.FSWatcher | null {
@@ -591,7 +621,21 @@ export class Loader {
           !(hasSettings && isProjectSettingsFile(f)),
       );
 
+    // `entry` and its deprecated name `master` are one workflow: two files of one directory that
+    // both claim it are refused together, since neither is the one the user meant.
+    const entryFiles: string[] = [];
+    // The files NAMED entry and master clash whatever they declare inside.
+    const namedEntry = files.filter(f => ENTRY_FILE_STEMS.has(f.replace(/\.ya?ml$/, "")));
+    const namedClash =
+      new Set(namedEntry.map(f => f.replace(/\.ya?ml$/, ""))).size === ENTRY_FILE_STEMS.size;
+    if (namedClash) {
+      const paths = namedEntry.map(f => path.join(dir, f));
+      const reason = entryClashReason(dir, paths);
+      fail(paths[0], ENTRY_WORKFLOW, reason);
+      console.error(reason);
+    }
     for (const file of files) {
+      if (namedClash && namedEntry.includes(file)) continue;
       const fp = path.join(dir, file);
       try {
         const raw = fs.readFileSync(fp, "utf-8");
@@ -610,18 +654,38 @@ export class Loader {
           );
           continue;
         }
-        if (untrusted && actionStateNames(checked.data.states).length > 0) {
+        const written = checked.data;
+        const name = canonicalWorkflowName(written.name, `workflow file ${fp}`);
+        const base =
+          written.extends === undefined
+            ? undefined
+            : canonicalWorkflowName(written.extends, `extends in ${fp}`);
+        const def: WorkflowFile =
+          name === written.name && base === written.extends
+            ? written
+            : { ...written, name, ...(base === undefined ? {} : { extends: base }) };
+        if (name === ENTRY_WORKFLOW) {
+          entryFiles.push(fp);
+          if (entryFiles.length > 1) {
+            tier.delete(ENTRY_WORKFLOW);
+            const reason = entryClashReason(dir, entryFiles);
+            fail(entryFiles.length === 2 ? entryFiles[0] : fp, ENTRY_WORKFLOW, reason);
+            console.error(reason);
+            continue;
+          }
+        }
+        if (untrusted && actionStateNames(def.states).length > 0) {
           const hash = hashContent(raw);
           const root = projectOfWorkflowsDir(dir);
           if (!this._trust.allows(root, hash)) {
-            untrusted.push({ name: checked.data.name, file: fp, hash });
+            untrusted.push({ name: def.name, file: fp, hash });
             console.error(
               `Not loaded: ${fp} declares exec/fetch states, and ${untrustedReason(root, this._trust)}`,
             );
             continue;
           }
         }
-        tier.set(checked.data.name, { def: checked.data, file: fp });
+        tier.set(def.name, { def, file: fp });
       } catch (err) {
         console.error(`Failed to load workflow ${fp}:`, err);
         fail(fp, file.replace(/\.ya?ml$/, ""), (err as Error).message);
@@ -807,7 +871,12 @@ export class Loader {
     const errors: string[] = [];
     for (const [wfName, wf] of workflows) {
       for (const [stateName, state] of Object.entries(wf.states)) {
-        if (state.sub_workflow && !this._workflows.has(state.sub_workflow))
+        if (
+          state.sub_workflow &&
+          !this._workflows.has(
+            canonicalWorkflowName(state.sub_workflow, `sub_workflow in ${wfName}`),
+          )
+        )
           errors.push(`${wfName}/${stateName}: sub_workflow "${state.sub_workflow}" not found`);
       }
     }

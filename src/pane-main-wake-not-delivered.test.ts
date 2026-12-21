@@ -185,7 +185,7 @@ function terminalWakeTest(name: string, dispatcher: boolean): void {
           },
           active_frame: 1,
           stack: [
-            { workflow: "master", current_state: "dispatch", state_visits: { dispatch: 1 } },
+            { workflow: "entry", current_state: "dispatch", state_visits: { dispatch: 1 } },
             { workflow: "slice-dispatch", current_state: "report", state_visits: { report: 1 } },
           ],
           history: [],

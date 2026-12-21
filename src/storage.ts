@@ -4,6 +4,7 @@ import lockfile from "proper-lockfile";
 import type { SessionState } from "./types.js";
 import { CLAUDE_LIMIT_WAKE_KEY, LOCK_STALE_MS } from "./types.js";
 import { EventLog } from "./event-log.js";
+import { ENTRY_WORKFLOW, LEGACY_ENTRY_WORKFLOW, canonicalWorkflowName } from "./entry-alias.js";
 import { parseLedger, taskCostRows, type LedgerEntry } from "./ledger.js";
 import { TRUST_FILE } from "./trust.js";
 
@@ -50,7 +51,28 @@ export class Storage {
     const fp = this._filePath(sessionId);
     if (!fs.existsSync(fp)) return null;
     const raw = fs.readFileSync(fp, "utf-8");
-    return JSON.parse(raw) as SessionState;
+    return Storage._renamedWorkflows(JSON.parse(raw) as SessionState);
+  }
+
+  /** A session saved while the entry workflow was still called `master` resumes as `entry` (deprecated name, logged once). */
+  private static _renamedWorkflows(state: SessionState): SessionState {
+    const frames = state.stack;
+    if (!Array.isArray(frames) || frames.every(f => f.workflow !== LEGACY_ENTRY_WORKFLOW))
+      return state;
+    // modify's overrides are keyed by workflow name: they move with the frame, or a paused
+    // `master @ run_project_sub` loses its return route when the child ends
+    const { [LEGACY_ENTRY_WORKFLOW]: legacyOverrides, ...otherOverrides } = state.overrides ?? {};
+    return {
+      ...state,
+      stack: frames.map(f =>
+        f.workflow === LEGACY_ENTRY_WORKFLOW
+          ? { ...f, workflow: canonicalWorkflowName(f.workflow, "a saved session") }
+          : f,
+      ),
+      ...(legacyOverrides === undefined
+        ? {}
+        : { overrides: { [ENTRY_WORKFLOW]: legacyOverrides, ...otherOverrides } }),
+    };
   }
 
   public async write(sessionId: string, state: SessionState): Promise<void> {

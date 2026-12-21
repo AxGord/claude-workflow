@@ -911,7 +911,7 @@ export const START_PRIORITY_DESCRIPTION =
   "Priority level of the session's pool leases: low | normal | high | urgent. Default: the parent session's level, else the project's `.claude/workflows/settings.yaml` priority, else normal";
 
 export const WorkflowStartInputSchema = z.object({
-  workflow: z.string().optional().describe('Name of the workflow to start. Defaults to "master"'),
+  workflow: z.string().optional().describe('Name of the workflow to start. Defaults to "entry"'),
   actor: z.string().optional().describe("Identity of the agent performing this action"),
   parent_session_id: z.string().optional().describe("Parent session ID for sub-agent tracking"),
   cwd: z.string().optional().describe(START_CWD_DESCRIPTION),

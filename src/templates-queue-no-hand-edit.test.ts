@@ -48,6 +48,6 @@ describe("bundled templates and the queue-write hook", () => {
       expect(SETTABLE_HEADER_KEYS).toContain(key);
     }
     expect(plan).toContain("Never edit the queue file by hand");
-    expect(text("master.yaml")).toMatch(/`base:`, `land_test:`, through `queue_header`/);
+    expect(text("entry.yaml")).toMatch(/`base:`, `land_test:`, through `queue_header`/);
   });
 });

@@ -80,7 +80,7 @@ deletes what an older release left in `~/.claude/skills`; your edited copies and
 `/plugin uninstall workflow`.
 [Concepts](https://axgord.github.io/claude-workflow/concepts#updating-and-removing-the-skills) lists what stays.
 
-**Two ways to use it.** *One task:* with the CLAUDE.md snippet every conversation starts the `master` workflow,
+**Two ways to use it.** *One task:* with the CLAUDE.md snippet every conversation starts the `entry` workflow,
 which picks a bundled one (`bug-fix`, `coding`, `new-feature`, ...) and hands the agent one prompt at a time; a
 named one starts with `start({ workflow: "bug-fix" })` or by asking. *A queue:* for many tasks, a queue file
 plus the `batch` workflow runs one task workflow per line, several at once, each under a driver agent in
@@ -90,9 +90,12 @@ writing the YAML by hand. Step by step:
 [Getting started](https://axgord.github.io/claude-workflow/getting-started), which also covers the other
 install channels (this repository, npm, a local checkout, manual) and the CLAUDE.md snippet.
 
-When `master` waits at `run_project`, use its `modify` and `execute` instructions to run the selected
+When `entry` waits at `run_project`, use its `modify` and `execute` instructions to run the selected
 project workflow. Starting that workflow as a separate root is refused, even with `force`, so the
-master can finish its remaining steps. Child starts remain available.
+entry workflow can finish its remaining steps. Child starts remain available.
+
+`entry` was called `master` before. The old name still works (`extends: master`, a project `master.yaml`,
+a saved session) and logs a deprecation line; a later major release removes it.
 
 ## Quick start
 

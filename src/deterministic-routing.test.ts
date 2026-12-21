@@ -41,7 +41,7 @@ describe("review routing (review-size.sh)", () => {
       path.join(repo, file),
       Array.from({ length: lines }, (_, i) => `line ${i}`).join("\n") + "\n",
     );
-  const vars = (context: Record<string, unknown> = {}, root = "master") => ({
+  const vars = (context: Record<string, unknown> = {}, root = "entry") => ({
     context: { cwd: repo, ...context },
     root_workflow: root,
   });
@@ -140,7 +140,7 @@ describe("review routing (review-size.sh)", () => {
         expect(
           await route(review, {
             context: { cwd: path.join(repo, "sub") },
-            root_workflow: "master",
+            root_workflow: "entry",
           }),
         ).toBe("review_delegate");
       });

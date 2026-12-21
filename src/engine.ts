@@ -61,6 +61,7 @@ import {
 import { LEDGER_FILE, type Storage } from "./storage.js";
 import { Estimates } from "./estimate.js";
 import type { Loader } from "./loader.js";
+import { ENTRY_WORKFLOW, canonicalWorkflowName } from "./entry-alias.js";
 import type { ExecContext } from "./executor.js";
 import type { ExecPhase } from "./progress.js";
 import { Executor } from "./executor.js";
@@ -519,7 +520,7 @@ export class Engine {
     "testing",
     "reflection",
     "investigate",
-    "master",
+    "entry",
     "file-code",
     "file-review",
     "lint-review",
@@ -651,7 +652,7 @@ export class Engine {
   }
 
   public async start(
-    workflowName: string,
+    requestedName: string,
     actor?: string,
     parentSessionId?: string,
     cwd?: string,
@@ -659,6 +660,7 @@ export class Engine {
     initialContext?: Readonly<Record<string, string>>,
     forceReason?: string,
   ): Promise<StatusResult> {
+    const workflowName = canonicalWorkflowName(requestedName, "a start by name");
     if (cwd !== undefined) Engine._assertSessionCwd(cwd);
     if (priority !== undefined) PriorityLevelSchema.parse(priority);
     const initial = initialContext ?? {};
@@ -681,14 +683,14 @@ export class Engine {
         return (
           session.context.claude_code_pid === ownerPid() &&
           !session.suspended_at &&
-          frame?.workflow === "master" &&
+          frame?.workflow === ENTRY_WORKFLOW &&
           frame.current_state === "run_project" &&
           session.context.project_workflow === workflowName
         );
       });
       if (waitingMaster)
         throw new Error(
-          "start refused: master is waiting at run_project for this workflow. Call modify on the master to add the sub-workflow and execute transition, then transition execute.",
+          "start refused: entry is waiting at run_project for this workflow. Call modify on the entry session to add the sub-workflow and execute transition, then transition execute.",
         );
       const refusal = secondRootRefusal(this._storage, ownerPid(), forceReason);
       if (refusal) throw new Error(refusal);
@@ -4872,7 +4874,7 @@ export class Engine {
     state: StateDefinition,
     taskOps?: TaskOp[],
   ): Promise<StatusResult> {
-    const subName = state.sub_workflow!;
+    const subName = canonicalWorkflowName(state.sub_workflow!, "a sub_workflow");
     const wf = this._getWorkflow(session.session_id, subName);
 
     if (session.stack.length >= MAX_STACK_DEPTH) {

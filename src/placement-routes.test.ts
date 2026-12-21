@@ -14,7 +14,7 @@ type State = {
   transitions?: Record<string, string>;
 };
 const master = (): Record<string, State> =>
-  (parse(read("templates/master.yaml")) as { states: Record<string, State> }).states;
+  (parse(read("templates/entry.yaml")) as { states: Record<string, State> }).states;
 
 describe("placement routes: every moment something is learned reaches the reflect state", () => {
   it("chat has a `lesson` transition to reflect and ONE prompt line for it", () => {

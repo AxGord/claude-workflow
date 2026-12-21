@@ -24,7 +24,7 @@
 #              (the plugin serves its skills itself)
 #   wf-skills  list: every bundled skill served by the plugin
 #   path-link  the four wf-* commands the docs tell the reader to type, linked onto PATH (an install does not)
-#   mcp-*      the MCP server over stdio (the SDK's client): list, start master / batch, the README and
+#   mcp-*      the MCP server over stdio (the SDK's client): list, start entry / batch, the README and
 #              getting-started workflows (hello, ship: untrusted, then trusted) run to their ends
 #   exec-sh-off-path  a second MCP server whose PATH holds no `sh`: a workflow's exec state still runs (the engine
 #              finds the shell itself: Git for Windows' `sh.exe` on Windows, `/bin/sh` elsewhere)

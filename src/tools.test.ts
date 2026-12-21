@@ -25,11 +25,11 @@ import type { SessionState } from "./types.js";
 function makeStatus(overrides: Partial<StatusResult> = {}): StatusResult {
   return {
     sessionId: "s1",
-    stack: [{ workflow: "master", current_state: "route", state_visits: {} } as never],
+    stack: [{ workflow: "entry", current_state: "route", state_visits: {} } as never],
     activeFrame: 0,
     currentState: { prompt: "FULL ROUTING RULES", digest_on_repeat: true },
     currentStateName: "route",
-    currentWorkflow: "master",
+    currentWorkflow: "entry",
     availableTransitions: { chat: "chat" },
     prompt: "FULL ROUTING RULES",
     history: [],

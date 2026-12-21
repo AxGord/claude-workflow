@@ -6,6 +6,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { Engine, ResumeResult, StatusResult } from "./engine.js";
 import type { Modifier } from "./modifier.js";
 import type { Loader } from "./loader.js";
+import { canonicalWorkflowName } from "./entry-alias.js";
 import type { Storage } from "./storage.js";
 import {
   PriorityLevelSchema,
@@ -352,7 +353,7 @@ function syncContextEpoch(): void {
 }
 
 const START_FORCE_DESCRIPTION =
-  "A reason, to start a SECOND root session (no parent_session_id) in a process that already has an active root; without it that start is refused. A sub-agent never needs it: it passes parent_session_id. It cannot bypass the refusal of a separate root for a master waiting at run_project for the selected workflow";
+  "A reason, to start a SECOND root session (no parent_session_id) in a process that already has an active root; without it that start is refused. A sub-agent never needs it: it passes parent_session_id. It cannot bypass the refusal of a separate root for an entry session waiting at run_project for the selected workflow";
 const FORCE_DESCRIPTION =
   "Skip the PID ownership check (for cross-process operations); with `reason`, also overrides the session-scope refusal (a session outside the caller's own subtree)";
 const REASON_DESCRIPTION =
@@ -745,14 +746,14 @@ export function registerTools(
     "start",
     {
       description:
-        "Start a workflow. Returns the first prompt, session ID, and available transitions (the rules block is one line after the first start in a context; `full: true` prints it whole). An opted-in dispatcher at report, collect or dispatch with no linked agent returns its DRIVER handoff. Starting a task under an opted-in dispatcher requires the linked dispatcher's agent id as `actor`. A concurrent start of the same live task is refused. A start without parent_session_id while this process already has an active root session is refused (a sub-agent never gets a root: pass parent_session_id). When master waits at run_project, starting its selected project workflow as a separate root is refused even with force; use modify and transition execute on master.",
+        "Start a workflow. Returns the first prompt, session ID, and available transitions (the rules block is one line after the first start in a context; `full: true` prints it whole). An opted-in dispatcher at report, collect or dispatch with no linked agent returns its DRIVER handoff. Starting a task under an opted-in dispatcher requires the linked dispatcher's agent id as `actor`. A concurrent start of the same live task is refused. A start without parent_session_id while this process already has an active root session is refused (a sub-agent never gets a root: pass parent_session_id). When entry waits at run_project, starting its selected project workflow as a separate root is refused even with force; use modify and transition execute on entry. The old name master still starts entry (deprecated).",
       annotations: ENGINE_STATE_ONLY,
       inputSchema: z
         .object({
           workflow: z
             .string()
             .optional()
-            .describe('Name of the workflow to start. Defaults to "master"'),
+            .describe('Name of the workflow to start. Defaults to "entry"'),
           actor: z
             .string()
             .optional()
@@ -780,9 +781,11 @@ export function registerTools(
     (args, extra) =>
       engine.serializeSession(args.parent_session_id ? null : "start", async () => {
         try {
+          // resolved once: every later lookup of this call uses the canonical name
+          const workflow = canonicalWorkflowName(args.workflow ?? "entry", "a start by name");
           const status = await withProgress(progressOf(extra), () =>
             engine.start(
-              args.workflow ?? "master",
+              workflow,
               args.actor,
               args.parent_session_id,
               args.cwd,
@@ -795,11 +798,11 @@ export function registerTools(
             return {
               content: [{ type: "text", text: formatStatus(status, { showSessionId: true }) }],
             };
-          // No forceFullPrompt here: a digest_on_repeat initial state (master
+          // No forceFullPrompt here: a digest_on_repeat initial state (entry
           // route) digests on repeat start() calls in the same process — the
           // main ceremony saving. status() still always returns the full text.
           // a project file of the SAME name was left out (the bundled one runs instead): say so
-          const shadowed = engine.untrustedNote(args.workflow ?? "master", args.cwd);
+          const shadowed = engine.untrustedNote(workflow, args.cwd);
           const text =
             (shadowed ? `NOTE: ${shadowed}\n\n` : "") +
             (args.reply === "id"
@@ -1235,9 +1238,11 @@ export function registerTools(
     },
     async args => {
       try {
+        // stored frames carry the canonical name: compare the request in it
+        const target = canonicalWorkflowName(args.name, "a delete by name");
         const activeSessions = storage
           .readAll()
-          .filter(s => s.stack.length > 0 && s.stack.some(f => f.workflow === args.name));
+          .filter(s => s.stack.length > 0 && s.stack.some(f => f.workflow === target));
         if (activeSessions.length > 0) {
           const ids = activeSessions.map(s => s.session_id).join(", ");
           throw new Error(

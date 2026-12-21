@@ -107,7 +107,7 @@ describe("docs: the two-mode summary is mirrored", () => {
   it("README and the top of concepts carry the same paragraph, before the vocabulary", () => {
     const readme = summary("README.md");
     expect(readme).toBe(summary("docs/concepts.md"));
-    expect(readme).toContain("`master`");
+    expect(readme).toContain("`entry`");
     expect(readme).toContain("`batch`");
     expect(readme).toContain("`wf-yaml-authoring`");
     const concepts = read("docs/concepts.md");

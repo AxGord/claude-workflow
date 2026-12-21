@@ -108,13 +108,13 @@ async function mcp([clone, project, home, port, sidsFile]) {
     });
     await step("mcp-list", async () => {
       const out = await text("list");
-      for (const n of ["master", "batch", "bug-fix", "coding"])
+      for (const n of ["entry", "batch", "bug-fix", "coding"])
         must(out.includes(`  ${n} (`), `list has no workflow ${n}`);
       return `${(out.match(/^ {2}\S+ \(\d+ states\)/gm) ?? []).length} bundled workflows listed`;
     });
-    await step("mcp-start-master", async () => {
-      const sid = await started({}, "master @ route");
-      return `start() with no arguments opened master, session ${sid}`;
+    await step("mcp-start-entry", async () => {
+      const sid = await started({}, "entry @ route");
+      return `start() with no arguments opened entry, session ${sid}`;
     });
     await step("mcp-start-batch", async () => {
       const sid = await started({ workflow: "batch", force: "smoke: a second root on purpose" }, "batch @ ");
@@ -192,7 +192,7 @@ async function mcp([clone, project, home, port, sidsFile]) {
       const ids = new Set(api.map(s => s.session_id));
       for (const sid of sids) must(ids.has(sid), `GET /api/sessions lacks session ${sid}`);
       const wfs = await (await fetch(`${base}/api/workflows`)).json();
-      must(JSON.stringify(wfs).includes("master"), "GET /api/workflows lacks master");
+      must(JSON.stringify(wfs).includes("entry"), "GET /api/workflows lacks entry");
       return `GET / 200 html, /api/sessions lists ${sids.length} sessions, /api/workflows lists the workflows`;
     });
     await step("server-stderr", async () => {
@@ -370,7 +370,7 @@ async function pack([clone]) {
       "hooks/workflow-start.mjs",
       "hooks/workflow-cleanup.mjs",
       "hooks/plan-pane.tsx",
-      "templates/master.yaml",
+      "templates/entry.yaml",
       "templates/skills/architecture/SKILL.md",
       "dashboard/index.html",
       "scripts/wf-queue",

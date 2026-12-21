@@ -9,7 +9,7 @@ import { Loader } from "./loader.js";
 import { addQueueLine, editQueueLine, pickQueue, readQueue, setQueueWindow } from "./queue.js";
 import { InMemoryStorage } from "./test-helpers.js";
 
-// What an approved plan hands to execution: planning writes the task table, master's
+// What an approved plan hands to execution: planning writes the task table, entry's
 // route_execution reads the plan's `Tasks` field, enqueue_plan queues the tasks and batch runs them.
 const TEMPLATES = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "templates");
 
@@ -58,7 +58,7 @@ describe("planning: the Workflow section", () => {
 });
 
 const masterPrompt = (state: string): string =>
-  new Loader(TEMPLATES, tmp(), null).get("master")!.states[state].prompt!;
+  new Loader(TEMPLATES, tmp(), null).get("entry")!.states[state].prompt!;
 
 describe("enqueue_plan: the rules its prompt states", () => {
   const p = masterPrompt("enqueue_plan");
@@ -115,7 +115,7 @@ function plannedLines(plan: string, project: string): Record<string, unknown>[] 
     });
 }
 
-describe("master: an approved plan reaches execution", () => {
+describe("entry: an approved plan reaches execution", () => {
   let cwd: string;
   let storage: InMemoryStorage;
   let engine: Engine;
@@ -125,9 +125,9 @@ describe("master: an approved plan reaches execution", () => {
     engine = new Engine(storage, new Loader(TEMPLATES, tmp(), null), new Executor());
   });
 
-  /** master → plan → planning's design → `planned` → route_execution. */
+  /** entry → plan → planning's design → `planned` → route_execution. */
   async function approved(): Promise<string> {
-    const { sessionId } = await engine.start("master", { cwd });
+    const { sessionId } = await engine.start("entry", { cwd });
     await engine.transition(sessionId, "plan");
     await engine.transition(sessionId, "continue");
     await engine.transition(sessionId, "skip");

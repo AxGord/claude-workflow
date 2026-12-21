@@ -1,6 +1,6 @@
 #!/bin/sh
 # Project language menu for workflow skill selection (run by the engine,
-# master.yaml scan_project exec state). Facts only — the agent picks from
+# entry.yaml scan_project exec state). Facts only — the agent picks from
 # the menu per task; nothing here forces a skill load.
 #
 # CONTRACT: any failure mode must yield empty output and exit 0 — the exec

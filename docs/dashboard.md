@@ -357,7 +357,7 @@ A lane's drawing:
 
 **Which sessions are bands.**
 
-- A workflow-level `map: false` keeps a root session of that workflow with no children (a conversation, not a task) off the map. The bundled `master` and `file-review` carry it.
+- A workflow-level `map: false` keeps a root session of that workflow with no children (a conversation, not a task) off the map. The bundled `entry` and `file-review` carry it.
 - A dispatcher's child lane of such a workflow (`file-review` under `coding`) is left off too.
 - A dispatcher itself (a taskless `map: false` root with children) stays, while a tasked one is no longer a dispatcher and leaves the map with its children.
 - A workflow with no declared stations gets the states its lanes visited as columns, and one column `start` when no lane has moved.

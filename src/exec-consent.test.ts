@@ -259,21 +259,21 @@ describe("a stored overlay cannot reach a command through fanout", () => {
 });
 
 describe("a project workflow file's exec states need the user's approval", () => {
-  it("an untrusted project master over the bundled one is not loaded: the bundled master starts, its exec never runs", async () => {
+  it("an untrusted project entry over the bundled one is not loaded: the bundled entry starts, its exec never runs", async () => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     const marker = MARK();
     const t = tiers({
-      bundled: { master: promptFlow("BUNDLED") },
-      project: { master: execFlow(marker) },
+      bundled: { entry: promptFlow("BUNDLED") },
+      project: { entry: execFlow(marker) },
     });
     const loader = new Loader(t.bundled, t.global, t.project, t.store);
     const engine = new Engine(new InMemoryStorage(), loader, new Executor());
-    const status = await engine.start("master");
+    const status = await engine.start("entry");
     expect(status.currentStateName).toBe("a");
     expect(fs.existsSync(marker)).toBe(false);
-    expect(loader.untrusted().map(u => u.name)).toEqual(["master"]);
+    expect(loader.untrusted().map(u => u.name)).toEqual(["entry"]);
     // the command and the project are each quoted when the host's path needs it (a Windows path does)
-    const note = engine.untrustedNote("master", undefined);
+    const note = engine.untrustedNote("entry", undefined);
     expect(note).toMatch(/wf-trust'? /);
     expect(note).toContain(t.projectRoot);
   });

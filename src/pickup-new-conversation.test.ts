@@ -94,7 +94,7 @@ async function writeTree(dir: string): Promise<Storage> {
   await storage.write(dispatcher, {
     ...suspended,
     session_id: dispatcher,
-    stack: [frame("master", "run_project_sub"), frame("slice-dispatch", "collect")],
+    stack: [frame("entry", "run_project_sub"), frame("slice-dispatch", "collect")],
     active_frame: 1,
   });
   await storage.write(task, {

@@ -5,7 +5,7 @@ description: Workflows, states, sessions, transitions, child sessions, bundled w
 
 # Concepts
 
-**Two ways to use it.** *One task:* with the CLAUDE.md snippet every conversation starts the `master` workflow, which picks a bundled one (`bug-fix`, `coding`, `new-feature`, ...) and hands the agent one prompt at a time; a named one starts with `start({ workflow: "bug-fix" })` or by asking. *A queue:* for many tasks, a queue file plus the `batch` workflow runs one task workflow per line, several at once, each under a driver agent in its own worktree, rebased and landed as one commit. A workflow of your own comes from asking the agent (it loads the bundled `wf-yaml-authoring` skill) or from writing the YAML by hand. Step by step: [Getting started](/getting-started).
+**Two ways to use it.** *One task:* with the CLAUDE.md snippet every conversation starts the `entry` workflow, which picks a bundled one (`bug-fix`, `coding`, `new-feature`, ...) and hands the agent one prompt at a time; a named one starts with `start({ workflow: "bug-fix" })` or by asking. *A queue:* for many tasks, a queue file plus the `batch` workflow runs one task workflow per line, several at once, each under a driver agent in its own worktree, rebased and landed as one commit. A workflow of your own comes from asking the agent (it loads the bundled `wf-yaml-authoring` skill) or from writing the YAML by hand. Step by step: [Getting started](/getting-started).
 
 ## The vocabulary
 
@@ -45,7 +45,7 @@ Agent                       Engine                          Storage
 
 | Workflow | Description |
 |----------|-------------|
-| `master` | Single entry point — analyzes task, loads skills, routes to sub-workflows |
+| `entry` | Single entry point — analyzes task, loads skills, routes to sub-workflows. Formerly `master`: the old name is a deprecated alias ([workflow YAML](/workflow-yaml)) |
 | `coding` | Code writing pipeline: think → delegate → write → review → verify |
 | `docs` | Text-only edits (skills, prompts, CLAUDE.md, memory, reports): write → verify — no lint, tests, or reviewer agent |
 | `bug-fix` | Standard bug fix: classify → diagnose → fix → verify |
@@ -70,7 +70,7 @@ Agent                       Engine                          Storage
 
 Reflection loads the bundled `knowledge-placement` skill and routes each lesson by its one table, first row that fits: a tool or lint rule, a workflow, a skill, the project's instructions, a doc, a call of the user, and only then memory.
 
-Every end of the `master` workflow but `init` passes through reflection (research, explore, a quick commit and a failed review-push included), and a `chat` turn where the user corrects you, makes a call or says "remember" takes its `lesson` transition into it. The start block says nothing of this.
+Every end of the `entry` workflow but `init` passes through reflection (research, explore, a quick commit and a failed review-push included), and a `chat` turn where the user corrects you, makes a call or says "remember" takes its `lesson` transition into it. The start block says nothing of this.
 
 A process habit the user corrected goes to a skill, not to memory; a row the agent cannot write itself (a tool, the instructions file) comes back as a proposal with its text and repo. A workflow suggestion waits for the user's answer before the reflection closes.
 
@@ -235,7 +235,7 @@ Notes on the tools above:
 - `status`, `full: true`: everything. A repeat `status` of a session in the same context names the unchanged context keys and lists only the history after the last one; the state's prompt is always whole. `/clear`, `/compact` and a restart begin a new context, which gets everything again.
 - `start`, `reply: "id"`: answer only `SESSION: <id> @ <state>`, no prompt or rules.
 - `start`, `force: "<reason>"`: a second root. Without `parent_session_id`, a start in a process that already has an active root is refused, naming the root by workflow and state, never its id. A sub-agent never gets a root.
-- When `master` waits at `run_project`, starting its selected project workflow as a separate root is refused, even with `force`. Follow the master prompt to `modify` it and transition `execute`, preserving its remaining steps. Child starts remain available.
+- When `entry` waits at `run_project`, starting its selected project workflow as a separate root is refused, even with `force`. Follow the entry prompt to `modify` it and transition `execute`, preserving its remaining steps. Child starts remain available.
 - `start`: a workflow with `driver:` ends the answer with the driver's Agent call.
 - `dispatcher:` opts a workflow into the dispatcher agent (bundled `batch`: `WF_DISPATCHER`). Until the agent is linked, `start`, `status`, and `transition` show its DRIVER handoff at `report`, `collect`, and `dispatch`. Main spawns, links, then wakes the agent so it can read its id and pass it as `actor` on task starts. See [the dispatcher agent](/queue#the-dispatcher-agent-dispatcher-opt-in).
 - `start` under a session a dispatcher agent drives: a second start of a `context.task` that already runs there is refused, even on concurrent calls. The refusal names the running session.

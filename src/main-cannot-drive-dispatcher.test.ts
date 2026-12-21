@@ -168,7 +168,7 @@ function sessionId(reply: string) {
 
 async function nestedCampaign(onDisk = false) {
   const campaign = mount(onDisk);
-  const id = sessionId(await campaign.start("master", "id"));
+  const id = sessionId(await campaign.start("entry", "id"));
   await campaign.move(id, "project");
   await campaign.success("modify", {
     session_id: id,
@@ -334,7 +334,7 @@ it("returns restart pickup to master after a linked nested campaign ends", async
   await move(id, "done");
   expect(state(id)).toBe("doc_sync");
   const after = await pickup();
-  expect(after).toContain("master @ doc_sync");
+  expect(after).toContain("entry @ doc_sync");
   expect(after).not.toContain(agentId);
   expect(after).not.toContain("DISPATCHER —");
   expect(storage.read(id)?.context).not.toHaveProperty("dispatcher_call");
@@ -391,7 +391,7 @@ it("clears a saved nested dispatcher when it returns to master before restart", 
   await move(id, "done");
 
   const pickup = await pickUpSavedCampaign(id);
-  expect(pickup).toContain("master @ doc_sync");
+  expect(pickup).toContain("entry @ doc_sync");
   expect(pickup).not.toContain(agentId);
   expect(pickup).not.toContain("DISPATCHER —");
   expect(storage.read(id)?.context).not.toHaveProperty("dispatcher_call");

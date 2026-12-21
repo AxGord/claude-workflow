@@ -47,7 +47,7 @@ beforeAll(async () => {
           if (id === "\0entry")
             return `import { createApp } from "vue";
 import WG from ${JSON.stringify(COMPONENT)};
-createApp(WG, { workflow: "master" }).mount("#app");`;
+createApp(WG, { workflow: "entry" }).mount("#app");`;
           return null;
         },
         configureServer(s) {

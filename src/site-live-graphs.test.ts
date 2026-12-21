@@ -165,12 +165,12 @@ describe("the workflows the site draws (docs/public/workflows.json)", () => {
     );
   });
 
-  it("holds master and coding with their states", () => {
+  it("holds entry and coding with their states", () => {
     const all = JSON.parse(read("docs/public/workflows.json")) as Record<
       string,
       { initial: string; states: object }
     >;
-    for (const name of ["master", "coding"]) {
+    for (const name of ["entry", "coding"]) {
       expect(Object.keys(all[name].states).length).toBeGreaterThan(5);
       expect(Object.keys(all[name].states)).toContain(all[name].initial);
     }

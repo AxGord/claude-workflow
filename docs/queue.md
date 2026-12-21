@@ -116,7 +116,7 @@ The plugin's PreToolUse hook (`hooks/queue-write-gate.mjs`) denies an agent's `W
 - A queue file is a `.yaml` / `.yml` file directly in a `.claude/batch/` directory (the queue, a named queue, `<queue>.archive.yaml`), or any other existing `.yaml` / `.yml` file with a top-level `batch_size:` and `tasks:` (a queue of another repo, named by a full path).
 - Bash: a redirect onto it, `cp` / `mv` / `rm` / `touch` / `tee` / `sed -i`, `sh -c` bodies and heredocs fed to a shell. A read (`cat`, `grep`, `wf-queue <file> --header …`) passes, so do the MCP tools and `wf-queue`: they are no Edit or Write call and carry the file only as an argument.
 - A speed bump, not a sandbox. An interpreter's inline code (`node -e`, `python -c`) is not examined, because a script that reads the queue is as common as one that writes it; a path built at run time is not seen.
-- The header keys a flow needs (`base`, `review_base`, `land_test`, `record_file`, `land_branch`, `land_mode`, `merge_driver`, `sync_build`, `overlap`) are set through `queue_header` / `wf-queue --header-set`; the bundled `batch` and `master` flows do so, and a pin refuses a bundled template that tells an agent to edit a queue by hand.
+- The header keys a flow needs (`base`, `review_base`, `land_test`, `record_file`, `land_branch`, `land_mode`, `merge_driver`, `sync_build`, `overlap`) are set through `queue_header` / `wf-queue --header-set`; the bundled `batch` and `entry` flows do so, and a pin refuses a bundled template that tells an agent to edit a queue by hand.
 - A queue file the tools cannot read is repaired by the user in a terminal.
 - The hook needs a Claude Code restart.
 
@@ -461,7 +461,7 @@ The land, under the lock, by the header's `land_mode:`:
 
 `planning` writes a `## Tasks` table (`id`, `after`, `touches`, `difficulty`) with the steps under each task, and the plan's `## Workflow` section ends with a `Tasks: <N>` line (after the byte-exact Resume line the start hook reads).
 
-After approval master's `route_execution` reads it:
+After approval entry's `route_execution` reads it:
 
 - one task → the plan's execution workflow as before (`coding` fans independent files out itself);
 - two or more → `enqueue_plan` checks every `touches` path and `after`, `queue_add`s one self-contained line per task into the project's queue (`plan-<slug>` with its window set, or the queue of a project's `batch` heir), and runs `batch` or the heir. The bundled `plan_queue` resumes the handed-over queue; the pick then decides parallel or sequential by `after` / `touches` / `owner`.
@@ -1082,7 +1082,7 @@ dispatcher:
 **What the engine does when it is on**
 
 - `start` of the workflow ends its answer with a DRIVER block for the dispatcher: the Agent call, the link and wake instructions, the agent’s hand-backs, and the depth line.
-- The `transition` reply that leaves the `after` state repeats the block through an exec chain if the agent is still unlinked. At `report`, `collect`, or `dispatch`, `start`, `status`, and `transition` show only the handoff in place of the prompt. This also applies when the dispatcher is a sub-workflow of `master`.
+- The `transition` reply that leaves the `after` state repeats the block through an exec chain if the agent is still unlinked. At `report`, `collect`, or `dispatch`, `start`, `status`, and `transition` show only the handoff in place of the prompt. This also applies when the dispatcher is a sub-workflow of `entry`.
 - Read the block with `status({session_id, key: "dispatcher_call"})`. Spawn the agent, link it with role `driver`, then send it `continue`. The agent waits for that wake before reading its ID, the state prompt and any admitted lines.
 - Only the linked dispatcher can start tasks under that session. It reads `status({session_id, key: "dispatcher_agent"})` on the dispatcher session and passes that id as `actor` to each task `start`.
 - Each task session also carries `dispatcher_agent`. Linking a replacement refreshes that id. The task driver reads it to check the sender of a relayed `MAIN DECISION`.
