@@ -1,8 +1,19 @@
 // The wf-trust command's logic (src/trust-cli.ts wires it to a terminal): kept apart so a test runs it
 // with a scripted terminal. A project directory is approved once (every file in it, edits included);
-// a single file.yaml, or any target in strict mode, is approved by the hash of its exact bytes.
+// a single file.yaml, or any target in strict mode, is approved by the hash of its exact bytes. The project
+// script the bundled recon runs (`recon-facts`) is listed and approved with the workflow files.
 import fs from "node:fs";
-import { TrustStore, actionFilesIn, resolveWorkflowsDir } from "./trust.js";
+import path from "node:path";
+import {
+  RECON_HOOK_FILE,
+  TrustStore,
+  actionFilesIn,
+  hashContent,
+  hookFilesIn,
+  projectOfWorkflowsDir,
+  resolveWorkflowsDir,
+  untrustedReason,
+} from "./trust.js";
 
 function realpathOrSelf(p: string): string {
   try {
@@ -13,7 +24,7 @@ function realpathOrSelf(p: string): string {
 }
 
 const USAGE =
-  "usage: wf-trust <project | .claude/workflows | file.yaml> | --list | --revoke <project dir | hash prefix>";
+  "usage: wf-trust <project | .claude/workflows | file.yaml> | --list | --check <file> | --revoke <project dir | hash prefix>";
 
 export interface TrustIO {
   readonly interactive: boolean;
@@ -33,6 +44,22 @@ export async function runTrust(
     for (const p of projects) io.out(`project  ${p.approved_at}  ${p.dir}`);
     for (const r of rows) io.out(`${r.hash.slice(0, 12)}  ${r.approved_at}  ${r.file}`);
     return 0;
+  }
+  if (argv[0] === "--check") {
+    // The exec-side question "may this project file run?" (a workflow's hook script): the same rule a
+    // project workflow's exec states meet, asked of the file's bytes and the project its directory belongs to.
+    const file = path.resolve(argv[1] ?? "");
+    let raw: Buffer;
+    try {
+      raw = fs.readFileSync(file);
+    } catch {
+      io.out(`--check needs a readable file: ${argv[1] ?? "(none)"}`);
+      return 2;
+    }
+    const root = projectOfWorkflowsDir(path.dirname(file));
+    if (store.allows(root, hashContent(raw))) return 0;
+    io.out(untrustedReason(root, store));
+    return 1;
   }
   if (argv[0] === "--revoke") {
     const arg = argv[1] ?? "";
@@ -56,14 +83,17 @@ export async function runTrust(
     return 2;
   }
   const { dir, root, only } = resolveWorkflowsDir(argv[0]);
-  const files = actionFilesIn(dir, store, root).filter(f => only === undefined || f.file === only);
+  // The workflow files with exec/fetch states, and the project scripts a bundled workflow runs by name.
+  const files = [...actionFilesIn(dir, store, root), ...hookFilesIn(dir, store, root)].filter(
+    f => only === undefined || f.file === only,
+  );
   const pending = files.filter(f => !f.trusted);
   if (pending.length === 0) {
     const source = store.projectTrust(root);
     io.out(
       files.length === 0
-        ? `${dir}: no workflow file with exec/fetch states; nothing to approve`
-        : `${dir}: every file with exec/fetch states is already approved` +
+        ? `${dir}: no workflow file with exec/fetch states and no ${RECON_HOOK_FILE} script; nothing to approve`
+        : `${dir}: every file with exec/fetch states or a ${RECON_HOOK_FILE} script is already approved` +
             (source === "claude"
               ? " (the project's folder is trusted in Claude Code)"
               : source === "wf-trust"

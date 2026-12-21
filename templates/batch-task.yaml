@@ -1,5 +1,5 @@
 name: batch-task
-description: "One task of a `batch` queue — a child session a cheap DRIVER agent runs for the batch dispatcher (`driver:`): claim (the line's difficulty → model/effort by model_table) → project_prepare [exec: a worktree beside the repo] → work (Claude worker or Codex execute/fix) → work_check [exec: one clean commit on the branch] → sync [exec under the repo's land lock: the branch rebased onto the repo's branch (the header's merge_driver); a conflict → sync_conflict, the worker resolves the stopped rebase] → sync_rebuild [exec: the header's sync_build, until it is green on the tip] → review_scope [exec: the diff's class → the reviewer's model] → review (Claude reviewer or Codex review/verification; FIXES → work) → look_route [exec: a line with `human_gate:` not yet passed → owner_look, a human wait that frees the window slot until the owner answers go / fix / close] → project_land [exec under the repo's land lock: the header's land_mode, linear (default: rebased again when the branch moved, one commit with a `Slice: <ID>` trailer, a fast-forward) or merge (--no-ff); then the queue's land_test] → mark_done [exec: `[x]` + the record_file line] → lessons_file [exec: the agents' lesson records → queue lines / triage rows, never fails the land] → cleanup [exec] → done. The parent can take parent_fix from blocked with a brief. A project overrides project_prepare / project_land through `extends: batch-task`."
+description: "One task of a `batch` queue — a child session a cheap DRIVER agent runs for the batch dispatcher (`driver:`): claim (the line's difficulty → model/effort by model_table) → project_prepare [exec: a worktree beside the repo] → recon_route [exec: an OPTIONAL read-only recon of a line whose difficulty has a `recon` row and reaches the threshold (default 4); no row = off: the project's facts hook → a Claude or Codex recon → recon.md; proceed → recon_next → work, premise_failed / split → the parent] → work (Claude worker or Codex execute/fix) → work_check [exec: one clean commit on the branch] → sync [exec under the repo's land lock: the branch rebased onto the repo's branch (the header's merge_driver); a conflict → sync_conflict, the worker resolves the stopped rebase] → sync_rebuild [exec: the header's sync_build, until it is green on the tip] → review_scope [exec: the diff's class → the reviewer's model] → review (Claude reviewer or Codex review/verification; FIXES → work) → look_route [exec: a line with `human_gate:` not yet passed → owner_look, a human wait that frees the window slot until the owner answers go / fix / close] → project_land [exec under the repo's land lock: the header's land_mode, linear (default: rebased again when the branch moved, one commit with a `Slice: <ID>` trailer, a fast-forward) or merge (--no-ff); then the queue's land_test] → mark_done [exec: `[x]` + the record_file line] → lessons_file [exec: the agents' lesson records → queue lines / triage rows, never fails the land] → cleanup [exec] → done. The parent can take parent_fix from blocked with a brief. A project overrides project_prepare / project_land (and recon_next, to put its planner after the recon) through `extends: batch-task`."
 initial: claim
 # Allow the Codex exec chains and two parent-directed recovery rounds.
 max_transitions: 160
@@ -12,12 +12,16 @@ max_transitions: 160
 # = tests/docs only, else `code`) → `review_model` / `review_effort` (= `model_review` /
 # `effort_review`): the class's `review` entry overrides the review stage, a class without one keeps it.
 # Stage use here: execute = the first worker, fix = a fix round's worker, review = round 1, review_verify
-# = round 2 and later; plan is written for a plan step a heir adds.
+# = round 2 and later; plan is written for a plan step a heir adds; recon = the optional read-only recon
+# before the first worker. `recon` has NO range here, so the recon is off: a project turns it on with a
+# `recon` range in its settings, in Claude or Codex form. It then runs for a difficulty of 4 or more, or of
+# context `recon_min_difficulty` or more when that is set.
 # The starting values are calibrated on ONE project (154 round-1 review findings over 39 tasks): the
 # findings per band decided where a stronger plan, review or worker pays — measure your own with the
 # ledger and replace the table whole in an heir (`model_table:` in the heir replaces this one).
 model_table:
   stages:
+    recon: {}
     plan:
       1-3: sonnet high
       4-6: opus high
@@ -57,7 +61,10 @@ driver:
 # and the log dir sits beside the repo, so its review.md is `/tmp/wf-batch-logs/<ID>/review.md` (not kept).
 
 # Extension points (a heir replaces a state whole and keeps its routes):
-#   project_prepare — stdout = the worktree path alone (→ context.wt); on_success: work, on_error: prepare_failed
+#   project_prepare — stdout = the worktree path alone (→ context.wt); on_success: recon_route, on_error: prepare_failed
+#   recon_facts     — the project's facts for the recon: a replacement writes <wt>.log/facts.md and keeps its routes
+#   recon_next      — where the recon (or its being off) rejoins the task; on_success: work. A heir with its own planner
+#                     replaces it with on_success: <its planner> and routes its own prepare step to recon_route
 #   project_land    — land the task's branch and verify; "0" → mark_done, "7" → sync_conflict, else land_failed, on_timeout: land_timeout (a heir keeps these routes)
 #   work / review   — keep the executor-first instructions and the codex, codex_fix / codex, codex_verify routes
 #   blocked         — keep parent_fix and its required parent_fix_brief for parent-directed Codex fixes
@@ -105,7 +112,8 @@ states:
     timeout: 60000
     context_set:
       wt: "{{stdout}}"
-    on_success: work
+      prepare_note: "{{stderr}}"
+    on_success: recon_route
     on_error: prepare_failed
 
   prepare_failed:
@@ -119,6 +127,231 @@ states:
       retry: project_prepare
       release: released
       close: closed
+
+  recon_route:
+    station: false
+    type: exec
+    # The optional read-only recon: it runs only when the difficulty has a `recon` row in the model table (a project's
+    # settings supply it; no row, or a line with no difficulty = off, the flow is unchanged) AND the difficulty reaches
+    # the threshold: context `recon_min_difficulty`, default 4. A recon.md of an earlier run that said `proceed` below
+    # score 9 is reused. Every way on goes through `recon_next`.
+    command: |-
+      [ -n "$MODEL" ] || exit 0
+      min=4
+      case "$MIN" in '') ;; *[!0-9]*) echo "recon_min_difficulty '$MIN' is not a number: the default $min applies" >&2;; *) min=$MIN;; esac
+      case "$D" in ''|*[!0-9]*) exit 0;; esac
+      [ "$D" -ge "$min" ] || exit 0
+      if [ -s "$WT.log/recon.md" ]; then
+        h=$(head -1 "$WT.log/recon.md")
+        s=${h##*score: }
+        case "$h" in "recon: proceed score: "*) case "$s" in ''|*[!0-9]*) ;; *) [ "$s" -lt 9 ] && exit 0;; esac;; esac
+      fi
+      exit 10
+    env:
+      MODEL: "{{?context.model_recon}}"
+      D: "{{?context.difficulty}}"
+      MIN: "{{?context.recon_min_difficulty}}"
+      WT: "{{context.wt}}"
+    timeout: 10000
+    cases: { "0": recon_next, "10": recon_facts }
+    default: recon_next
+
+  recon_next:
+    station: false
+    type: exec
+    # Where every way out of the recon (off, proceed, a parent's proceed or skip) rejoins the task: a heir with its own
+    # planner replaces this state and routes `on_success` to it, so the planner is never bypassed. It repeats what the
+    # work prompt shows of the steps before it: the preparation message and the recon's first line.
+    command: |-
+      [ -z "$NOTE" ] || printf '%s\n' "$NOTE" >&2
+      if [ -n "$MODEL" ] && [ -s "$WT.log/recon.md" ]; then
+        printf '%s (read %s.log/recon.md first)\n' "$(head -1 "$WT.log/recon.md")" "$WT" >&2
+      fi
+    env:
+      NOTE: "{{?context.prepare_note}}"
+      MODEL: "{{?context.model_recon}}"
+      WT: "{{context.wt}}"
+    timeout: 10000
+    on_success: work
+    on_error: work
+
+  recon_facts:
+    station: false
+    type: exec
+    # The project's facts hook: an executable `.claude/workflows/recon-facts` in the project root. It runs in the
+    # worktree with the task id, the worktree and the queue file as arguments; its stdout is facts.md, which the
+    # recon reads first. It runs only when `wf-trust --check` allows it: the consent a project's own exec states
+    # need, since settings committed in the project can turn the recon on. No hook, or an untrusted one = a note in
+    # facts.md. A failing hook never stops the task: its exit and stderr close facts.md. The recon agent's own file
+    # is removed so an older one is never read as this run's.
+    command: |-
+      case "$TASK" in ''|*[!A-Za-z0-9._-]*) echo "refused task id: '$TASK'" >&2; exit 2;; esac
+      mkdir -p "$WT.log" "/tmp/wf-batch-logs/$TASK" || { echo "Cannot create $WT.log or /tmp/wf-batch-logs/$TASK" >&2; exit 2; }
+      rm -f "/tmp/wf-batch-logs/$TASK/recon.md"
+      facts="$WT.log/facts.md"
+      hook="$PROJECT/.claude/workflows/recon-facts"
+      if [ ! -x "$hook" ]; then
+        printf 'No facts hook (%s is not executable): read the line and the tree yourself.\n' "$hook" > "$facts"
+      elif ! "$WF_PLUGIN_ROOT/scripts/wf-trust" --check "$hook" > "$WT.log/facts.trust" 2>&1; then
+        { printf 'The facts hook %s was NOT run: this project is not trusted to run its own scripts.\n' "$hook"; cat "$WT.log/facts.trust"; } > "$facts"
+        echo "facts hook not trusted: it was not run" >&2
+      else
+        (cd "$WT" && "$hook" "$TASK" "$WT" "$QUEUE") > "$facts" 2> "$WT.log/facts.err"
+        rc=$?
+        if [ "$rc" = 0 ]; then
+          echo "facts hook: $(wc -l < "$facts" | tr -d ' ') lines" >&2
+        else
+          { printf '\n## The facts hook failed (exit %s)\n' "$rc"; tail -c 2000 "$WT.log/facts.err"; } >> "$facts"
+          echo "facts hook failed (exit $rc): the recon runs on what it wrote" >&2
+        fi
+      fi
+    env:
+      TASK: "{{context.task}}"
+      WT: "{{context.wt}}"
+      QUEUE: "{{context.queue_file}}"
+      PROJECT: "{{project_root}}"
+    timeout: 300000
+    context_set:
+      recon_brief: |-
+        You are the read-only RECON of task {{context.task}}: you read, you change nothing. Its line in {{context.queue_file}}
+        is the brief (read it there); the repo is {{context.cwd}}, the worktree {{context.wt}} (branch `batch/{{context.task}}`).
+        Read {{context.wt}}.log/facts.md FIRST: the project's facts hook collected what a script can (the task text, whether the
+        touched paths exist, the history of them since the line was added, its predecessors and siblings); do not gather those
+        again. Then read the code the line names. Answer four things:
+        1. Facts: the files and owner the change belongs to, the tests that cover them and how to run them, the traps a worker
+           would meet. Paths and names, each read and not recalled.
+        2. Premise: does what the line assumes hold on this tree (the files, names and behavior it cites exist; the defect is
+           real; nothing already landed does it)? A false premise is stated with what is true instead.
+        3. Split advice: when one worker and one commit cannot carry the line, the pieces, each one sentence with its paths.
+        4. Difficulty rescore: your own 1..10 for the work as it really is (the line says {{context.difficulty}}); 9-10 is a
+           whole-tree redesign that must be split.
+        Your recon is a text whose FIRST line is exactly `recon: proceed score: <N>` (the line can be worked as written, even
+        when your score differs), `recon: premise_failed score: <N>` (a premise is false) or `recon: split score: <N>` (it must
+        be cut first); then the sections `## Facts`, `## Premise`, `## Split advice` (`none` when proceed) and `## Difficulty`
+        (why that score). Short: a worker reads it before the code.
+    on_success: recon_executor
+    on_error: recon_missing
+
+  recon_executor:
+    station: false
+    type: exec
+    # A `codex:` row (the line opted in with `executor: codex`) takes the Codex runner; any other row the Agent spawn.
+    command: 'case "$MODEL" in codex:?*) exit 10;; esac'
+    env:
+      MODEL: "{{?context.model_recon}}"
+    timeout: 10000
+    cases: { "0": recon_spawn, "10": recon_codex }
+    default: recon_missing
+
+  recon_spawn:
+    full_on_revisit: true
+    prompt: &recon_prompt |-
+      {{stderr}}
+      Recon of {{context.task}} (read-only, before any worker; difficulty {{context.difficulty}}).
+      1. Spawn ONE recon agent: Agent, `subagent_type: "workflow:recon"` (the read-only type: no workflow tools, so it has no
+         session of its own), model {{?context.model_recon}}, effort {{?context.effort_recon}}; prompt:
+
+           {{context.recon_brief}}
+           Your recon is a FILE: write it, with the Write tool, to /tmp/wf-batch-logs/{{context.task}}/recon.md (the Write tool
+           creates the dir). Your LAST step is ONE SubagentHandback call with ONE line:
+           `RECON <proceed|premise_failed|split> score=<N> recon=/tmp/wf-batch-logs/{{context.task}}/recon.md`
+           {{rules.reviewer_waits}}
+
+      2. END your turn on this task (the recon has no session to `link_agent` to). On its notification: ONE `transition`
+      `done` with `set: {tokens_recon: <the value already set ({{context.tokens_recon}}, empty = 0) PLUS this agent's tokens>}`.
+      The engine reads the outcome from the file's first line, never from the agent's line.
+    transitions:
+      done: recon_end
+
+  recon_codex:
+    station: false
+    type: exec
+    command: "true"
+    context_set:
+      codex_stage: recon
+      codex_model: "{{?context.model_recon}}"
+      codex_effort: "{{?context.effort_recon}}"
+      codex_account: "{{?context.accounts_recon}}"
+      codex_chain: "{{?context.codex_account_chain_recon}}"
+      codex_brief: |-
+        {{context.recon_brief}}
+        You run non-interactively and read-only: call no workflow tool, make no edit and no commit. Return the whole recon
+        as your final message, its first line the `recon: …` line above.
+    on_success: batch_codex_mode
+    on_error: recon_missing
+
+  recon_end:
+    station: false
+    type: exec
+    # The outcome is read from the recon's own file, never from a message. exit 11 = premise_failed, 12 = split (a
+    # proceed scored 9 or more is a split: the rubric says a 9-10 must be cut), 30 = no usable file.
+    command: |-
+      src="/tmp/wf-batch-logs/$TASK/recon.md"
+      [ -s "$src" ] || { echo "no $src: the recon wrote nothing" >&2; exit 30; }
+      h=$(head -1 "$src")
+      case "$h" in
+        "recon: proceed score: "*|"recon: premise_failed score: "*|"recon: split score: "*) ;;
+        *) echo "line 1 of $src is not 'recon: proceed|premise_failed|split score: <N>': $h" >&2; exit 30;;
+      esac
+      s=${h##*score: }
+      case "$s" in ''|*[!0-9]*) echo "the score of line 1 of $src is not a number: $h" >&2; exit 30;; esac
+      mkdir -p "$WT.log" && cp "$src" "$WT.log/recon.md" || { echo "Cannot file the recon at $WT.log/recon.md" >&2; exit 30; }
+      printf '%s (%s lines) in %s.log/recon.md\n' "$h" "$(wc -l < "$src" | tr -d ' ')" "$WT" >&2
+      case "$h" in
+        "recon: premise_failed "*) exit 11;;
+        "recon: split "*) exit 12;;
+      esac
+      [ "$s" -ge 9 ] && { echo "score $s is 9 or more: the line must be cut before a worker takes it" >&2; exit 12; }
+      exit 0
+    env:
+      TASK: "{{context.task}}"
+      WT: "{{context.wt}}"
+    timeout: 10000
+    cases: { "0": recon_next, "11": recon_blocked, "12": recon_split, "30": recon_missing }
+    default: recon_missing
+
+  recon_blocked:
+    ask: parent
+    prompt: |-
+      {{stderr}}
+      The recon of {{context.task}} found a premise of the line false: read {{context.wt}}.log/recon.md whole. A driver:
+      `context_set` `ask_parent`, hand back NEEDS-PARENT reason=recon-premise-failed see={{context.wt}}.log/recon.md, and take
+      NO transition. Only the parent picks: `retry` (the line was corrected: the recon runs again), `proceed` (the premise
+      holds after all: a worker takes the line, with the recon's text), `close` (the line is wrong as it stands) or `stop`;
+      `close` and `stop` pass `set: {fail_note: "<the reason, one line>"}`.
+    transitions:
+      retry: recon_route
+      proceed: recon_next
+      close: closed
+      stop: stop_state
+
+  recon_split:
+    ask: parent
+    prompt: |-
+      {{stderr}}
+      The recon of {{context.task}} says one worker cannot carry the line: read {{context.wt}}.log/recon.md whole. A driver:
+      `context_set` `ask_parent`, hand back NEEDS-PARENT reason=recon-split see={{context.wt}}.log/recon.md, and take NO
+      transition. Only the parent picks: `close` (it queued the pieces itself; `set: {fail_note: "split into <ids>"}`),
+      `proceed` (a worker takes the line whole), `retry` (the recon runs again) or `stop`.
+    transitions:
+      retry: recon_route
+      proceed: recon_next
+      close: closed
+      stop: stop_state
+
+  recon_missing:
+    ask: parent
+    prompt: |-
+      {{stdout}}
+      {{stderr}}
+      The recon of {{context.task}} produced no usable result (exit {{exit_code}}; its log directory is {{context.wt}}.log).
+      A driver: `context_set` `ask_parent`, hand back NEEDS-PARENT reason=recon-missing see={{context.wt}}.log, and take NO
+      transition. Only the parent picks: `retry` (the recon runs again), `skip` (a worker takes the line without a recon) or
+      `stop`.
+    transitions:
+      retry: recon_route
+      skip: recon_next
+      stop: stop_state
 
   work:
     max_visits: 3
@@ -146,7 +379,8 @@ states:
            in every call; every `transition` reply IS the next prompt — never call `status` after it. Work
            ONLY inside {{context.wt}} (branch `batch/{{context.task}}`): ONE commit on that branch, a clean
            worktree at the end; never touch {{context.cwd}} itself; never push. Check the on-disk state
-           first — work already applied is reconciled, not done twice. Edit and create files ONLY with the
+           first — work already applied is reconciled, not done twice. When {{context.wt}}.log/recon.md
+           exists, read it before the code: the recon's facts, premise check and split advice. Edit and create files ONLY with the
            Edit/Write tools; never through an interpreter script, `sed -i` or a heredoc redirect (the log, pid and marker files of the Waits procedure are the one exception): a hook
            `ask` stalls a background agent (nobody answers it), and code that merely mentions a guarded
            path draws one. Your report is a FILE: write
@@ -442,7 +676,8 @@ states:
         project's instructions. Work only in {{context.wt}} on batch/{{context.task}}. Read the queue without
         editing it. Leave one clean commit on the branch. On a fix round, amend the existing commit after
         reading the complete cause and any file it names. Check the on-disk state first so you do not repeat
-        work that is already applied. Do not edit the main checkout {{context.cwd}} or push.
+        work that is already applied. When {{context.wt}}.log/recon.md exists, read it before the code: the
+        recon's facts, premise check and split advice. Do not edit the main checkout {{context.cwd}} or push.
         Run the project's checks in the foreground and finish them before returning. Write your report to
         {{context.wt}}.log/report.md (handoff.md if blocked). Include the change, checks, and sections
         "Follow-up not done", "Tool defect found", and "Open". On a fix round carry forward any still-open items.
@@ -513,9 +748,13 @@ states:
     recheck_on_resume: true
     command: |-
       # A review whose resolved model is a Claude model (a light class, a fallback row) takes the Claude
-      # review, whatever route the driver chose; any other stage has no Claude route here: blocked, with its reason.
+      # review and a recon the Claude recon, whatever route the driver chose; any other stage has no Claude route
+      # here: blocked, with its reason.
       case "$M" in codex:?*) ;; *)
-        case "$S" in review|review_verify) echo "The $S model '$M' is not a Codex model: reviewing with Claude" >&2; exit 11;; esac
+        case "$S" in
+          review|review_verify) echo "The $S model '$M' is not a Codex model: reviewing with Claude" >&2; exit 11;;
+          recon) echo "The recon model '$M' is not a Codex model: the recon runs on Claude" >&2; exit 12;;
+        esac
         echo "No Codex model selected for the $S stage (model '$M')" >&2; exit 1;;
       esac
       mode=$("$WF_PLUGIN_ROOT/scripts/wf-codex" --failure-mode --cwd "$PROJECT") || { echo "wf-codex --failure-mode failed (exit $?)" >&2; exit 1; }
@@ -524,7 +763,11 @@ states:
       PROJECT: "{{project_root}}"
       M: "{{context.codex_model}}"
       S: "{{context.codex_stage}}"
-    cases: { "0": batch_codex_run, "10": batch_codex_run_wait, "11": batch_codex_review_claude }
+    cases:
+      "0": batch_codex_run
+      "10": batch_codex_run_wait
+      "11": batch_codex_review_claude
+      "12": batch_codex_recon_claude
     default: blocked
 
   batch_codex_run:
@@ -538,6 +781,7 @@ states:
       set --
       case "$S" in
         review|review_verify) set -- --agent-type workflow:reviewer --expect-verdict review;;
+        recon) set -- --agent-type workflow:recon;;
         execute|fix) BRIEF="$BRIEF
       You run non-interactively as a Codex worker. Do not call workflow tools.";;
       esac
@@ -604,14 +848,18 @@ states:
     command: |-
       case "$RC" in
         76) exit 76;;
-        0) case "$S" in review|review_verify) exit 10;; esac;;
+        0) case "$S" in review|review_verify) exit 10;; recon) exit 13;; esac;;
         *) echo "Codex $S ended with exit $RC. See $LOG." >&2; exit 1;;
       esac
     env:
       S: "{{context.codex_stage}}"
       RC: "{{context.codex_status}}"
       LOG: "{{context.wt}}.log/codex-runs-{{session_id}}.txt"
-    cases: { "0": batch_codex_work_end, "10": batch_codex_review_end, "76": batch_codex_limit_mode }
+    cases:
+      "0": batch_codex_work_end
+      "10": batch_codex_review_end
+      "13": batch_codex_recon_end
+      "76": batch_codex_limit_mode
     default: batch_codex_failure
 
   batch_codex_limit_mode:
@@ -710,7 +958,7 @@ states:
       if [ -f "$LOG.err" ]; then tail -c 4096 "$LOG.err" >&2; fi
       mode=$("$WF_PLUGIN_ROOT/scripts/wf-codex" --failure-mode --cwd "$PROJECT") || { echo "wf-codex --failure-mode failed (exit $?)" >&2; exit 1; }
       [ "$mode" = claude ] || { echo "Codex $S blocked. See $LOG." >&2; exit 1; }
-      case "$S" in execute|fix) exit 10;; review|review_verify) exit 11;; *) echo "Codex stage '$S' is not execute, fix, review or review_verify: no fallback route" >&2; exit 1;; esac
+      case "$S" in execute|fix) exit 10;; review|review_verify) exit 11;; recon) exit 12;; *) echo "Codex stage '$S' is not execute, fix, review, review_verify or recon: no fallback route" >&2; exit 1;; esac
     env:
       S: "{{context.codex_stage}}"
       PROJECT: "{{project_root}}"
@@ -718,7 +966,7 @@ states:
       LIMIT_WAIT: "{{context.codex_limit_wait}}"
       OUT: "{{stdout}}"
       ERR: "{{stderr}}"
-    cases: { "10": batch_codex_work_claude, "11": batch_codex_review_claude }
+    cases: { "10": batch_codex_work_claude, "11": batch_codex_review_claude, "12": batch_codex_recon_claude }
     default: blocked
 
   batch_codex_work_claude:
@@ -748,6 +996,28 @@ states:
     full_on_revisit: true
     prompt: *review_prompt
     transitions: { land: look_route, fix: work, reject: blocked }
+
+  batch_codex_recon_claude:
+    station: false
+    claude_fallback: true
+    full_on_revisit: true
+    prompt: *recon_prompt
+    transitions: { done: recon_end }
+
+  batch_codex_recon_end:
+    type: exec
+    station: false
+    # The Codex recon has no Write path of its own (it is read-only): its final message, from its `recon: …` line on, is
+    # filed where the Claude recon writes, and `recon_end` reads it from there.
+    command: |-
+      dest="/tmp/wf-batch-logs/$TASK/recon.md"
+      mkdir -p "$(dirname "$dest")" || { echo "Cannot create $(dirname "$dest")" >&2; exit 1; }
+      sed -n '/^recon: /,$p' "$WT.log/codex-recon.last.md" > "$dest" || { echo "Cannot file the recon at $dest" >&2; exit 1; }
+    env:
+      TASK: "{{context.task}}"
+      WT: "{{context.wt}}"
+    on_success: recon_end
+    on_error: recon_missing
 
   batch_codex_work_end:
     type: exec

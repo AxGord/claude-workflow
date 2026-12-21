@@ -273,6 +273,14 @@ review that resolves to a Claude model goes to the Claude review even when the d
 `codex`, and an empty diff (a research line) is reviewed by its report.
 See [Codex stages](docs/queue.md#codex-paths-in-batch-task) for the routes.
 
+`batch-task` also has an optional read-only recon before the first worker, off until a project's
+settings give `model_table.batch-task.recon` a difficulty range, then from difficulty 4 (context
+`recon_min_difficulty` moves it). It runs the project's `.claude/workflows/recon-facts` hook when
+`wf-trust --check` allows it, then a Claude or Codex recon that answers `proceed`,
+`premise_failed` or `split`; the last two go to the parent. A heir with its own planner replaces
+`recon_next` to put the planner after the recon. See
+[the recon](docs/queue.md#an-optional-recon-before-the-work-recon).
+
 ### Process checks on Windows
 
 Windows has no `ps` and no `lsof`. There the engine reads the process table, a process's start time and its

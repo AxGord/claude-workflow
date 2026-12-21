@@ -311,6 +311,38 @@ export function actionFilesIn(dir: string, store: TrustStore, root: string): Act
   return out;
 }
 
+/** The project script the bundled batch-task recon runs (`<workflows dir>/recon-facts`). */
+export const RECON_HOOK_FILE = "recon-facts";
+
+/** How many lines of a hook the approval prompt shows: the user approves what it runs. */
+const HOOK_SHOWN_LINES = 60;
+
+/** The project's scripts that engine workflows run by name, listed for approval like a workflow's exec states. */
+export function hookFilesIn(dir: string, store: TrustStore, root: string): ActionFile[] {
+  const file = path.join(dir, RECON_HOOK_FILE);
+  let raw: Buffer;
+  try {
+    if (!fs.statSync(file).isFile()) return [];
+    raw = fs.readFileSync(file);
+  } catch {
+    return [];
+  }
+  const text = raw.toString("utf8").split(/\r?\n/);
+  return [
+    {
+      file,
+      name: RECON_HOOK_FILE,
+      hash: hashContent(raw),
+      trusted: store.allows(root, hashContent(raw)),
+      lines: [
+        `${RECON_HOOK_FILE} (script run by the batch-task recon, in the task's worktree)`,
+        ...text.slice(0, HOOK_SHOWN_LINES).map(l => `    ${l}`),
+        ...(text.length > HOOK_SHOWN_LINES ? [`    ... (${text.length} lines)`] : []),
+      ],
+    },
+  ];
+}
+
 /** The project a `.claude/workflows` directory belongs to; any other directory is its own project. */
 export function projectOfWorkflowsDir(dir: string): string {
   return path.basename(dir) === "workflows" && path.basename(path.dirname(dir)) === ".claude"

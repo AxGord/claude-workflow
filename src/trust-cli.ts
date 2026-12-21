@@ -5,6 +5,7 @@
 //   wf-trust <project | .claude/workflows>   show every command, ask in the terminal, trust the project directory
 //   wf-trust <file.yaml>                     the same for one file's exact content (its sha256)
 //   wf-trust --list                          the approved projects and files
+//   wf-trust --check <file>                  exit 0 when the project file may run (a hook script), else 1 with why
 //   wf-trust --revoke <project dir | hash prefix>   withdraw one approval
 // Approval needs a terminal on stdin and stdout and a typed "yes": an agent's Bash has none, and no
 // MCP tool of the engine can approve. With WF_TRUST_STRICT set, a project target approves per-file

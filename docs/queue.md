@@ -415,7 +415,7 @@ The bundled `batch` drives a queue:
 The child is `batch-task`:
 
 1. `claim`;
-2. `project_prepare` (worktree);
+2. `project_prepare` (worktree), then `recon_route` ([the optional recon](#an-optional-recon-before-the-work-recon));
 3. `work` (a linked Claude worker session or a Codex run on the execute or fix row);
 4. `work_check` (exec: one clean commit on the branch, no rebase left in progress; the shell-less `workflow:driver` runs no git itself);
 5. `sync` (exec under the land lock: the branch rebased onto the repo's branch, § Sync and the land), then `sync_rebuild` (exec: the header's `sync_build:`);
@@ -607,6 +607,64 @@ An `extends: batch-task` workflow inherits these states and routes. A replacemen
 `work`, `review`, `sync_conflict` or `blocked` must carry the corresponding prompt and
 routes if it needs the Codex path. A replacement work check or sync chain must pass
 the synced commit as `reviewed_sha` before review.
+
+#### An optional recon before the work (`recon`)
+
+A read-only recon reads the tree before the first worker and answers three ways: `proceed`, `premise_failed` or `split`. It is **off** by default: the bundled table declares the stage `recon` with no range, so a line goes from `project_prepare` straight to `work`.
+
+Turn it on in `.claude/workflows/settings.local.yaml` (or `settings.yaml`) with a range for the stage. A line with no `difficulty:` or no row at its difficulty runs no recon.
+
+```yaml
+model_table:
+  batch-task:
+    recon:
+      1-10: sonnet medium          # a Claude recon, from the threshold up
+```
+
+**The threshold.** Enabled, the recon runs from difficulty 4. A row that starts lower still waits for 4. Set the context key `recon_min_difficulty` to move it: pass it in the `context` of the task's `start`, or set it in an heir's `claim`. A value that is not a number is ignored.
+
+A Codex row takes the same form as any stage's (see [A stage on Codex](#a-stage-on-codex-codex-rows)) and runs for a line with `executor: codex`; any other line takes its `fallback`:
+
+```yaml
+    recon:
+      4-10: { model: codex:gpt-6.2-sol, effort: medium, account: codex-w1, fallback: sonnet medium }
+```
+
+**The facts hook.** An executable `.claude/workflows/recon-facts` in the project root.
+
+- It runs in the worktree with three arguments: the task id, the worktree path and the queue file.
+- Its stdout becomes `<wt>.log/facts.md`, which the recon reads first. Put in it what a script can collect: the line's text, whether the `touches:` paths exist, their history since the line was added, predecessors and siblings.
+- It is the project's own script, and committed settings can turn the recon on, so it meets the consent a project's exec states meet: `wf-trust --check <hook>` must pass (a trusted folder, or an approval below). An untrusted hook is not run; `facts.md` says so and the recon goes on.
+- To approve it, run `wf-trust <project>` in a terminal: it lists the hook with its script text beside any workflow files, even when the project has no workflow YAML, and trusts the project on a typed `yes`. In strict trust mode (`WF_TRUST_STRICT`) it approves the hook's own bytes, and an edit asks again; `wf-trust <hook-file>` approves just that file.
+- No hook: the recon reads the line itself. A failing hook never stops the task; its exit and stderr close `facts.md`.
+- A heir may replace the `recon_facts` state instead.
+
+**What runs.** `recon_route` (exec) → `recon_facts` (exec) → `recon_executor` (exec) → the Claude recon (`recon_spawn`: a `workflow:recon` agent) or the Codex one (`recon_codex` → `batch_codex_mode` → `wf-codex` with `--agent-type workflow:recon`) → `recon_end` (exec) → `recon_next` (exec) → `work`.
+
+- The Codex recon follows the same account chain, limit wait and `codex.on_failure` policy as the other stages. In `claude` mode a failed or limited run takes `batch_codex_recon_claude`, the Claude recon on the row's fallback.
+- Either recon delivers a text whose first line is `recon: proceed score: N`, `recon: premise_failed score: N` or `recon: split score: N`, then the sections Facts, Premise, Split advice and Difficulty. The Claude agent writes it to `/tmp/wf-batch-logs/<ID>/recon.md`; the Codex message is filed there.
+- `recon_end` reads only that first line, never the agent's answer, and copies the file to `<wt>.log/recon.md`.
+
+**The outcomes.**
+
+| First line | Route |
+|---|---|
+| `proceed` | `recon_next`, then `work`; the worker's brief says to read `recon.md` first |
+| `premise_failed` | `recon_blocked`: the parent |
+| `split` | `recon_split`: the parent |
+| `proceed` with `score` 9 or more | `recon_split`: a 9-10 must be cut |
+| no file, or a first line not in this form | `recon_missing`: the parent |
+
+A driver hands the three parent states back as NEEDS-PARENT and takes no transition. The parent picks `retry` (the recon runs again), `proceed` (a worker takes the line), `close` or `stop`; `recon_missing` offers `skip` for `proceed`. A `recon.md` of an earlier run that said `proceed` with a score under 9 is reused. The recon's `score` is advice: it does not change the line's `difficulty:` or its models.
+
+An heir that replaces `project_prepare` keeps `on_success: recon_route`.
+
+**A heir with its own planner or its own `model_table`.** Every way out of the recon, and the recon being off, goes through `recon_next`, so no route skips what follows it.
+
+- Route the heir's own prepare step to `recon_route`, and replace `recon_next` with `on_success` and `on_error` both set to the planner's state.
+- A heir that sets its own `model_table` replaces the bundled one whole, so it must declare `recon: {}` under `stages:` itself. Without it a settings row for `recon` is refused when the task starts (`stage "recon" is not a stage of the workflow's model_table`); with it and no row the recon stays off.
+- `recon_next` also repeats the preparation message and the recon's first line, which the next prompt shows as `{{stderr}}`; the heir's planner brief can do the same.
+- Tell the planner and the worker to read `<wt>.log/recon.md` first when it exists. The bundled worker briefs say so.
 
 #### An account chain
 
@@ -900,6 +958,7 @@ The bundled `batch-task` declares a stage-aware table (values calibrated on one 
 - the first worker takes the `execute` row, a fix round's worker the `fix` row (`model_fix` / `effort_fix`);
 - the round-1 review takes the `review` row and a review from round 2 on the `review_verify` row;
 - it escalates `execute` and `fix` on the third `work` (the second fix round: the driver then spawns a fresh worker on the new model instead of messaging the old one);
+- the `recon` stage has no range, so the [optional recon](#an-optional-recon-before-the-work-recon) is off until a project's settings give it one;
 - a `light` diff's review takes sonnet/medium, overriding the review stage; there is no `code` entry, so any other class keeps the stage's row;
 - a line without `difficulty:` keeps its `model:` / `effort:` columns.
 

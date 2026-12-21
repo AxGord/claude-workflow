@@ -364,7 +364,9 @@ What you have to do:
 ```sh
 wf-trust /path/to/project        # (or <plugin dir>/scripts/wf-trust /path/to/project) shows each command, asks, trusts the project directory on a typed "yes"
 wf-trust /path/to/project/.claude/workflows/deploy.yaml   # one file's exact content (its sha256) instead
+                                 # (a project's `.claude/workflows/recon-facts` script is listed and approved the same way)
 wf-trust --list                  # what is approved (projects and files)
+wf-trust --check <file>          # exit 0 when a project script (the recon's facts hook) may run, else 1 and why
 wf-trust --revoke <project dir | hash prefix>   # withdraw one
 ```
 

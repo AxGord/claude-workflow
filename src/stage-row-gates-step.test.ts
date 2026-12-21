@@ -571,7 +571,13 @@ describe("model table migration", () => {
     expect(bundled.map(([name]) => `${name}.yaml`).sort()).toEqual(Object.keys(legacy).sort());
     for (const [file, { model_table: before }] of Object.entries(legacy)) {
       const bundledText = fs.readFileSync(path.join(TEMPLATES, file), "utf8");
-      const { model_table: originalTable } = parse(bundledText) as { model_table: unknown };
+      const { model_table: originalTable } = parse(bundledText) as {
+        model_table: { stages: Record<string, unknown> };
+      };
+      // A stage declared with no range (an off switch a project's settings turn on) has no old-format rows.
+      const declaredOff = Object.keys(originalTable.stages).filter(
+        stage => Object.keys(originalTable.stages[stage] as object).length === 0,
+      );
       const start = bundledText.indexOf("\nmodel_table:") + 1;
       const statesBoundary = bundledText.indexOf("\n\n", start);
       const previous =
@@ -584,7 +590,9 @@ describe("model table migration", () => {
         lines: [expect.stringContaining("converted ")],
       });
       const migrated = fs.readFileSync(path.join(dir, file), "utf8");
-      expect(parse(migrated)).toMatchObject({ model_table: originalTable });
+      const expectedTable = structuredClone(originalTable);
+      for (const stage of declaredOff) delete expectedTable.stages[stage];
+      expect(parse(migrated)).toMatchObject({ model_table: expectedTable });
       expect(
         changedRows(stagePicks({ model_table: before }), stagePicks(parseWorkflowSource(migrated))),
       ).toEqual([]);
