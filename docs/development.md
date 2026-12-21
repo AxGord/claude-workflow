@@ -141,6 +141,7 @@ The engine's own slice workflow is a tracked file: `.claude/workflows/engine-tas
 **A gate killed by SIGKILL**
 
 - `project_gate`, `project_gate_rebased` and `regate_gate` exit 137 when `npm run check` was killed (SIGKILL), not 1: a kill is no red test.
+- The four gate states (`project_gate`, `parent_edited_gate`, `project_gate_rebased`, `regate_gate`) start the check under `env -u` of the state's own routing variables (`EXACT`, `PARENT_EXACT`, `TEXT`, `REVIEWED`, `QUEUE`, `TASK`, `KEEP`, `CHECK`), so a test that runs a workflow command with `process.env` does not inherit `EXACT=yes` from a `parent_exact_review` session.
 - Exit 137 of `project_gate` and `project_gate_rebased` goes to its own `station: false` retry state (`max_visits: 1`, `on_exhausted: gate_failed`) and back to the same gate: one re-run, no parent round. A second kill in the session reaches `gate_failed`, whose prompt names the 137 route.
 - `regate_gate` is not retried: the parent started it and holds its two visits. Its output and `regate_red` name the kill.
 - `src/gate-137-retry.test.ts` pins it.

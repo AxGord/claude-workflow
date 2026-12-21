@@ -301,7 +301,7 @@ states:
       [ "$n" = 1 ] || { echo "refused: $n commits over master, expected one"; exit 3; }
       dirty=$(git status --porcelain)
       [ -z "$dirty" ] || { echo "refused: the worktree is not clean"; echo "$dirty" | head -10; exit 3; }
-      log=$(mktemp); "$CHECK" >"$log" 2>&1; rc=$?
+      log=$(mktemp); env -u EXACT -u PARENT_EXACT -u TEXT -u REVIEWED -u QUEUE -u TASK -u KEEP -u CHECK "$CHECK" >"$log" 2>&1; rc=$?
       if [ "$rc" -eq 137 ]; then tail -20 "$log"; rm -f "$log"; echo "npm run check killed (exit 137, SIGKILL): not a red test"; exit 137; fi
       if [ "$rc" -ne 0 ]; then node "$KEEP" "$QUEUE" "$TASK" "$log" || { echo "gate output retention failed"; tail -60 "$log"; }; rm -f "$log"; echo "npm run check failed (exit $rc)"; exit 1; fi
       grep -a ' Tests ' "$log" | tail -2; rm -f "$log"
@@ -459,7 +459,7 @@ states:
       [ "$n" = 1 ] || { echo "refused: $n commits over master, expected one"; exit 3; }
       dirty=$(git status --porcelain)
       [ -z "$dirty" ] || { echo "refused: the worktree is not clean"; echo "$dirty" | head -10; exit 3; }
-      log=$(mktemp); "$CHECK" >"$log" 2>&1; rc=$?
+      log=$(mktemp); env -u EXACT -u PARENT_EXACT -u TEXT -u REVIEWED -u QUEUE -u TASK -u KEEP -u CHECK "$CHECK" >"$log" 2>&1; rc=$?
       if [ "$rc" -eq 137 ]; then tail -20 "$log"; rm -f "$log"; echo "npm run check killed (exit 137, SIGKILL): not a red test"; exit 137; fi
       if [ "$rc" -ne 0 ]; then node "$KEEP" "$QUEUE" "$TASK" "$log" || { echo "gate output retention failed"; tail -60 "$log"; }; rm -f "$log"; echo "npm run check failed (exit $rc)"; exit 1; fi
       grep -a ' Tests ' "$log" | tail -2; rm -f "$log"
@@ -527,7 +527,7 @@ states:
       [ "$n" = 1 ] || { echo "refused: $n commits over master, expected one"; exit 3; }
       dirty=$(git status --porcelain)
       [ -z "$dirty" ] || { echo "refused: the worktree is not clean"; echo "$dirty" | head -10; exit 3; }
-      log=$(mktemp); "$CHECK" >"$log" 2>&1; rc=$?
+      log=$(mktemp); env -u EXACT -u PARENT_EXACT -u TEXT -u REVIEWED -u QUEUE -u TASK -u KEEP -u CHECK "$CHECK" >"$log" 2>&1; rc=$?
       if [ "$rc" -eq 137 ]; then tail -20 "$log"; rm -f "$log"; echo "npm run check killed (exit 137, SIGKILL): not a red test"; exit 137; fi
       if [ "$rc" -ne 0 ]; then node "$KEEP" "$QUEUE" "$TASK" "$log" || { echo "gate output retention failed"; tail -60 "$log"; }; rm -f "$log"; echo "npm run check failed (exit $rc)"; exit 1; fi
       grep -a ' Tests ' "$log" | tail -2; rm -f "$log"
@@ -570,7 +570,7 @@ states:
       [ "$n" = 1 ] || { echo "refused: $n commits over master, expected one"; exit 3; }
       dirty=$(git status --porcelain)
       [ -z "$dirty" ] || { echo "refused: the worktree is not clean"; echo "$dirty" | head -10; exit 3; }
-      log=$(mktemp); "$CHECK" >"$log" 2>&1; rc=$?
+      log=$(mktemp); env -u EXACT -u PARENT_EXACT -u TEXT -u REVIEWED -u QUEUE -u TASK -u KEEP -u CHECK "$CHECK" >"$log" 2>&1; rc=$?
       if [ "$rc" -eq 137 ]; then tail -20 "$log"; rm -f "$log"; echo "npm run check killed (exit 137, SIGKILL): not a red test"; exit 137; fi
       if [ "$rc" -ne 0 ]; then node "$KEEP" "$QUEUE" "$TASK" "$log" || { echo "gate output retention failed"; tail -60 "$log"; }; rm -f "$log"; echo "npm run check failed (exit $rc)"; exit 1; fi
       grep -a ' Tests ' "$log" | tail -2; rm -f "$log"
