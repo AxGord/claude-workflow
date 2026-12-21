@@ -16,7 +16,7 @@ For a worker, reviewer or investigator of an engine slice. The engine repo is Ty
 ## Build and check
 
 - `npm run build` compiles `src/` to `build/`. `npm test` runs Vitest.
-- The host gate runs `npm run check` (`check:ci` included). Claude workers run it before committing. Use `<main checkout>/scripts/check-leased.sh` from the worktree to lease cores.
+- The host gate runs `npm run check` (`check:ci` included). Claude workers run it before committing. Use `<main checkout>/scripts/check-leased.sh` from the worktree to lease cores; it runs `npm run build` first when `build/` is missing (a fresh worktree) or older than a `src/` file.
 - Codex workers run `npm run check:static` and targeted `npm test -- <file> --configLoader runner --no-cache --maxWorkers 1`. Report tests that need the host. The full gate runs after the commit and sends failures to the fix round.
 - Windows: `scripts/test-windows.sh <your task's test files>` runs them on the VM (`docs/development.md` § Tests on the Windows VM); the full suite is CI's.
 - A Windows-related line (its change or tests touch Windows paths, hooks, process handling, the VM runner, or a test file that spawns `sh` or `git`) runs that script on its new and changed test files before its first review handback, and again on the test files a fix round touches. Report the result: the reviewer found by hand what the VM would have shown (5 of 13 fix rounds).
