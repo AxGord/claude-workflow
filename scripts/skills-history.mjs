@@ -3,8 +3,8 @@
 // ever shipped, in templates/skills or templates/skills-stack (the digest of src/skills.ts `treeDigest`: file set + content). The SessionStart hook adopts a
 // copy installed before the manifest existed by this table, so it never reads git at run time.
 //
-//   npm run skills:history        append the working tree's skills (run after every edit of templates/skills or skills-stack;
-//                                 src/skills.test.ts fails while a shipped version is missing)
+//   npm run skills:history        append the working tree's skills (optional per edit of templates/skills or skills-stack;
+//                                 scripts/release-tree.sh runs it on the release commit, so the release table is complete)
 //   node scripts/skills-history.mjs --from-git   also add every version of every commit of HEAD (the bootstrap)
 //
 // The file only grows and is sorted by digest, so two branches that each add a line merge without a conflict.
@@ -13,10 +13,16 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { hashTree, treeDigest } from "../build/skills.js";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const argValue = flag => {
+  const i = process.argv.indexOf(flag);
+  return i >= 0 ? process.argv[i + 1] : undefined;
+};
+// `--root DIR`: the tree whose templates/ is read and written and whose build/skills.js gives the digest (default: the
+// repo this script is in), so a release script runs THIS generator over an archived revision whatever that revision's own copy is.
+const root = path.resolve(argValue("--root") ?? path.join(path.dirname(fileURLToPath(import.meta.url)), ".."));
+const { hashTree, treeDigest } = await import(pathToFileURL(path.join(root, "build", "skills.js")).href);
 const file = path.join(root, "templates", "skills-history.txt");
 const HEADER = [
   "# Every version of every bundled skill this repo shipped: `<sha256 of the skill's file set> <name>`.",
@@ -38,8 +44,11 @@ function addDir(skillsDir) {
 }
 
 if (process.argv.includes("--from-git")) {
-  const commits = execFileSync("git", ["log", "--format=%H", "--", ...SETS.map(d => `templates/${d}`)], {
-    cwd: root,
+  // `--git-root DIR` and `--rev REV`: the repository and the commit whose history is read (default: this repo, HEAD),
+  // for a tree that is a bare `git archive` with no .git of its own.
+  const gitRoot = argValue("--git-root") ?? root;
+  const commits = execFileSync("git", ["log", "--format=%H", argValue("--rev") ?? "HEAD", "--", ...SETS.map(d => `templates/${d}`)], {
+    cwd: gitRoot,
     encoding: "utf8",
   })
     .split("\n")
@@ -52,19 +61,22 @@ if (process.argv.includes("--from-git")) {
       for (const set of SETS) {
         // `git archive` refuses a path the commit does not have
         const has = execFileSync("git", ["ls-tree", "--name-only", c, `templates/${set}`], {
-          cwd: root,
+          cwd: gitRoot,
           encoding: "utf8",
         }).trim();
         if (!has) continue;
         const tar = execFileSync("git", ["archive", c, `templates/${set}`], {
-          cwd: root,
+          cwd: gitRoot,
           maxBuffer: 1 << 28,
         });
-        execFileSync("tar", ["-x", "-C", tmp], { input: tar });
+        // from a file, not a pipe: tar may stop reading at the archive's end mark, and the write then dies with EPIPE
+        fs.writeFileSync(`${tmp}.tar`, tar);
+        execFileSync("tar", ["-x", "-C", tmp, "-f", `${tmp}.tar`]);
         addDir(path.join(tmp, "templates", set));
       }
     }
   } finally {
+    fs.rmSync(`${tmp}.tar`, { force: true });
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 }

@@ -634,6 +634,8 @@ The gate is `scripts/ci-green.sh <sha>`, so a release cannot be cut from a commi
 Claude Code never builds a plugin at install (it copies the files and installs the dependencies from `package-lock.json` with scripts off), so the commit a git source names must already hold `build/`. `master` stays without built files. After a successful publish the workflow:
 
 - runs `scripts/release-tree.sh --commit`: a commit whose parent is the `master` release commit and whose tree is that commit's tree plus `build/*.js` (compiled from the committed sources; no `.d.ts`, no maps: only what runs);
+- regenerates `templates/skills-history.txt` in that commit with `skills-history.mjs --from-git`: the tracked table plus every bundled skill version of the commit's history, so no version an earlier release shipped is lost;
+- the workflow runs the same before `npm publish`, so the npm package's table is complete too. The tracked table may lag: a line rebased onto a master that edited the same skill leaves a merged version no line recorded, and no gate reads it (`npm run skills:history` stays available);
 - pushes it as branch `release` (forced) and the tag `v<version>` in ONE `git push --atomic`, through `scripts/release-push.sh` (every remote call retried 4 times, 10/30/60 s apart, by `scripts/retry.sh`), and creates the GitHub release from `scripts/release-notes.sh <version>` (the lead of that version's CHANGELOG block, up to its first `### ` heading, and a link to CHANGELOG.md at the tag);
 - leaves no branch and no tag when the publish failed.
 

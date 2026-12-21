@@ -13,6 +13,8 @@
 # Claude Code never builds at install: it copies the files and installs the dependencies from package-lock.json with
 # install scripts off. So the commit a git source names must already hold build/. master keeps no built files; the
 # publish workflow calls this after `npm publish` and pushes the commit as branch `release`.
+# templates/skills-history.txt is regenerated here (the tracked table plus the commit's own skill versions), so it is
+# complete in the release whatever the tracked one lags behind.
 # What build/ holds here is what runs: the `.js` files only (no `.d.ts`, `.d.ts.map`, `.js.map`), compiled from the
 # base commit's own sources into a temporary directory, so the checkout's build/ is neither read nor changed.
 # Needs node_modules (the TypeScript compiler) in the checkout this script is in.
@@ -43,16 +45,25 @@ trap 'rm -rf "$tmp"' EXIT INT TERM HUP
 # The base commit's sources, compiled as they are committed (a dirty checkout never leaks in).
 mkdir "$tmp/src-tree"
 git -C "$root" archive "$sha" | tar -x -C "$tmp/src-tree"
-ln -s "$root/node_modules" "$tmp/src-tree/node_modules"
+ln -s "$(cd "$root/node_modules" && pwd -P)" "$tmp/src-tree/node_modules"
 (cd "$tmp/src-tree" && node node_modules/typescript7/bin/tsc --outDir "$tmp/build" \
   --declaration false --declarationMap false --sourceMap false) >&2
 [ -f "$tmp/build/index.js" ] || { echo "release-tree: the build left no build/index.js" >&2; exit 1; }
+
+# templates/skills-history.txt of the release holds every bundled skill version of the base commit's whole history
+# (`--from-git`), so a version an earlier release shipped is never lost, plus the tracked table. Tracked per line it
+# went stale each time master moved with another line's edit of the same skill, so no gate needs it current.
+cp -R "$tmp/build" "$tmp/src-tree/build"
+# This checkout's generator, over the archived revision: an older --rev carries a generator without these flags.
+node "$here/skills-history.mjs" --root "$tmp/src-tree" --from-git --git-root "$root" --rev "$sha" >&2
+[ -f "$tmp/src-tree/templates/skills-history.txt" ] || { echo "release-tree: no skills history was written" >&2; exit 1; }
 
 if [ "$mode" = dir ]; then
   mkdir -p "$dir"
   git -C "$root" archive "$sha" | tar -x -C "$dir"
   rm -rf "$dir/build"
   cp -R "$tmp/build" "$dir/build"
+  cp "$tmp/src-tree/templates/skills-history.txt" "$dir/templates/skills-history.txt"
   exit 0
 fi
 
@@ -60,6 +71,8 @@ export GIT_INDEX_FILE="$tmp/index"
 git -C "$root" read-tree "$sha"
 (cd "$tmp/build" && find . -type f | sed 's|^\./||' | LC_ALL=C sort) >"$tmp/files"
 git -C "$root" rm -r -q --cached --ignore-unmatch -- build >/dev/null
+hist=$(git -C "$root" hash-object -w "$tmp/src-tree/templates/skills-history.txt")
+git -C "$root" update-index --add --cacheinfo "100644,$hist,templates/skills-history.txt"
 while IFS= read -r f; do
   blob=$(git -C "$root" hash-object -w "$tmp/build/$f")
   mode_bits=100644

@@ -90,6 +90,12 @@ jobs:
           npm ci
           npm run build
 
+      # The npm package carries templates/ as checked out: its skills-history.txt must hold every skill version of this
+      # commit and of the history before it (the tracked table lags behind a master that moved), as the release tree's does.
+      - name: Record the bundled skill versions
+        if: steps.version.outputs.changed == 'true'
+        run: node scripts/skills-history.mjs --from-git
+
       # A re-run after a failure past the publish must reach the release commit: skip the publish when npm has the version.
       # `npm view` can still answer 404 for minutes after a publish; the publish step below also accepts a duplicate refusal.
       - name: Check npm for this version
