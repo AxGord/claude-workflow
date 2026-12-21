@@ -450,6 +450,8 @@ The pane header counts parked and parent-run pending tasks separately from pendi
   mode when a readable cache omits its model. Configured band chains and `wait` mode
   filter accounts by cached model availability.
 
+  **A shadow look at screenshots.** `wf-codex --image ABS_PATH` (repeatable; absolute, existing, else exit 2) hands Codex an image with the prompt. From an `exec:` state, `"$WF_PLUGIN_ROOT/scripts/wf-codex" judge --images P1,P2 --brief FILE --out FILE [--account …] [--model codex:<id> --effort L]` asks Codex to judge them without routing: it uses the account chain and lease of any Codex run but never waits on a limit, writes `MATCH` or `MISMATCH` plus reasons as `--out` (else one line `SKIPPED: <reason>`), and exits 0 whenever the file is written. Route both `on_success` and `on_error` to the same next state. Template: `docs/queue.md` § "A shadow look at screenshots".
+
   Pass the JSON from `codex_account_chain_<stage>` (execute also has `codex_account_chain`) to `wf-codex --chain "$CHAIN"` when present. Otherwise use the name list with `--account`, `--model` and `--effort`. On `engine-task`, fix rounds and rebase conflicts use the `fix` row for both routing and launch. After each launch, the workflow sets `codex_ran_stage`, `codex_ran_account` and `codex_ran_model` and writes the actual pair to `codex-runs-<session>.txt`. The launcher result includes `account_reason`. During the run, `status`, pool status and the pane’s Pool tab show the account and why it was chosen.
 
   **Bundled `batch-task` paths.** `work` routes a selected `codex:` model with `codex`

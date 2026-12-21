@@ -68,6 +68,8 @@ export interface CodexRunSpec {
   readonly toolTimeoutSec: number;
   /** `codex exec -o`: the file the run's final message is written to. */
   readonly lastMessageFile?: string;
+  /** Absolute paths of existing images, each passed as `--image`: Codex reads them with the prompt. */
+  readonly images?: readonly string[];
 }
 
 /** The `codex exec` argv of a stage run; the prompt goes on stdin (`-`). */
@@ -80,6 +82,8 @@ export function codexExecArgs(spec: CodexRunSpec): string[] {
   return [
     "exec",
     "--json",
+    // `--image` takes values until the next flag, so each is followed by one: never put one last, before `-`.
+    ...(spec.images ?? []).flatMap(image => ["--image", image]),
     "-m",
     codexModelId(spec.model),
     "-c",

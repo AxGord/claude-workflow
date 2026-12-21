@@ -783,7 +783,7 @@ refuses either legacy file. A `wf-run` command invocation exits 64 when either f
 
 ```bash
 "$WF_PLUGIN_ROOT/scripts/wf-codex" --account "$ACCOUNT" --model "$MODEL" --effort "$EFFORT" \
-  --cwd "$WT" [--add-dir DIR]… [--agent-type TYPE] [--last-message FILE] --prompt "$BRIEF"     # or --prompt-file FILE
+  --cwd "$WT" [--add-dir DIR]… [--agent-type TYPE] [--last-message FILE] [--image ABS_PATH]… --prompt "$BRIEF"     # or --prompt-file FILE
 ```
 
 - The brief is the Claude worker's own: Codex drives the worker's session through the engine's MCP server (`wf`), which `wf-codex` configures for it.
@@ -803,6 +803,7 @@ refuses either legacy file. A `wf-run` command invocation exits 64 when either f
   the cache may be stale. In `claude` mode this includes explicit rows whose models are missing
   from a readable cache.
 - `--last-message FILE` has Codex write its final message there (`codex exec -o`): the answer of a stage with no session of its own to read it from.
+- `--image ABS_PATH` (repeatable) hands Codex an image with the prompt (`codex exec --image`). Each path must be absolute and name an existing file, else `wf-codex` exits 2 naming the flag: Codex itself ignores a missing image without an error.
 - With `--last-message FILE` in `wait` mode, a blank answer fails the attempt. Use `--expect-verdict repro|review` to require the corresponding stage verdict as well.
 - Use `--attempt-timeout SEC` to bound each leased attempt. In `wait` mode the default is 10,800 seconds per attempt.
 - Exit 76 reports the usage limit. A child exit of 76 without a usage-limit diagnostic becomes exit 77. Other child exits are preserved in `claude` mode. In `wait` mode, exit 77 means the chain had no usable result and stderr records why.
@@ -866,7 +867,33 @@ What Codex cannot hold the same way:
 - The pool records the attempt before launch and reaps marked processes in other groups after launcher death. The supervisor records native cleanup as pending before it starts Codex and clears that record after a successful sweep. While native cleanup is unconfirmed, the account stays locked even when the marker scan is empty.
 - MCP calls (`wf`) meet no gate, as in Claude Code.
 
-**The bundled `batch-task` table**
+#### A shadow look at screenshots (`wf-codex judge`)
+
+Codex judges screenshots against a brief and never routes. The workflow records its answer next to the tester's own verdict and goes to the same next state whatever the answer says.
+
+```bash
+"$WF_PLUGIN_ROOT/scripts/wf-codex" judge --images /abs/a.png,/abs/b.png --brief brief.txt --out verdict.txt \
+  [--account NAME[,NAME…]] [--model codex:<id> --effort LEVEL] [--wait-timeout SEC] [--attempt-timeout SEC]
+```
+
+- The first line of `--out` is `MATCH` or `MISMATCH`, then the reasons. In any other case it is one line `SKIPPED: <reason>`: every account at its usage limit, a failed Codex run, an unreadable brief, a missing image, no account, or an answer that opens with neither word.
+- The exit is 0 whenever the file is written, so a shadow never blocks the task. It exits 2 only for a usage error or when `--out` cannot be written.
+- It never waits on a limit, and ignores `codex.on_failure: wait`: one attempt per account, in chain order. Waiting for a busy account stops after `--wait-timeout` (600 s), and Codex after `--attempt-timeout` (900 s).
+- The accounts are `--account`, else `codex.default_account`, else the one mapped account, each under its pool lease as for any run. The model is `--model` and `--effort`, else the built-in row for difficulty 4.
+- Codex runs as a stage does (sandbox, `CODEX_HOME`, gates), with the brief as the whole prompt and no stage preamble. Measured on a PNG of a red rectangle, a blue circle and one line of text: `--image`, and a path named in the prompt that Codex opens with its `view_image` tool, both gave an exact description.
+
+```yaml
+  look_shadow:                          # next to the tester's verdict; same next state on any answer
+    type: exec
+    command: '"$WF_PLUGIN_ROOT/scripts/wf-codex" judge --images "$SHOTS" --brief "$BRIEF" --out "$OUT" >/dev/null 2>&1; head -n 1 "$OUT" 2>/dev/null; true'
+    env: { SHOTS: "{{context.look_shots}}", BRIEF: "{{context.look_brief}}", OUT: "{{context.look_dir}}/codex-verdict.txt" }
+    timeout: 1500000
+    context_set: { look_codex: "{{stdout}}" }
+    on_success: look_next
+    on_error: look_next
+```
+
+#### The bundled `batch-task` table
 
 The bundled `batch-task` declares a stage-aware table (values calibrated on one project; see its file):
 

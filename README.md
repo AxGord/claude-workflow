@@ -366,6 +366,11 @@ After an upgrade, stages waiting on old account limits retry with their configur
 If recovery stops before a replacement wait starts, the next restart still retries the stage.
 After a restart, `status` shows any current Codex wait immediately while recovery runs.
 
+`wf-codex --image ABS_PATH` hands Codex an image with the prompt. `wf-codex judge` is a shadow look at
+screenshots for a workflow's `exec:` state: it takes the account chain and lease of any Codex run, writes
+`MATCH` or `MISMATCH` and the reasons (else `SKIPPED: <reason>`) to `--out`, exits 0, and never waits on a
+limit. See [a shadow look](docs/queue.md#a-shadow-look-at-screenshots-wf-codex-judge).
+
 ## License
 
 MIT

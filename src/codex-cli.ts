@@ -4,12 +4,16 @@
 //            [--cwd DIR] [--add-dir DIR]… [--agent-type TYPE]
 //            [--prompt TEXT | --prompt-file FILE] [--result FILE] [--last-message FILE] [--events FILE]
 //            [--wait-timeout SEC] [--tool-timeout SEC] [--attempt-timeout SEC] [--expect-verdict repro|review]
-//            [--probe-until ISO]
+//            [--probe-until ISO] [--image ABS_PATH]…
 //   wf-codex --failure-mode [--cwd DIR]
 //   wf-codex --wait-reset ISO
+//   wf-codex judge --images P1,P2,… --brief FILE --out FILE [--account NAME[,NAME…]] [--model codex:<id>] [--effort LEVEL]
+//            [--cwd DIR] [--wait-timeout SEC] [--attempt-timeout SEC] [--events FILE]
 // The pool serializes runs for each account and grants the first available lock in preference order.
 // The launcher excludes accounts limited in this run. Exit 76 reports those limits and the earliest reset.
 // In wait mode every entry must answer with a limit before exit 76.
+// `judge` is a shadow look: it never routes and never waits on a limit. It writes MATCH or MISMATCH, else
+// `SKIPPED: <reason>`, as the first line of --out and exits 0 whatever Codex did.
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -47,14 +51,20 @@ import { CODEX_AGENT_TYPE_ENV } from "./codex-gate.js";
 import { delegatedOwnerPid } from "./owner-pid.js";
 import { Pool, describeWait, resolvePoolDir } from "./pool.js";
 import { commandPriority, FORWARDED, runCommand } from "./pool-command.js";
-import { projectCodexAccounts, projectCodexWhenAllLimited } from "./project-settings.js";
+import { DEFAULT_CODEX_BANDS } from "./model-table.js";
+import {
+  projectCodexAccounts,
+  projectCodexWhenAllLimited,
+  projectDefaultCodexAccounts,
+} from "./project-settings.js";
 import { CodexAccountSchema, CodexLaunchChainSchema, type CodexChain } from "./types.js";
 
 const USAGE =
   "usage: wf-codex (--account NAME[,NAME…] --model codex:<id> --effort LEVEL | --chain JSON) [--cwd DIR] [--add-dir DIR]… [--agent-type TYPE] " +
-  "[--prompt TEXT | --prompt-file FILE] [--result FILE] [--last-message FILE] [--events FILE] [--wait-timeout SEC] [--tool-timeout SEC] [--attempt-timeout SEC] [--expect-verdict repro|review] [--probe-until ISO]\n" +
+  "[--prompt TEXT | --prompt-file FILE] [--result FILE] [--last-message FILE] [--events FILE] [--wait-timeout SEC] [--tool-timeout SEC] [--attempt-timeout SEC] [--expect-verdict repro|review] [--probe-until ISO] [--image ABS_PATH]…\n" +
   "       wf-codex --failure-mode [--cwd DIR]\n" +
-  "       wf-codex --wait-reset ISO\n";
+  "       wf-codex --wait-reset ISO\n" +
+  "       wf-codex judge --images P1,P2,… --brief FILE --out FILE [--account NAME[,NAME…]] [--model codex:<id>] [--effort LEVEL] [--cwd DIR] [--wait-timeout SEC] [--attempt-timeout SEC] [--events FILE]\n";
 
 /** The default longest MCP call: a `transition` that runs a worker session's gate. */
 const DEFAULT_TOOL_TIMEOUT_SEC = 7200;
@@ -126,6 +136,26 @@ export interface CodexCliOptions {
   readonly waitReset?: number;
   /** `--probe-until`: stop probing at this reset and let the workflow retry the stage. */
   readonly probeUntil?: number;
+  /** `--image`: absolute paths of existing images, passed to Codex with the prompt. */
+  readonly images: readonly string[];
+  /** A shadow look (`judge`): the brief is the whole prompt, and a limit is never waited on. */
+  readonly shadow?: boolean;
+}
+
+/** `paths` checked as images Codex can read: each absolute and an existing file; throws naming the first that is not. */
+export function checkImages(paths: readonly string[], flag = "--image"): readonly string[] {
+  for (const p of paths) {
+    if (!path.isAbsolute(p)) throw new Error(`${flag} "${p}": not an absolute path`);
+    let stat: fs.Stats | undefined;
+    try {
+      stat = fs.statSync(p);
+    } catch {
+      stat = undefined;
+    }
+    if (!stat) throw new Error(`${flag} "${p}": no such file`);
+    if (!stat.isFile()) throw new Error(`${flag} "${p}": not a file`);
+  }
+  return paths;
 }
 
 /** `a,b` as an ordered list of account names: each a well-formed name, none twice; throws naming the bad one. */
@@ -147,6 +177,7 @@ export function parseCodexArgs(argv: readonly string[], cwd: string): CodexCliOp
   let waitReset: number | undefined;
   const o: Record<string, string> = {};
   const addDirs: string[] = [];
+  const images: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];
     const value = (): string => {
@@ -168,6 +199,9 @@ export function parseCodexArgs(argv: readonly string[], cwd: string): CodexCliOp
         break;
       case "--add-dir":
         addDirs.push(path.resolve(cwd, value()));
+        break;
+      case "--image":
+        images.push(value());
         break;
       case "--model":
       case "--effort":
@@ -242,6 +276,7 @@ export function parseCodexArgs(argv: readonly string[], cwd: string): CodexCliOp
     ...(probeUntil !== undefined ? { probeUntil } : {}),
     cwd: path.resolve(cwd, o.cwd ?? "."),
     addDirs,
+    images: limitMode || waitReset !== undefined ? images : checkImages(images),
     ...(attemptTimeoutSec !== undefined ? { attemptTimeoutSec } : {}),
     ...(expectVerdict !== undefined ? { expectVerdict } : {}),
     toolTimeoutSec: secs("tool-timeout") ?? DEFAULT_TOOL_TIMEOUT_SEC,
@@ -337,7 +372,8 @@ export async function runCodex(opts: CodexCliOptions): Promise<number> {
     await sleepUntil(opts.waitReset);
     return 0;
   }
-  const wait = projectCodexWhenAllLimited(opts.cwd) === "wait";
+  // A shadow look never holds a task on a limit, whatever the project says.
+  const wait = !opts.shadow && projectCodexWhenAllLimited(opts.cwd) === "wait";
   // Validate the entire chain before launching any entry.
   const settings = projectCodexAccounts(opts.cwd);
   const homes = new Map(opts.accounts.map(a => [a, accountHome(a, settings)]));
@@ -352,7 +388,8 @@ export async function runCodex(opts: CodexCliOptions): Promise<number> {
       effort: opts.effort!,
       service_tier: undefined,
     }));
-  const skipIncompatible = wait || (opts.chain !== undefined && !opts.explicitRow);
+  const skipIncompatible =
+    wait || opts.shadow === true || (opts.chain !== undefined && !opts.explicitRow);
   const limited = new Map<string, LimitAnswer>();
   let exit: number | undefined;
   let failed = false;
@@ -396,6 +433,7 @@ export async function runCodex(opts: CodexCliOptions): Promise<number> {
         mcpEnv,
         mcpEnvVars: mcpEnvVarsOf(env, mcpEnv),
         toolTimeoutSec: opts.toolTimeoutSec,
+        ...(opts.images.length > 0 ? { images: opts.images } : {}),
         ...(opts.lastMessage !== undefined ? { lastMessageFile: opts.lastMessage } : {}),
       };
     }
@@ -501,6 +539,8 @@ export async function runCodex(opts: CodexCliOptions): Promise<number> {
               ? { total: spent }
               : null,
           rate_limits: lastRun?.rateLimits ?? null,
+          // A shadow look has no workflow to read stderr: it records why the last attempt failed.
+          ...(opts.shadow ? { failure: (lastRun && attemptFailure(lastRun, opts)) ?? null } : {}),
           limit: reason !== undefined ? { reason, resets_at: reset } : null,
         },
         null,
@@ -689,7 +729,7 @@ async function attemptOn(
           {
             cwd: opts.cwd,
             env,
-            input: CODEX_PREAMBLE + brief,
+            input: (opts.shadow ? "" : CODEX_PREAMBLE) + brief,
             measuringShellPidEnv: SUPERVISOR_PARENT_ENV,
             afterExit: async () => {
               try {
@@ -792,7 +832,203 @@ function finishAttempt(
   };
 }
 
+export interface JudgeOptions {
+  readonly images: readonly string[];
+  readonly brief: string;
+  readonly out: string;
+  readonly cwd: string;
+  readonly accounts?: readonly string[];
+  readonly model?: string;
+  readonly effort?: string;
+  readonly events?: string;
+  readonly waitTimeoutSec: number;
+  readonly attemptTimeoutSec: number;
+}
+
+/** How long a shadow look waits for a free account, and how long Codex may run, unless the call says. */
+const JUDGE_WAIT_SEC = 600;
+const JUDGE_ATTEMPT_SEC = 900;
+
+/** The argv of `wf-codex judge`, checked for what the caller must give; the images are checked when it runs. */
+export function parseJudgeArgs(argv: readonly string[], cwd: string): JudgeOptions {
+  const o: Record<string, string> = {};
+  for (let i = 0; i < argv.length; i++) {
+    const flag = argv[i];
+    if (
+      !["--images", "--brief", "--out", "--account", "--model", "--effort", "--cwd"].includes(
+        flag,
+      ) &&
+      !["--events", "--wait-timeout", "--attempt-timeout"].includes(flag)
+    )
+      throw new Error(`unknown argument ${flag}`);
+    const v = argv[++i];
+    if (v === undefined) throw new Error(`${flag} needs a value`);
+    o[flag.slice(2)] = v;
+  }
+  for (const need of ["images", "brief", "out"])
+    if (!o[need]) throw new Error(`judge requires --${need}`);
+  const secs = (name: string, dflt: number): number => {
+    if (o[name] === undefined) return dflt;
+    const n = Number(o[name]);
+    if (!Number.isInteger(n) || n <= 0 || n * 1000 > 2_147_483_647)
+      throw new Error(`--${name}: a whole number of seconds, got ${o[name]}`);
+    return n;
+  };
+  const images = o.images
+    .split(",")
+    .map(p => p.trim())
+    .filter(p => p !== "");
+  if (images.length === 0) throw new Error("--images: give at least one path");
+  return {
+    images,
+    brief: path.resolve(cwd, o.brief),
+    out: path.resolve(cwd, o.out),
+    cwd: path.resolve(cwd, o.cwd ?? "."),
+    ...(o.account !== undefined ? { accounts: parseAccountChain(o.account) } : {}),
+    ...(o.model !== undefined ? { model: o.model } : {}),
+    ...(o.effort !== undefined ? { effort: o.effort } : {}),
+    ...(o.events !== undefined ? { events: path.resolve(cwd, o.events) } : {}),
+    waitTimeoutSec: secs("wait-timeout", JUDGE_WAIT_SEC),
+    attemptTimeoutSec: secs("attempt-timeout", JUDGE_ATTEMPT_SEC),
+  };
+}
+
+/** The prompt of a shadow look: the brief behind a fixed instruction and the answer format. */
+function judgePrompt(images: readonly string[], brief: string): string {
+  return (
+    "You are a visual judge. Nobody answers a question: decide and answer.\n" +
+    `The image${images.length === 1 ? " is" : "s are"} attached, in this order:\n` +
+    images.map((p, i) => `${i + 1}. ${p}`).join("\n") +
+    "\nLook at each one; if one is not shown to you, open it with your image-viewing tool. " +
+    "Do not run commands, edit files or call any other tool.\n" +
+    "Answer with a first line that is exactly MATCH or MISMATCH, then your reasons. " +
+    "MATCH only when what the image(s) show satisfies the brief; when in doubt, MISMATCH.\n\n" +
+    `Brief:\n${brief}\n`
+  );
+}
+
+/** The verdict of Codex's final message: its first non-empty line is MATCH or MISMATCH, markdown marks aside. */
+export function parseVerdict(
+  message: string,
+): { verdict: "MATCH" | "MISMATCH"; reasons: string } | undefined {
+  const lines = message.split("\n");
+  const at = lines.findIndex(line => line.trim() !== "");
+  if (at < 0) return undefined;
+  const head = /^[\s>*_`#]*(MISMATCH|MATCH)\b[\s*_`.:\-–—]*(.*)$/.exec(lines[at]);
+  if (!head) return undefined;
+  const reasons = [head[2], ...lines.slice(at + 1)].join("\n").trim();
+  return { verdict: head[1] as "MATCH" | "MISMATCH", reasons };
+}
+
+function writeAtomic(file: string, text: string): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, text);
+  fs.renameSync(tmp, file);
+}
+
+/**
+ * Run a shadow look. The verdict file starts with MATCH or MISMATCH, else `SKIPPED: <reason>` (an all-accounts
+ * limit, a Codex failure, an unreadable brief or image, no account): the exit is 0 either way, so a workflow's
+ * `exec` state never fails on it.
+ */
+export async function runJudge(opts: JudgeOptions): Promise<number> {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wf-codex-judge-"));
+  const skipped = (reason: string): number => {
+    const line = reason.replace(/\s+/g, " ").trim().slice(0, 400);
+    writeAtomic(opts.out, `SKIPPED: ${line}\n`);
+    process.stdout.write(`wf-codex judge: SKIPPED: ${line}\n`);
+    return 0;
+  };
+  try {
+    let args: CodexCliOptions;
+    try {
+      const images = checkImages(opts.images, "--images");
+      const brief = fs.readFileSync(opts.brief, "utf8");
+      const accounts = opts.accounts ?? projectDefaultCodexAccounts(opts.cwd);
+      if (!accounts)
+        return skipped(
+          "no Codex account: set codex.default_account, or map exactly one codex.accounts entry, in the project’s settings",
+        );
+      const band =
+        DEFAULT_CODEX_BANDS.find(b => b.from <= 4 && 4 <= b.upto) ?? DEFAULT_CODEX_BANDS[0];
+      args = {
+        accounts,
+        limitMode: false,
+        cwd: opts.cwd,
+        addDirs: [],
+        images,
+        shadow: true,
+        toolTimeoutSec: DEFAULT_TOOL_TIMEOUT_SEC,
+        waitTimeoutSec: opts.waitTimeoutSec,
+        attemptTimeoutSec: opts.attemptTimeoutSec,
+        model: opts.model ?? band.model,
+        effort: opts.effort ?? band.effort,
+        prompt: judgePrompt(images, brief),
+        result: path.join(dir, "result.json"),
+        lastMessage: path.join(dir, "last.txt"),
+        ...(opts.events !== undefined ? { events: opts.events } : {}),
+      };
+    } catch (err) {
+      return skipped((err as Error).message);
+    }
+    let code: number;
+    try {
+      code = await runCodex(args);
+    } catch (err) {
+      return skipped((err as Error).message);
+    }
+    if (code === 0) {
+      const last = fs.existsSync(args.lastMessage!)
+        ? fs.readFileSync(args.lastMessage!, "utf8")
+        : "";
+      const parsed = parseVerdict(last);
+      if (!parsed)
+        return skipped(
+          last.trim() === ""
+            ? "Codex wrote no final message"
+            : `Codex's answer does not start with MATCH or MISMATCH: ${last.trim()}`,
+        );
+      writeAtomic(opts.out, `${parsed.verdict}\n${parsed.reasons}${parsed.reasons ? "\n" : ""}`);
+      process.stdout.write(`wf-codex judge: ${parsed.verdict}\n`);
+      return 0;
+    }
+    let recorded: { accounts_limited?: string[]; failure?: string | null } = {};
+    try {
+      recorded = JSON.parse(fs.readFileSync(args.result!, "utf8")) as typeof recorded;
+    } catch {
+      /* no result: the generic reason stands */
+    }
+    const limits = recorded.accounts_limited ?? [];
+    if (code === CODEX_LIMIT_EXIT)
+      return skipped(
+        `every Codex account is at its usage limit${limits.length ? `: ${limits.join("; ")}` : ""}`,
+      );
+    if (code === 75)
+      return skipped(`no Codex account became free within ${opts.waitTimeoutSec} seconds`);
+    if (code === 77) return skipped("no usable Codex account for the model");
+    return skipped(recorded.failure ?? `Codex failed (exit ${code})`);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 async function main(): Promise<void> {
+  if (process.argv[2] === "judge") {
+    let opts: JudgeOptions;
+    try {
+      opts = parseJudgeArgs(process.argv.slice(3), process.cwd());
+    } catch (err) {
+      process.stderr.write(`wf-codex: ${(err as Error).message}\n${USAGE}`);
+      process.exit(2);
+    }
+    try {
+      process.exit(await runJudge(opts));
+    } catch (err) {
+      process.stderr.write(`wf-codex: ${(err as Error).message}\n`);
+      process.exit(2);
+    }
+  }
   let opts: CodexCliOptions;
   try {
     opts = parseCodexArgs(process.argv.slice(2), process.cwd());
