@@ -595,6 +595,8 @@ The bundled `review` prompt offers `codex` to `review_codex` for the first revie
 by `sync`. MERGE proceeds to the owner gate or land. FIXES on the third review blocks.
 A failed stage follows the configured Codex failure policy.
 
+The verdict line filed in `review_text` and `fix_cause` is the reviewer's own, fields included (`design=`, `open=`), followed by the engine's `review=<file> (tip <sha>)`.
+
 The route follows the review's resolved model, not the line's `executor:`. A `light` review
 resolves to a Claude model; if the driver still took `codex`, `batch_codex_mode` hands the
 round to the Claude review. Each other exit of the Codex exec states to `blocked` prints its

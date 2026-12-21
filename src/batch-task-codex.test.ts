@@ -219,7 +219,7 @@ it.each([
     expect(review.availableTransitions).toHaveProperty("codex", "review_codex");
     expect((await move("codex")).currentStateName).toBe("work");
     const cause = String(context().fix_cause);
-    expect(cause).toContain("VERDICT FIXES");
+    expect(cause.startsWith("FIXES: review=")).toBe(true);
     const verify = await move("codex_fix", { fix_cause: cause });
     const fixed = git(worktree, "rev-parse", "HEAD");
     expect(fixed).not.toBe(first);

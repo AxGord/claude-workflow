@@ -237,7 +237,7 @@ it("reviews an empty-diff executor: codex line by its report on the Codex route"
   expect(next.currentStateName).not.toBe("blocked");
   expect(context().review_text).not.toContain("FIXES");
   expect(next.history.map(h => h.to)).toContain("batch_codex_review_end");
-  expect(context().review_text).toContain("VERDICT MERGE");
+  expect(String(context().review_text).startsWith("MERGE review=")).toBe(true);
   expect(context().codex_brief).toContain("When that diff is empty");
   expect(prompt()).toContain("report.md");
 }, 30_000);

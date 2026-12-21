@@ -1045,11 +1045,15 @@ states:
         exit 12
       fi
       last="$WT.log/codex-$S.last.md"
-      verdict=$(sed -nE 's/^(VERDICT +)?(MERGE|FIXES)(:.*|[[:space:]].*)?$/\2/p' "$last" | sort -u)
+      pat='^(VERDICT +)?(MERGE|FIXES)(:.*|[[:space:]].*)?$'
+      verdict=$(sed -nE "s/$pat/\2/p" "$last" | sort -u)
       case "$verdict" in MERGE|FIXES) ;; *) echo "Codex review has no clear verdict" >&2; exit 1;; esac
+      # The reviewer's last verdict line is filed as written, bare or with the `VERDICT ` word (its fields:
+      # `design=`, `open=`, ...); the engine's follow it.
+      line=$(grep -E "$pat" "$last" | tail -1 | tr -d '\r')
       review="/tmp/wf-batch-logs/$TASK/review.md"
       mkdir -p "$(dirname "$review")" && cp "$last" "$review" || { echo "Cannot file the review at $review" >&2; exit 12; }
-      printf 'VERDICT %s review=%s (tip %s)\n' "$verdict" "$review" "$TIP"
+      printf '%s review=%s (tip %s)\n' "$line" "$review" "$TIP"
       sed -n 's/^LESSONS: *//p' "$last" | tail -1
     env:
       TASK: "{{context.task}}"
@@ -1067,7 +1071,7 @@ states:
     type: exec
     station: false
     command: |-
-      case "$TEXT" in "VERDICT MERGE "*) exit 0;; esac
+      if printf '%s\n' "$TEXT" | head -1 | grep -qE '^(VERDICT +)?MERGE([:[:space:]]|$)'; then exit 0; fi
       if [ "$ROUND" -ge 3 ]; then echo "Review round cap: $TEXT"; exit 1; fi
       exit 10
     env:
