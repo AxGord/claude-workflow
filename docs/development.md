@@ -47,7 +47,9 @@ npm run smoke:fresh   # what a new user gets (scripts/smoke-fresh-install.sh): a
                       # (scripts/release-tree.sh, `npm ci --omit=dev --ignore-scripts` timed against Claude Code's 60 s, a server handshake), the SessionStart hook,
                       # the MCP server over stdio, the dashboard, wf-run, wf-queue and the docs' commands in a temp HOME; one PASS/FAIL
                       # line per step, exit 1 on a FAIL; needs the registry (~1 min cold); compares the real ~/.claude before and after;
-                      # the unit tests stub its install and build steps (SMOKE_INSTALL_CMD, SMOKE_BUILD_CMD), a real run never sets them
+                      # the unit tests stub its install and build steps (SMOKE_INSTALL_CMD, SMOKE_BUILD_CMD), a real run never sets them;
+                      # its node driver also fires the hooks with no jq and no sh on PATH, resumes a suspended session, and asks the trust gate
+sh scripts/smoke-release-windows.sh   # the same walk from a local release tree on the Windows VM (§ The release smoke on the Windows VM)
 npm run lint     # typescript-eslint (type-checked); fails only on findings absent from eslint-baseline.json
 npm run lint:baseline  # re-record eslint-baseline.json; a fixed finding left in the baseline fails the suite (src/eslint-baseline-ratchet.test.ts) though `npm run lint` stays exit 0, so re-record in the same commit as the fix
 npm run format:check   # biome format check (formatter only; part of check)
@@ -180,6 +182,21 @@ PLAYWRIGHT_BROWSERS_PATH=<worktree>-browsers npx playwright install <browser>
 - `WF_WIN_HOST`, `WF_WIN_BASE`, `WF_WIN_NODE`, `WF_WIN_SSH`, `WF_WIN_LOCK`, `WF_WIN_THREADS`, `WF_WIN_WAIT` and `WF_WIN_CONNECT_TIMEOUT` override the defaults, listed in the script's header.
 - `src/test-windows-lease-threads.test.ts` pins the `--threads` argv: the default, `WF_WIN_THREADS`, a range, and the refusal of a malformed or too large ask.
 - `src/test-windows-script.test.ts` pins the change detection, the install and build decisions, the lock, the unreachable path (a fake host and a refusing port) and the exit-code pass-through, with a fake `ssh` standing in for the VM.
+
+**The release smoke on the Windows VM**
+
+`scripts/smoke-release-windows.sh [--rev REV]` is the last step before a release the desktop app's plugin update can deliver. It is a developer script for the Mac and publishes nothing.
+
+- It builds the release tree locally (`scripts/release-tree.sh --dir`, the committed files of REV plus `build/`), copies it to `C:\Users\build\wt\smoke-release` as one gzip'd tar, and installs the production dependencies as Claude Code does: `npm ci --omit=dev --ignore-scripts`, its time printed against the 60 s Claude Code allows.
+- It runs `scripts/smoke-fresh-mcp.mjs release` there on the PATH of an ssh session: node and Git's `cmd`, no `sh`, no `jq`. One `STEP name PASS|FAIL` line per check. Exit 1 on a FAIL step.
+- Every write of the run stays under `C:\Users\build\wt\smoke-release`: its own temp directory and npm cache, and homes and Claude config directories made inside that temp directory (`CLAUDE_CONFIG_DIR`, `CLAUDE_SKILLS_DIR`).
+- `plugin-cli` runs the real `claude plugin marketplace add` and `install --scope project` of the tree under that config, then Claude Code itself. Four verdicts: `plugin-cli-install` (enabled in that project, not in another), `plugin-skills-no-copy` (the installed copy's skills are named as their directories, none copied into a skills directory), `plugin-skill-bare-name` and `plugin-skill-absent-disabled`.
+- The last two start `claude -p` in each project against a loopback stand-in for the model (`ANTHROPIC_BASE_URL`, a fake key, no network beyond 127.0.0.1) that answers with one `Skill("wf-yaml-authoring")` call. The enabled project answers `Launching skill: wf-yaml-authoring` and sends the skill's text on; the other answers `Unknown skill`.
+- The checks: the plugin's server answering, a project `master.yaml` with `extends: entry`, the SessionStart hook, a session suspended by the SessionEnd hook and resumed by a new server, the docs' workflows, and an exec state with no `sh` on PATH.
+- The trust gate asks (`trust_gate: ask`) and denies (default) a write to `/c/Users/...`, `C:\...` and `C:/...`.
+- It holds the pool lock `windows-vm` like `test-windows.sh`; an unreachable VM is exit 69. `WF_WIN_SMOKE_PORT` sets the dashboard port on the VM.
+- The same node checks run on every host in `npm run smoke:fresh` (modes `entry-master`, `lifecycle`, `trust-gate`). `src/smoke-release-modes.test.ts` runs each mode against a release tree and again with the code it walks removed; `src/smoke-release-windows-script.test.ts` pins the script against a fake `ssh`.
+- Publishing is the user's: the push of `master` and of the `release` ref (`scripts/release-push.sh`) never runs from this script or from a worker.
 
 **The Windows job and the test host**
 

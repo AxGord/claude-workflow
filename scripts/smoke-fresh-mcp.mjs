@@ -12,6 +12,19 @@
 //       directory as Claude Code leaves it (release tree, dependencies installed), one initialize + tools/list
 //   node smoke-fresh-mcp.mjs exec-no-sh <clone> <project> <home> <port>
 //       a second server whose PATH holds no `sh` (the project is trusted by the mcp step): a workflow's exec state runs
+//   node smoke-fresh-mcp.mjs entry-master <clone> <project> <home> <port>
+//       a project `.claude/workflows/master.yaml` with `extends: entry` overrides the bundled entry workflow
+//   node smoke-fresh-mcp.mjs lifecycle   <clone> <project> <home> <port>
+//       the SessionStart hook fires, a session starts, SessionEnd suspends it, a new server resumes it (no jq, no sh)
+//   node smoke-fresh-mcp.mjs trust-gate  <clone> <project> <home> <port>
+//       the trust-write-gate hook asks / denies a write into the global workflows directory in each path spelling
+//   node smoke-fresh-mcp.mjs plugin-cli  <plugin>
+//       `claude plugin marketplace add` + `install --scope project` of the release tree under a config directory of its
+//       own (enabled in that project, not in another); the bundled skills in the installed copy, none copied; then
+//       `claude -p` in each project against a loopback stand-in for the model, asked to load `wf-yaml-authoring` by
+//       its bare name: loaded in the first, unknown in the second (no credentials, no model call)
+//   node smoke-fresh-mcp.mjs release    <plugin> <project> <home> <port>
+//       all of the node-side checks on one installed plugin tree (the Windows VM run: scripts/smoke-release-windows.sh)
 //   node smoke-fresh-mcp.mjs block     <markdown> <needle>
 //       the first fenced yaml block of <markdown> that contains <needle>
 //   node smoke-fresh-mcp.mjs tasks     <markdown> <needle>
@@ -19,8 +32,10 @@
 //
 // Every check prints `STEP <name> PASS|FAIL <reason>` on stdout; the shell turns each into its own
 // PASS / FAIL line. Exit 0 whenever the checks ran (a FAIL is a line, not an exit code), 2 on usage.
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -66,6 +81,8 @@ async function mcp([clone, project, home, port, sidsFile]) {
     env: {
       PATH: process.env.PATH ?? "",
       HOME: home,
+      USERPROFILE: home,
+      ...isolation(home),
       TMPDIR: process.env.TMPDIR ?? "",
       STATE_DIR: path.join(home, ".claude", "workflow-state"),
       WF_POOL_DIR: path.join(home, ".claude", "workflow-pool"),
@@ -155,24 +172,36 @@ async function mcp([clone, project, home, port, sidsFile]) {
     // A plugin install puts no wf-trust on the user's PATH: the line list prints must run as copied, from a
     // shell whose PATH holds nothing of the plugin.
     await step("trust-command-copyable", async () => {
-      const hint = /`(\S*wf-trust) ([^`]+)`/.exec(await text("list"));
+      // A word with a backslash or a space (a Windows path) is single-quoted by the engine: `'C:\...\wf-trust' '<project>'`
+      const hint = /`('[^']*wf-trust'|\S*wf-trust) ([^`]+)`/.exec(await text("list"));
       must(hint !== null, "list prints no `<path>/wf-trust <project>` command");
-      const [, cmd] = hint;
-      must(path.isAbsolute(cmd), `the printed command word is not a full path: ${cmd}`);
+      const win = process.platform === "win32";
+      // The word may be quoted (a path with a space); on Windows the user runs it in Git Bash, so a shell runs it here.
+      const cmd = hint[1].replace(/^["']|["']$/g, "");
+      must(path.isAbsolute(cmd) || (win && /^\/[a-z]\//i.test(cmd)), `the printed command word is not a full path: ${cmd}`);
+      const same = (a, b) => (win ? a.toLowerCase() === b.toLowerCase() : a === b);
+      const wanted = [path.join(fs.realpathSync(clone), "scripts", "wf-trust"), path.join(clone, "scripts", "wf-trust")];
       must(
-        cmd === path.join(fs.realpathSync(clone), "scripts", "wf-trust") || cmd === path.join(clone, "scripts", "wf-trust"),
+        wanted.some(w => same(cmd, w) || same(cmd, w.replace(/\\/g, "/")) || same(cmd, msys(w))),
         `the printed command is not the clone's scripts/wf-trust: ${cmd}`,
       );
-      const bare = `${path.dirname(process.execPath)}:/usr/bin:/bin`;
-      const r = spawnSync("sh", ["-c", `command -v wf-trust`], { env: { PATH: bare, HOME: home }, encoding: "utf8" });
+      const { shellCommand } = await import(pathToFileURL(path.join(clone, "build", "posix-shell.js")).href);
+      const sh = win ? shellCommand() : "sh";
+      const bareDirs = win ? path.dirname(process.execPath) : `${path.dirname(process.execPath)}:/usr/bin:/bin`;
+      const r = spawnSync(sh, ["-c", `command -v wf-trust`], { env: { PATH: bareDirs, HOME: home }, encoding: "utf8" });
       must(r.status !== 0, "wf-trust is already on the smoke's PATH, the check proves nothing");
-      const run = spawnSync(cmd, ["--list"], { env: { PATH: bare, HOME: home, STATE_DIR: path.join(home, ".claude", "workflow-state") }, cwd: project, encoding: "utf8" });
+      const runEnv = { PATH: bareDirs, HOME: home, USERPROFILE: home, ...isolation(home), STATE_DIR: path.join(home, ".claude", "workflow-state") };
+      const run = win
+        ? spawnSync(sh, [cmd, "--list"], { env: runEnv, cwd: project, encoding: "utf8" })
+        : spawnSync(cmd, ["--list"], { env: runEnv, cwd: project, encoding: "utf8" });
       must(run.status === 0, `the printed command exited ${run.status}: ${run.stderr}`);
       return "the command list prints for the consent step is the clone's wf-trust by full path and runs with no wf-* on PATH";
     });
     fs.writeFileSync(
-      path.join(home, ".claude.json"),
-      JSON.stringify({ projects: { [fs.realpathSync(project)]: { hasTrustDialogAccepted: true } } }),
+      // where Claude Code keeps it under CLAUDE_CONFIG_DIR, which the servers of this run have set
+      path.join(home, ".claude", ".claude.json"),
+      // Claude Code keys a project by its path with forward slashes on Windows (C:/Users/...)
+      JSON.stringify({ projects: { [fs.realpathSync(project).replace(/\\/g, "/")]: { hasTrustDialogAccepted: true } } }),
     );
     await step("docs-ship-trusted", async () => {
       const out = await text("list");
@@ -219,6 +248,8 @@ async function pluginStart([plugin, project, home, port]) {
       env: {
         PATH: process.env.PATH ?? "",
         HOME: home,
+        USERPROFILE: home,
+        ...isolation(home),
         TMPDIR: process.env.TMPDIR ?? "",
         STATE_DIR: path.join(home, ".claude", "workflow-state"),
         WF_POOL_DIR: path.join(home, ".claude", "workflow-pool"),
@@ -285,6 +316,8 @@ async function execNoSh([clone, project, home, port]) {
       env: {
         PATH: noPath,
         HOME: home,
+        USERPROFILE: home,
+        ...isolation(home),
         TMPDIR: process.env.TMPDIR ?? "",
         STATE_DIR: path.join(home, ".claude", "workflow-state"),
         WF_POOL_DIR: path.join(home, ".claude", "workflow-pool"),
@@ -310,6 +343,409 @@ async function execNoSh([clone, project, home, port]) {
       fs.rmSync(noPath, { recursive: true, force: true });
     }
   });
+}
+
+/** `process.env` without any PATH (any case) and without jq, plus `extra`: what a hook or a server gets on a bare host. */
+function bareEnv(extra) {
+  const base = {};
+  for (const [k, v] of Object.entries(process.env)) if (k.toLowerCase() !== "path") base[k] = v;
+  const bare = fs.mkdtempSync(path.join(os.tmpdir(), "smoke-no-path-"));
+  return { env: { ...base, PATH: `${path.dirname(process.execPath)}${path.delimiter}${bare}`, ...extra }, bare };
+}
+
+/**
+ * Fire the plugin's hook `name` of `event` the way Claude Code does: the command of hooks/hooks.json (`node -e <loader>
+ * <name>`), the event JSON on stdin, CLAUDE_PLUGIN_ROOT set, cwd the project. No shell, no jq: both are absent on a
+ * Windows host and the hooks must not need them.
+ */
+function fireHook(plugin, event, name, payload, cwd, env) {
+  const hooks = JSON.parse(fs.readFileSync(path.join(plugin, "hooks", "hooks.json"), "utf8")).hooks;
+  const cmd = hooks[event].flatMap(g => g.hooks.map(h => h.command)).find(c => c.trimEnd().split(/\s+/).includes(name));
+  must(cmd !== undefined, `hooks.json has no ${event} hook ${name}`);
+  const m = /^node -e "([^"]*)"\s*(.*)$/s.exec(cmd);
+  must(m !== null, `the ${event} hook ${name} is not a \`node -e "<loader>" <name>\` command: ${cmd.slice(0, 80)}`);
+  const r = spawnSync(process.execPath, ["-e", m[1], ...m[2].trim().split(/\s+/)], {
+    cwd,
+    env: { ...env, CLAUDE_PLUGIN_ROOT: plugin },
+    input: `${JSON.stringify(payload)}\n`,
+    encoding: "utf8",
+    timeout: 60_000,
+  });
+  must(r.status === 0, `the ${event} hook ${name} exited ${r.status}: ${(r.stderr ?? "").slice(0, 200)}`);
+  return r.stdout;
+}
+
+/** A client of the plugin tree's own server over stdio, with `env` as the server's whole environment. */
+async function serverClient(plugin, project, env, who) {
+  const sdk = "@modelcontextprotocol/sdk/dist/esm/client";
+  const { Client } = await fromClone(plugin, `${sdk}/index.js`);
+  const { StdioClientTransport } = await fromClone(plugin, `${sdk}/stdio.js`);
+  const stderr = [];
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [path.join(plugin, "build", "index.js")],
+    cwd: project,
+    env,
+    stderr: "pipe",
+  });
+  transport.stderr?.on("data", d => stderr.push(String(d)));
+  const client = new Client({ name: who, version: "1" });
+  await client.connect(transport);
+  const call = async (name, args = {}) =>
+    (await client.callTool({ name, arguments: args })).content.map(c => c.text ?? "").join("\n");
+  return { client, call, stderr };
+}
+
+/** What keeps a child of the smoke out of the real account: its Claude config and skills directories and its temp directory. */
+const isolation = home => ({
+  CLAUDE_CONFIG_DIR: path.join(home, ".claude"),
+  CLAUDE_SKILLS_DIR: path.join(home, ".claude", "skills"),
+  TEMP: os.tmpdir(),
+  TMP: os.tmpdir(),
+});
+
+const serverEnv = (home, port, extra = {}) => ({
+  ...extra,
+  HOME: home,
+  USERPROFILE: home,
+  ...isolation(home),
+  STATE_DIR: path.join(home, ".claude", "workflow-state"),
+  WF_POOL_DIR: path.join(home, ".claude", "workflow-pool"),
+  DASHBOARD_PORT: port,
+});
+
+/** A scratch project under the temp directory: a git repository holding `.claude/workflows/<file>` per entry. */
+function scratchProject(files) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "smoke-project-"));
+  spawnSync("git", ["init", "-q"], { cwd: dir });
+  fs.mkdirSync(path.join(dir, ".claude", "workflows"), { recursive: true });
+  for (const [file, text] of Object.entries(files)) fs.writeFileSync(path.join(dir, ".claude", "workflows", file), text);
+  return dir;
+}
+
+// A client's first project file is `.claude/workflows/master.yaml` with `extends: entry`: the deprecated file name
+// overrides the bundled entry workflow, start() opens it, and the old name is reported once.
+async function entryMaster([plugin, , , port]) {
+  await step("master-yaml-extends-entry", async () => {
+    const project = scratchProject({
+      "master.yaml": 'name: master\nextends: entry\ndescription: "smoke: the project\'s own entry"\n',
+    });
+    // Its own home: the session start() opens is a root of this process, and the other steps start theirs.
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "smoke-home-"));
+    const { bare, env } = bareEnv(serverEnv(home, port));
+    const { client, call, stderr } = await serverClient(plugin, project, env, "smoke-fresh-master");
+    try {
+      const listed = await call("list");
+      must(listed.includes("  entry ("), `list has no entry: ${listed.slice(0, 200)}`);
+      must(!listed.includes("  master ("), "the file master.yaml is listed as a workflow of its own: it is the entry override");
+      must(listed.includes("the project's own entry"), "the project's master.yaml (extends: entry) did not override entry");
+      const out = await call("start", {});
+      must(/^SESSION: [0-9a-f]+/m.test(out) && out.includes("entry @ route"), `start() did not open entry: ${out.slice(0, 200)}`);
+      const lines = stderr.join("").split("\n").filter(l => l.startsWith("Deprecated:"));
+      must(lines.length === 1 && lines[0].includes("master.yaml"), `expected one deprecation line naming master.yaml, got ${lines.length}`);
+      return "a project master.yaml with `extends: entry` overrides entry, start() opens it, one deprecation line names the file";
+    } finally {
+      await client.close().catch(() => {});
+      for (const d of [project, home, bare]) fs.rmSync(d, { recursive: true, force: true });
+    }
+  });
+}
+
+// SessionStart fires, a session is started, SessionEnd suspends it, a new server lists it and resumes it to its end:
+// the pause and resume a user lives through, on a PATH with no jq and no sh.
+async function lifecycle([plugin, , , port]) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "smoke-home-"));
+  const project = scratchProject({
+    "pr.yaml": [
+      "name: pr",
+      'description: "pause and resume"',
+      "initial: plan",
+      "states:",
+      "  plan:",
+      '    prompt: "go"',
+      "    transitions:",
+      "      go: work",
+      "  work:",
+      '    prompt: "work"',
+      "    transitions:",
+      "      done: finish",
+      "  finish:",
+      "    terminal: true",
+      "    outcome: complete",
+      "",
+    ].join("\n"),
+  });
+  const { bare, env: base } = bareEnv(serverEnv(home, port));
+  // The Claude Code process of this run is the driver: servers record it as owner, the hooks are told it.
+  const hookEnv = { ...base, WF_OWNER_PID: String(process.pid) };
+  try {
+    await step("hook-session-start", async () => {
+      const out = fireHook(plugin, "SessionStart", "workflow-start", { session_id: "smoke-conv-lifecycle", source: "startup", cwd: project, transcript_path: "" }, project, hookEnv);
+      must(out.includes("Call mcp__plugin_workflow_wf__start"), `SessionStart printed no start instruction: ${out.slice(0, 200)}`);
+      must(!fs.existsSync(path.join(home, ".claude", "skills")) || fs.readdirSync(path.join(home, ".claude", "skills")).length === 0, "the SessionStart hook copied skills into ~/.claude/skills");
+      return "SessionStart fired from hooks.json with no jq and no sh on PATH: the fresh-start instruction, no skill copied";
+    });
+    await step("pause-resume", async () => {
+      const a = await serverClient(plugin, project, { ...base }, "smoke-fresh-a");
+      let sid;
+      try {
+        const out = await a.call("start", { workflow: "pr" });
+        sid = /^SESSION: ([0-9a-f]+)/m.exec(out)?.[1];
+        must(sid !== undefined, `start pr answered: ${out.slice(0, 160)}`);
+        const moved = await a.call("transition", { session_id: sid, transition: "go" });
+        must(moved.includes("pr @ work"), `transition go: ${moved.slice(0, 160)}`);
+      } finally {
+        await a.client.close().catch(() => {});
+      }
+      fireHook(plugin, "SessionEnd", "workflow-cleanup", { session_id: "smoke-conv-lifecycle", reason: "other", cwd: project }, project, hookEnv);
+      const b = await serverClient(plugin, project, { ...base }, "smoke-fresh-b");
+      try {
+        const list = await b.call("suspended");
+        must(list.includes(sid), `SessionEnd did not suspend session ${sid}: ${list.slice(0, 200)}`);
+        const back = await b.call("resume", { session_id: sid });
+        must(back.includes("pr @ work"), `resume did not return to the state it stopped at: ${back.slice(0, 200)}`);
+        const end = await b.call("transition", { session_id: sid, transition: "done" });
+        must(/finish|complete/i.test(end), `the resumed session did not run to its end: ${end.slice(0, 200)}`);
+        return `session ${sid} stopped at work, suspended by the SessionEnd hook, resumed by a new server and ended`;
+      } finally {
+        await b.client.close().catch(() => {});
+      }
+    });
+  } finally {
+    for (const d of [project, home, bare]) fs.rmSync(d, { recursive: true, force: true });
+  }
+}
+
+/** `C:\Users\x` as Git Bash spells it: `/c/Users/x`. */
+const msys = p => (/^[A-Za-z]:/.test(p) ? `/${p[0].toLowerCase()}${p.slice(2).replace(/\\/g, "/")}` : p);
+
+// The trust gate sees an agent's write into the global workflows directory in every spelling the tool can carry:
+// denied by default, asked under `trust_gate: ask`. On Windows that is the MSYS form Git Bash uses (/c/Users/...)
+// next to C:\ and C:/.
+async function trustGate([plugin, , home, port]) {
+  await step("trust-gate-path-forms", async () => {
+    const asking = scratchProject({ "settings.yaml": "trust_gate: ask\n" });
+    const denying = scratchProject({});
+    const { bare, env: base } = bareEnv(serverEnv(home, port));
+    delete base.WORKFLOW_DIR;
+    const target = path.join(home, ".claude", "workflows", "x.yaml");
+    const forms =
+      process.platform === "win32"
+        ? [msys(target), target, target.replace(/\\/g, "/"), target.toUpperCase()]
+        : [target];
+    const decide = (cwd, file) => {
+      const out = fireHook(plugin, "PreToolUse", "trust-write-gate", { hook_event_name: "PreToolUse", session_id: "smoke", cwd, tool_name: "Write", tool_input: { file_path: file, content: "x" } }, cwd, base);
+      return /"permissionDecision"\s*:\s*"(\w+)"/.exec(out)?.[1] ?? "none";
+    };
+    try {
+      for (const form of forms) {
+        must(decide(asking, form) === "ask", `a Write to ${form} under trust_gate: ask was ${decide(asking, form)}, not ask`);
+        must(decide(denying, form) === "deny", `a Write to ${form} by default was ${decide(denying, form)}, not deny`);
+      }
+      return `a Write into the global workflows directory is asked under trust_gate: ask and denied by default in ${forms.length} spelling(s): ${forms.join(" | ")}`;
+    } finally {
+      fs.rmSync(asking, { recursive: true, force: true });
+      fs.rmSync(denying, { recursive: true, force: true });
+      fs.rmSync(bare, { recursive: true, force: true });
+    }
+  });
+}
+
+/** The `claude` binary: on PATH, else where its installer puts it (`~/.local/bin`, not on a Windows ssh PATH). */
+function claudeBin() {
+  const exe = process.platform === "win32" ? "claude.exe" : "claude";
+  const real = process.env.USERPROFILE ?? process.env.HOME ?? "";
+  const dirs = (process.env.PATH ?? "").split(path.delimiter).concat(path.join(real, ".local", "bin"));
+  return dirs.map(d => path.join(d, exe)).find(f => fs.existsSync(f));
+}
+
+/** A free loopback port. */
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const s = net.createServer().listen(0, "127.0.0.1", () => {
+      const { port } = s.address();
+      s.close(() => resolve(port));
+    });
+    s.on("error", reject);
+  });
+}
+
+/**
+ * Ask Claude Code, in `cwd`, to call its `Skill` tool for `skill`, with a loopback stand-in for the Messages API: no real
+ * model, no credentials, no network beyond 127.0.0.1. The stand-in answers the first request that offers the tool with a
+ * `Skill` tool call, and the next with plain text; what Claude Code answered the call with (its tool result) and what
+ * it sent back to the model afterwards are returned. A skill the project does not serve is an error result there.
+ */
+async function askSkill(bin, cwd, env, skill) {
+  const requests = [];
+  let called = false; // the stand-in asks for the skill once, whatever Claude Code sends next
+  const sse = (res, events) => {
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    for (const [name, data] of events) res.write(`event: ${name}\ndata: ${JSON.stringify(data)}\n\n`);
+    res.end();
+  };
+  const start = { type: "message_start", message: { id: "msg_smoke", type: "message", role: "assistant", model: "claude-sonnet-4-5", content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } } };
+  const end = reason => [
+    ["content_block_stop", { type: "content_block_stop", index: 0 }],
+    ["message_delta", { type: "message_delta", delta: { stop_reason: reason, stop_sequence: null }, usage: { output_tokens: 1 } }],
+    ["message_stop", { type: "message_stop" }],
+  ];
+  const server = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", d => (body += d));
+    req.on("end", () => {
+      let json = {};
+      try {
+        json = JSON.parse(body);
+      } catch {
+        /* not a model request */
+      }
+      // every tool result of the conversation so far, wherever Claude Code put it (a skill's text may follow it)
+      const results = (json.messages ?? []).flatMap(m => (Array.isArray(m.content) ? m.content.filter(c => c.type === "tool_result") : []));
+      const offersSkill = (json.tools ?? []).some(t => t.name === "Skill") && !called;
+      if (offersSkill && req.url?.startsWith("/v1/messages") && json.stream) called = true;
+      if (req.url?.startsWith("/v1/messages")) requests.push({ body, results: results.map(r => (typeof r.content === "string" ? r.content : JSON.stringify(r.content))) });
+      if (!req.url?.startsWith("/v1/messages")) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end("{}");
+      } else if (!json.stream) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ id: "msg_smoke", type: "message", role: "assistant", model: "x", content: [{ type: "text", text: "done" }], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } }));
+      } else if (offersSkill) {
+        sse(res, [
+          ["message_start", start],
+          ["content_block_start", { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "toolu_smoke", name: "Skill", input: {} } }],
+          ["content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: JSON.stringify({ skill }) } }],
+          ...end("tool_use"),
+        ]);
+      } else {
+        sse(res, [
+          ["message_start", start],
+          ["content_block_start", { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } }],
+          ["content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "done" } }],
+          ...end("end_turn"),
+        ]);
+      }
+    });
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  const child = spawn(bin, ["-p", "go", "--permission-mode", "bypassPermissions", "--output-format", "text"], {
+    cwd,
+    env: { ...env, ANTHROPIC_API_KEY: "sk-ant-api03-smoke-stand-in", ANTHROPIC_BASE_URL: `http://127.0.0.1:${server.address().port}` },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let output = "";
+  child.stdout.on("data", d => (output += d));
+  child.stderr.on("data", d => (output += d));
+  const timer = setTimeout(() => child.kill(), 150_000);
+  const code = await new Promise(resolve => child.on("exit", resolve));
+  clearTimeout(timer);
+  await new Promise(resolve => server.close(resolve));
+  const result = requests.flatMap(r => r.results).find(r => /skill/i.test(r));
+  return { code, output, result, sent: requests.at(-1)?.body ?? "", count: requests.length };
+}
+
+// The plugin as Claude Code installs it, one verdict each: `claude plugin marketplace add` of a marketplace holding the
+// release tree and `claude plugin install` into one project under a config directory of this run's own; its bundled
+// skills served from the installed copy under their bare names, none copied into a skills directory; then Claude Code
+// itself, started in the enabled project and in another, asked to load `wf-yaml-authoring` (against a loopback stand-in
+// for the model, so no credentials and no model call): loaded in the first, unknown in the second.
+async function pluginCli([plugin]) {
+  const bin = claudeBin();
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "smoke-cc-"));
+  const home = path.join(base, "home");
+  const ctx = {};
+  try {
+    await step("plugin-cli-install", async () => {
+      must(bin !== undefined, "claude is not installed here (PATH, ~/.local/bin): the plugin install cannot be walked");
+      const cfg = path.join(home, ".claude");
+      const market = path.join(base, "market");
+      ctx.enabled = path.join(base, "enabled");
+      ctx.other = path.join(base, "other");
+      for (const d of [cfg, path.join(market, ".claude-plugin"), ctx.enabled, ctx.other]) fs.mkdirSync(d, { recursive: true });
+      for (const d of [ctx.enabled, ctx.other]) spawnSync("git", ["init", "-q"], { cwd: d });
+      fs.cpSync(plugin, path.join(market, "plugin"), { recursive: true });
+      const listing = JSON.parse(fs.readFileSync(path.join(plugin, ".claude-plugin", "marketplace.json"), "utf8"));
+      listing.plugins[0].source = "./plugin";
+      fs.writeFileSync(path.join(market, ".claude-plugin", "marketplace.json"), JSON.stringify(listing));
+      // Claude Code's own variables of this process stay out: it must read only this run's config, and no real account
+      const env = {};
+      for (const [k, v] of Object.entries(process.env)) if (!/^(ANTHROPIC_|CLAUDE_CODE_|CLAUDECODE|CLAUDE_PLUGIN)/.test(k)) env[k] = v;
+      const dashboard = await freePort();
+      ctx.env = {
+        ...env,
+        HOME: home,
+        USERPROFILE: home,
+        ...isolation(home),
+        ...serverEnv(home, String(dashboard)),
+      };
+      const cc = (cwd, ...args) => {
+        const r = spawnSync(bin, ["plugin", ...args], { cwd, env: ctx.env, encoding: "utf8", timeout: 180_000 });
+        must(r.status === 0, `claude plugin ${args.join(" ")} exited ${r.status}: ${`${r.stdout ?? ""}${r.stderr ?? ""}`.slice(0, 240)}`);
+        return r.stdout;
+      };
+      ctx.id = `${listing.plugins[0].name}@${listing.name}`;
+      cc(ctx.enabled, "marketplace", "add", market);
+      cc(ctx.enabled, "install", ctx.id, "--scope", "project");
+      const seen = cwd => JSON.parse(cc(cwd, "list", "--json")).find(p => p.id === ctx.id);
+      ctx.here = seen(ctx.enabled);
+      const there = seen(ctx.other);
+      must(ctx.here?.enabled === true, `the plugin is not enabled in the project it was installed for: ${JSON.stringify(ctx.here)}`);
+      must(there?.enabled === false, `the plugin is enabled in a project that never enabled it: ${JSON.stringify(there)}`);
+      return `${ctx.id} installed from the release tree into one project: enabled there, not enabled in another`;
+    });
+    const needs = async (name, fn) => {
+      if (ctx.here === undefined) return step(name, () => Promise.reject(new Error("the plugin install did not complete")));
+      return step(name, fn);
+    };
+    await needs("plugin-skills-no-copy", async () => {
+      const manifest = JSON.parse(fs.readFileSync(path.join(ctx.here.installPath, ".claude-plugin", "plugin.json"), "utf8"));
+      const names = [];
+      for (const rel of manifest.skills ?? []) {
+        const root = path.join(ctx.here.installPath, rel);
+        for (const dir of fs.readdirSync(root, { withFileTypes: true }).filter(e => e.isDirectory())) {
+          const text = fs.readFileSync(path.join(root, dir.name, "SKILL.md"), "utf8");
+          const declared = /^name:\s*(\S+)\s*$/m.exec(text)?.[1];
+          must(declared === dir.name, `skill ${dir.name} declares the name ${declared}`);
+          names.push(declared);
+        }
+      }
+      must(names.includes("wf-yaml-authoring"), `the installed copy serves no wf-yaml-authoring (${names.length} skills)`);
+      const copied = [path.join(home, ".claude"), home].flatMap(d => (fs.existsSync(path.join(d, "skills")) ? fs.readdirSync(path.join(d, "skills")) : []));
+      must(copied.length === 0, `the install copied skills into a skills directory: ${copied.slice(0, 3).join(", ")}`);
+      return `${names.length} bundled skills in the installed copy, each named as its directory, none copied into ~/.claude/skills`;
+    });
+    await needs("plugin-skill-bare-name", async () => {
+      const r = await askSkill(bin, ctx.enabled, ctx.env, "wf-yaml-authoring");
+      must(r.result !== undefined, `Claude Code answered no Skill call (exit ${r.code}, ${r.count} model requests): ${r.output.slice(0, 200)}`);
+      must(/Launching skill: wf-yaml-authoring/.test(r.result), `Skill("wf-yaml-authoring") in the enabled project answered: ${r.result.slice(0, 200)}`);
+      must(r.sent.includes("Workflow Authoring Reference"), "the skill's text did not reach the model in the enabled project");
+      return `Skill("wf-yaml-authoring") in the enabled project: ${r.result}, its text sent to the model`;
+    });
+    await needs("plugin-skill-absent-disabled", async () => {
+      const r = await askSkill(bin, ctx.other, ctx.env, "wf-yaml-authoring");
+      must(r.result !== undefined, `Claude Code answered no Skill call (exit ${r.code}, ${r.count} model requests): ${r.output.slice(0, 200)}`);
+      must(/Unknown skill/i.test(r.result), `Skill("wf-yaml-authoring") in the project without the plugin answered: ${r.result.slice(0, 200)}`);
+      must(!r.sent.includes("Workflow Authoring Reference"), "the skill's text reached the model in the project without the plugin");
+      return `Skill("wf-yaml-authoring") in a project that never enabled the plugin: ${r.result.replace(/<[^>]+>/g, "")}`;
+    });
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+}
+
+// Everything the node side checks on an installed plugin tree, in one run: what scripts/smoke-release-windows.sh
+// runs on the Windows VM against a release tree copied there.
+async function release([plugin, project, home, port]) {
+  const sids = path.join(home, "sids.txt");
+  fs.writeFileSync(sids, "");
+  await pluginCli([plugin]);
+  await pluginStart([plugin, project, home, port]);
+  await entryMaster([plugin, project, home, port]);
+  await lifecycle([plugin, project, home, port]);
+  await trustGate([plugin, project, home, port]);
+  await mcp([plugin, project, home, port, sids]);
+  await execNoSh([plugin, project, home, port]);
 }
 
 async function manifest([clone]) {
@@ -396,6 +832,21 @@ switch (mode) {
   case "exec-no-sh":
     await execNoSh(argv);
     break;
+  case "entry-master":
+    await entryMaster(argv);
+    break;
+  case "lifecycle":
+    await lifecycle(argv);
+    break;
+  case "trust-gate":
+    await trustGate(argv);
+    break;
+  case "plugin-cli":
+    await pluginCli(argv);
+    break;
+  case "release":
+    await release(argv);
+    break;
   case "manifest":
     await manifest(argv);
     break;
@@ -411,6 +862,6 @@ switch (mode) {
     break;
   }
   default:
-    process.stderr.write("usage: smoke-fresh-mcp.mjs mcp|plugin-start|exec-no-sh|manifest|pack|block|tasks …\n");
+    process.stderr.write("usage: smoke-fresh-mcp.mjs mcp|plugin-start|exec-no-sh|entry-master|lifecycle|trust-gate|plugin-cli|release|manifest|pack|block|tasks …\n");
     process.exit(2);
 }

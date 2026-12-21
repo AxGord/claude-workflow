@@ -22,6 +22,11 @@
 #   hook       the SessionStart hook as Claude Code runs it (executed directly, stdin = the event JSON,
 #              cwd = the project, CLAUDE_PLUGIN_ROOT = the clone): its output, and that it copies no skill
 #              (the plugin serves its skills itself)
+#   master-yaml-extends-entry, hook-session-start, pause-resume, trust-gate-path-forms  (node driver, no jq and no sh
+#              on the PATH it gives the hooks): a project `.claude/workflows/master.yaml` with `extends: entry`
+#              overrides the bundled entry workflow; SessionStart fires from hooks.json; a session is suspended by
+#              the SessionEnd hook and resumed by a new server; the trust gate asks (`trust_gate: ask`) and denies
+#              (default) a write into the global workflows directory
 #   wf-skills  list: every bundled skill served by the plugin
 #   path-link  the four wf-* commands the docs tell the reader to type, linked onto PATH (an install does not)
 #   mcp-*      the MCP server over stdio (the SDK's client): list, start entry / batch, the README and
@@ -326,8 +331,13 @@ elif [ "$got" != "0" ]; then fail hook "copied $got skill directories into ~/.cl
 elif [ -e "$STATE/skills/manifest.json" ]; then fail hook "a skills manifest in the state directory: nothing is copied, nothing to record" ""
 elif ! ls "$STATE"/context-epoch-* >/dev/null 2>&1; then fail hook "no context-epoch marker written" ""
 else pass hook "fresh-start prompt printed, no skill copied into the temp ~/.claude/skills, markers in the temp state dir"; fi
-command -v jq >/dev/null 2>&1 \
-  || warn hook "jq is not on PATH: the hook prints the fresh-start line and stops (no plan resume, no resume pickup, no conversation stamp); README and getting-started do not list jq as a requirement"
+
+# --- the node-side lifecycle: every hook is a node script, so a PATH with no jq and no sh is enough --------------
+# Each step runs its own servers in its own temp HOME (the root session start() opens belongs to the process).
+for mode in entry-master lifecycle trust-gate; do
+  runlog "$LOGS/$mode.log" fresh node "$driver" "$mode" "$CLONE" "$PROJ" "$FHOME" "$PORT"
+  relay "$LOGS/$mode.log" "$mode"
+done
 
 # --- wf-skills --------------------------------------------------------------------------------------------
 runlog "$LOGS/skills.log" fresh "$CLONE/scripts/wf-skills" list
