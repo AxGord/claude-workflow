@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnChild } from "./test-helpers.js";
 import { vitestEntry } from "./test-posix-shell.js";
+import { copyListedFiles, listTreeFiles } from "./test-shallow-copy.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -16,24 +17,13 @@ describe("CI checks out with depth 1, so a test must not need this repo's histor
     for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true });
   });
 
-  /** The tree as it stands now (tracked and not ignored, so an uncommitted change is in it), as the single commit of a fresh repo: what a depth-1 clone of it holds. */
+  /** The tree as it stands now (tracked and untracked-not-ignored, so an uncommitted change, a new file included, is in it), as the single commit of a fresh repo: what a depth-1 clone of it holds. */
   function singleCommitCopy(): string {
     const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "wf-shallow-"));
     dirs.push(scratch);
     const copy = path.join(scratch, "clone");
-    // tracked files only: a scratch dir another test creates in the tree meanwhile never enters the copy
-    const listed = spawnChild("git", ["ls-files", "-z", "--cached"], {
-      cwd: ROOT,
-      maxBuffer: 1 << 28,
-      timeout: 60_000,
-    });
-    expect(listed.status, listed.stderr).toBe(0);
-    for (const rel of listed.stdout.split("\0").filter(Boolean)) {
-      const from = path.join(ROOT, rel);
-      if (!fs.existsSync(from)) continue; // tracked, deleted in the tree
-      fs.mkdirSync(path.dirname(path.join(copy, rel)), { recursive: true });
-      fs.cpSync(from, path.join(copy, rel), { verbatimSymlinks: true });
-    }
+    // file by file: a scratch file another test removes meanwhile is skipped, never a failed copy
+    copyListedFiles(ROOT, copy, listTreeFiles(ROOT));
     const inCopy = (...a: string[]) =>
       spawnChild(
         "git",
