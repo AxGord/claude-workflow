@@ -296,6 +296,8 @@ export interface PickResult {
   readonly deadAfter?: readonly { readonly id: string; readonly dead: readonly string[] }[];
   /** Shared `touches:` files the overlap check skipped because their repo merges them with `merge=union`, sorted. */
   readonly unionIgnored?: readonly string[];
+  /** Repos whose git probe of `touches:` timed out this pick: their entries counted as not ignored and not merge=union. */
+  readonly probeStalls?: readonly string[];
 }
 
 /** `unknown key priority on X: ignored by this server` — one line per task with unknown keys. */
@@ -734,35 +736,75 @@ function isFileEntry(p: string, repo: string | null): boolean {
 /** Count of git processes spawned for ignore checks (a test seam: one per repo per plan). */
 export const ignoreProbes = { count: 0 };
 
-/** One `git check-ignore --stdin -z` over `rels`: the entries it printed and its exit status. */
+/**
+ * How long a git probe of the queue's `touches:` checks may run before it is killed and counts as 'no answer'.
+ * The probes are synchronous: a git that never exits would hold the server's whole event loop. A seam for tests.
+ */
+export const probeLimits = { timeoutMs: 10_000 };
+
+/** The program the probes run and the arguments before git's own: `git` itself; a test points it at a stand-in child (`process.execPath` and a script), which works on every host. */
+export const probeGit: { command: string; prefix: readonly string[] } = {
+  command: "git",
+  prefix: [],
+};
+
+/** The reply's note for a repo whose git probe timed out: said once per repo per plan. */
+export const probeStallWarning = (repo: string): string =>
+  `git probe of touches timed out in ${repo} (after ${Math.round(probeLimits.timeoutMs / 1000)} s): its entries are treated as not ignored and not merge=union`;
+
+/** Whether a `spawnSync` error is its `timeout` killing the child. */
+const probeTimedOut = (error: Error | undefined): boolean =>
+  error !== undefined && "code" in error && error.code === "ETIMEDOUT";
+
+/** One `git check-ignore --stdin -z` over `rels`: the entries it printed, its exit status and whether it timed out. */
 function checkIgnore(
   repo: string,
   rels: readonly string[],
-): { out: string[]; status: number | null } {
+): { out: string[]; status: number | null; timedOut: boolean } {
   ignoreProbes.count++;
-  const r = spawnSync("git", ["-C", repo, "check-ignore", "--stdin", "-z"], {
-    input: `${rels.join("\0")}\0`,
-    encoding: "utf8",
-  });
+  const r = spawnSync(
+    probeGit.command,
+    [...probeGit.prefix, "-C", repo, "check-ignore", "--stdin", "-z"],
+    {
+      input: `${rels.join("\0")}\0`,
+      encoding: "utf8",
+      timeout: probeLimits.timeoutMs,
+      killSignal: "SIGKILL",
+    },
+  );
   return {
     out: (r.stdout ?? "").split("\0").filter(x => x !== ""),
     status: r.status,
+    timedOut: probeTimedOut(r.error),
   };
 }
 
 /**
  * The entries of `rels` that git ignores in `repo`: ONE `git check-ignore --stdin`; empty when `repo` is no work tree.
  * Exit 0/1 is the answer. Any other exit (an entry past a symlink is fatal) keeps what was printed and
- * asks one by one about the rest, so a bad entry costs only itself.
+ * asks one by one about the rest, so a bad entry costs only itself. A probe that times out is 'no answer': `repo`
+ * goes into `stalled`, nothing is asked again (each ask would stall as well), and the entries count as not ignored.
  */
-function gitIgnoredSet(repo: string, rels: readonly string[]): ReadonlySet<string> {
+function gitIgnoredSet(
+  repo: string,
+  rels: readonly string[],
+  stalled?: Set<string>,
+): ReadonlySet<string> {
   if (rels.length === 0) return new Set();
   const all = checkIgnore(repo, rels);
+  if (all.timedOut) {
+    stalled?.add(repo);
+    return new Set();
+  }
   if (all.status === 0 || all.status === 1) return new Set(all.out);
   const found = new Set(all.out);
   for (const rel of rels) {
     if (found.has(rel)) continue;
     const one = checkIgnore(repo, [rel]);
+    if (one.timedOut) {
+      stalled?.add(repo);
+      break;
+    }
     if (one.status === 0 && one.out.includes(rel)) found.add(rel);
   }
   return found;
@@ -778,6 +820,7 @@ const isGlob = (t: string): boolean => /[*?[\]{}]/.test(t);
 function ignoredByRepo(
   queue: Queue,
   lines: readonly QueueLine[],
+  stalled?: Set<string>,
 ): Map<string, ReadonlySet<string>> {
   const want = new Map<string, Set<string>>();
   for (const l of lines) {
@@ -789,21 +832,32 @@ function ignoredByRepo(
     for (const t of touchesOf(l) ?? []) if (!isGlob(t) && insideRepo(repo, t)) set.add(t);
     want.set(repo, set);
   }
-  return new Map([...want].map(([repo, set]) => [repo, gitIgnoredSet(repo, [...set])]));
+  return new Map([...want].map(([repo, set]) => [repo, gitIgnoredSet(repo, [...set], stalled)]));
 }
 
 /** Count of `git check-attr` processes spawned for the `merge=union` read (a test seam: one per repo per plan). */
 export const unionProbes = { count: 0 };
 
-/** The entries of `rels` whose `merge` attribute is `union` in `repo`: ONE `git check-attr -z --stdin`; empty when it fails. */
-function gitUnionSet(repo: string, rels: readonly string[]): ReadonlySet<string> {
+/** The entries of `rels` whose `merge` attribute is `union` in `repo`: ONE `git check-attr -z --stdin`; empty when it fails or times out (`repo` goes into `stalled`). */
+function gitUnionSet(
+  repo: string,
+  rels: readonly string[],
+  stalled?: Set<string>,
+): ReadonlySet<string> {
   const out = new Set<string>();
-  if (rels.length === 0) return out;
+  if (rels.length === 0 || stalled?.has(repo) === true) return out;
   unionProbes.count++;
-  const r = spawnSync("git", ["-C", repo, "check-attr", "-z", "--stdin", "merge"], {
-    input: `${rels.join("\0")}\0`,
-    encoding: "utf8",
-  });
+  const r = spawnSync(
+    probeGit.command,
+    [...probeGit.prefix, "-C", repo, "check-attr", "-z", "--stdin", "merge"],
+    {
+      input: `${rels.join("\0")}\0`,
+      encoding: "utf8",
+      timeout: probeLimits.timeoutMs,
+      killSignal: "SIGKILL",
+    },
+  );
+  if (probeTimedOut(r.error)) stalled?.add(repo);
   if (r.status !== 0) return out;
   const f = (r.stdout ?? "").split("\0");
   for (let i = 0; i + 2 < f.length; i += 3) if (f[i + 2] === "union") out.add(f[i] ?? "");
@@ -815,7 +869,7 @@ function gitUnionSet(repo: string, rels: readonly string[]): ReadonlySet<string>
  * over the lines that hold or want a claim. Only an entry two lines of one repo share is asked about: one git
  * process per repo, read for this plan only.
  */
-function unionMergedByRepo(queue: Queue): Map<string, ReadonlySet<string>> {
+function unionMergedByRepo(queue: Queue, stalled?: Set<string>): Map<string, ReadonlySet<string>> {
   const shared = new Map<string, Map<string, number>>();
   for (const l of queue.lines) {
     if (l.status !== "pending" && l.status !== "running" && l.status !== "awaiting") continue;
@@ -829,7 +883,7 @@ function unionMergedByRepo(queue: Queue): Map<string, ReadonlySet<string>> {
   const out = new Map<string, ReadonlySet<string>>();
   for (const [key, seen] of shared) {
     const both = [...seen].filter(([, n]) => n > 1).map(([t]) => t);
-    const set = gitUnionSet(key, both);
+    const set = gitUnionSet(key, both, stalled);
     if (set.size > 0) out.set(key, set);
   }
   return out;
@@ -847,7 +901,9 @@ function touchesWarnings(queue: Queue, line: QueueLine): string[] {
   const out: string[] = [];
   const v = line.meta.repo?.trim();
   const bound = !!v && v !== "-" && v !== "—";
-  const ign = bound ? ignoredTouch(line, ignoredByRepo(queue, [line]).get(repo)) : null;
+  const stalled = new Set<string>();
+  const ign = bound ? ignoredTouch(line, ignoredByRepo(queue, [line], stalled).get(repo)) : null;
+  for (const s of stalled) out.push(probeStallWarning(s));
   if (ign !== null)
     out.push(
       `touches ${ign} is git-ignored in ${repo}: the picker treats ${line.id} as parent-run`,
@@ -1184,11 +1240,13 @@ export function planPick(
   ))
     if (l.humanWait?.answered === undefined)
       waitingLeft.push(`${l.id} (since ${l.humanWait?.since ?? "?"})`);
+  const stalled = new Set<string>();
   const ignoredIn = ignoredByRepo(
     queue,
     opts.only === undefined ? queue.lines.filter(l => l.status === "pending") : [],
+    stalled,
   );
-  const unionMerged = unionMergedByRepo(queue);
+  const unionMerged = unionMergedByRepo(queue, stalled);
   const unionSkipped = new Set<string>();
   const order = [...queue.lines].sort(admissionOrder);
   for (const l of order) {
@@ -1358,6 +1416,7 @@ export function planPick(
     ...(gateHints.length > 0 ? { gateHints } : {}),
     ...(deadAfter.length > 0 ? { deadAfter } : {}),
     ...(unionSkipped.size > 0 ? { unionIgnored: [...unionSkipped].sort() } : {}),
+    ...(stalled.size > 0 ? { probeStalls: [...stalled].sort() } : {}),
     reasons: reasons.sort((a, b) => a.index - b.index).map(({ id, why }) => ({ id, why })),
     unknownKeys: queue.lines
       .filter(l => l.unknownKeys.length > 0)
@@ -2232,6 +2291,8 @@ function headOf(repo: string | null): string | null {
   if (repo === null) return null;
   const r = spawnSync("git", ["-C", repo, "rev-parse", "--verify", "-q", "HEAD"], {
     encoding: "utf8",
+    timeout: probeLimits.timeoutMs,
+    killSignal: "SIGKILL",
   });
   const sha = (r.stdout ?? "").trim();
   return r.status === 0 && /^[0-9a-f]{40,64}$/.test(sha) ? sha : null;
@@ -3826,6 +3887,7 @@ export function formatPickSummary(r: PickResult, explain: boolean | "all"): stri
     out.push(`archived ${r.archived.length} old line(s) (archive_after_days)`);
   for (const o of r.overtakes ?? []) out.push(o);
   for (const g of r.gateHints ?? []) out.push(`warning: ${g}`);
+  for (const repo of r.probeStalls ?? []) out.push(`warning: ${probeStallWarning(repo)}`);
   if (r.curator !== undefined) out.push(r.curator);
   out.push(...explainLines(r.reasons, explain));
   if (explain !== false && r.unionIgnored !== undefined && r.unionIgnored.length > 0)

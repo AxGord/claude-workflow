@@ -121,6 +121,8 @@ export function parseLsofCwd(text: string): Map<number, string> {
 function readTable(): ProcRow[] {
   const r = spawnSync("ps", ["-axww", "-o", "pid=,ppid=,stat=,command="], {
     encoding: "utf8",
+    timeout: 30_000,
+    killSignal: "SIGKILL",
     maxBuffer: 64 * 1024 * 1024,
   });
   if (r.error !== undefined || r.status !== 0)
@@ -143,6 +145,8 @@ function readCwds(pids: readonly number[]): Map<number, string> {
   }
   const r = spawnSync("lsof", ["-a", "-d", "cwd", "-Fpn"], {
     encoding: "utf8",
+    timeout: 60_000,
+    killSignal: "SIGKILL",
     maxBuffer: 64 * 1024 * 1024,
   });
   if (r.error !== undefined) throw new Error(`lsof failed: ${r.error.message}`);

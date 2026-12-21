@@ -169,6 +169,7 @@ function readPerfCores(): number {
       const n = parseInt(
         execFileSync("sysctl", ["-n", "hw.perflevel0.physicalcpu"], {
           encoding: "utf8",
+          timeout: 2000,
         }).trim(),
         10,
       );

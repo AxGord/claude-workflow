@@ -334,6 +334,8 @@ export function gitWriteDirs(cwd: string): string[] {
       const out = execFileSync("git", ["-C", cwd, "rev-parse", flag], {
         encoding: "utf8",
         stdio: ["ignore", "pipe", "ignore"],
+        timeout: 10_000,
+        killSignal: "SIGKILL",
       }).trim();
       const dir = path.resolve(cwd, out);
       if (!dirs.includes(dir)) dirs.push(dir);

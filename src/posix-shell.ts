@@ -40,7 +40,12 @@ export function standardGitDirs(env: NodeJS.ProcessEnv): string[] {
 /** The directories beside the Git that `git --exec-path` reports (`<root>/mingw64/libexec/git-core` → `<root>/bin`). */
 export function gitDerivedDirs(env: NodeJS.ProcessEnv): string[] {
   const found: string[] = [];
-  const exec = spawnSync("git", ["--exec-path"], { encoding: "utf8", env }).stdout?.trim();
+  const exec = spawnSync("git", ["--exec-path"], {
+    encoding: "utf8",
+    env,
+    timeout: 10_000,
+    killSignal: "SIGKILL",
+  }).stdout?.trim();
   for (
     let dir = exec ? path.resolve(exec) : "";
     dir && path.dirname(dir) !== dir;
