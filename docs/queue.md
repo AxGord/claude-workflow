@@ -594,6 +594,15 @@ The bundled `review` prompt offers `codex` to `review_codex` for the first revie
 by `sync`. MERGE proceeds to the owner gate or land. FIXES on the third review blocks.
 A failed stage follows the configured Codex failure policy.
 
+The route follows the review's resolved model, not the line's `executor:`. A `light` review
+resolves to a Claude model; if the driver still took `codex`, `batch_codex_mode` hands the
+round to the Claude review. Each other exit of the Codex exec states to `blocked` prints its
+reason, which the `blocked` prompt shows.
+
+When the reviewed diff is empty (a research line commits
+nothing), the Claude reviewer's prompt and the Codex review brief name the worker's `report.md`
+as the deliverable to review.
+
 An `extends: batch-task` workflow inherits these states and routes. A replacement for
 `work`, `review`, `sync_conflict` or `blocked` must carry the corresponding prompt and
 routes if it needs the Codex path. A replacement work check or sync chain must pass

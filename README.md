@@ -262,6 +262,9 @@ paths and uses the execute row for fixes when its table omits `fix`. The bundled
 route from `blocked` takes a fresh `parent_fix_brief` to run a Codex fix, check and build
 the branch, and review the exact synced tip. Heirs that keep the bundled repair action
 also pass the brief in the transition. Custom repair actions can consume a stored brief.
+The resolved review model selects the review route, not the line's `executor:`: a `light`
+review that resolves to a Claude model goes to the Claude review even when the driver took
+`codex`, and an empty diff (a research line) is reviewed by its report.
 See [Codex stages](docs/queue.md#codex-paths-in-batch-task) for the routes.
 
 ### Process checks on Windows

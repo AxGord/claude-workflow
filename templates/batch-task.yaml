@@ -355,9 +355,10 @@ states:
     prompt: &review_prompt |-
       {{stderr}}
       Review {{cycle_visits.review}} of 3 of {{context.task}} (branch `batch/{{context.task}}`, worktree {{context.wt}}).
-      Executor first: use `review_model` on visit 1 and `model_review_verify` on later visits, with the
-      fallbacks below. If the selected model starts with `codex:`, take `codex` for `review_model` or
-      `codex_verify` for `model_review_verify`. The exec files the answer and returns the next step.
+      Route by the selected model, never by the line's `executor:`: use `review_model` on visit 1 and
+      `model_review_verify` on later visits, with the fallbacks below. Only when the selected model starts
+      with `codex:`, take `codex` for `review_model` or `codex_verify` for `model_review_verify`; a Claude
+      model (a light review, a fallback) takes step 1. The exec files the answer and returns the next step.
       1. Spawn ONE reviewer: Agent, `subagent_type: "workflow:reviewer"` (the read-only type: no workflow tools,
          so it has no session of its own), model {{context.review_model}}, effort {{context.review_effort}} (both
          empty → {{context.model}}, {{context.effort}}); from review 2 on (a verification of the fixes)
@@ -366,7 +367,9 @@ states:
 
            You review task {{context.task}} of {{context.queue_file}}, read-only: its line is the brief, the
            change is `git -C {{context.cwd}} diff HEAD...{{context.reviewed_sha}}`; the change's working tree is
-           {{context.wt}}: read the sources there. You have no workflow session: call no workflow tool. Your review is a
+           {{context.wt}}: read the sources there. When that diff is empty (a research line commits nothing) its
+           deliverable is the worker's report {{context.wt}}.log/report.md and the files it names: review them
+           against the brief. You have no workflow session: call no workflow tool. Your review is a
            FILE: write, with the Write tool, /tmp/wf-batch-logs/{{context.task}}/review.md (the verdict, the reasons; for FIXES the full fix list;
            a section `## Notes (non-blocking)` with the follow-ups you saw, `none` when empty; when review.md already exists (an earlier round), carry its `## Notes (non-blocking)` items into the new file; the Write tool creates the dir). Your LAST step is ONE SubagentHandback call with ONE line: `VERDICT MERGE|FIXES|REJECT <one-line summary>
            review=/tmp/wf-batch-logs/{{context.task}}/review.md design=yes|no` (design=yes: a fix needs a design choice).
@@ -479,7 +482,7 @@ states:
     type: exec
     station: false
     command: |-
-      case "$TASK" in ''|*[!A-Za-z0-9._-]*) exit 2;; esac
+      case "$TASK" in ''|*[!A-Za-z0-9._-]*) echo "The task id '$TASK' is empty or has a character outside A-Za-z0-9._-" >&2; exit 2;; esac
       if [ -z "$TIP" ] || [ "$(git rev-parse "batch/$TASK")" != "$TIP" ] ||
          [ "$(git -C "$WT" rev-parse HEAD)" != "$TIP" ]; then
         echo "The worktree and branch must still be at the synced review tip: $TIP" >&2
@@ -493,7 +496,9 @@ states:
       codex_brief: |-
         Review task {{context.task}} read-only. Read its brief in {{context.queue_file}}. Review the exact synced
         commit {{context.reviewed_sha}}, using git -C {{context.cwd}} diff HEAD...{{context.reviewed_sha}} and
-        the source in {{context.wt}}. Call no workflow tool and make no edits or commits.
+        the source in {{context.wt}}. When that diff is empty (a research line commits nothing), review its
+        deliverable instead: the worker's report {{context.wt}}.log/report.md and the files it names, against the
+        brief. Call no workflow tool and make no edits or commits.
         Previous verdict (empty on the first review): {{context.review_text}}
         If this is a verification round, read the previous review file before reviewing the fixes and check
         for unresolved items and regressions in the changes. Carry forward any open non-blocking notes.
@@ -507,21 +512,26 @@ states:
     station: false
     recheck_on_resume: true
     command: |-
-      case "$M" in codex:?*) ;; *) echo "No Codex model selected for the $S stage" >&2; exit 1;; esac
-      mode=$("$WF_PLUGIN_ROOT/scripts/wf-codex" --failure-mode --cwd "$PROJECT") || exit 1
-      case "$mode" in claude) exit 0;; wait) exit 10;; *) exit 1;; esac
+      # A review whose resolved model is a Claude model (a light class, a fallback row) takes the Claude
+      # review, whatever route the driver chose; any other stage has no Claude route here: blocked, with its reason.
+      case "$M" in codex:?*) ;; *)
+        case "$S" in review|review_verify) echo "The $S model '$M' is not a Codex model: reviewing with Claude" >&2; exit 11;; esac
+        echo "No Codex model selected for the $S stage (model '$M')" >&2; exit 1;;
+      esac
+      mode=$("$WF_PLUGIN_ROOT/scripts/wf-codex" --failure-mode --cwd "$PROJECT") || { echo "wf-codex --failure-mode failed (exit $?)" >&2; exit 1; }
+      case "$mode" in claude) exit 0;; wait) exit 10;; *) echo "Unknown Codex failure mode '$mode' (claude or wait expected)" >&2; exit 1;; esac
     env:
       PROJECT: "{{project_root}}"
       M: "{{context.codex_model}}"
       S: "{{context.codex_stage}}"
-    cases: { "0": batch_codex_run, "10": batch_codex_run_wait }
+    cases: { "0": batch_codex_run, "10": batch_codex_run_wait, "11": batch_codex_review_claude }
     default: blocked
 
   batch_codex_run:
     type: exec
     station: false
     command: &batch_codex_launch |-
-      mkdir -p "$WT".log || exit 1
+      mkdir -p "$WT".log || { echo "Cannot create the log directory $WT.log" >&2; exit 1; }
       last="$WT.log/codex-$S.last.md"
       result="$RUNS.result.json"
       rm -f "$last" "$result"
@@ -535,7 +545,7 @@ states:
       out=$("$WF_PLUGIN_ROOT/scripts/wf-codex" "$@" --cwd "$WT" --add-dir "$WT.log" --prompt "$BRIEF" --result "$result" --last-message "$last" 2>"$RUNS.err")
       rc=$?
       cat "$RUNS.err" >&2
-      sed -n '/^wf-codex: codex:/p' "$RUNS.err" >> "$RUNS" || exit 1
+      sed -n '/^wf-codex: codex:/p' "$RUNS.err" >> "$RUNS" || { echo "Cannot append to the run record $RUNS" >&2; exit 1; }
       # Emit context on a successful wrapper exit, even when the CLI failed.
       if [ "$rc" = 0 ] && [ ! -s "$last" ]; then rc=77; fi
       case "$out" in ''|*[!0-9]*) out=0;; esac
@@ -609,8 +619,8 @@ states:
     station: false
     recheck_on_resume: true
     command: |-
-      mode=$("$WF_PLUGIN_ROOT/scripts/wf-codex" --failure-mode --cwd "$PROJECT") || exit 1
-      case "$mode" in wait) exit 10;; claude) exit 0;; *) exit 1;; esac
+      mode=$("$WF_PLUGIN_ROOT/scripts/wf-codex" --failure-mode --cwd "$PROJECT") || { echo "wf-codex --failure-mode failed (exit $?)" >&2; exit 1; }
+      case "$mode" in wait) exit 10;; claude) exit 0;; *) echo "Unknown Codex failure mode '$mode' (claude or wait expected)" >&2; exit 1;; esac
     env:
       PROJECT: "{{project_root}}"
     cases: { "0": batch_codex_failure, "10": codex_wait }
@@ -698,9 +708,9 @@ states:
     command: |-
       printf '%s\n' "$LIMIT_WAIT" "$OUT" "$ERR" >&2
       if [ -f "$LOG.err" ]; then tail -c 4096 "$LOG.err" >&2; fi
-      mode=$("$WF_PLUGIN_ROOT/scripts/wf-codex" --failure-mode --cwd "$PROJECT") || exit 1
+      mode=$("$WF_PLUGIN_ROOT/scripts/wf-codex" --failure-mode --cwd "$PROJECT") || { echo "wf-codex --failure-mode failed (exit $?)" >&2; exit 1; }
       [ "$mode" = claude ] || { echo "Codex $S blocked. See $LOG." >&2; exit 1; }
-      case "$S" in execute|fix) exit 10;; review|review_verify) exit 11;; *) exit 1;; esac
+      case "$S" in execute|fix) exit 10;; review|review_verify) exit 11;; *) echo "Codex stage '$S' is not execute, fix, review or review_verify: no fallback route" >&2; exit 1;; esac
     env:
       S: "{{context.codex_stage}}"
       PROJECT: "{{project_root}}"
@@ -768,7 +778,7 @@ states:
       verdict=$(sed -nE 's/^(VERDICT +)?(MERGE|FIXES)(:.*|[[:space:]].*)?$/\2/p' "$last" | sort -u)
       case "$verdict" in MERGE|FIXES) ;; *) echo "Codex review has no clear verdict" >&2; exit 1;; esac
       review="/tmp/wf-batch-logs/$TASK/review.md"
-      mkdir -p "$(dirname "$review")" && cp "$last" "$review" || exit 12
+      mkdir -p "$(dirname "$review")" && cp "$last" "$review" || { echo "Cannot file the review at $review" >&2; exit 12; }
       printf 'VERDICT %s review=%s (tip %s)\n' "$verdict" "$review" "$TIP"
       sed -n 's/^LESSONS: *//p' "$last" | tail -1
     env:

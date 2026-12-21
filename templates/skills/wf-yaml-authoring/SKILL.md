@@ -455,7 +455,10 @@ The pane header counts parked and parent-run pending tasks separately from pendi
   to `work_codex` or with `codex_fix` to `fix_codex` with `set.fix_cause`. A fix uses
   the execute row when the model table omits `fix`.
   `review` uses `codex` to `review_codex` on its first visit and `codex_verify` to
-  `review_verify_codex` for the verification row. FIXES returns to `work` with the filed list.
+  `review_verify_codex` for the verification row. Take them only when the selected model starts
+  with `codex:`, never by the line's `executor:`: a Claude model (a `light` review) takes the Claude
+  reviewer, and `batch_codex_mode` hands a review with a non-Codex model to it. An empty diff (a
+  research line) is reviewed by its `report.md`. FIXES returns to `work` with the filed list.
   `sync_conflict` also offers `codex_fix`. The bundled route from `blocked` takes `parent_fix`
   with a fresh nonempty `set.parent_fix_brief`. Heirs that keep the bundled repair action
   also pass the brief in the transition. Custom repair actions can consume a stored brief.
