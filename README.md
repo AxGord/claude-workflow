@@ -296,7 +296,8 @@ command line only.
 
 Run the full leased check before committing. A test of your change that must pass on Windows runs on the Windows VM
 with `scripts/test-windows.sh <test files>` (your own task's files only, one job at a time; it leases
-`WF_WIN_THREADS` pool threads, default 4, for the VM's load; exit 69 means the VM is down). An `engine-task` worker
+`WF_WIN_THREADS` pool threads, default 4, for the VM's load; exit 69 means the VM is down; the run sets
+`WF_TEST_TIMEOUT_FACTOR` 3, which scales the budgets of tests that start a nested vitest). An `engine-task` worker
 of a Windows-related line runs it on its new and changed test files before its first review handback and reports the
 result, or `VM not reachable`. Before a release,
 `scripts/smoke-release-windows.sh` builds the release tree locally, copies it to the VM and runs the fresh-install smoke

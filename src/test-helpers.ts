@@ -199,10 +199,48 @@ export function assertUnderTmp(dir: string): string {
   return dir;
 }
 
+/** The env var that fixes the timeout factor (a positive number); a nested run inherits it. */
+export const TIMEOUT_FACTOR_ENV = "WF_TEST_TIMEOUT_FACTOR";
+const MAX_TIMEOUT_FACTOR = 8;
+
+/**
+ * How many times slower than a quiet host this one runs, for the guards of tests that start a nested
+ * vitest: the run's own time grows with the host's load (and on the emulated Windows VM), and a fixed
+ * budget turned the gate red outside the slice. `WF_TEST_TIMEOUT_FACTOR` fixes it; else the one-minute
+ * load average per cpu, rounded up, at least 1 and at most 8 (Windows reports no load average).
+ * Pure: a test reads the process's one sample through `hostFactor()`.
+ */
+export function timeoutFactor(
+  env: NodeJS.ProcessEnv = process.env,
+  load: number = os.loadavg()[0] ?? 0,
+  cpus: number = os.cpus().length,
+): number {
+  const fixed = Number(env[TIMEOUT_FACTOR_ENV]);
+  const factor = Number.isFinite(fixed) && fixed > 0 ? fixed : Math.ceil(load / Math.max(1, cpus));
+  return Number.isFinite(factor) ? Math.min(MAX_TIMEOUT_FACTOR, Math.max(1, factor)) : 1;
+}
+
+let sampled: number | undefined;
+
+/**
+ * This process's factor, sampled once: a test's guard (read when its file loads), the child's timeout
+ * and the factor put in the child's env must be one number, and the load average moves between those
+ * reads (a guard of 3x beside a child allowed 4x would let the child outlive its own test).
+ */
+export const hostFactor = (): number => {
+  sampled ??= timeoutFactor();
+  return sampled;
+};
+
+/** A timeout or test guard of `baseMs` on a quiet host, scaled by `hostFactor()`. */
+export const scaledMs = (baseMs: number): number => Math.round(baseMs * hostFactor());
+
 /**
  * `spawnSync` of a child process with a `timeout`: a child that hangs or cannot start fails the test
  * at once, with the child's own output in the message, instead of hanging the suite until the test's
- * guard fires with no word on which child it was. The timeout must be below the test's own.
+ * guard fires with no word on which child it was. The timeout must be below the test's own. The child
+ * gets this process's timeout factor in its env, so a nested run scales its own budgets by the same
+ * number as the run around it, whatever the load is when it starts.
  */
 export function spawnChild(
   cmd: string,
@@ -215,6 +253,7 @@ export function spawnChild(
   // a child's own --maxWorkers flag: a child that names its worker count keeps it.
   const env = { ...(options.env ?? process.env) };
   if (args.some(a => a.startsWith("--maxWorkers"))) delete env.VITEST_MAX_WORKERS;
+  env[TIMEOUT_FACTOR_ENV] ??= String(hostFactor());
   const r = spawnSync(cmd, args, { ...options, env, encoding: "utf8" });
   if (r.error)
     throw new Error(

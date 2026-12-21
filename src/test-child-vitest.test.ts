@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { spawnChild } from "./test-helpers.js";
+import { scaledMs, spawnChild } from "./test-helpers.js";
 import {
   isUnderOuterWorker,
   isWorker,
@@ -36,7 +36,7 @@ beforeAll(() => {
   const log = path.join(dir, "procs.jsonl");
   const out = path.join(dir, "out.json");
   fs.writeFileSync(probe, PROBE_SOURCE);
-  // below the 600 s hook guard; the child itself runs a child vitest of up to 270 s
+  // below the hook guard; the child itself runs a child vitest with a budget of its own (all scaled)
   const child = spawnChild(
     process.execPath,
     [
@@ -57,7 +57,7 @@ beforeAll(() => {
         WF_PROBE_FILE: log,
         NODE_OPTIONS: `--require=${probe}`,
       },
-      timeout: 540_000,
+      timeout: scaledMs(540_000),
     },
   );
   expect(child.stdout).toContain('probe {"noise": true}');
@@ -70,7 +70,7 @@ beforeAll(() => {
     .split("\n")
     .filter(Boolean)
     .map(l => JSON.parse(l) as ProbeRec);
-}, 600_000);
+}, scaledMs(600_000));
 
 afterAll(() => {
   if (scratch) fs.rmSync(scratch, { recursive: true, force: true });

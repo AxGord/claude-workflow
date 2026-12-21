@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { spawnChild } from "./test-helpers.js";
+import { scaledMs, spawnChild } from "./test-helpers.js";
 import { vitestEntry } from "./test-posix-shell.js";
 
 // ENG-TEST-CHILD-SPAWN-TIMEOUT-CLEANUP: the tests that spawn a child vitest must remove the temp
@@ -13,33 +13,37 @@ import { vitestEntry } from "./test-posix-shell.js";
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 describe("tests that spawn a child vitest clean up after themselves", () => {
-  it("leave none of their mkdtemp directories behind", () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "wf-spawncleanup-"));
-    try {
-      const r = spawnChild(
-        process.execPath,
-        [
-          vitestEntry(ROOT),
-          "run",
-          "--configLoader=runner",
-          "--no-cache",
-          "--maxWorkers=1",
-          "src/test-child-vitest.test.ts",
-        ],
-        {
-          cwd: ROOT,
-          env: { ...process.env, TMPDIR: tmp },
-          // Allow the child's 600 s setup guard plus Vitest startup and teardown.
-          timeout: 660_000,
-        },
-      );
-      expect(r.status, r.stdout + r.stderr).toBe(0);
-      const left = fs.readdirSync(tmp).filter(n => /^wf-(nosign|childvitest)-/.test(n));
-      expect(left).toEqual([]);
-    } finally {
-      fs.rmSync(tmp, { recursive: true, force: true });
-    }
-  }, 720_000);
+  it(
+    "leave none of their mkdtemp directories behind",
+    () => {
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "wf-spawncleanup-"));
+      try {
+        const r = spawnChild(
+          process.execPath,
+          [
+            vitestEntry(ROOT),
+            "run",
+            "--configLoader=runner",
+            "--no-cache",
+            "--maxWorkers=1",
+            "src/test-child-vitest.test.ts",
+          ],
+          {
+            cwd: ROOT,
+            env: { ...process.env, TMPDIR: tmp },
+            // Allow the child's setup guard plus Vitest startup and teardown.
+            timeout: scaledMs(660_000),
+          },
+        );
+        expect(r.status, r.stdout + r.stderr).toBe(0);
+        const left = fs.readdirSync(tmp).filter(n => /^wf-(nosign|childvitest)-/.test(n));
+        expect(left).toEqual([]);
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    },
+    scaledMs(720_000),
+  );
 
   it("spawnChild fails a hung child at its timeout, with the child's own output", () => {
     const hang = 'process.stderr.write("child says hello\\n"); setTimeout(() => {}, 60000)';
@@ -59,7 +63,10 @@ describe("tests that spawn a child vitest clean up after themselves", () => {
     ]) {
       const text = fs.readFileSync(path.join(ROOT, "src", `${file}.test.ts`), "utf8");
       expect([file, /\bspawnSync\(/.test(text)]).toEqual([file, false]);
-      expect([file, /spawnChild\([^;]*?timeout: \d[\d_]*/s.test(text)]).toEqual([file, true]);
+      expect([file, /spawnChild\([^;]*?timeout: (?:scaledMs\()?\d[\d_]*/s.test(text)]).toEqual([
+        file,
+        true,
+      ]);
     }
   });
 });

@@ -28,7 +28,8 @@
 # per-worktree directories), WF_WIN_THREADS (the pool threads the run leases: N, or MIN-MAX to accept fewer when the
 # pool is busy; at most 8, the VM's vCPUs; default 4), WF_WIN_NODE (node's directory on the VM; it is not on the ssh PATH), WF_WIN_SSH (the ssh
 # command, default ssh), WF_WIN_LOCK, WF_WIN_WAIT (seconds to wait for the lock, default 7200), WF_WIN_CONNECT_TIMEOUT
-# (seconds, default 8), WF_RUN (the wf-run to use; default the checkout's own, else the main checkout's).
+# (seconds, default 8), WF_RUN (the wf-run to use; default the checkout's own, else the main checkout's),
+# WF_TEST_TIMEOUT_FACTOR (the budget factor of tests that start a nested vitest, default 3 on the VM).
 
 host=${WF_WIN_HOST:-build@192.168.175.128}
 base=${WF_WIN_BASE:-'C:\Users\build\wt'}
@@ -184,7 +185,8 @@ if [ "$(cat "$work/build.old")" != "$build_hash" ]; then
   say "build (the sources changed since this directory's last build)"
   prefix="$prefix && npm run build && >.wf-sync\\build-hash echo $build_hash"
 fi
-rsh -n "$host" "$prefix && node node_modules\\vitest\\vitest.mjs run$cmd_args"
+# The emulated VM reports no load average: tests that start a nested vitest scale their budgets by this factor.
+rsh -n "$host" "$prefix && set \"WF_TEST_TIMEOUT_FACTOR=${WF_TEST_TIMEOUT_FACTOR:-3}\" && node node_modules\\vitest\\vitest.mjs run$cmd_args"
 rc=$?
 if [ "$rc" -eq 255 ]; then
   # ssh's own failure code: a dead VM is told apart from a vitest run that exited 255.
