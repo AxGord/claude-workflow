@@ -145,7 +145,7 @@ The engine's own slice workflow is a tracked file: `.claude/workflows/engine-tas
 
 **The worker guide and the memory index**
 
-A slice started from another project's session loads that project's `CLAUDE.md` and memory, never this repository's. The guide for it is `docs/worker-guide.md`, a file of its own and under 6 KB: this page is too long to read first.
+A slice started from another project's session loads that project's `CLAUDE.md` and memory, never this repository's. The guide for it is `docs/worker-guide.md`, a file of its own and under 7 KB: this page is too long to read first.
 
 - The `repro`, `work` and `review` prompts of `engine-task` (and the fresh worker of `rebase_fix`) tell the agent to read `{{context.wt}}/docs/worker-guide.md` and the engine's memory index first, and that the rules of the session's own project (its language, linter, `hxq`, `.hx` gates) do not apply to engine code.
 - The memory index is `~/.claude/projects/<main checkout path with every / and . as ->/memory/MEMORY.md`; the prompt builds the path from `{{context.cwd}}`, so no machine path is committed.

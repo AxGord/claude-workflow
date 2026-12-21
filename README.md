@@ -279,7 +279,9 @@ command line only.
 
 Run the full leased check before committing. A test of your change that must pass on Windows runs on the Windows VM
 with `scripts/test-windows.sh <test files>` (your own task's files only, one job at a time; it leases
-`WF_WIN_THREADS` pool threads, default 4, for the VM's load; exit 69 means the VM is down); the full Windows
+`WF_WIN_THREADS` pool threads, default 4, for the VM's load; exit 69 means the VM is down). An `engine-task` worker
+of a Windows-related line runs it on its new and changed test files before its first review handback and reports the
+result, or `VM not reachable`; the full Windows
 suite is the `windows-latest` CI job (informational, `continue-on-error`, until `ENG-WIN-HOOKS-NODE`,
 `ENG-WIN-PROC`, `ENG-WIN-JQ` and the proposed `ENG-WIN-EXEC-SH` have landed). README prose is
 checked with `node scripts/check-docs-width.mjs README.md`. See

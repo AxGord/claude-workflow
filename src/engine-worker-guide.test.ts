@@ -11,7 +11,7 @@ import { ROOT } from "./site-browser-helpers.js";
 const read = (rel: string): string => readFileSync(path.join(ROOT, rel), "utf8");
 const states = (
   parse(read(".claude/workflows/engine-task.yaml")) as {
-    states: Record<string, { prompt: string }>;
+    states: Record<string, { prompt: string; context_set?: Record<string, string> }>;
   }
 ).states;
 
@@ -24,8 +24,8 @@ const spawned = (state: string): string => {
 };
 
 describe("the engine worker guide", () => {
-  it("is a file under 6 KB", () => {
-    expect(Buffer.byteLength(read("docs/worker-guide.md"))).toBeLessThan(6 * 1024);
+  it("is a file under 7 KB", () => {
+    expect(Buffer.byteLength(read("docs/worker-guide.md"))).toBeLessThan(7 * 1024);
   });
 
   it("says where the code rules, the commit rules, the public rules and the decisions record live", () => {
@@ -68,6 +68,36 @@ describe("the engine worker guide", () => {
       expect(prompt).toMatch(/\.hx` gates\) do not apply to engine code/);
     },
   );
+
+  // ENG-WIN-WORKER-VM-RUN-BEFORE-REVIEW: five fix rounds of six Windows lines held a "fails on the Windows VM"
+  // finding that `scripts/test-windows.sh` shows the worker first.
+  const flat = (text: string): string => text.replace(/\s+/g, " ");
+  const VM_RULES = [
+    /a Windows-related line \(its change or tests touch Windows paths, hooks, process handling, the VM runner, or a test file that spawns `sh` or `git`\)/,
+    /scripts\/test-windows\.sh <its new and changed test files>` from the worktree before its first review handback, and again on the test files a fix round touches/,
+    /Your report says the result/,
+    /\(exit 69[^)]*\), write `VM not reachable` in the report and go on; never start or change the VM, and write only C:\\Users\\build\\engine and C:\\Users\\build\\wt\\\.\.\. on it/,
+  ];
+
+  it("the Claude work brief and the Codex brief (the fix rounds reuse both) run the VM tests before the first review", () => {
+    const claude = flat(spawned("work"));
+    const codex = flat(states.work_codex?.context_set?.codex_brief ?? "");
+    expect(codex.length).toBeGreaterThan(0);
+    for (const rule of VM_RULES) {
+      expect(claude, String(rule)).toMatch(rule);
+      expect(codex, String(rule)).toMatch(rule);
+    }
+  });
+
+  it("the guide says the same: run it, report the result, an unreachable VM is the user's", () => {
+    const guide = flat(read("docs/worker-guide.md"));
+    for (const needle of [
+      "A Windows-related line (its change or tests touch Windows paths, hooks, process handling, the VM runner, or a test file that spawns `sh` or `git`) runs that script on its new and changed test files before its first review handback, and again on the test files a fix round touches",
+      "Report the result",
+      "The VM is the user's. Exit 69 (or a sandbox that blocks ssh): write `VM not reachable` in the report and go on. Never start or change the VM; write only `C:\\Users\\build\\engine` and `C:\\Users\\build\\wt\\...`",
+    ])
+      expect(guide, needle).toContain(needle);
+  });
 
   it("a fresh worker of the rebase conflict reads the guide too", () => {
     expect(states.rebase_fix?.prompt).toContain("{{context.wt}}/docs/worker-guide.md");

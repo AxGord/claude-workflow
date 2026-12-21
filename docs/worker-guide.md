@@ -18,7 +18,9 @@ For a worker, reviewer or investigator of an engine slice. The engine repo is Ty
 - `npm run build` compiles `src/` to `build/`. `npm test` runs Vitest.
 - The host gate runs `npm run check` (`check:ci` included). Claude workers run it before committing. Use `<main checkout>/scripts/check-leased.sh` from the worktree to lease cores.
 - Codex workers run `npm run check:static` and targeted `npm test -- <file> --configLoader runner --no-cache --maxWorkers 1`. Report tests that need the host. The full gate runs after the commit and sends failures to the fix round.
-- Windows: `scripts/test-windows.sh <your task's test files>` runs them on the VM (`docs/development.md` § Tests on the Windows VM); the full suite is CI's. Exit 69: VM down, report it.
+- Windows: `scripts/test-windows.sh <your task's test files>` runs them on the VM (`docs/development.md` § Tests on the Windows VM); the full suite is CI's.
+- A Windows-related line (its change or tests touch Windows paths, hooks, process handling, the VM runner, or a test file that spawns `sh` or `git`) runs that script on its new and changed test files before its first review handback, and again on the test files a fix round touches. Report the result: the reviewer found by hand what the VM would have shown (5 of 13 fix rounds).
+- The VM is the user's. Exit 69 (or a sandbox that blocks ssh): write `VM not reachable` in the report and go on. Never start or change the VM; write only `C:\Users\build\engine` and `C:\Users\build\wt\...`.
 - Re-record fixed eslint findings with `npm run lint:baseline`. Name each new regression test in CHANGELOG and verify that it fails with its code removed.
 
 ## The commit
