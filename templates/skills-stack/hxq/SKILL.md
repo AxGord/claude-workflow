@@ -21,7 +21,7 @@ hxq — structural Haxe READ/query CLI (every agent that reads .hx); edits/creat
 
 **Output: grouped-by-file by default.** Walkers print `<file>:` once then 2-space-indented `<line>:<col>: <hit>` lines. Pass `--flat` for legacy `<file>:<line>:<col>: <hit>` per line (downstream tools).
 
-**Fresh engine.** The `hxq` shim auto-rebuilds when `src/` is newer. Never `HXQ_QUIET=1` for a verification probe (runs the STALE binary — refutes a fix that landed). In a worktree run hxq with CWD inside it; parallel workers pin `HXQ_BIN=<tree>/bin/apq.js` (no stale check — the caller owns the build). Detail: `hxq-write` § Build.
+**Fresh engine.** The `hxq` shim auto-rebuilds when `src/` is newer. Never `APQ_QUIET=1` for a verification probe (runs the STALE binary — refutes a fix that landed). In a worktree run hxq with CWD inside it; parallel workers pin `APQ_BIN=<tree>/bin/apq.js` (no stale check — the caller owns the build). Detail: `hxq-write` § Build.
 
 ## Addressing — selectors (read AND write ops)
 

@@ -187,7 +187,9 @@ describe("batch-task links (template text)", () => {
     expect(md).toContain("`ESCALATE reason=<short>`");
     expect(md).toContain("P's context key `memory_index`");
     expect(md).toContain("the decider answered ESCALATE");
-    expect(md).toContain("a THIRD FIXES verdict (the Nth when P's context key `max_fixes` is N)");
+    expect(md).toContain(
+      "Round cap: the session sets it, never a count of FIXES verdicts you kept",
+    );
     expect(md).toContain("` decided=<file>`");
     expect(md).not.toContain("/.claude/projects/");
     const collect = new Loader(TEMPLATES, tmp(), null)

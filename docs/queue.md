@@ -1061,7 +1061,7 @@ driver:
   - hand back with one line `NEEDS-PARENT task=… session=… reason=… see=<file>` on:
     - a REJECT;
     - a FIXES with `design=yes` whose decider answered `ESCALATE`: the driver first spawns a fresh opus decider that reads review/handoff/report, the task line and the memory index named by context key `memory_index` (optional: the dispatcher `context_set`s it and passes it into each task start beside `queue_file`), appends `decisions.md` in `<wt>.log` and answers `DECIDED file=…`;
-    - the third FIXES (or the Nth by context key `max_fixes`) with or without a decider;
+    - the round cap, which the session sets: the engine routed to `reject` or `blocked`, or the state's prompt says the cap is reached (a FIXES verdict whose prompt runs a fix round is fixed, whatever its count);
     - a BLOCKED worker;
     - a failed land;
     - any open choice;

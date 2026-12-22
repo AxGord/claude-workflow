@@ -17,7 +17,7 @@ Before blaming a writer for a diff against another formatter: compare INSIDE the
 
 ## Build / auto-rebuild
 
-**Workers pin `HXQ_BIN=<worktree>/bin/apq.js` (the prompt does) and rebuild BOTH binaries after a macro/src change: `haxe bin/apq-js.hxml && haxe test-js.hxml`; a stale binary makes probes lie.** Rest (shim auto-rebuild, HXQ_AUTO_REBUILD, parallel worker recipe): ../hxq/references/ops.md § Build.
+**Workers pin `APQ_BIN=<worktree>/bin/apq.js` (the prompt does) and rebuild BOTH binaries after a macro/src change: `haxe bin/apq-js.hxml && haxe test-js.hxml`; a stale binary makes probes lie.** Rest (shim auto-rebuild, APQ_AUTO_REBUILD, parallel worker recipe): ../hxq/references/ops.md § Build.
 
 ## Addressing for ops
 
@@ -181,8 +181,8 @@ Create-side + whole-file counterparts of the node-level writer-emit ops. **Raw `
 - Sweeping an op over EVERY declaration of a kind — (a census: how often does this op fire, how often does it refuse and why) — you do not need names or positions.
 - `patch` anatomy — the three failure modes in one line each. — (1) The payload is ONE argument: `old` / `new` fragments alternating, separated by `====` on its OWN line (even section count; N…
 - Widening an interface with many implementors is impossible under per-op auto-rebuild
-- MOVING a member within its type has no dedicated op — it is `remove-member` + a re-insert, and the whole chain needs `HXQ_AUTO_REBUILD=0`.
-- `rename` refuses a new name that an EARLIER op in the same chain already introduced — order, not `HXQ_AUTO_REBUILD`, is the fix.
+- MOVING a member within its type has no dedicated op — it is `remove-member` + a re-insert, and the whole chain needs `APQ_AUTO_REBUILD=0`.
+- `rename` refuses a new name that an EARLIER op in the same chain already introduced — order, not `APQ_AUTO_REBUILD`, is the fix.
 - `rename --scope` refuses with a FALSE type ambiguity when the cursor file and the scope are written in DIFFERENT path forms.
 - A new lint/fix rule green on its unit suite + scratch probes is NOT done yet — run it over a large real tree and READ every site it would change.
 - `move` (type to another file/package), the contract measured by S64/S65 (2026-09-03):

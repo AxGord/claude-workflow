@@ -130,7 +130,7 @@ With a current agent, never start a new W session or agent at once:
    second `start`.
 
 ## Design choices — ask the DECIDER, not the parent
-Round cap: a THIRD FIXES verdict (the Nth when P's context key `max_fixes` is N) is never fixed — hand back at once, decider or not. On an earlier FIXES with `design=yes`: spawn ONE decider —
+Round cap: the session sets it, never a count of FIXES verdicts you kept (a workflow allows as many rounds as it declares). After a FIXES verdict the prompt the transition returns decides: a fix state whose prompt runs the round is run, even when it calls itself the last round; hand back only when the engine routed to the cap (`reject`, `blocked`) or that prompt says the cap is reached. On a FIXES with `design=yes` whose fix state runs the round: spawn ONE decider —
 Agent, model opus, effort high, prompt exactly (fill `<wt>`, `<ID>`, `<queue_file>`
 from P's context; `<memory_index>` = P's context key `memory_index`, else omit that file from the list):
 
@@ -155,8 +155,8 @@ to the LANDED line.
 
 ## Stop and hand back — deliver ONE line, then stop
 `NEEDS-PARENT task=<ID> session=<P> reason=<short> see=<file or state>` when:
-- the review verdict is REJECT; the decider answered ESCALATE; the round cap is reached (a third FIXES, or the
-  Nth by context `max_fixes`);
+- the review verdict is REJECT; the decider answered ESCALATE; the round cap is reached (the engine routed
+  to `reject` or `blocked`, or the state's prompt says so; a FIXES verdict whose prompt runs a fix round is no cap);
 - the worker ended BLOCKED;
 - the land failure requires parent action, or the session is in `prepare_failed` or `cleanup_failed`;
 - a prompt mentions asking the user, or leaves a choice open;
