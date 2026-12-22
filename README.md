@@ -181,6 +181,7 @@ A human wait can declare `human.resume: <command>` to restore its preview once p
 before the wait is announced. A failure is shown with the wait and does not move it.
 The plan pane raises one host notification (task id and the question's first line) per new unanswered
 human wait, with no agent in the path; a refresh, a restart or a second window does not repeat it.
+A notification call that fails with an error is logged once for the wait and not tried again.
 After an answer, the dispatcher wakes the same linked driver; only a failed SendMessage
 causes a replacement. This keeps the worker’s hand-back with its spawning driver.
 For an answered human wait with no linked driver, the plan pane shows “main: transition”

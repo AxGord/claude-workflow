@@ -87,6 +87,8 @@ const toasts: string[] = []
 const logs: string[] = []
 /** Every `ui.notify` of the pane, and the answer the host gives it; the durable owner-notice records, shared by every pane of the test. */
 const notices: { text: string; title?: string }[] = []
+/** The `key` of every `ui.notify` call, the refused ones included. */
+const noticeKeys: (string | undefined)[] = []
 let noticeAnswer: unknown = { isSent: true, channel: 'client' }
 const noticeRecords = new Set<string>()
 /** Command names `command.register` refuses (a built-in holds them). */
@@ -118,6 +120,7 @@ function engine(on: any, withQueue: boolean | 'recorded', landed?: { git: string
   toasts.splice(0)
   logs.splice(0)
   notices.splice(0)
+  noticeKeys.splice(0)
   noticeAnswer = { isSent: true, channel: 'client' }
   noticeRecords.clear()
   takenNames.clear()
@@ -188,7 +191,8 @@ function engine(on: any, withQueue: boolean | 'recorded', landed?: { git: string
     logs.push(e.text)
     return { value: undefined }
   })
-  on('ui.notify', (_: unknown, e: { text: string; title?: string }) => {
+  on('ui.notify', (_: unknown, e: { text: string; title?: string; key?: string }) => {
+    noticeKeys.push(e.key)
     if (noticeAnswer instanceof Error) throw noticeAnswer
     notices.push({ text: e.text, ...(e.title !== undefined ? { title: e.title } : {}) })
     return { value: noticeAnswer }
@@ -3374,5 +3378,45 @@ test('ENG-PANE-OWNER-NOTIFY: a long first line reaches the host whole, the route
   await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
   await clock.settle()
   expect(notices).toEqual([{ text: `ASK-8: ${first}`, title: 'Awaiting you' }])
+  await clock.settle()
+})
+
+test('ENG-PANE-NOTIFY-KEY-OVER-64: a 44-character queue id raises one notification whose key fits the host rule, the same for the same wait', async ($, on) => {
+  const clock = engine(on, true, undefined, true)!
+  const id = `ENG-${'A'.repeat(40)}`
+  answerWith(owedWait(id, SINCE))
+  // no surface yet: the next refresh asks again, under the key of the same wait
+  noticeAnswer = { isSent: false, reason: 'no-surface' }
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  await clock.settle()
+  noticeAnswer = { isSent: true, channel: 'client' }
+  await clock.advance(15000)
+  await clock.advance(15000)
+  expect(noticeKeys).toHaveLength(2)
+  expect(noticeKeys[1]).toBe(noticeKeys[0])
+  expect(noticeKeys[0]).toMatch(/^awaiting:ENG-A[!-~]*$/)
+  expect(noticeKeys[0]!.length).toBeLessThanOrEqual(64)
+  expect(logs.filter(l => l.includes(`owner notify ${id}`) && l.includes('Error'))).toEqual([])
+  // a later wait of the same line, and another line that shares the readable part, get keys of their own
+  answerWith(owedWait(id, '2026-11-07T10:06:00Z'), owedWait(`${id.slice(0, -1)}B`, SINCE))
+  await clock.advance(15000)
+  expect(noticeKeys).toHaveLength(4)
+  expect(new Set(noticeKeys.slice(1)).size).toBe(3)
+  await clock.settle()
+})
+
+test('ENG-PANE-NOTIFY-KEY-OVER-64: a notify that throws is tried and logged once over several refreshes', async ($, on) => {
+  const clock = engine(on, true, undefined, true)!
+  noticeAnswer = new Error('notify refused')
+  answerWith(owedWait('ASK-9', SINCE))
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  await clock.settle()
+  await clock.advance(15000)
+  await clock.advance(15000)
+  expect(noticeKeys).toHaveLength(1)
+  expect(logs.filter(l => l.includes('owner notify ASK-9'))).toHaveLength(1)
+  // the durable record stays: a restarted module or a second window does not repeat the failure
+  expect(noticeRecords.size).toBe(1)
+  expect(noticeRuns('release')).toBe(0)
   await clock.settle()
 })

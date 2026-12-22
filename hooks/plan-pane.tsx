@@ -971,6 +971,18 @@ function firstLineOf(question: string): string {
 }
 
 /**
+ * The notification key of one wait, the same on every ask: `awaiting:<id>:<since>`, or, when that breaks the host's rule
+ * (1 to 64 characters, no hidden characters or stray spaces), a readable start of it and an FNV-1a hash of id and since.
+ */
+function noticeKeyOf(id: string, since: number): string {
+  const plain = `awaiting:${id}:${since}`
+  if (plain.length <= 64 && /^[!-~]+$/.test(plain)) return plain
+  let hash = 0x811c9dc5
+  for (const c of `${id}:${since}`) hash = Math.imul(hash ^ c.codePointAt(0)!, 0x01000193)
+  return `${plain.replace(/[^!-~]/g, '_').slice(0, 55)}~${(hash >>> 0).toString(16).padStart(8, '0')}`
+}
+
+/**
  * Raises a native notification for every owner wait not yet announced: a queue line `awaiting` with an unanswered human wait.
  * The durable record (`claim-owner-notice`, an atomic file per id + session + wait start) makes a refresh, a restarted module
  * and a second window announce a wait once; an answered wait is never announced. The log line pairs the wait's mark time with the notification's.
@@ -998,7 +1010,7 @@ async function notifyOwnerWaits($: any, queue: QueueView | null): Promise<void> 
         if (claimed !== 'claimed') continue
       }
       const first = firstLineOf(w.question)
-      const result = await $.ui.notify(first === '' ? w.id : `${w.id}: ${first}`, { title: 'Awaiting you', key: `awaiting:${w.id}:${w.since}` })
+      const result = await $.ui.notify(first === '' ? w.id : `${w.id}: ${first}`, { title: 'Awaiting you', key: noticeKeyOf(w.id, w.since) })
       const at = await $.clock.now()
       const marked = w.since > 0 ? new Date(w.since).toISOString() : 'unknown'
       if (result?.isSent === true) {
@@ -1012,8 +1024,7 @@ async function notifyOwnerWaits($: any, queue: QueueView | null): Promise<void> 
         noticed.delete(key)
       }
     } catch (err) {
-      noticed.delete(key)
-      if (root) await record('release')
+      // a notify that throws would throw again: the wait stays noticed and recorded, so its failure is logged once
       await $.ui.log(`plan pane owner notify ${w.id}: ${String(err).split('\n')[0]}`)
     }
   }
