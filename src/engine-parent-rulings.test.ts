@@ -104,6 +104,7 @@ exit 76
       "project_gate",
       "parent_fix",
       "review_filed",
+      "review_fixes_filed",
       "review_contradiction_merge",
       "fix_codex",
       "gate_fix_codex",

@@ -358,6 +358,31 @@ export interface SignalNotice {
   readonly value: string;
 }
 
+/** What a state named `work` signals on a revisit when it declares no `signal_vars` (an heir replaces the bundled state whole). */
+const WORK_SIGNAL_VARS = ["context.review_file", "context.fix_cause"] as const;
+
+/**
+ * The bundled batch-task review states whose reviewer files `/tmp/wf-batch-logs/<task>/review.md` and whose FIXES
+ * route is `fix` → `work`; a heir that replaces one keeps its name and that route. Other routes file elsewhere.
+ */
+const BATCH_REVIEW_STATES: ReadonlySet<string> = new Set(["review", "batch_codex_review_claude"]);
+const FIXES_VERDICT = /^(VERDICT +)?FIXES\b/u;
+
+/** The FIXES verdict line of a filed review (markdown markers dropped), `""` when the file is absent or holds none. */
+function filedFixesVerdict(file: string): string {
+  let text: string;
+  try {
+    text = fs.readFileSync(file, "utf8");
+  } catch {
+    return "";
+  }
+  for (const line of text.split(/\r?\n/u)) {
+    const bare = line.replace(/^[\s#>*_-]+/u, "").trim();
+    if (/^(VERDICT[\s:*]+)?FIXES\b/u.test(bare)) return bare;
+  }
+  return "";
+}
+
 /** Longest value a signal notice quotes; the rest is cut, and the line says so. */
 const SIGNAL_NOTICE_MAX = 300;
 const SIGNAL_NOTICE_CUT = "… (cut; status() shows it whole)";
@@ -373,7 +398,9 @@ export function signalNoticeLines(
   if (names === undefined || names.length === 0) return undefined;
   const lines: SignalNotice[] = [];
   for (const name of names) {
-    const raw = vars[name];
+    const [head, key] = name.split(".");
+    const raw =
+      key === undefined ? vars[name] : (vars[head] as Record<string, unknown> | undefined)?.[key];
     if (typeof raw !== "string" && typeof raw !== "number" && typeof raw !== "boolean") continue;
     const value = String(raw).trim();
     if (value === "" || value === "none") continue;
@@ -1220,6 +1247,31 @@ export class Engine {
       if (isCodexRetryAnswer(key, value))
         throw new Error('Use context_set with parent_answer "retry" to end a Codex limit wait.');
       session = this._withKey(session, key, value, actor);
+    }
+    // A batch review's FIXES taken by `fix` is the next work round's cause, whatever the heir's `work` declares:
+    // recorded here, not in a state an heir's own route skips. The verdict rides on `set.review_text` or, when the
+    // driver sets none, is the verdict line of the review file that route files.
+    const task = session.context.task;
+    if (
+      transitionName === "fix" &&
+      requested === "work" &&
+      BATCH_REVIEW_STATES.has(frame.current_state) &&
+      typeof task === "string" &&
+      task !== "" &&
+      !keys.some(([key]) => key === "fix_cause")
+    ) {
+      const file = `/tmp/wf-batch-logs/${task}/review.md`;
+      const given = keys.find(([key]) => key === "review_text")?.[1];
+      const verdict =
+        given === undefined
+          ? filedFixesVerdict(file)
+          : typeof given === "string" && FIXES_VERDICT.test(given.trim())
+            ? given
+            : undefined;
+      if (verdict !== undefined) {
+        session = this._withKey(session, "fix_cause", verdict, actor);
+        session = this._withKey(session, "review_file", file, actor);
+      }
     }
     const failNote = session.context.fail_note;
     if (retryTask) {
@@ -5744,7 +5796,10 @@ export class Engine {
       codexStages: codexStagesLine(session.context),
       revisitPrompt:
         state?.revisit_prompt === undefined ? undefined : render(state.revisit_prompt, vars),
-      signalNotices: signalNoticeLines(state?.signal_vars, vars),
+      signalNotices: signalNoticeLines(
+        state?.signal_vars ?? (frame.current_state === "work" ? WORK_SIGNAL_VARS : undefined),
+        vars,
+      ),
       dispatcherHandoff,
     };
   }

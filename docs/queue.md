@@ -597,6 +597,12 @@ A failed stage follows the configured Codex failure policy.
 
 The verdict line filed in `review_text` and `fix_cause` is the reviewer's own, fields included (`design=`, `open=`), followed by the engine's `review=<file> (tip <sha>)`.
 
+A `fix` from `review` or `batch_codex_review_claude` (or a heir's state of that name) records `review_file` as `/tmp/wf-batch-logs/<task>/review.md`, where that route's reviewer files. It records `fix_cause` as the FIXES `set.review_text`; with no `set`, as the FIXES verdict line of that file. A `set` with its own `fix_cause` keeps it. The Codex review records both itself.
+
+A route that files elsewhere records its own file: engine-task's `review_fixes_filed` records the `backups/slice-logs/<task>/review-N.md` its `review_filed` wrote.
+
+A state named `work` without its own `signal_vars` signals `context.fix_cause` and `context.review_file` on a revisit. A heir's replaced `work` therefore gets the verdict and the review path in its short `Revisit #N` reply; `signal_vars: []` opts out.
+
 The route follows the review's resolved model, not the line's `executor:`. A `light` review
 resolves to a Claude model; if the driver still took `codex`, `batch_codex_mode` hands the
 round to the Claude review. Each other exit of the Codex exec states to `blocked` prints its

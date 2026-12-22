@@ -10,13 +10,14 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { parse, stringify } from "yaml";
 import { afterEach, describe, expect, it } from "vitest";
 import { Engine } from "./engine.js";
 import { Executor } from "./executor.js";
 import { Loader } from "./loader.js";
 import { InMemoryStorage, trustStoreFor } from "./test-helpers.js";
+import { formatStatus } from "./tools.js";
 
 // ENG-PARENT-EDITED-SKIPS-REVIEW: a worker blocked at `work` (no review round ever ran), then the parent's `parent_edited`,
 // went blocked -> project_gate_rebased -> project_land -> done: the code never reached a reviewer. The REAL engine runs the
@@ -109,7 +110,7 @@ async function sandbox() {
   git(WT, "commit", "-q", "-m", "the change");
   const gateRuns = () =>
     existsSync(counter) ? readFileSync(counter, "utf8").trim().split("\n").length : 0;
-  return { to, gateRuns, engine, storage, id, WT };
+  return { to, gateRuns, engine, storage, id, WT, queue, TASK };
 }
 
 const visited = (s: { history: { to: string }[] }) => s.history.map(h => h.to);
@@ -253,4 +254,23 @@ describe("engine-task: parent-directed gates after a block", () => {
     },
     60000,
   );
+});
+
+describe("engine-task: the short revisit of work after a filed FIXES", () => {
+  it("names the review-N.md file the filed route wrote, not batch-task's /tmp default", async () => {
+    const { to, engine, id, WT, queue, TASK } = await sandbox();
+    expect((await to("check")).currentStateName).toBe("review");
+    const filed = await engine.transition(id, "filed", undefined, {
+      review_text: "FIXES:\n1. correct the code",
+      reviewed_sha: git(WT, "rev-parse", "HEAD"),
+    });
+    expect(filed.currentStateName).toBe("work");
+    expect(filed.currentState.full_on_revisit).toBeUndefined();
+    const file = `${dirname(queue)}/../backups/slice-logs/${TASK}/review-1.md`;
+    expect(readFileSync(file, "utf8")).toContain("correct the code");
+    const reply = formatStatus(filed);
+    expect(reply).toContain("Revisit #2");
+    expect(reply).toContain(`SIGNAL context.review_file: ${file}`);
+    expect(reply).not.toContain("/tmp/wf-batch-logs");
+  }, 60000);
 });

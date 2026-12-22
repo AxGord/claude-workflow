@@ -92,6 +92,7 @@ exit 76
     const shellStates = new Set([
       "project_gate",
       "review_filed",
+      "review_fixes_filed",
       "review_contradiction_merge",
       "fix_codex",
       "gate_fix_codex",

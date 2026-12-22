@@ -766,8 +766,27 @@ states:
     timeout: 10000
     context_set:
       approved_review: "{{stdout}}"
-    cases: { "0": review_contradiction_merge, "10": work, "11": review_refile, "12": review_contradiction, "13": blocked }
+    cases: { "0": review_contradiction_merge, "10": review_fixes_filed, "11": review_refile, "12": review_contradiction, "13": blocked }
     default: work
+
+  review_fixes_filed:
+    station: false
+    type: exec
+    # The FIXES review just filed is the fix round's cause: its file (not batch-task's /tmp default) is recorded, so the
+    # short revisit of `work` names it.
+    command: |-
+      d="$(dirname "$QUEUE")/../backups/slice-logs/$TASK"; n=$(ls "$d"/review-*.md 2>/dev/null | wc -l | tr -d ' ')
+      [ "$n" -gt 0 ] || exit 1
+      echo "wrote $d/review-$n.md" >&2; printf '%s\n' "$d/review-$n.md"
+    env:
+      QUEUE: "{{context.queue_file}}"
+      TASK: "{{context.task}}"
+    timeout: 10000
+    context_set:
+      review_file: "{{stdout_lines.0}}"
+      fix_cause: "{{context.review_text}}"
+    on_success: work
+    on_error: work
 
   review_contradiction:
     max_visits: 2

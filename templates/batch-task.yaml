@@ -635,6 +635,7 @@ states:
       codex_account: "{{context.accounts}}"
       codex_chain: "{{context.codex_account_chain}}"
       fix_cause: ""
+      review_file: ""
     on_success: batch_codex_worker_brief
     on_error: blocked
 
@@ -1063,6 +1064,7 @@ states:
     context_set:
       review_text: "{{stdout_lines.0}}"
       fix_cause: "{{stdout_lines.0}}"
+      review_file: "/tmp/wf-batch-logs/{{context.task}}/review.md"
       review_lessons: "{{stdout_lines.1}}"
     cases: { "0": batch_codex_review_route, "12": blocked }
     default: batch_codex_failure

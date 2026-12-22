@@ -539,6 +539,7 @@ A revisit's short reply drops the prompt, and with it a `{{var}}` that must not 
 
 - The value is one line (newlines become ` | `), cut at 300 characters with `… (cut; status() shows it whole)`; `none` and an empty value add nothing.
 - A reply that already shows the value as rendered (a `revisit_prompt` rendering it) adds nothing. A full prompt and `status()` show the var itself.
+- A context key is written `context.<key>` (a state named `work` without `signal_vars` marks `context.fix_cause` and `context.review_file`; `signal_vars: []` opts out).
 - Bundled `collect` marks `stderr`, the last pick's admission summary; `pick_failed` marks `stdout` and `stderr`, `paused` marks `stderr` (the pause reason).
 
 ```yaml

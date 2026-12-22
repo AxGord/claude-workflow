@@ -159,7 +159,7 @@ full prompt. Absent = the generic line. Needs an engine that knows the field.
 signal (a held window, a gate, a failure text: bundled `collect`, `pick_failed` and `paused` mark `stderr`). A revisit's short reply
 (`Revisit #N`, a `revisit_prompt`, a digest) drops the prompt, so it adds one
 `SIGNAL <name>: <value>` line (one line, cut at 300 characters with a pointer to `status()`) for
-each listed var that is non-empty (not `none`) and not already in the reply as rendered. A full prompt or `status()` shows the var itself. Needs an engine that
+each listed var (a context key is written `context.<key>`) that is non-empty (not `none`) and not already in the reply as rendered. A full prompt or `status()` shows the var itself. Needs an engine that
 knows the key.
 
 **ask: parent** (per-state tag): the state asks its parent a question. Entering it logs an `ask` event (the state name), leaving it an `answer`; the dashboard's event log (`/api/events`) carries the pair. Needs an engine that knows the key. A question from ANY state: a driver sets the context key `ask_parent` (one `context_set`) at a hand-back — it is OPEN while the key holds text and the session has not moved or ended since that write; the session's next move or end (the parent's own `transition` on it) or the key cleared to `""` is the `answer`. A stale key is ignored.
@@ -462,7 +462,13 @@ The pane header counts parked and parent-run pending tasks separately from pendi
   `review_verify_codex` for the verification row. Take them only when the selected model starts
   with `codex:`, never by the line's `executor:`: a Claude model (a `light` review) takes the Claude
   reviewer, and `batch_codex_mode` hands a review with a non-Codex model to it. An empty diff (a
-  research line) is reviewed by its `report.md`. FIXES returns to `work` with the filed list.
+  research line) is reviewed by its `report.md`. FIXES returns to `work` with the filed list:
+  every FIXES records the verdict line in `fix_cause` and the review file in `review_file` (on a
+  `fix` from `review` / `batch_codex_review_claude`, whatever an heir replaced, the engine takes a
+  FIXES `set.review_text`, or with no `set` the verdict line of
+  `/tmp/wf-batch-logs/<task>/review.md`; a route that files elsewhere records its own file), and a
+  state named `work` with no `signal_vars` of its own signals
+  `context.fix_cause` and `context.review_file` on a revisit, so an heir's replaced `work` shows them.
   `sync_conflict` also offers `codex_fix`. The bundled route from `blocked` takes `parent_fix`
   with a fresh nonempty `set.parent_fix_brief`. Heirs that keep the bundled repair action
   also pass the brief in the transition. Custom repair actions can consume a stored brief.

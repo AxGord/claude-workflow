@@ -271,6 +271,11 @@ also pass the brief in the transition. Custom repair actions can consume a store
 The resolved review model selects the review route, not the line's `executor:`: a `light`
 review that resolves to a Claude model goes to the Claude review even when the driver took
 `codex`, and an empty diff (a research line) is reviewed by its report.
+A FIXES from either review (Claude, Codex or the Claude fallback) records the verdict line in
+`fix_cause` and the review file in `review_file`, whatever route the heir's review takes (on
+`fix` the engine takes a FIXES `set.review_text`, or with no `set` the verdict line of the
+filed review). A route that files elsewhere records its own file. A state named `work` with no
+`signal_vars` of its own signals both on a revisit, so an heir's replaced `work` still shows them.
 See [Codex stages](docs/queue.md#codex-paths-in-batch-task) for the routes.
 
 `batch-task` also has an optional read-only recon before the first worker, off until a project's
