@@ -50,7 +50,7 @@ states:
   - Bundled `batch-task` uses `failed` at `closed` and `stopped`, and `released` at `released`.
   - A root `close` or `stop` with a nonempty `fail_note` records a decision to apply the guarded `failed` mark at an unmarked root terminal. The decision survives cleanup steps and an in-place retry clears it.
 - `delivers: <key>` (or `{ key, tokens?, agent? }`) on a prompt state: the context key the agent the state waits on writes its deliverable to; its `context_set` is a delivery the driver acts on without waiting for the agent's end of turn (on a terminal, `sub_workflow`, `exec` or `fetch` state it is a load error): see [Delivery](/action-states#delivery-—-delivers).
-- `human: { question, show?, answer_key?, passes?, moved?, stop?, resume? }` on a prompt state: a human wait (§ below).
+- `human: { question, show?, answer_key?, frees_touches?, passes?, moved?, stop?, resume? }` on a prompt state: a human wait (§ below).
 
 A top-level `blocked` state with `retry` pointing to the workflow’s initial state reclaims the same task and queue. It opens fresh visit budgets and follows the original preparation route. A failed line is retried and its difficulty raised on that move. If the owner already re-marked it running, the move uses the queue’s current difficulty.
 
@@ -66,6 +66,7 @@ owner_look:
     question: "Compare the preview of {{context.task}} with main"
     show: ["{{context.preview_links}}"]   # links and files; several lines = one entry each
     answer_key: owner_words   # the answer's text goes here (default human_answer)
+    frees_touches: true       # optional: the waiting line also gives up its touches: claim
     passes: [go]              # the answers that pass the line's human_gate: (default: all)
     moved: rebase             # optional: a passing answer enters this state first when HEAD moved
     resume: "./preview ensure"  # optional: run on pickup before announcing the wait
@@ -78,6 +79,7 @@ owner_look:
 
 - Entering it, by an agent's transition or an exec's route, records the rendered question and links on the session.
 - For a queue task (context `queue_file` and `task`) its line goes `awaiting`: the window slot is free, the line keeps its `touches:` claim, and nothing else takes it ([Queue](queue.md#human-waits)).
+- With `frees_touches: true` the wait also gives up the line's `touches:` claim, so a line that overlaps it can run meanwhile. An `exclusive:` or `owner:` line keeps its claim. The answer's resume is not checked against the lines admitted meanwhile; the land's rebase meets their changes.
 - Each transition is an answer. The owner answers with the `answer` tool or from the dashboard. A move out without that answer, or by another route, is refused.
 - The move writes the answer's text into `answer_key`. `set` may not ride it.
 - A queue task's move out takes a slot as the pick would, the window and then `reserve_slots`: with both full the move is refused and the line stays `awaiting` until a slot frees.

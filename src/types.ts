@@ -448,6 +448,8 @@ export const HumanWaitSchema = z
       .optional(),
     // the answers that pass the line's `human_gate:` (default: every one)
     passes: z.array(z.string()).nonempty().optional(),
+    // the waiting line also gives up its `touches:` claim (not an `exclusive:` or `owner:` one) while it waits, so a line that overlaps it can run
+    frees_touches: z.boolean().optional(),
     // the state a passing answer enters instead of its target when the repo's HEAD moved during the wait (the project's rebase route)
     moved: z.string().optional(),
     // a command run once in the session's cwd when the session ends: it stops what the wait holds (a preview server, a port)

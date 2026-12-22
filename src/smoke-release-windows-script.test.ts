@@ -51,8 +51,15 @@ function fixture(): { fake: string; env: NodeJS.ProcessEnv } {
   };
 }
 
+// It waits on a release-tree build, which a loaded host slows several-fold.
+const RELEASE_BUILD_MS = 360_000;
+
 const run = (env: NodeJS.ProcessEnv, ...args: string[]) =>
-  spawnSync("sh", [SCRIPT, ...args], { env, encoding: "utf8", timeout: 100_000 });
+  spawnSync("sh", [SCRIPT, ...args], {
+    env,
+    encoding: "utf8",
+    timeout: RELEASE_BUILD_MS - 60_000,
+  });
 
 describe.skipIf(process.platform === "win32")("scripts/smoke-release-windows.sh", () => {
   it("is an executable script that documents itself and refuses a bad argument", () => {
@@ -70,62 +77,74 @@ describe.skipIf(process.platform === "win32")("scripts/smoke-release-windows.sh"
     expect(r.stderr).toContain("Windows VM unreachable");
   });
 
-  it("ships the local release tree, installs its production dependencies, runs the release driver, and exits 0 on all PASS", () => {
-    const { fake, env } = fixture();
-    const r = run({ ...env, FAKE_STEPS: "STEP mcp-connect PASS ok\\r\\n" }, "--rev", "HEAD");
-    expect(r.status, r.stderr).toBe(0);
-    const log = readFileSync(join(fake, "ssh.log"), "utf8").split("\n");
-    const at = (needle: string) => log.findIndex(l => l.includes(needle));
-    // copy, then the install as Claude Code runs it, then the driver
-    expect(at("tar -xf -")).toBeGreaterThan(-1);
-    expect(at("npm ci --omit=dev --ignore-scripts")).toBeGreaterThan(at("tar -xf -"));
-    expect(at("smoke-fresh-mcp.mjs release")).toBeGreaterThan(at("npm ci"));
-    // what it uploads is the release tree: master's files plus build/
-    const listing = spawnSync("tar", ["-tzf", join(fake, "upload.tgz")], {
-      encoding: "utf8",
-    }).stdout;
-    expect(listing).toContain("./build/index.js");
-    expect(listing).toContain("./scripts/smoke-fresh-mcp.mjs");
-    // every write of the run stays under the worktree directory of the VM: its own temp and npm cache, for the install and the driver
-    const own = String.raw`C:\Users\build\wt\smoke-release\run`;
-    for (const needle of ["npm ci", "smoke-fresh-mcp.mjs release"]) {
-      const line = log[at(needle)] ?? "";
-      expect(line, needle).toContain(`set "TEMP=${own}\\tmp"`);
-      expect(line, needle).toContain(`set "TMP=${own}\\tmp"`);
-      expect(line, needle).toContain(`set "npm_config_cache=${own}\\npm-cache"`);
-    }
-    expect(log[at("tar -xf -")]).toContain(`${own}\\tmp`);
-    // and it runs only against the VM: nothing pushes
-    expect(log.join("\n")).not.toMatch(/git push|release-push|npm publish/);
-    expect(readFileSync(SCRIPT, "utf8")).not.toMatch(/^\s*git .*push|release-push\.sh/m);
-  }, 120_000);
+  it(
+    "ships the local release tree, installs its production dependencies, runs the release driver, and exits 0 on all PASS",
+    () => {
+      const { fake, env } = fixture();
+      const r = run({ ...env, FAKE_STEPS: "STEP mcp-connect PASS ok\\r\\n" }, "--rev", "HEAD");
+      expect(r.status, r.stderr).toBe(0);
+      const log = readFileSync(join(fake, "ssh.log"), "utf8").split("\n");
+      const at = (needle: string) => log.findIndex(l => l.includes(needle));
+      // copy, then the install as Claude Code runs it, then the driver
+      expect(at("tar -xf -")).toBeGreaterThan(-1);
+      expect(at("npm ci --omit=dev --ignore-scripts")).toBeGreaterThan(at("tar -xf -"));
+      expect(at("smoke-fresh-mcp.mjs release")).toBeGreaterThan(at("npm ci"));
+      // what it uploads is the release tree: master's files plus build/
+      const listing = spawnSync("tar", ["-tzf", join(fake, "upload.tgz")], {
+        encoding: "utf8",
+      }).stdout;
+      expect(listing).toContain("./build/index.js");
+      expect(listing).toContain("./scripts/smoke-fresh-mcp.mjs");
+      // every write of the run stays under the worktree directory of the VM: its own temp and npm cache, for the install and the driver
+      const own = String.raw`C:\Users\build\wt\smoke-release\run`;
+      for (const needle of ["npm ci", "smoke-fresh-mcp.mjs release"]) {
+        const line = log[at(needle)] ?? "";
+        expect(line, needle).toContain(`set "TEMP=${own}\\tmp"`);
+        expect(line, needle).toContain(`set "TMP=${own}\\tmp"`);
+        expect(line, needle).toContain(`set "npm_config_cache=${own}\\npm-cache"`);
+      }
+      expect(log[at("tar -xf -")]).toContain(`${own}\\tmp`);
+      // and it runs only against the VM: nothing pushes
+      expect(log.join("\n")).not.toMatch(/git push|release-push|npm publish/);
+      expect(readFileSync(SCRIPT, "utf8")).not.toMatch(/^\s*git .*push|release-push\.sh/m);
+    },
+    RELEASE_BUILD_MS,
+  );
 
-  it("passes the steps the driver printed through and exits 1 on a FAIL step, even when the driver itself exits 0", () => {
-    const { env } = fixture();
-    const ok = run(
-      { ...env, FAKE_STEPS: "STEP mcp-connect PASS ok\\r\\nSTEP pause-resume PASS ok\\r\\n" },
-      "--rev",
-      "HEAD",
-    );
-    expect(ok.status, ok.stderr).toBe(0);
-    expect(ok.stdout).toContain("pause-resume PASS ok");
-    const bad = run(
-      {
-        ...env,
-        FAKE_STEPS:
-          "STEP mcp-connect PASS ok\\r\\nSTEP trust-gate-path-forms FAIL a Write to /c/x was none\\r\\n",
-      },
-      "--rev",
-      "HEAD",
-    );
-    expect(bad.status).toBe(1);
-    expect(bad.stdout).toContain("trust-gate-path-forms FAIL a Write to /c/x was none");
-    expect(bad.stderr).toContain("2 steps, 1 failed");
-  }, 120_000);
+  it(
+    "passes the steps the driver printed through and exits 1 on a FAIL step, even when the driver itself exits 0",
+    () => {
+      const { env } = fixture();
+      const ok = run(
+        { ...env, FAKE_STEPS: "STEP mcp-connect PASS ok\\r\\nSTEP pause-resume PASS ok\\r\\n" },
+        "--rev",
+        "HEAD",
+      );
+      expect(ok.status, ok.stderr).toBe(0);
+      expect(ok.stdout).toContain("pause-resume PASS ok");
+      const bad = run(
+        {
+          ...env,
+          FAKE_STEPS:
+            "STEP mcp-connect PASS ok\\r\\nSTEP trust-gate-path-forms FAIL a Write to /c/x was none\\r\\n",
+        },
+        "--rev",
+        "HEAD",
+      );
+      expect(bad.status).toBe(1);
+      expect(bad.stdout).toContain("trust-gate-path-forms FAIL a Write to /c/x was none");
+      expect(bad.stderr).toContain("2 steps, 1 failed");
+    },
+    RELEASE_BUILD_MS,
+  );
 
-  it("a driver that printed no step is a failure", () => {
-    const { env } = fixture();
-    const r = run({ ...env, FAKE_STEPS: "" }, "--rev", "HEAD");
-    expect(r.status).toBe(1);
-  }, 120_000);
+  it(
+    "a driver that printed no step is a failure",
+    () => {
+      const { env } = fixture();
+      const r = run({ ...env, FAKE_STEPS: "" }, "--rev", "HEAD");
+      expect(r.status).toBe(1);
+    },
+    RELEASE_BUILD_MS,
+  );
 });

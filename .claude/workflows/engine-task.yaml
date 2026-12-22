@@ -1875,7 +1875,15 @@ states:
     full_on_revisit: true
     prompt: |-
       {{context.task}} will not land as it stands. A driver hands back NEEDS-PARENT with the error below and does the rest on the
-      parent's answer.
+      parent's answer, EXCEPT when the user already answered: the user's answer to an earlier `ask_user` (empty: none) is
+      `{{context.parent_answer}}`. When it is not empty it IS the parent's decision: hand back NO NEEDS-PARENT for it. Its first
+      call is `context_set({session_id: <this session>, key: "parent_answer", value: ""})` (the dispatcher's `collect` holds a
+      standing `parent_answer` as unrelayed), then act on the text as on any parent answer below: take the transition it
+      names, or message the worker if it asks for work. A design or scope choice that names no transition, with no Claude
+      worker to message (a Codex run), goes to Codex on the existing worktree and branch: take `parent_fix` with
+      `set: {parent_fix_brief: "The user's call on: {{context.ask_question}} Answer: {{context.parent_answer}}"}`.
+      Only when none of these can be taken (e.g. `parent_fix` is exhausted), hand back NEEDS-PARENT with reason
+      `user answered: <the text, one line>`.
       {{stdout}}
       {{stderr}}
       For review FIXES or a red gate the parent wants Codex to fix, take `parent_fix` with
@@ -1900,6 +1908,11 @@ states:
       and the branch is unchanged and committed): no queue_mark, transition `regate`. The gate runs again on the branch as
       it stands: green goes on as after any green gate (a review visit, then the land), red returns here with its output.
       `regate` is taken at most twice; a third returns here.
+      On the parent's message `ask_user` (the next step is a call only the USER makes: a design choice, a scope ruling) with its
+      question: take `ask_user` with `set: {ask_question: "<one line: the question and its options>"}`, so the line does not hold
+      its slot while the user thinks. The line goes `awaiting` (its slot and its `touches:` claim are free), hand back the
+      AWAITING line and stop. The user's answer returns the session here with the text in `parent_answer` (see the top);
+      the worktree and the branch are kept.
     transitions:
       parent_fix: parent_fix
       retry: claim
@@ -1907,6 +1920,25 @@ states:
       stop: stopped
       parent_edited: parent_edited_check
       regate: regate_gate
+      ask_user: blocked_ask
+
+  blocked_ask:
+    # The one user wait of a blocked line: `awaiting` (slot and touches claim free) until the user answers; the answer is
+    # the text the driver then acts on at `blocked`.
+    station: false
+    max_visits: 6
+    on_exhausted: blocked
+    human:
+      question: "{{context.task}} blocked, your call: {{context.ask_question}}"
+      answer_key: parent_answer
+      frees_touches: true
+    prompt: |-
+      A task driver: {{context.task}} waits for the user's call on `{{context.ask_question}}`, with its slot free. Hand back ONE
+      line, the question's own `AWAITING task=<ID> session=<P> question=…`, and stop; take NO transition. A fresh driver is
+      spawned once the answer is recorded: its `status` shows `HUMAN-ANSWER route=<r>`. Take that route (`answered`): the
+      session returns to `blocked` with the user's text in `parent_answer`.
+    transitions:
+      answered: blocked
 
   done:
     terminal: true

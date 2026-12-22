@@ -210,6 +210,8 @@ export interface HumanWaitRecord {
   readonly state: string;
   readonly question: string;
   readonly show: readonly string[];
+  /** The wait gives up the line's `touches:` claim (`human: { frees_touches }`); an `exclusive:` or `owner:` claim stays. */
+  readonly freesTouches?: boolean;
   readonly answered?: string;
   readonly route?: string;
 }
@@ -425,6 +427,7 @@ function parseHumanWait(v: unknown, at: string): HumanWaitRecord | undefined {
     state,
     question: text("question") ?? "",
     show: Array.isArray(o.show) ? o.show.map(str).filter(s => s !== "") : [],
+    ...(o.frees_touches === true ? { freesTouches: true } : {}),
     ...(answered !== undefined ? { answered } : {}),
     ...(route !== undefined ? { route } : {}),
   };
@@ -1318,7 +1321,17 @@ export function planPick(
           block = { after: [], stuck: false, against: { how: "hold", id: held.id } };
         }
         let overlapped = false;
-        for (const t of why === null ? taken : []) {
+        // a wait that `frees_touches` is no overlap claim, unless the line is exclusive or owned
+        const claims = taken.filter(
+          t =>
+            !(
+              t.status === "awaiting" &&
+              t.humanWait?.freesTouches === true &&
+              !exclusiveOf(t) &&
+              ownerOf(t) === null
+            ),
+        );
+        for (const t of why === null ? claims : []) {
           const c = conflict(
             l,
             t,
@@ -2716,8 +2729,12 @@ export async function markAwaiting(
     node.set("status", "awaiting");
     setOrdered(e, node, "claim_session", wait.session);
     node.delete("human_passed");
-    const { show, ...rest } = wait;
-    const record = { ...rest, ...(show.length > 0 ? { show: [...show] } : {}) };
+    const { show, freesTouches, ...rest } = wait;
+    const record = {
+      ...rest,
+      ...(show.length > 0 ? { show: [...show] } : {}),
+      ...(freesTouches === true ? { frees_touches: true } : {}),
+    };
     setOrdered(e, node, "human_wait", e.doc.createNode(record));
   });
 }

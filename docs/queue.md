@@ -346,6 +346,7 @@ A task that needs its owner's look (a preview to compare, a decision only the us
 
 - Entering the wait moves the line `running` → `awaiting` and writes `human_wait: {since, session, state, question, show}` on it. The window counts running lines only, so the next pick admits another line.
 - The awaiting line keeps its `touches:`, `owner:` and `exclusive:` claim: a line that overlaps it still waits. `after:` it waits too: it is not done.
+- Exception: a wait whose state sets `frees_touches: true` (`human_wait: frees_touches:` on the line; the engine-task `blocked_ask`) gives up its `touches:` claim, so an overlapping line is admitted. `exclusive:` and `owner:` stay.
 - Nothing else takes it: the pick admits pending lines only, and `queue_mark` refuses a mark from `awaiting`.
 - With lines awaiting and none running the pick exits 10 (wait), not 11, and a dispatcher's `stalled` is refused.
 

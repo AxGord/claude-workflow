@@ -331,6 +331,9 @@ It runs the configured Codex fix chain with the usual limit waits and retries, t
 Each task has two parent-directed fix rounds. Each accepted fix opens a fresh four-visit parent review budget.
 In `engine-task` the brief is also appended to `decisions.md` in the task's logs directory, and every
 reviewer brief says that a ruling there binds the verdict, so a ruled-out review item is not listed again.
+When the next step is a call only the user makes, `blocked` takes `ask_user` with `set.ask_question`: the line goes
+`awaiting` and gives back its window slot and its `touches:` claim, and the user's answer returns the task
+to `blocked` as `parent_answer`, which the driver acts on without asking the parent again.
 After `parent_fix`, `parent_edited` or `regate`, landing requires a MERGE review of the exact branch tip.
 When the review budget is exhausted, the task returns to `blocked` with the reason.
 Review FIXES cover the brief’s scenario, existing behavior regressions and requested documentation or test pins.

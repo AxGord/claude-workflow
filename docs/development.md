@@ -109,6 +109,15 @@ The engine's own slice workflow is a tracked file: `.claude/workflows/engine-tas
 - Different, or no usable approval: `parent_review_route` opens a fresh review of the tip and clears the approval.
 - `src/engine-task-unchanged-rebase.test.ts` pins both branches and two consecutive rebases.
 
+**A blocked task that waits for the user**
+
+- A call only the user makes is `ask_user` from `blocked`, which the driver takes on the parent's message, with `set.ask_question` (one line: the question and its options). It enters `blocked_ask`, a [human wait](workflow-yaml.md#human-wait-human).
+- The line goes `awaiting`. Its window slot and its `touches:` claim are free (`frees_touches: true`), so an overlapping line is admitted meanwhile. An `exclusive:` or `owner:` line keeps its claim.
+- The user's answer is the route `answered`: the session returns to `blocked` with the text in `parent_answer`. The worktree and the branch are kept.
+- On that return the `blocked` prompt shows the answer as the parent's decision. The driver clears `parent_answer` first, so the dispatcher's `collect` does not hold it as unrelayed, then acts on it and hands back no NEEDS-PARENT for it.
+- A design choice that names no transition, with no Claude worker to message, goes to Codex: `parent_fix` with the question and the answer as `parent_fix_brief`, on the same worktree.
+- `src/engine-task-blocked-ask-user.test.ts` pins the route, the `awaiting` mark, the freed slot and claim, the kept exclusive claim, the answer and the prompt.
+
 **A blocked task that needs a Codex fix**
 
 - Take `parent_fix` with a nonempty `set.parent_fix_brief` in the same call. Use the parent's FIXES list or gate instructions.

@@ -15,6 +15,8 @@ const HAS_CLAUDE = spawnSync("claude", ["--version"], { stdio: "ignore" }).statu
 // walks removed it must report FAIL, so a green step is a measurement.
 const ROOT = join(import.meta.dirname, "..");
 const DRIVER = join(ROOT, "scripts", "smoke-fresh-mcp.mjs");
+// It waits on a release-tree build, which a loaded host slows several-fold.
+const RELEASE_BUILD_MS = 360_000;
 
 describe.skipIf(process.platform === "win32")("the fresh-install smoke's node-side modes", () => {
   const scratch = mkdtempSync(join(tmpdir(), "wf-smoke-modes-"));
@@ -25,7 +27,7 @@ describe.skipIf(process.platform === "win32")("the fresh-install smoke's node-si
       stdio: ["ignore", "ignore", "pipe"],
     });
     symlinkSync(join(ROOT, "node_modules"), join(plugin, "node_modules"));
-  }, 120_000);
+  }, RELEASE_BUILD_MS);
   afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
   /** The `STEP <name> <PASS|FAIL> <reason>` lines of one driver mode, on a clean environment. */

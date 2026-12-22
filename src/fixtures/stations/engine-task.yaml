@@ -65,6 +65,17 @@ states:
       close: closed
       stop: stopped
       parent_edited: parent_edited_check
+      ask_user: blocked_ask
+  blocked_ask:
+    max_visits: 6
+    on_exhausted: blocked
+    human:
+      question: ask
+      answer_key: parent_answer
+      frees_touches: true
+    transitions:
+      answered: blocked
+    station: false
   parent_edited_check:
     type: exec
     cases:

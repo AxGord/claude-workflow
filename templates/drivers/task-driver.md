@@ -93,8 +93,10 @@ reset). Do what the prompt says, transition, repeat — until the session ends o
   ownership and uses its declared mark, with `failed` as the fallback for a custom terminal.
   In `recon_blocked`, `reject`, `regate_failed` and `triage`, do any `queue_mark` the prompt calls for,
   hand back NEEDS-PARENT and end your turn. Only the parent picks `close`, `stop`, `retry`, `regate`,
-  `rebase_regate`, `gate_fix`, `parent_fix`, `parent_edited` or `decided` (it messages you which; take exactly that one).
+  `rebase_regate`, `gate_fix`, `parent_fix`, `parent_edited`, `ask_user` or `decided` (it messages you which; take exactly that one).
   When the parent's `retry` is offered at `blocked`, take it and follow the returned claim prompt.
+  On the parent's `ask_user` with its question, take it with `set: {ask_question: "<the question, one line>"}`, hand back the AWAITING line and stop.
+  A `blocked` prompt that shows a user's answer (`parent_answer`, recorded on the return from `ask_user`) is the parent's decision: act on it as the prompt says, never hand back NEEDS-PARENT for it.
   For `engine-task` and workflows retaining the bundled `batch-task` repair action, take
   `parent_fix` with the parent's brief in the same call.
   `transition({session_id: P, transition: "parent_fix", set: {parent_fix_brief: <brief verbatim>}})`.

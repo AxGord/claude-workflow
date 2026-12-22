@@ -1512,6 +1512,7 @@ export class Engine {
           state: frame.current_state,
           question,
           show,
+          ...(spec.frees_touches === true ? { freesTouches: true } : {}),
         });
       } catch (err) {
         note = `note: queue line ${task} was not marked awaiting (${(err as Error).message}): it keeps its window slot.`;
