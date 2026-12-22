@@ -83,6 +83,9 @@ trap 'rm -rf "$work"' EXIT
 trap 'exit 130' INT TERM
 
 git -C "$root" rev-parse --verify -q "$rev^{commit}" >/dev/null || { say "$rev is not a commit"; exit 64; }
+# A VM that is down is answered before any build (the release tree costs a tsc run), but after the usage checks: a bad
+# revision stays exit 64 whether or not the VM is up.
+reachable || unreachable
 say "release tree of $(git -C "$root" rev-parse --short "$rev^{commit}") (built locally, nothing is pushed)"
 sh "$here/release-tree.sh" --dir "$work/tree" --rev "$rev" || { say "release-tree.sh failed"; exit 70; }
 [ -f "$work/tree/build/index.js" ] || { say "the release tree has no build/index.js"; exit 70; }
