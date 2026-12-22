@@ -15,7 +15,7 @@ it("directs both reviewer paths to compare rebased patches from the reviewed tip
     prompt.match(
       /range-diff\s+\{\{context.reviewed_sha\}\}\^\.\.\{\{context.reviewed_sha\}\} master\.\.HEAD/g,
     ),
-  ).toHaveLength(3);
+  ).toHaveLength(2);
   expect(prompt).not.toContain("ORIG_HEAD");
   const codex = workflow.states.review_codex.context_set.codex_brief;
   expect(codex).toContain(

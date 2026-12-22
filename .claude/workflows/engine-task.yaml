@@ -561,9 +561,34 @@ states:
     on_timeout: gate_failed
     cases:
       "0": project_land
-      "10": parent_review_route
+      "10": rebase_approval_carry
       "137": project_gate_rebased_retry
     default: gate_failed
+
+  rebase_approval_carry:
+    station: false
+    type: exec
+    # The land's rebase gives the approved commit a new sha, so `MERGE <old tip>` no longer matches the tip and the land would
+    # refuse it (exit 8). A rebased commit with the approved patch and message carries the approval to its own sha; the next
+    # rebase compares against that carried tip, the one the current approval names. Anything else keeps the approval as it is,
+    # and parent_review_route sends the tip to review.
+    cwd: "{{context.wt}}"
+    command: |-
+      covered=${APPROVED#MERGE }
+      [ "$covered" != "$APPROVED" ] && [ -n "$covered" ] || exit 10
+      git cat-file -e "$covered^{commit}" 2>/dev/null && git cat-file -e "$covered^" 2>/dev/null && git rev-parse -q --verify HEAD^ >/dev/null || exit 10
+      head=$(git rev-parse HEAD) || exit 10
+      patch() { git diff -U0 --no-color --no-ext-diff --binary "$1^" "$1" | grep -Ev '^(index |@@ )'; }
+      a=$(patch "$covered") || exit 10; b=$(patch HEAD) || exit 10
+      [ -n "$a" ] && [ "$a" = "$b" ] || exit 10
+      [ "$(git log -1 --format=%B "$covered")" = "$(git log -1 --format=%B HEAD)" ] || exit 10
+      printf 'MERGE %s' "$head"
+    env: { APPROVED: "{{context.approved_review}}" }
+    timeout: 20000
+    context_set:
+      approved_review: "{{stdout}}"
+    cases: { "0": parent_review_route }
+    default: parent_review_route
 
   project_gate_rebased_retry:
     station: false
@@ -701,9 +726,9 @@ states:
 
       On the reviewer's answer: ONE `transition` `filed` with `set: {reviewed_sha: <review_pending_sha>, review_text: <its final message verbatim>, review_lessons: <the JSON of its `LESSONS:` line, verbatim; leave the key out when none>}` (the engine
       files it under the queue's backups/slice-logs/<task>/ and routes MERGE → land, FIXES → work; on FIXES the list
-      goes to the worker as its fix round, verbatim; a text with no verdict line, a paraphrase of yours, is refused to `review_refile`, never defaulted to a fix round). Re-entered
-      after a rebase onto a moved master with the reviewed change unchanged (`git -C {{context.wt}} range-diff
-      {{context.reviewed_sha}}^..{{context.reviewed_sha}} master..HEAD` shows only the base moved) → `merge` without a new reviewer.
+      goes to the worker as its fix round, verbatim; a text with no verdict line, a paraphrase of yours, is refused to `review_refile`, never defaulted to a fix round). A rebase onto a moved master
+      that leaves the reviewed patch and message unchanged never comes back here: the engine carries the approval to the rebased
+      tip and lands it. Arriving here after a rebase means the patch changed: review it.
     transitions: &review_transitions
       filed: review_filed
       merge: project_land

@@ -101,6 +101,14 @@ The engine's own slice workflow is a tracked file: `.claude/workflows/engine-tas
 - A `rebase_fix` after MERGE whose resolution changed code (HEAD's parent is no longer the reviewed commit's) goes to `review_verify` too, naming the range-diff of the two patches; any other code change enters `review` as before.
 - `src/review-visits-verify-only-fix.test.ts` pins it.
 
+**A rebase in a parent-directed review**
+
+- In a parent-directed review the land accepts only `MERGE <exact tip>`. A land that finds master moved rebases the branch, and the rebased commit has a new sha.
+- `project_gate_rebased` (exit 10 in that mode) goes through `rebase_approval_carry` (`station: false`) before `parent_review_route`. It compares the tip the current approval names (`context.approved_review`, `MERGE <sha>`) with HEAD: the +/- lines of the whole patch (hunk headers and index lines left out) and the commit message.
+- Equal: `approved_review` becomes `MERGE <new tip>` and the land goes on, with no `parent_review` visit and no exit 8. A second master move carries it again from that tip.
+- Different, or no usable approval: `parent_review_route` opens a fresh review of the tip and clears the approval.
+- `src/engine-task-unchanged-rebase.test.ts` pins both branches and two consecutive rebases.
+
 **A blocked task that needs a Codex fix**
 
 - Take `parent_fix` with a nonempty `set.parent_fix_brief` in the same call. Use the parent's FIXES list or gate instructions.
