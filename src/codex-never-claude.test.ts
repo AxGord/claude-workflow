@@ -547,18 +547,45 @@ it.each(["wait", "claude"] as const)(
   },
 );
 
-it.each(["inherited", "closed"])(
-  "reaps a crashed attempt's child with %s pipes before retry",
-  async pipes => {
-    const { result, launched, runLog } = await attemptStage("wait", EXIT_77, {
-      stage: "repro",
-      script: `pidfile="$FIXTURE_LAUNCHES.pid"
+// The orphan is a shell that polls until the fixture directory is removed. The old orphan,
+// `(sleep 6; echo survived > marker)`, wrote its marker whenever its sleep ended, killed or not:
+// a cleanup that killed the sleep a moment before the shell wrote it, and the retry read the
+// marker as an uncleaned child (the gate failure took 2.2 s, no six seconds had passed). Now only
+// the reap can end the orphan, and a killed sleep does not. `sleeperFirst` kills the orphan's
+// sleep before the crash, as that cleanup order does: the orphan acknowledges the interruption
+// (`interrupted`) and must then start another round (`beat`), else the attempt fails before it crashes.
+it.each([
+  { name: "inherited pipes", pipes: "inherited", sleeperFirst: false },
+  { name: "closed pipes", pipes: "closed", sleeperFirst: false },
+  { name: "its sleep killed first", pipes: "inherited", sleeperFirst: true },
+])("reaps a crashed attempt's child with $name before retry", async ({ pipes, sleeperFirst }) => {
+  const { result, launched, runLog } = await attemptStage("wait", EXIT_77, {
+    stage: "repro",
+    script: `pidfile="$FIXTURE_LAUNCHES.pid"
+    home=$(dirname "$FIXTURE_LAUNCHES")
     if [ ! -f "$pidfile" ]; then
-      (sleep 6; echo survived > "$pidfile.survived") ${pipes === "closed" ? ">/dev/null 2>&1" : ""} &
-      echo "$!" > "$pidfile"
+      (while [ -d "$home" ]; do : > "$pidfile.beat"; sleep 0.2 || : > "$pidfile.interrupted"; done) ${pipes === "closed" ? ">/dev/null 2>&1" : ""} &
+      orphan=$!
+      echo "$orphan" > "$pidfile"
+      ${
+        sleeperFirst
+          ? `n=0
+      until [ -e "$pidfile.interrupted" ]; do
+        [ "$n" -lt 200 ] || { echo "its sleep was never interrupted" >&2; exit 2; }
+        sleeper=$(pgrep -P "$orphan")
+        [ -z "$sleeper" ] || kill -KILL $sleeper 2>/dev/null
+        n=$((n + 1)); sleep 0.05
+      done
+      rm -f "$pidfile.beat"
+      n=0
+      until [ -e "$pidfile.beat" ]; do
+        [ "$n" -lt 100 ] || { echo "orphan ended with its sleep" >&2; exit 1; }
+        n=$((n + 1)); sleep 0.05
+      done`
+          : ""
+      }
       kill -KILL "$$"
     fi
-    if [ -e "$pidfile.survived" ]; then echo "previous child survived cleanup" >&2; exit 1; fi
     pid=$(cat "$pidfile")
     # A killed orphan can remain visible until the host collects its exit status.
     stat=$(ps -o stat= -p "$pid" 2>/dev/null)
@@ -570,9 +597,8 @@ it.each(["inherited", "closed"])(
       fi ;;
     esac
     ${WRITE_REPRO_ANSWER}`,
-    });
-    expect(launched, runLog).toEqual(["worker", "worker"]);
-    expect(result.currentStateName, runLog).toBe("repro_stop");
-    expect(runLog).toContain("attempt 1/2 failed: Codex exited 137");
-  },
-);
+  });
+  expect(launched, runLog).toEqual(["worker", "worker"]);
+  expect(result.currentStateName, runLog).toBe("repro_stop");
+  expect(runLog).toContain("attempt 1/2 failed: Codex exited 137");
+});
