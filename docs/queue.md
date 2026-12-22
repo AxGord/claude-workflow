@@ -707,6 +707,14 @@ After the worktree check and a green gate, the exact tip goes through the parent
 Each accepted fix starts a fresh four-visit parent review budget.
 Each task gets two parent fix rounds. Further requests return to `blocked` with the reason.
 
+In `engine-task` the brief is also a ruling. `parent_fix` appends it to `<worktree>-logs/decisions.md` as
+`decision: <brief>` and `why: parent`. Every reviewer brief (Claude and Codex, review and verify-only) says
+that a ruling there binds the verdict: an item it settles is not listed again.
+
+A file holding `no parent rulings`, or no file, is no finding; the review routes publish that line when
+the file is absent. A `parent_edited` that settles a review item passes `set.parent_ruling`, which is
+appended after the precheck passes.
+
 In `batch-task`, use the same `parent_fix` transition and `set.parent_fix_brief` from
 `blocked`. The selected fix or execute row must be on Codex. The branch must change and
 pass `work_check`, `sync` and the queue's `sync_build` if configured. Review starts fresh

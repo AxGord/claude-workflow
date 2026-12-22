@@ -108,6 +108,10 @@ The engine's own slice workflow is a tracked file: `.claude/workflows/engine-tas
   resets the two-visit budget for `parent_review`, which reviews the exact tip after a green gate.
 - Completing a scheduled Codex reset wait starts the next attempt at a fresh action-chain depth. The workflow's
   transition cap still bounds retries.
+- The brief is also the parent's ruling: `parent_fix` appends it to `<worktree>-logs/decisions.md` (`decision:` / `why: parent`),
+  `review_route` and `parent_review_route` publish `no parent rulings` when no file exists, and the four reviewer briefs
+  say a ruling there binds the verdict. `parent_edited` takes an optional `set.parent_ruling` for the same file.
+  `src/engine-parent-rulings.test.ts` pins each step.
 - `src/blocked-routes-back-to-codex-fix.test.ts` pins the route, two limit waits followed by a gate retry,
   brief refusal, fix visit limit and review after both earlier parent review visits were spent.
 

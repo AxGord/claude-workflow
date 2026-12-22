@@ -342,6 +342,10 @@ states:
     # Anything else, or no review yet → `review`.
     cwd: "{{context.wt}}"
     command: |-
+      d="$WT-logs/decisions.md"
+      if mkdir -p "$WT-logs" && [ ! -e "$d" ] && [ ! -L "$d" ]; then
+        if t=$(mktemp "$WT-logs/.decisions.XXXXXX"); then { printf 'no parent rulings\n' > "$t" && ln "$t" "$d"; } 2>/dev/null; rm -f "$t"; fi
+      fi
       [ -z "$EXACT" ] || exit 40
       head=$(git rev-parse HEAD) || exit 1
       start_review() { printf %s "$head"; exit 0; }
@@ -369,7 +373,7 @@ states:
                 echo "no code change since the reviewed commit $short, MERGE already given: to the land"; exit 10;;
         *) echo "kind: fixes. No code change since the reviewed commit $short; files changed:"; git diff --name-only "$REVIEWED" HEAD | head -10; printf 'review tip: %s\n' "$head"; exit 20;;
       esac
-    env: { EXACT: "{{context.parent_exact_review}}", TEXT: "{{context.review_text}}", REVIEWED: "{{context.reviewed_sha}}", QUEUE: "{{context.queue_file}}", TASK: "{{context.task}}" }
+    env: { EXACT: "{{context.parent_exact_review}}", TEXT: "{{context.review_text}}", REVIEWED: "{{context.reviewed_sha}}", QUEUE: "{{context.queue_file}}", TASK: "{{context.task}}", WT: "{{context.wt}}" }
     timeout: 20000
     context_set: &start_review_context
       review_pending_sha: "{{stdout}}"
@@ -392,7 +396,9 @@ states:
       {{context.task}}. kind fixes: the worker amended and no code changed (`git -C {{context.wt}} diff {{context.reviewed_sha}}
       HEAD` lists only the files above); check that the amendment answers YOUR FIXES list, no more. kind rebase: master moved,
       the rebase conflicted and the worker resolved it; check ONLY the resolution with the range-diff named above (both sides
-      kept, nothing of your reviewed change lost). Run every command in the foreground. Last line MERGE or FIXES: and a
+      kept, nothing of your reviewed change lost). Run every command in the foreground. The parent's rulings in
+      {{context.wt}}-logs/decisions.md bind your verdict: an item a ruling there settles is not a finding, and `no parent rulings`
+      there, or no file, is no finding. Last line MERGE or FIXES: and a
       numbered list." On its answer, take `filed` with the same keys as `review`, including `reviewed_sha` set to
       `review_pending_sha` (the SHA captured before contacting the reviewer).
     transitions:
@@ -442,11 +448,23 @@ states:
     station: false
     type: exec
     # A success is the only place `context_set` runs, so the stale precheck refusal is cleared here (exit 10 of the precheck is no success).
+    # A `parent_ruling` the parent passed with `parent_edited` (a review item it settled) is published here, after the precheck, so
+    # a refused precheck leaves nothing to repeat.
     command: |-
       echo "parent edit: gate, then check whether the tip has an approved review"
+      d="$WT-logs/decisions.md"
+      [ -n "$RULING" ] || exit 0
+      mkdir -p "$WT-logs" || exit 1
+      [ ! -L "$d" ] || { echo "$d is a link" >&2; exit 1; }
+      if [ -f "$d" ] && [ "$(cat "$d")" = "no parent rulings" ]; then rm -f "$d" || exit 1; fi
+      printf '## parent call (supersedes any earlier ruling on this choice)\ndecision: %s\nwhy: parent\n\n' "$RULING" >> "$d" || exit 1
+    env:
+      WT: "{{context.wt}}"
+      RULING: "{{context.parent_ruling}}"
     timeout: 20000
     context_set:
       precheck_out: ""
+      parent_ruling: ""
     on_success: parent_edited_gate
     on_error: blocked
 
@@ -493,11 +511,15 @@ states:
     # The approval record is written only after filing a canonical MERGE for the captured tip.
     cwd: "{{context.wt}}"
     command: |-
+      d="$WT-logs/decisions.md"
+      if mkdir -p "$WT-logs" && [ ! -e "$d" ] && [ ! -L "$d" ]; then
+        if t=$(mktemp "$WT-logs/.decisions.XXXXXX"); then { printf 'no parent rulings\n' > "$t" && ln "$t" "$d"; } 2>/dev/null; rm -f "$t"; fi
+      fi
       head=$(git rev-parse HEAD) || exit 1
       if [ "$APPROVED" != "MERGE $head" ]; then printf %s "$head"; exit 0; fi
       if awk -v id="$TASK" '$0=="  - id: "id{f=1;next} f&&/^  - id:/{exit} f&&/^    breaking: true$/{b=1} END{exit !b}' "$QUEUE"; then exit 30; fi
       exit 10
-    env: { APPROVED: "{{context.approved_review}}", QUEUE: "{{context.queue_file}}", TASK: "{{context.task}}" }
+    env: { APPROVED: "{{context.approved_review}}", QUEUE: "{{context.queue_file}}", TASK: "{{context.task}}", WT: "{{context.wt}}" }
     timeout: 20000
     context_set: *start_review_context
     cases: { "0": parent_review, "10": project_land, "30": breaking_ready }
@@ -651,7 +673,7 @@ states:
       Re-entered after a FIXES round (context `reviewer_agent` is set): do not spawn. SendMessage that reviewer: "Fix
       round for {{context.task}}: the worker amended. Re-check YOUR list: if `git -C {{context.wt}} merge-base --is-ancestor {{context.reviewed_sha}} HEAD` succeeds, use `git -C {{context.wt}} diff {{context.reviewed_sha}} HEAD`; otherwise use `git -C {{context.wt}} range-diff {{context.reviewed_sha}}^..{{context.reviewed_sha}} master..HEAD`. FIXES only for unresolved items from YOUR previous list or a regression the fix
       round introduced. New edge cases and unnamed crash, restart or race paths go in LESSONS, never FIXES.
-      Run every command in the foreground.
+      Run every command in the foreground. The parent's rulings in {{context.wt}}-logs/decisions.md bind your verdict: read it again, an item a ruling there settles is not a finding, and `no parent rulings` there, or no file, is no finding.
       Last line MERGE or FIXES: and a numbered list." Handle its answer as below. (A reviewer that no longer answers → spawn a fresh one as on the first entry.)
       First entry — spawn ONE reviewer: Agent, model {{context.review_model}}, effort {{context.review_effort}} (both empty → {{context.model}}, {{context.effort}}), prompt:
 
@@ -666,6 +688,7 @@ states:
         README / CHANGELOG / test pins the brief asks for. A new edge case in code the change introduced, or a
         crash, restart or race path the brief does not name, goes in a LESSONS record for a follow-up, never FIXES.
         On re-review, FIXES only for unresolved items from the previous list or a regression the fix round introduced.
+        The parent's rulings in `{{context.wt}}-logs/decisions.md` bind your verdict: read it whole, an item a ruling there settles (out of scope, accepted as is) is not a finding and is never listed again, and `no parent rulings` there, or no file, is no finding.
         a CLAUDE.md row the change makes stale is never a FIXES item: before the verdict line, one line per row,
         `CLAUDE.md: <file:line> → <exact new text>` (the parent edits it); no live state touched; a hook that returns updatedInput without permissionDecision "allow" makes auto mode
         refuse the call — a FIXES item; on a security or allow-list line, a bypass
@@ -1174,6 +1197,7 @@ states:
         README / CHANGELOG / test pins the brief asks for. A new edge case in code the change introduced, or a
         crash, restart or race path the brief does not name, goes in a LESSONS record for a follow-up, never FIXES.
         On re-review, FIXES only for unresolved items from the previous list or a regression the fix round introduced.
+        The parent's rulings in `{{context.wt}}-logs/decisions.md` bind your verdict: read it whole, an item a ruling there settles (out of scope, accepted as is) is not a finding and is never listed again, and `no parent rulings` there, or no file, is no finding.
         a CLAUDE.md row the change makes stale is never a FIXES item: before the verdict line, one line per row,
         `CLAUDE.md: <file:line> → <exact new text>` (the parent edits it); no live state touched; a hook that returns updatedInput without permissionDecision "allow" makes auto mode
         refuse the call — a FIXES item; on a security or allow-list line, a bypass
@@ -1209,7 +1233,7 @@ states:
         The reviewed commit was `{{context.reviewed_sha}}` and the review said:
         {{context.review_text}}
         What changed since, from the engine: {{context.verify_note}}
-        kind fixes: the worker amended and no code changed (`git -C {{context.wt}} diff {{context.reviewed_sha}} HEAD` lists only the files named); check that the amendment answers YOUR FIXES list, no more. kind rebase: master moved, the rebase conflicted and the worker resolved it; check ONLY the resolution with the range-diff named (both sides kept, nothing of your reviewed change lost). Run every command in the foreground; a command that would outlast one call you do not run: name it in your verdict as unverified. Lessons of your own, only when you have one: ONE line `LESSONS: <compact one-line JSON>` just before the verdict line ({"lessons":[{"id","kind","dest"?,"touches","repro","text"}]}). Last line, on a line of its own with nothing else on it — the verdict: `MERGE` or `FIXES:` and a numbered list.
+        kind fixes: the worker amended and no code changed (`git -C {{context.wt}} diff {{context.reviewed_sha}} HEAD` lists only the files named); check that the amendment answers YOUR FIXES list, no more. kind rebase: master moved, the rebase conflicted and the worker resolved it; check ONLY the resolution with the range-diff named (both sides kept, nothing of your reviewed change lost). Run every command in the foreground; a command that would outlast one call you do not run: name it in your verdict as unverified. The parent's rulings in `{{context.wt}}-logs/decisions.md` bind your verdict: an item a ruling there settles is not a finding, and `no parent rulings` there, or no file, is no finding. Lessons of your own, only when you have one: ONE line `LESSONS: <compact one-line JSON>` just before the verdict line ({"lessons":[{"id","kind","dest"?,"touches","repro","text"}]}). Last line, on a line of its own with nothing else on it — the verdict: `MERGE` or `FIXES:` and a numbered list.
         You run under Codex CLI, with no SendMessage and no other agent: your run is over when you have sent your final message.
     on_success: codex_run_mode
     on_error: blocked
@@ -1771,7 +1795,19 @@ states:
     max_visits: 2
     on_exhausted: parent_fix_exhausted
     resets_visits: [parent_review]
-    command: "true"
+    # The parent's call is a ruling the next reviewer is bound by: it goes to the file every reviewer brief names (a lone
+    # `no parent rulings` line is replaced). The fixer gets it as `fix_cause`; a reviewer never sees `fix_cause`.
+    command: |-
+      d="$WT-logs/decisions.md"
+      [ -n "$RULING" ] || exit 0
+      mkdir -p "$WT-logs" || exit 1
+      [ ! -L "$d" ] || { echo "$d is a link" >&2; exit 1; }
+      if [ -f "$d" ] && [ "$(cat "$d")" = "no parent rulings" ]; then rm -f "$d" || exit 1; fi
+      printf '## parent call (supersedes any earlier ruling on this choice)\ndecision: %s\nwhy: parent\n\n' "$RULING" >> "$d" || exit 1
+    env:
+      WT: "{{context.wt}}"
+      RULING: "{{context.parent_fix_brief}}"
+    timeout: 20000
     context_set:
       fix_cause: "{{context.parent_fix_brief}}"
       parent_fix_brief: ""
@@ -1800,6 +1836,8 @@ states:
       {{stderr}}
       For review FIXES or a red gate the parent wants Codex to fix, take `parent_fix` with
       `set: {parent_fix_brief: "<the parent's FIXES list or gate instructions verbatim>"}`. The brief is required.
+      The engine appends that brief verbatim to `{{context.wt}}-logs/decisions.md` as the parent's call: every later reviewer brief
+      says a ruling there binds the verdict, so a review item the parent rules out of scope or accepts is written in the brief.
       The engine runs the configured Codex fix chain, then checks and gates the branch before reviewing its exact tip.
       Each accepted fix opens a fresh four-visit parent review budget.
       Two parent fix rounds are available. An exhausted request returns here with the reason.
@@ -1809,6 +1847,7 @@ states:
       user. The terminal state marks the line if this session owns it.
       On the parent's message that the work is committed and green and it has amended the branch itself (the one
       missing edit, e.g. a CLAUDE.md row): no queue_mark, transition `parent_edited` (a precheck of the branch, then the gate; review unless the exact tip has an approved verdict, then the land).
+      When that answer also settles a review item (rules it out of scope or accepts it), pass it with `set: {parent_ruling: "<the ruling verbatim>"}`: after the precheck passes the engine appends it to the same `decisions.md` that binds the next reviewer.
       When the parent's answer asks a Claude worker for work (rebase onto master, amend, stage a file): SendMessage the worker, wait for its
       DONE, and only then take `parent_edited`; the parent's description of what the worker will do is not the work done. The precheck
       refuses back to this state, with no gate run and no red mark, unless the worktree is clean, the branch is exactly one commit over
