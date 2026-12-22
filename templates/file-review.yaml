@@ -9,7 +9,7 @@ states:
   # so tool availability is probed here, deterministically, by the engine.
   probe_hxq:
     type: exec
-    command: "command -v hxq >/dev/null 2>&1 && HXQ_QUIET=1 hxq probe 'class C{}' >/dev/null 2>&1"
+    command: "command -v hxq >/dev/null 2>&1 && APQ_QUIET=1 hxq probe 'class C{}' >/dev/null 2>&1"
     timeout: 15000
     context_set:
       hxq_available: "true"

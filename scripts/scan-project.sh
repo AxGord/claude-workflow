@@ -40,7 +40,7 @@ while read -r n ext; do
                 extra=" (gate: $tool gate-hook)"
             fi
             # Keep the existing Haxe parser health probe for skill selection.
-            if [ "$ext" != hx ] || HXQ_QUIET=1 "$tool" probe 'class C{}' </dev/null >/dev/null 2>&1; then
+            if [ "$ext" != hx ] || APQ_QUIET=1 "$tool" probe 'class C{}' </dev/null >/dev/null 2>&1; then
                 status=OK
             fi
         fi

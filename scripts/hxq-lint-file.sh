@@ -64,7 +64,7 @@ fi
 if [ "$LINT_LIST_RULES" = "1" ]; then
     # An hxq without the scoped form stops at --list-rules and prints its bare
     # registry, exit 0 — so support is read off the output, not the exit code.
-    rules=$(HXQ_QUIET=1 hxq lint --list-rules $hx 2>&1)
+    rules=$(APQ_QUIET=1 hxq lint --list-rules $hx 2>&1)
     rc=$?
     if [ $rc -ne 0 ]; then
         echo "=== hxq lint rules: unavailable ==="
@@ -87,7 +87,7 @@ fi
 full=""
 hxq lint --help 2>/dev/null | grep -q -- '--full ' && full="--full"
 echo "=== hxq lint (all severities):$hx ==="
-HXQ_QUIET=1 hxq lint $hx --all $full 2>&1 || echo "SKIP: hxq lint failed (exit $?)"
+APQ_QUIET=1 hxq lint $hx --all $full 2>&1 || echo "SKIP: hxq lint failed (exit $?)"
 echo "=== fmt drift (empty = writer-canonical):$hx ==="
-HXQ_QUIET=1 hxq fmt -l $hx 2>&1 || echo "SKIP: hxq fmt failed (exit $?)"
+APQ_QUIET=1 hxq fmt -l $hx 2>&1 || echo "SKIP: hxq fmt failed (exit $?)"
 exit 0
