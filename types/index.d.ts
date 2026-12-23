@@ -22,7 +22,7 @@ export type SessionRow = {
   /** One queue-write wake owed to the owner of an agentless dispatcher session. */
   mainWake?: { id: string; message: string }
   /** The engine's hand-back records of this dispatching session the owner was not yet told (`context.handbacks`), oldest first. */
-  handbacks?: { id: string; text: string }[]
+  handbacks?: { id: string }[]
   /** the last moves, oldest first */
   recent: { from: string; to: string; at: number }[]
   /** where the current state can go, from the workflow's graph (`name→target`, exec `code→target`); empty unknown */

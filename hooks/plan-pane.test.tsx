@@ -3108,6 +3108,48 @@ test('refresh recovers an owner wake after reload cancels its scheduled delivery
 const handbackRecord = (id: string, text: string, extra: Record<string, unknown> = {}) =>
   ({ id, kind: 'OWED', at: '2026-11-07T10:04:00Z', text, ...extra })
 
+/** What `prepare-handback` answers for `argv`: the one line the engine makes of that record. */
+const handbackLineReply = (argv: string[]) => `ok\nline of ${argv[6]}`
+
+test('ENG-PANE-DRAWS-PLUGIN-HANDBACK-COMPACT: the hand-backs pending together go as one prompt of one line each, each claimed and confirmed by its own id', async ($, on) => {
+  const clock = engine(on, true, undefined, true)!
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  await clock.settle()
+  const session = JSON.parse(SESSION)
+  session.context.handbacks = [
+    handbackRecord('NEEDS-PARENT:t:ask:1', 'NEEDS-PARENT task=T session=t question=look'),
+    handbackRecord('OWED:HELD', 'OWED task=HELD'),
+    handbackRecord('OWED:A', 'OWED task=A status=done sha=abc1234: tell sibling'),
+  ]
+  sessionText = JSON.stringify(session)
+  sessionTouch++
+  const calls: string[] = []
+  sessionCli = argv => {
+    const action = argv[2]!
+    if (!action.endsWith('-handback')) return { exitCode: 0, stdout: 'ok', stderr: '' }
+    calls.push(`${action}:${argv[6]}`)
+    if (action === 'confirm-handback') {
+      const at = session.context.handbacks.findIndex((h: any) => h.id === argv[6])
+      session.context.handbacks[at].acked = '2026-11-07T10:06:00Z'
+      sessionText = JSON.stringify(session)
+      sessionTouch++
+    }
+    // the middle one is held by another pane: it stays out of the prompt
+    const stdout = action === 'claim-handback' ? (argv[6] === 'OWED:HELD' ? '' : `token-${argv[6]}`)
+      : action === 'prepare-handback' ? handbackLineReply(argv) : 'ok'
+    return { exitCode: 0, stdout, stderr: '' }
+  }
+  await clock.advance(15_000)
+  await clock.settle()
+  expect(sent).toHaveLength(1)
+  expect(sent[0]).toMatchObject({ to: SID, text: 'line of NEEDS-PARENT:t:ask:1\nline of OWED:A' })
+  expect(calls).toEqual([
+    'claim-handback:NEEDS-PARENT:t:ask:1', 'claim-handback:OWED:HELD', 'claim-handback:OWED:A',
+    'prepare-handback:NEEDS-PARENT:t:ask:1', 'prepare-handback:OWED:A',
+    'confirm-handback:NEEDS-PARENT:t:ask:1', 'confirm-handback:OWED:A',
+  ])
+})
+
 test('ENG-HANDBACK-ENGINE-RECORD: a recorded hand-back reaches main once through claim, prepare and confirm, and is not sent again', async ($, on) => {
   const clock = engine(on, true, undefined, true)!
   await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
@@ -3126,14 +3168,15 @@ test('ENG-HANDBACK-ENGINE-RECORD: a recorded hand-back reaches main once through
     calls.push(argv.slice(2))
     if (argv[2] === 'confirm-handback') acked = true
     const claimedAgain = argv[2] === 'claim-handback' && acked
-    return { exitCode: 0, stdout: claimedAgain ? '' : argv[2] === 'claim-handback' ? 'token' : 'ok', stderr: '' }
+    const stdout = claimedAgain ? '' : argv[2] === 'claim-handback' ? 'token' : argv[2] === 'prepare-handback' ? handbackLineReply(argv) : 'ok'
+    return { exitCode: 0, stdout, stderr: '' }
   }
   await clock.advance(15_000)
   await clock.settle()
-  expect(calls.map(c => c[0])).toEqual(['claim-handback', 'prepare-handback', 'prepare-handback', 'confirm-handback'])
+  expect(calls.map(c => c[0])).toEqual(['claim-handback', 'prepare-handback', 'confirm-handback'])
   for (const c of calls) expect(c.slice(1, 5)).toEqual([STATE_DIR, SID, 'wf-root', 'OWED:A'])
-  expect(calls[3]![5]).toBe('token')
-  expect(sent).toMatchObject([{ to: SID, text: 'OWED task=A status=done sha=abc1234: tell sibling\n\nWake ID: OWED:A' }])
+  expect(calls[2]![5]).toBe('token')
+  expect(sent).toMatchObject([{ to: SID, text: 'line of OWED:A' }])
   // the acknowledged record B is never listed, and A, now acknowledged by the engine, is not sent again
   session.context.handbacks[0].acked = '2026-11-07T10:06:00Z'
   sessionText = JSON.stringify(session)
@@ -3141,7 +3184,7 @@ test('ENG-HANDBACK-ENGINE-RECORD: a recorded hand-back reaches main once through
   await clock.advance(15_000)
   await clock.advance(15_000)
   expect(sent).toHaveLength(1)
-  expect(calls).toHaveLength(4)
+  expect(calls).toHaveLength(3)
 })
 
 test('ENG-HANDBACK-ENGINE-RECORD: a hand-back the host refused stays recorded and is delivered again; a claim held elsewhere sends nothing', async ($, on) => {
@@ -3159,7 +3202,7 @@ test('ENG-HANDBACK-ENGINE-RECORD: a hand-back the host refused stays recorded an
     if (!action.endsWith('-handback')) return { exitCode: 0, stdout: 'ok', stderr: '' }
     actions.push(action)
     if (action === 'claim-handback') return { exitCode: 0, stdout: held ? '' : 'token', stderr: '' }
-    return { exitCode: 0, stdout: 'ok', stderr: '' }
+    return { exitCode: 0, stdout: action === 'prepare-handback' ? handbackLineReply(argv) : 'ok', stderr: '' }
   }
   await clock.advance(15_000)
   expect(actions).toEqual(['claim-handback'])
@@ -3169,12 +3212,12 @@ test('ENG-HANDBACK-ENGINE-RECORD: a hand-back the host refused stays recorded an
   submitWake = async () => ++submissions === 1 ? { drop: 'prompt refused' } : {}
   await clock.advance(15_000)
   await clock.settle()
-  expect(actions.slice(1)).toEqual(['claim-handback', 'prepare-handback', 'prepare-handback', 'release-handback'])
+  expect(actions.slice(1)).toEqual(['claim-handback', 'prepare-handback', 'release-handback'])
   expect(sent).toEqual([])
   await clock.advance(15_000)
   await clock.settle()
-  expect(actions.slice(5)).toEqual(['claim-handback', 'prepare-handback', 'prepare-handback', 'confirm-handback'])
-  expect(sent).toMatchObject([{ to: SID, text: 'LESSONS lands=2\n\nWake ID: LESSONS:1' }])
+  expect(actions.slice(4)).toEqual(['claim-handback', 'prepare-handback', 'confirm-handback'])
+  expect(sent).toMatchObject([{ to: SID, text: 'line of LESSONS:1' }])
 })
 
 test('ENG-HANDBACK-ENGINE-RECORD: a pane reloaded over one unacknowledged record (a dead holder\'s claim) and one acknowledged record delivers only the first, once', async ($, on) => {
@@ -3197,16 +3240,14 @@ test('ENG-HANDBACK-ENGINE-RECORD: a pane reloaded over one unacknowledged record
       sessionText = JSON.stringify(session)
       sessionTouch++
     }
-    return { exitCode: 0, stdout: action === 'claim-handback' ? 'token' : 'ok', stderr: '' }
+    return { exitCode: 0, stdout: action === 'claim-handback' ? 'token' : action === 'prepare-handback' ? handbackLineReply(argv) : 'ok', stderr: '' }
   }
   await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
   await clock.settle()
   // the first refresh of the cold pane takes the record the dead holder left; later refreshes find it acknowledged
   for (let i = 0; i < 4; i++) await clock.advance(15_000)
-  expect(asked).toEqual([
-    'claim-handback:AWAITING:t:1', 'prepare-handback:AWAITING:t:1', 'prepare-handback:AWAITING:t:1', 'confirm-handback:AWAITING:t:1',
-  ])
-  expect(sent).toMatchObject([{ to: SID, text: 'AWAITING task=T session=t question=look\n\nWake ID: AWAITING:t:1' }])
+  expect(asked).toEqual(['claim-handback:AWAITING:t:1', 'prepare-handback:AWAITING:t:1', 'confirm-handback:AWAITING:t:1'])
+  expect(sent).toMatchObject([{ to: SID, text: 'line of AWAITING:t:1' }])
 })
 
 test('ENG-HANDBACK-ENGINE-RECORD: a hand-back of a suspended session is not delivered', async ($, on) => {

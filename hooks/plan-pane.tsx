@@ -146,7 +146,7 @@ export function parseSession(text: string): Parsed | null {
   const handbacks = !j.suspended_at && Array.isArray(ctx.handbacks)
     ? (ctx.handbacks as { id?: unknown; text?: unknown; acked?: unknown }[])
         .filter(h => typeof h?.id === 'string' && typeof h?.text === 'string' && h.acked === undefined)
-        .map(h => ({ id: h.id as string, text: h.text as string }))
+        .map(h => ({ id: h.id as string }))
     : []
   return {
     ...(limitDueAt !== undefined ? { limitDueAt } : {}),
@@ -1311,10 +1311,33 @@ async function sendMainWakes($: any, rows: readonly SessionRow[]): Promise<void>
 /** The hand-backs being delivered by this module right now, as `session:id`: one send in flight per record. */
 const handbacksSending = new Set<string>()
 
+type HandbackDelivery = { key: string; id: string; command: WakeCommand }
+
+/** One prompt of the lines of every record it could claim; each record is confirmed or released by its own claim. */
+async function submitHandbacks($: any, batch: readonly HandbackDelivery[]): Promise<void> {
+  const claimed: (HandbackDelivery & { token: string })[] = []
+  for (const h of batch) {
+    const token = await runWakeCommand($, h.command('claim'))
+    if (token) claimed.push({ ...h, token })
+  }
+  // the lines are read after the last claim, so a record answered meanwhile is left out
+  const ready: (HandbackDelivery & { token: string; line: string })[] = []
+  for (const h of claimed) {
+    const prepared = await runWakeCommand($, h.command('prepare', h.token))
+    const line = prepared?.startsWith('ok\n') ? prepared.slice(3) : ''
+    if (line) ready.push({ ...h, line })
+    else await finishWake($, h.command, h.token, false)
+  }
+  if (ready.length === 0) return
+  const delivered = await submitWake($, ready.map(h => h.line).join('\n'), ready.map(h => h.id).join(' '))
+  for (const h of ready) await finishWake($, h.command, h.token, delivered)
+}
+
 /**
- * Delivers the hand-backs the engine recorded on the owner's dispatching sessions (`context.handbacks`): each goes to the
- * owning conversation as one prompt, through its own durable claim, and is acknowledged only after the host took it. A
- * record already acknowledged is not listed again, and one claimed but never acknowledged (the module died) is taken again.
+ * Delivers the hand-backs the engine recorded on the owner's dispatching sessions (`context.handbacks`): those pending
+ * together go to the owning conversation as one prompt, one line each, and each is acknowledged by its own durable claim
+ * only after the host took the prompt. A record already acknowledged is not listed again, and one claimed but never
+ * acknowledged (the module died) is taken again.
  */
 async function sendHandbacks($: any, rows: readonly SessionRow[]): Promise<void> {
   const live = new Set(rows.flatMap(r => (r.handbacks ?? []).map(h => `${r.id}:${h.id}`)))
@@ -1323,16 +1346,24 @@ async function sendHandbacks($: any, rows: readonly SessionRow[]): Promise<void>
   const root = (await $.process.hookEnv())?.CLAUDE_PLUGIN_ROOT
   if (!root) return
   const [dir, owner] = await Promise.all([paneStateDir($), $.session.id()])
-  for (const row of rows) {
-    for (const h of row.handbacks ?? []) {
-      const key = `${row.id}:${h.id}`
-      if (handbacksSending.has(key)) continue
-      handbacksSending.add(key)
-      const command: WakeCommand = (action, token) => ['node', `${root}/build/session-cli.js`, `${action}-handback`, dir, owner, row.id, h.id, ...(token ? [token] : [])]
-      const scheduled = await sendMainWake($, command, h.text, h.id, () => { handbacksSending.delete(key) })
-      if (!scheduled) handbacksSending.delete(key)
+  const batch: HandbackDelivery[] = rows.flatMap(row => (row.handbacks ?? [])
+    .filter(h => !handbacksSending.has(`${row.id}:${h.id}`))
+    .map(h => ({
+      key: `${row.id}:${h.id}`,
+      id: h.id,
+      command: (action, token) => ['node', `${root}/build/session-cli.js`, `${action}-handback`, dir, owner, row.id, h.id, ...(token ? [token] : [])],
+    })))
+  if (batch.length === 0) return
+  for (const h of batch) handbacksSending.add(h.key)
+  const done = () => { for (const h of batch) handbacksSending.delete(h.key) }
+  const scheduled = await scheduleWake($, async () => {
+    try {
+      await submitHandbacks($, batch)
+    } finally {
+      done()
     }
-  }
+  })
+  if (!scheduled) done()
 }
 
 async function sendPickupWake($: any): Promise<void> {

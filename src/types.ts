@@ -969,7 +969,7 @@ export const WorkflowTransitionInputSchema = z.object({
 export const STATUS_ROUTES_KEY = "routes";
 
 export const STATUS_KEY_DESCRIPTION =
-  "Return only this context key's FULL value (status cuts every value to 200 chars). `routes` (when the context has no such key): the session's transitions at its current state, `a|b|c`. `module_dispatch` (likewise): what the workflow module owes a dispatching session in module mode, as JSON";
+  "Return only this context key's FULL value (status cuts every value to 200 chars). `routes` (when the context has no such key): the session's transitions at its current state, `a|b|c`. `module_dispatch` (likewise): what the workflow module owes a dispatching session in module mode, as JSON. `handback:<id>` (on a dispatching session, the call a delivered hand-back line names): that record whole, its text and the `Main:` line saying what to do";
 
 export const WorkflowStatusInputSchema = z.object({
   session_id: z.string().describe("Session identifier"),

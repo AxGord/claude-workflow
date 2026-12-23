@@ -1330,11 +1330,15 @@ dispatcher:
 **What reaches the main conversation.** The dispatcher agent sends main nothing; the engine records each hand-back when it arises.
 
 - A record lives in `context.handbacks` of the dispatching session: `{id, kind, at, text}` under a stable id (a source that records again adds nothing), kept 7 days once acknowledged.
-- The plan pane of the owning conversation delivers each record as one prompt through its own durable claim (`claim`, `prepare`, `confirm-handback` in `session-cli`). The record is acknowledged only after the host took the prompt.
+- The plan pane of the owning conversation delivers each record as one line: kind, task, session, then the reason or a short owed step. A long one is cut, and a long owed step is left to `status`.
+- Lines pending together go as one prompt. Each record keeps its own durable claim (`claim`, `prepare`, `confirm-handback` in `session-cli`) and is acknowledged only after the host took the prompt.
+- A line ends with `details: status({ session_id: "<D>", key: "handback:<id>" })`. That call answers the record whole, then a `Main:` line saying what to do.
 - A claim whose holder died or is older than 120 seconds is taken again: a restart of the module redelivers an unacknowledged record and never an acknowledged one.
 - The engine retires a record that became moot: an AWAITING when the owner answers or the session ends, a NEEDS-PARENT when the task is answered or ended.
 - A delivered OWED or DEAD-AFTER record marks its queue line (`owed_handed`, `dead_after_handed`); a CODEX-WAIT record marks the dispatching session (`codex_waits_handed`) and is informational.
 - The dispatcher writes the context key `handback_notice` on its session only for a case no engine record can see (a stray line, a refused close). A driver writes `report_line` on its session before a `REPORT` last line.
+
+The records, as `status` answers them:
 
 | Message | When | The main conversation's answer |
 |---|---|---|

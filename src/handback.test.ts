@@ -8,6 +8,8 @@ import { Engine } from "./engine.js";
 import { Executor } from "./executor.js";
 import {
   HANDBACKS_KEY,
+  HANDBACK_KINDS,
+  handbackDetails,
   handbackPrompt,
   handbackWake,
   handbacksOf,
@@ -136,8 +138,8 @@ describe("a human wait under a dispatcher is one recorded AWAITING hand-back", (
     expect(rec.text).toContain(`AWAITING task=A session=${p} question=Look at A`);
     expect(rec.text).not.toContain("second line");
     const prompt = await deliver(rec.id);
-    expect(prompt).toContain(rec.text);
-    expect(prompt).toContain("answer({session_id: <session=>, route, text:");
+    expect(prompt).toBe(handbackPrompt(rec, d));
+    expect(handbackDetails(rec)).toContain("answer({session_id: <session=>, route, text:");
     // the host took it: the same record is never claimed again, by this pane or another
     expect(await deliver(rec.id)).toBeUndefined();
     expect(unackedHandbacks(records())).toEqual([]);
@@ -253,7 +255,7 @@ describe("OWED and DEAD-AFTER", () => {
     expect(rec).toMatchObject({ kind: "OWED", task: "A" });
     expect(rec.text).toBe("OWED task=A status=done sha=abcdef1: tell sibling the engine landed");
     expect(engine.owedLines(d)).toHaveLength(1);
-    expect(await deliver(rec.id)).toContain(rec.text);
+    expect(await deliver(rec.id)).toContain("tell sibling the engine landed");
     expect(readQueue(queue).lines.find(l => l.id === "A")?.meta.owed_handed).toBeDefined();
     expect(engine.owedLines(d)).toEqual([]);
     expect(await deliver(rec.id)).toBeUndefined();
@@ -312,7 +314,8 @@ describe("LESSONS, HANDOVER, REPORT, NOTICE and the watchdog's lines", () => {
     expect(rec.text).toBe(
       `LESSONS lands=0 session=${d}\nCLOSED task=B reason=stopped: tests red repo=${cut(`c3c3c3c ${"third ".repeat(60)}`)} | ${cut(`b2b2b2b ${"second ".repeat(60)}`)} | ${cut(`a1a1a1a ${"first ".repeat(60)}`)} |  M src/a.ts |  M ${longPath} | ?? notes.md lessons=none see=state stopped session=${b}`,
     );
-    expect(await deliver(rec.id)).toContain("Main: Treat each LANDED or CLOSED line");
+    expect(await deliver(rec.id)).toContain(`key: "handback:${rec.id}"`);
+    expect(handbackDetails(rec)).toContain("Main: Treat each LANDED or CLOSED line");
     expect(storage.read(d)!.context.handback_lands).toBe("");
   });
 
@@ -411,7 +414,7 @@ describe("each kind is delivered exactly once with no dispatcher agent alive", (
     );
     expect(storage.read(d)!.agent_id).toBeUndefined();
     const prompt = await deliver(`${kind}:1`);
-    expect(prompt).toBe(handbackPrompt({ id: `${kind}:1`, kind, text: `${kind} line` }));
+    expect(prompt).toBe(handbackPrompt({ id: `${kind}:1`, kind, text: `${kind} line` }, d));
     expect(await deliver(`${kind}:1`)).toBeUndefined();
     // even after the record is recorded again by its source, an acknowledged id is not delivered
     expect(await engine.recordHandback(d, { id: `${kind}:1`, kind, text: `${kind} line` })).toBe(
@@ -690,24 +693,14 @@ describe("every kind arises through its normal producer and is delivered once wi
   });
 });
 
-describe("the prompt main reads", () => {
-  it("names the id, the line and what main does with it, for every kind", () => {
-    const kinds: HandbackKind[] = [
-      "AWAITING",
-      "NEEDS-PARENT",
-      "OWED",
-      "DEAD-AFTER",
-      "LESSONS",
-      "REPORT",
-      "CODEX-WAIT",
-      "HANDOVER",
-      "NOTICE",
-    ];
-    for (const kind of kinds) {
-      const p = handbackPrompt({ id: "ID-1", kind, text: "THE LINE" });
-      expect(p).toContain("Workflow hand-back ID-1");
-      expect(p).toContain("THE LINE");
-      expect(p).toMatch(/\nMain: .+/u);
+describe("what main reads", () => {
+  it("is one line naming the id, and status holds the text and what main does, for every kind", () => {
+    for (const kind of HANDBACK_KINDS) {
+      const p = handbackPrompt({ id: "ID-1", kind, text: "THE LINE" }, "disp");
+      expect(p).toBe(
+        `${kind}: THE LINE — details: status({ session_id: "disp", key: "handback:ID-1" })`,
+      );
+      expect(handbackDetails({ kind, text: "THE LINE" })).toMatch(/^THE LINE\nMain: .+/u);
     }
   });
 

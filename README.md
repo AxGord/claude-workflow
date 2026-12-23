@@ -200,6 +200,8 @@ Repeated owed-step or dead-dependency hand-back records leave the queue file unt
 The engine records every hand-back to the main conversation (a human wait, an owed step, a dead dependency,
 lessons, a report, a handover) in the dispatching session when it arises; the plan pane delivers each once and
 redelivers an unacknowledged one after a restart. The dispatcher agent sends main nothing.
+Each arrives as one line, those pending together in one prompt; the `status` call the line names answers the
+whole record and what to do with it.
 An `urgent` or `high` line that a `touches:` overlap keeps out past `starved_after:` minutes (queue header,
 default 60), and a line a running task waits on that the pick cannot admit, raise a `STARVED` line.
 A file a running line's branch changed outside its `touches:` counts in the overlap as that line's own

@@ -220,18 +220,53 @@ const MAIN_DOES: Record<HandbackKind, string> = {
   NOTICE: "Act on it as its text says.",
 };
 
-/** The prompt the pane submits for one record: its id, the line, and what main does with it. */
-export function handbackPrompt(h: Pick<Handback, "id" | "kind" | "text">): string {
-  return [
-    `Workflow hand-back ${h.id} (recorded by the engine; no dispatcher relays it):`,
-    h.text,
-    `Main: ${MAIN_DOES[h.kind]}`,
-  ].join("\n");
+/** The `status` key prefix that answers one record whole: `handback:<id>` on its dispatching session. */
+export const HANDBACK_STATUS_PREFIX = "handback:";
+/** The longest reason or owed step a delivered line carries. */
+export const HANDBACK_SHORT_MAX = 160;
+
+/** One record whole, as `status` answers it: its text and what the main conversation does with it. */
+export function handbackDetails(h: Pick<Handback, "kind" | "text">): string {
+  return `${h.text}\nMain: ${MAIN_DOES[h.kind]}`;
+}
+
+/**
+ * The one line the pane submits for one record: kind, task, session, the reason or a short owed step, and the `status`
+ * call that answers the record whole. Its id stays in that call's key.
+ */
+export function handbackPrompt(
+  h: Pick<Handback, "id" | "kind" | "text" | "task" | "session">,
+  dispatcherId: string,
+): string {
+  const [first] = h.text.split(/\r?\n/);
+  let rest = first.replace(new RegExp(`^${h.kind}\\b:?\\s*`), "");
+  // the `key=value` words that open a line name its task and session better than the record does (a notice)
+  const head: Record<string, string> = {};
+  const word = /^(task|session|driver|notice)=([^\s:]+):?\s*/;
+  for (let m = word.exec(rest); m; m = word.exec(rest)) {
+    head[m[1]] = m[2];
+    rest = rest.slice(m[0].length);
+  }
+  const task = head.task ?? h.task;
+  const session = head.session ?? h.session;
+  if (session !== undefined) rest = rest.replace(` session=${session}`, "");
+  rest = rest.replace(/ driver=\S+$/, "").trim();
+  // a step cut short could be done wrong, so a long one is named and not quoted; a reason is cut
+  if (h.kind === "OWED" && (rest.length > HANDBACK_SHORT_MAX || h.text.includes("\n")))
+    rest = `${/^status=\S+ sha=[^\s:]+: /.exec(rest)?.[0] ?? ""}long step, read it in status`;
+  else if (rest.length > HANDBACK_SHORT_MAX) rest = `${rest.slice(0, HANDBACK_SHORT_MAX - 1)}…`;
+  const names = [
+    h.kind,
+    ...(task === undefined ? [] : [`task=${task}`]),
+    ...(session === undefined ? [] : [`session=${session}`]),
+  ].join(" ");
+  const summary = rest === "" ? names : `${names}: ${rest}`;
+  return `${summary} — details: status({ session_id: "${dispatcherId}", key: "${HANDBACK_STATUS_PREFIX}${h.id}" })`;
 }
 
 /**
  * The reply of one pane command on record `id` of dispatching session `dispatcherId`, owned by conversation `owner`:
- * `claim` answers a token or "", `prepare` answers `ok\n<prompt>` (read again under the lock, so a record retired after
+ * `claim` answers a token or "", `prepare` answers `ok\n<line>` (read again under the lock, so a record retired after
  * the claim is never submitted) or "", `release` and `confirm` answer "ok" or "". A confirm also writes the durable mark
  * of the record's source (the queue line's `owed_handed` / `dead_after_handed`, the dispatcher's `codex_waits_handed`).
  */
@@ -256,7 +291,7 @@ export async function handbackWake(
     if (at < 0) return null;
     const step = stepHandback(list[at], action, token, env);
     if (!step) return null;
-    reply = action === "prepare" ? `ok\n${handbackPrompt(list[at])}` : step.reply;
+    reply = action === "prepare" ? `ok\n${handbackPrompt(list[at], dispatcherId)}` : step.reply;
     if (action === "confirm") {
       confirmed = list[at];
       queueFile = typeof cur.context.queue_file === "string" ? cur.context.queue_file : undefined;

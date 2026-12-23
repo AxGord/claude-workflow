@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { Executor } from "./executor.js";
-import { handbackPrompt } from "./handback.js";
+import { handbackDetails } from "./handback.js";
 import { Loader } from "./loader.js";
 import type { StateDefinition } from "./types.js";
 
@@ -206,7 +206,7 @@ describe("the dispatcher agent and the docs reach the triage file", () => {
   const read = (p: string): string => flat(fs.readFileSync(path.join(ROOT, p), "utf8"));
 
   it("the LESSONS hand-back copies a LANDED line with triage_file whole and tells main to take it with --lessons-take", () => {
-    const prompt = flat(handbackPrompt({ id: "L", kind: "LESSONS", text: "LESSONS lands=1" }));
+    const prompt = flat(handbackDetails({ kind: "LESSONS", text: "LESSONS lands=1" }));
     expect(prompt).toContain("`lessons=filed N, triage M triage_file=<path>`");
     expect(prompt).toContain(
       "`wf-queue <queue> --lessons-take --triage <path>` (never per land, never by hand)",

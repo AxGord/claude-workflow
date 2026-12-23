@@ -182,6 +182,10 @@ export interface DispatcherCallInput {
   readonly mode?: DispatcherMode;
 }
 
+/** How a recorded hand-back reaches main, as both blocks of dispatching session `d` say it. */
+const handbackDelivery = (d: string): string =>
+  `this conversation's plan pane delivers each ONCE as ONE line (kind, task, session, the reason or a short owed step), those pending together in one prompt, and it is acknowledged only after the host took the prompt. A line is not the whole record: before you act on one, call the \`status({ session_id: "${d}", key: "handback:<id>" })\` it names, which answers the record and a \`Main:\` line saying what to do.`;
+
 /**
  * The block of a dispatching session in module mode: the workflow module of the owning conversation drives `dispatch`
  * and `collect` from the moment the session leaves `after`, so main spawns, links and wakes nothing; what main still owes
@@ -198,7 +202,7 @@ export function renderModuleDispatcherCall(i: DispatcherCallInput): string {
     `DISPATCH MODULE${disp.env ? ` (${disp.env}=${MODULE_MODE_VALUE})` : ""}: ${when} this session is driven by this conversation's workflow module (the plan pane module), not by an agent and not by you. Spawn no dispatcher, link nothing, send it nothing, and take no transition of ${d} at \`dispatch\` or \`collect\`.`,
     `The engine links the module itself (as \`${MODULE_DISPATCHER_ID}\`) when the session leaves that state; a session that left it before (or one an agent drove: the switch-over) is linked by one \`link_agent({session_id: "${d}", agent_id: "${MODULE_DISPATCHER_ID}", role: "driver"})\`. The module starts each admitted task (actor \`${MODULE_DISPATCHER_ID}\`), spawns and links its driver from the task's \`driver_call\`, takes the drivers' one-line reports itself (they never reach you), frees the slots, relays your recorded \`parent_answer\`s and wakes the drivers after a restart or a Claude usage limit.`,
     "It runs only while this conversation's Claude Code window is open: with the window closed nothing is dispatched, and the run goes on when it opens again.",
-    "The ENGINE records every hand-back when it arises (a stable id each, on this session's `handbacks`), and the plan pane delivers each ONCE as a prompt `Workflow hand-back <id> (recorded by the engine; no dispatcher relays it)`: acknowledged only after the host took it. What each asks of you:",
+    `The ENGINE records every hand-back when it arises (a stable id each, on this session's \`handbacks\`), and ${handbackDelivery(d)} What each record asks of you:`,
     '- `NEEDS-PARENT task=<ID> session=<P> …` (a driver\'s question, a stale or held task, an unanswered question, or a notice of the module) → `context_set({session_id: <its session=>, key: "parent_answer", value: "<route or decision>"})`, a route only from `status({session_id: <its session=>, key: "routes"})`; the module relays it to the driver;',
     "- `LESSONS lands=<n> …` + the lands' LANDED or CLOSED lines → treat each as the `collect` prompt says for a landed task (`status` shows it);",
     `- \`HANDOVER session=… state=<s> …\` → a state the module does not drive (a pause, a failed pick, the cross-check, the report): yours; once you bring ${d} back to \`dispatch\` or \`collect\`, the module carries on by itself;`,
@@ -247,7 +251,7 @@ export function renderDispatcherCall(i: DispatcherCallInput): string {
     `  model: ${disp.model}, effort: ${disp.effort}, run_in_background: true, subagent_type: ${JSON.stringify(disp.agent_type ?? DEFAULT_DISPATCHER_AGENT_TYPE)}, description: "dispatch ${d}", prompt:`,
     prompt,
     "Once link_agent succeeds, send the new dispatcher `continue` (or its explicit restart wake). It waits for this message before reading its id.",
-    "The dispatcher sends you no message. The ENGINE records every hand-back below when it arises (a stable id each, on this session's `handbacks`), and this conversation's plan pane delivers each ONCE as a prompt `Workflow hand-back <id> (recorded by the engine; no dispatcher relays it)`: acknowledged only after the host took it, so a record the pane or Claude Code died on comes again, and an acknowledged one never does. What each asks of you:",
+    `The dispatcher sends you no message. The ENGINE records every hand-back below when it arises (a stable id each, on this session's \`handbacks\`), and ${handbackDelivery(d)} A record the pane or Claude Code died on comes again, and an acknowledged one never does. What each record asks of you:`,
     '- a `NEEDS-PARENT task=<ID> session=<P> … driver=<agent id>` line (a driver\'s question, a stale or held task, an unanswered question) → record the answer in the engine: `context_set({session_id: <its session=>, key: "parent_answer", value: "<route or decision>"})` (a route only from `status({session_id: <its session=>, key: "routes"})`). The owning conversation’s workflow module wakes the dispatcher. The engine holds the answer until the dispatcher has relayed it to the driver (`collect` cannot end meanwhile); the driver then reports to the dispatcher, which frees the slot;',
     `- \`LESSONS lands=<n> …\` + the lands' LANDED or CLOSED lines, copied, not judged (the engine holds the lands and records this every \`lessons_every\` lands, and at once for a stop) → treat each as ${d}'s \`collect\` prompt says for a landed task (\`status\` shows it);`,
     "- `HANDOVER session=… state=<s> …` → a state it does not drive (a pause, a failed pick, the cross-check, the report): yours; back at `dispatch` or `collect`, SendMessage it `continue`.",

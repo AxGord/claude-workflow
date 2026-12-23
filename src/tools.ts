@@ -42,7 +42,7 @@ import {
 import { activeParents, askStanding, askStandingNote, staleNote } from "./stale.js";
 import { scopeVerdict } from "./session-scope.js";
 import { ownerPid } from "./owner-pid.js";
-import { HANDBACKS_KEY } from "./handback.js";
+import { HANDBACKS_KEY, HANDBACK_STATUS_PREFIX, handbackDetails, handbacksOf } from "./handback.js";
 import { MODULE_DISPATCH_KEY } from "./module-dispatch.js";
 import {
   dispatcherHandoffOf,
@@ -900,6 +900,18 @@ export function registerTools(
           return {
             content: [{ type: "text", text: JSON.stringify(engine.moduleDispatchPlan(sid)) }],
           };
+        if (
+          args.key?.startsWith(HANDBACK_STATUS_PREFIX) &&
+          !Object.hasOwn(status.context, args.key)
+        ) {
+          const id = args.key.slice(HANDBACK_STATUS_PREFIX.length);
+          const record = handbacksOf(status.context).find(h => h.id === id);
+          if (!record)
+            throw new Error(
+              `No hand-back record "${id}" on session ${sid}: it was retired as moot (answered, or its task ended), or dropped a week after its delivery`,
+            );
+          return { content: [{ type: "text", text: handbackDetails(record) }] };
+        }
         if (args.key !== undefined)
           return {
             content: [{ type: "text", text: formatContextValue(status.context, args.key) }],
