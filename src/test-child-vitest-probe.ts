@@ -13,9 +13,10 @@ export interface ProbeRec {
   poolId?: number;
 }
 
-/** `workers/forks.js` is vitest's forks-pool worker entry */
-export const isWorker = (r: Pick<ProbeRec, "argv1">): boolean =>
-  r.argv1.endsWith("workers/forks.js");
+/** vitest's forks-pool worker entry, `workers/forks.js`; vitest builds the path with the host's separator */
+export const WORKER_ENTRY = /workers[/\\]forks\.js$/;
+
+export const isWorker = (r: Pick<ProbeRec, "argv1">): boolean => WORKER_ENTRY.test(r.argv1);
 
 /** the record of a process below the outermost worker, not of that worker itself */
 export const isUnderOuterWorker = (r: Pick<ProbeRec, "pid" | "outer">): boolean =>
@@ -26,7 +27,7 @@ export const PROBE_SOURCE = [
   'const fs = require("node:fs");',
   'const wt = require("node:worker_threads");',
   "const a1 = process.argv[1] || '';",
-  "const worker = wt.isMainThread && a1.endsWith('workers/forks.js');",
+  `const worker = wt.isMainThread && ${WORKER_ENTRY}.test(a1);`,
   "if (worker && !process.env.WF_OUTER_WORKER) process.env.WF_OUTER_WORKER = String(process.pid);",
   "const outer = process.env.WF_OUTER_WORKER ? Number(process.env.WF_OUTER_WORKER) : null;",
   "const write = poolId => fs.appendFileSync(process.env.WF_PROBE_FILE, JSON.stringify({pid: process.pid, ppid: process.ppid, argv1: a1, outer, poolId}) + '\\n');",

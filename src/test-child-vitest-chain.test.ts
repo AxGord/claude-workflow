@@ -14,6 +14,12 @@ import { spawnChild } from "./test-helpers.js";
 // outer worker above an inner process whatever non-node hop (npm exec's `sh -c`, which stays on Linux)
 // sits between them. This builds that chain for real, with the check's own probe and rule.
 describe("worker ancestry through a non-node hop", () => {
+  // the slow-host preload and the probe match with the same pattern as isWorker
+  it("knows a worker entry by either path separator", () => {
+    const argv = ["/n/workers/forks.js", "C:\\n\\workers\\forks.js", "/n/workers/threads.js"];
+    expect(argv.map(argv1 => isWorker({ argv1 }))).toEqual([true, true, false]);
+  });
+
   it("finds the outer worker above an inner process that is started through sh -c", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wf-chain-"));
     try {

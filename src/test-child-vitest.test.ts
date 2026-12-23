@@ -55,7 +55,8 @@ beforeAll(() => {
       env: {
         ...process.env,
         WF_PROBE_FILE: log,
-        NODE_OPTIONS: `--require=${probe}`,
+        // appended: a preload the caller put there (the cleanup check's) must reach the child too
+        NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --require=${probe}`,
       },
       timeout: scaledMs(540_000),
     },
@@ -85,7 +86,8 @@ describe("a test that spawns a child vitest", () => {
   it("runs the child on one worker at a time", () => {
     const workers = recs.filter(r => isWorker(r) && isUnderOuterWorker(r));
     const slots = new Map(workers.filter(r => r.poolId !== undefined).map(r => [r.pid, r.poolId]));
-    expect(workers.length).toBeGreaterThan(0);
+    // two files at least, or one worker at a time holds whatever the child's worker count
+    expect(new Set(workers.map(r => r.pid)).size).toBeGreaterThan(1);
     // Vitest reuses a slot as soon as its file finishes, even if the previous fork is still stopping.
     for (const { pid } of workers) expect(slots.get(pid), `worker ${pid} pool slot`).toBe(1);
   });

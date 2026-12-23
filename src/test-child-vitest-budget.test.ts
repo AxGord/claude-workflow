@@ -11,10 +11,10 @@ import {
   TIMEOUT_FACTOR_ENV,
 } from "./test-helpers.js";
 
-// ENG-WIN-CHILD-VITEST-BUDGET: the tests that start a nested vitest (about fifty files under
-// src/test-git-no-sign.test.ts) gave it a fixed 270 s, which the emulated Windows VM and a Mac under
-// load ~50 exceed: they failed with ETIMEDOUT before reading any result. Their budgets and guards scale
-// with the host; this pins the scale and that each of the three tests takes it, without running them.
+// ENG-WIN-CHILD-VITEST-BUDGET: the tests that start a nested vitest gave it a fixed 270 s, which the
+// emulated Windows VM and a Mac under load ~50 exceed: they failed with ETIMEDOUT before reading any
+// result. Their budgets and guards scale with the host; this pins the scale and that each of these
+// tests takes it, without running them.
 const SRC = path.dirname(fileURLToPath(import.meta.url));
 const print = 'process.stdout.write(process.env.WF_TEST_TIMEOUT_FACTOR ?? "unset")';
 
@@ -88,7 +88,12 @@ describe("spawnChild hands the timeout factor to the child", () => {
 });
 
 describe("the tests that run a nested vitest scale their budgets", () => {
-  for (const file of ["test-git-no-sign", "test-child-vitest", "test-child-spawn-cleanup"]) {
+  for (const file of [
+    "test-git-no-sign",
+    "test-child-vitest",
+    "test-child-spawn-cleanup",
+    "test-child-vitest-slow-host",
+  ]) {
     it(`${file}: the child's timeout and the test's guard go through scaledMs`, () => {
       const text = fs.readFileSync(path.join(SRC, `${file}.test.ts`), "utf8");
       expect([file, /\btimeout: scaledMs\(\d[\d_]*\)/.test(text)]).toEqual([file, true]);

@@ -8,9 +8,19 @@ import { vitestEntry } from "./test-posix-shell.js";
 
 // ENG-TEST-CHILD-SPAWN-TIMEOUT-CLEANUP: the tests that spawn a child vitest must remove the temp
 // directories they make and give the child a timeout that fails with its own output. This runs
-// src/test-child-vitest.test.ts (which itself runs src/test-git-no-sign.test.ts) with TMPDIR pointing
-// at a fresh directory and reads what is left.
+// src/test-child-vitest.test.ts (which itself runs src/test-git-no-sign.test.ts and its fixtures) with
+// a preload that records each directory made and removed. What is left on disk answers nothing: each
+// test file's TMPDIR is removed whole by the suite's setup (src/test-settings-env.ts).
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+const TMP_RECORDER = [
+  'const fs = require("node:fs");',
+  "const note = r => fs.appendFileSync(process.env.WF_TMP_LOG, JSON.stringify(r) + '\\n');",
+  "const make = fs.mkdtempSync;",
+  "fs.mkdtempSync = (...args) => { const made = make(...args); note({ made }); return made; };",
+  "const remove = fs.rmSync;",
+  "fs.rmSync = (target, ...args) => { remove(target, ...args); note({ removed: String(target) }); };",
+].join("\n");
 
 describe("tests that spawn a child vitest clean up after themselves", () => {
   it(
@@ -18,6 +28,9 @@ describe("tests that spawn a child vitest clean up after themselves", () => {
     () => {
       const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "wf-spawncleanup-"));
       try {
+        const preload = path.join(tmp, "record.cjs");
+        const log = path.join(tmp, "dirs.jsonl");
+        fs.writeFileSync(preload, TMP_RECORDER);
         const r = spawnChild(
           process.execPath,
           [
@@ -30,14 +43,30 @@ describe("tests that spawn a child vitest clean up after themselves", () => {
           ],
           {
             cwd: ROOT,
-            env: { ...process.env, TMPDIR: tmp },
+            env: {
+              ...process.env,
+              TMPDIR: tmp,
+              WF_TMP_LOG: log,
+              NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --require=${preload}`,
+            },
             // Allow the child's setup guard plus Vitest startup and teardown.
             timeout: scaledMs(660_000),
           },
         );
         expect(r.status, r.stdout + r.stderr).toBe(0);
-        const left = fs.readdirSync(tmp).filter(n => /^wf-(nosign|childvitest)-/.test(n));
-        expect(left).toEqual([]);
+        const recs = fs
+          .readFileSync(log, "utf8")
+          .split("\n")
+          .filter(Boolean)
+          .map(l => JSON.parse(l) as { made?: string; removed?: string });
+        const removed = new Set(recs.map(e => e.removed));
+        const made = recs
+          .map(e => e.made ?? "")
+          .filter(d => /^wf-(nosign|childvitest|signprobe)-/.test(path.basename(d)));
+        // every level was recorded: the two nested-vitest tests and the fixtures under them
+        const kinds = new Set(made.map(d => path.basename(d).split("-")[1]));
+        expect([...kinds].sort()).toEqual(["childvitest", "nosign", "signprobe"]);
+        expect(made.filter(d => !removed.has(d))).toEqual([]);
       } finally {
         fs.rmSync(tmp, { recursive: true, force: true });
       }
@@ -56,6 +85,7 @@ describe("tests that spawn a child vitest clean up after themselves", () => {
     for (const file of [
       "test-child-vitest",
       "test-child-vitest-chain",
+      "test-child-vitest-slow-host",
       "release-flaky-dashboard-counts-slow-host",
       "test-git-no-sign",
       "ci-browser-red",
