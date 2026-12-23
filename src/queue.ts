@@ -20,7 +20,8 @@
 // meanwhile, so the running ones drain and it starts; other repos are not held, and the header's `exclusive_hold: no` turns the hold off. The header's `overlap: files` narrows
 // `touches:` to its FILE entries (a regular file under the task's repo, or a path that does not
 // exist whose last segment holds a `.`): a directory or glob entry is a hint that conflicts with
-// nothing. A shared FILE entry the task's repo merges with `merge=union` (`git check-attr merge`, read once per pick per repo) never conflicts. A bad `overlap:` refuses the pick only; marks and edits still work. `workflow:` names the
+// nothing. A shared FILE entry the task's repo merges with `merge=union` (`git check-attr merge`, read once per pick per repo) never conflicts. A pick also counts as a running or
+// awaiting line's claim what its worktree's branch changed outside `touches:` (`measureOutside`, recorded in `outside_touches:`). A bad `overlap:` refuses the pick only; marks and edits still work. `workflow:` names the
 // task's own workflow, else the header's, else a research default or the dispatcher's default; `difficulty:` (1..10) is what a
 // task workflow's `model_table` maps to model/effort; `kind:` (`bug|feature|research`, absent = feature) is the
 // task's type, reported by the pick; `executor: codex` (the line's, else the header's) runs its table's Codex rows (else the engine's default Codex rows) as Codex. `backlog` tasks are never picked. A write that leaves a pending
@@ -39,6 +40,7 @@ import {
   type JobConfig,
   queueProject,
   readCuratorConfig,
+  stateDir,
 } from "./curator.js";
 import { PRIORITIES, type Priority } from "./priority.js";
 import { RESEARCH_WORKFLOW, researchWorkflows } from "./research-workflow.js";
@@ -131,6 +133,7 @@ export const TASK_KEYS = [
   "human_wait",
   "claim_session",
   "overlap_since",
+  "outside_touches",
   "exclusive",
   "breaking",
   "parked",
@@ -151,6 +154,7 @@ const STATE_KEYS: ReadonlySet<string> = new Set([
   "human_wait",
   "claim_session",
   "overlap_since",
+  "outside_touches",
   "ended",
   "restored",
   "added",
@@ -161,7 +165,12 @@ const STATE_KEYS: ReadonlySet<string> = new Set([
 export const EDIT_KEYS: ReadonlySet<string> = new Set(
   TASK_KEYS.filter(k => k !== "id" && k !== "status" && k !== "notes" && !STATE_KEYS.has(k)),
 );
-const LIST_KEYS: ReadonlySet<string> = new Set(["after", "touches", "split_into"]);
+const LIST_KEYS: ReadonlySet<string> = new Set([
+  "after",
+  "touches",
+  "split_into",
+  "outside_touches",
+]);
 const BOOL_KEYS: ReadonlySet<string> = new Set(["exclusive", "breaking", "parked"]);
 const NOTE_KEYS: ReadonlySet<string> = new Set(["from", "date", "text"]);
 /** The header's `overlap:` values; `paths` (the default) = every `touches:` entry is a path prefix. */
@@ -198,7 +207,9 @@ export interface QueueLine {
   readonly paused: boolean;
   readonly text: string;
   readonly notes: readonly QueueNote[];
-  /** Task keys this server does not know (written by newer code): kept on write, inert for the pick. */
+  /** `outside_touches:`: files the line's branch changed outside its `touches:` (`measureOutside`); kept as a list, a path may hold a space or a paren. */
+  readonly outside?: readonly string[];
+  /**Task keys this server does not know (written by newer code): kept on write, inert for the pick. */
   readonly unknownKeys: readonly string[];
   /** An `awaiting` line's wait, as the engine recorded it (`human_wait:`). */
   readonly humanWait?: HumanWaitRecord;
@@ -307,6 +318,10 @@ export interface PickResult {
   readonly unionIgnored?: readonly string[];
   /** Repos whose git probe of `touches:` timed out this pick: their entries counted as not ignored and not merge=union. */
   readonly probeStalls?: readonly string[];
+  /** Claim-holding lines whose branch changed files outside their `touches:`, which the overlap check counts as theirs. */
+  readonly outsideTouches?: readonly { readonly id: string; readonly files: readonly string[] }[];
+  /** Lines whose branch changes git did not answer in time this pick: what was recorded before stands. */
+  readonly outsideStalls?: readonly { readonly id: string; readonly tree: string }[];
 }
 
 /** `unknown key priority on X: ignored by this server` — one line per task with unknown keys. */
@@ -402,6 +417,7 @@ function parseTask(raw: unknown, index: number, file: string): QueueLine {
   if (o.exclusive === true) meta.exclusive = "yes";
   if (o.breaking === true) meta.breaking = "yes";
   const humanWait = parseHumanWait(o.human_wait, `${at} (${id})`);
+  const outside = Array.isArray(o.outside_touches) ? o.outside_touches.map(str) : [];
   return {
     index,
     status,
@@ -412,6 +428,7 @@ function parseTask(raw: unknown, index: number, file: string): QueueLine {
     notes: parseNotes(o.notes, `${at} (${id})`),
     unknownKeys,
     ...(humanWait ? { humanWait } : {}),
+    ...(outside.length > 0 ? { outside } : {}),
   };
 }
 
@@ -964,6 +981,146 @@ export function exclusiveHoldOn(queue: Queue): boolean {
   return v !== "no" && v !== "false";
 }
 
+/** The statuses whose line holds a claim, so only they carry `outside_touches:`. */
+const holdsClaim = (l: QueueLine): boolean => l.status === "running" || l.status === "awaiting";
+
+/** One bounded git read in `dir`: its NUL-separated output, or null when it failed or timed out. */
+function gitRead(
+  dir: string,
+  args: readonly string[],
+): { out: string[] | null; timedOut: boolean } {
+  const r = spawnSync(
+    probeGit.command,
+    [...probeGit.prefix, "--no-optional-locks", "-C", dir, ...args],
+    {
+      encoding: "utf8",
+      maxBuffer: 16 * 1024 * 1024,
+      timeout: probeLimits.timeoutMs,
+      killSignal: "SIGKILL",
+    },
+  );
+  const timedOut = probeTimedOut(r.error);
+  const ok = r.error === undefined && r.status === 0;
+  return { out: ok ? (r.stdout ?? "").split("\0").filter(x => x !== "") : null, timedOut };
+}
+
+/** The `wt` / `worktree` a session's context names, or undefined. */
+function sessionTree(session: string | undefined): string | undefined {
+  if (!session) return undefined;
+  const dir = stateDir({ STATE_DIR: process.env.STATE_DIR || process.env.WF_STATE_DIR });
+  try {
+    const file = path.join(dir, `${session.replace(/[^a-zA-Z0-9_-]/g, "_")}.json`);
+    const context = (JSON.parse(fs.readFileSync(file, "utf8")) as { context?: unknown }).context;
+    const { wt, worktree } = (context ?? {}) as { wt?: unknown; worktree?: unknown };
+    const tree = wt || worktree;
+    return typeof tree === "string" && path.isAbsolute(tree) ? tree : undefined;
+  } catch {
+    return undefined; // no such session: the default worktree is still asked
+  }
+}
+
+/**
+ * The line's own worktree: the one its `claim_session` names, else `<repo>/../.wt/<repo-name>/<ID>`. Only a
+ * LINKED worktree counts (`.git` is a file): a main checkout's dirty files belong to no one line.
+ */
+function lineTree(line: QueueLine, repo: string): string | null {
+  const own = path.join(path.dirname(repo), ".wt", path.basename(repo), line.id);
+  for (const tree of [sessionTree(line.meta.claim_session), own]) {
+    if (tree === undefined) continue;
+    try {
+      if (fs.statSync(path.join(tree, ".git")).isFile() && repoKey(tree) !== repoKey(repo))
+        return tree;
+    } catch {
+      /* no worktree there */
+    }
+  }
+  return null;
+}
+
+/** What the claim-holding lines' branches changed outside their `touches:`: an id absent from `files` got no answer. */
+interface OutsideTouches {
+  readonly files: ReadonlyMap<string, readonly string[]>;
+  readonly stalled: readonly { readonly id: string; readonly tree: string }[];
+}
+
+/**
+ * Per claim-holding line with a worktree, the files changed since its merge base with the repo's HEAD (committed,
+ * uncommitted, untracked and not ignored) that no `touches:` entry names or covers, less the `merge=union` ones.
+ * Synchronous bounded git reads: call it OUTSIDE the queue lock.
+ */
+function measureOutside(queue: Queue): OutsideTouches {
+  const files = new Map<string, readonly string[]>();
+  const stalled: { id: string; tree: string }[] = [];
+  const heads = new Map<string, string | null>();
+  for (const l of claimsAmong(queue.lines.filter(holdsClaim))) {
+    const declared = touchesOf(l);
+    const repo = declared === null ? null : resolveRepo(queue, l);
+    const tree = repo === null ? null : lineTree(l, repo);
+    if (declared === null || repo === null || tree === null) continue;
+    let head = heads.get(repo);
+    if (head === undefined) {
+      const r = gitRead(repo, ["rev-parse", "--verify", "-q", "HEAD"]);
+      if (r.timedOut) stalled.push({ id: l.id, tree: repo });
+      head = r.out?.[0]?.trim() ?? null;
+      heads.set(repo, head);
+    }
+    if (head === null) continue;
+    const diff = gitRead(tree, ["diff", "--merge-base", head, "--name-only", "--no-renames", "-z"]);
+    const untracked =
+      diff.out === null
+        ? diff
+        : gitRead(tree, ["ls-files", "--others", "--exclude-standard", "-z"]);
+    if (diff.out === null || untracked.out === null) {
+      if (diff.timedOut || untracked.timedOut) stalled.push({ id: l.id, tree });
+      continue;
+    }
+    const outside = [...new Set([...diff.out, ...untracked.out])]
+      .filter(f => !declared.some(t => f === t || f.startsWith(`${t}/`)))
+      .sort();
+    const union = gitUnionSet(repo, outside);
+    files.set(
+      l.id,
+      outside.filter(f => !union.has(f)),
+    );
+  }
+  return { files, stalled };
+}
+
+/** `queue` as the pick reads it: a measured line carries what was measured, a line holding no claim carries nothing. */
+function withOutside(queue: Queue, measured: OutsideTouches): Queue {
+  return {
+    ...queue,
+    lines: queue.lines.map(l => {
+      const outside = holdsClaim(l) ? (measured.files.get(l.id) ?? l.outside) : undefined;
+      if (outside === l.outside) return l;
+      return { ...l, outside: outside?.length ? outside : undefined };
+    }),
+  };
+}
+
+const OUTSIDE_NOTE = "edits outside touches: ";
+
+/** Writes each line of `next` whose `outside_touches:` differs, with one engine note for the files no earlier note names. */
+function applyOutside(e: Editable, was: Queue, next: Queue): boolean {
+  let changed = false;
+  for (const l of was.lines) {
+    const now = next.lines[l.index]?.outside ?? [];
+    if (JSON.stringify(now) === JSON.stringify(l.outside ?? [])) continue;
+    changed = true;
+    const node = taskNode(e, l);
+    if (now.length === 0) node.delete("outside_touches");
+    else setOrdered(e, node, "outside_touches", e.doc.createNode(now, { flow: true }));
+    const noted = new Set(
+      l.notes
+        .filter(n => n.from === "engine" && n.text.startsWith(OUTSIDE_NOTE))
+        .flatMap(n => n.text.slice(OUTSIDE_NOTE.length).split(", ")),
+    );
+    const fresh = now.filter(f => !noted.has(f));
+    if (fresh.length > 0) addNote(e, node, `${OUTSIDE_NOTE}${fresh.join(", ")}`, "engine");
+  }
+  return changed;
+}
+
 /**
  * Why `a` and `b` may not run together, or null. `repoA`/`repoB` are their repo keys: `touches:`
  * (and its absence) compares only within one repo (a null key, a repo that resolves nowhere, counts
@@ -985,8 +1142,13 @@ function conflict(
     const ta = touchesOf(a);
     const tb = touchesOf(b);
     if (ta === null || tb === null) return { reason: "no touches:" };
-    const fa = mode === "files" ? ta.filter(p => isFileEntry(p, repoA)) : ta;
-    const fb = mode === "files" ? tb.filter(p => isFileEntry(p, repoB)) : tb;
+    // what a claim's branch changed outside its `touches:` is its claim too; those are files by construction
+    const claimed = (l: QueueLine, declared: string[], repo: string | null): string[] => [
+      ...(mode === "files" ? declared.filter(p => isFileEntry(p, repo)) : declared),
+      ...(holdsClaim(l) ? (l.outside ?? []) : []),
+    ];
+    const fa = claimed(a, ta, repoA);
+    const fb = claimed(b, tb, repoB);
     const merged = union.get(repoA ?? repoB ?? "");
     const isMerged = (p: string): boolean => merged?.has(p) === true;
     for (const x of fa)
@@ -1425,6 +1587,9 @@ export function planPick(
     const phrase = line === undefined ? null : humanGateHint(line);
     return line === undefined || phrase === null ? [] : [gateHintNote(line, phrase)];
   });
+  const outsideTouches = claimsAmong(taken.filter(holdsClaim)).flatMap(l =>
+    l.outside === undefined ? [] : [{ id: l.id, files: l.outside }],
+  );
   const code: PickCode =
     admitted.length > 0
       ? QUEUE_EXIT.ADMITTED
@@ -1448,6 +1613,7 @@ export function planPick(
     ...(deadAfter.length > 0 ? { deadAfter } : {}),
     ...(unionSkipped.size > 0 ? { unionIgnored: [...unionSkipped].sort() } : {}),
     ...(stalled.size > 0 ? { probeStalls: [...stalled].sort() } : {}),
+    ...(outsideTouches.length > 0 ? { outsideTouches } : {}),
     reasons: reasons.sort((a, b) => a.index - b.index).map(({ id, why }) => ({ id, why })),
     unknownKeys: queue.lines
       .filter(l => l.unknownKeys.length > 0)
@@ -2094,9 +2260,11 @@ export async function pickQueue(
     const starved = starvedLines(queue, Date.now()).map(s => `STARVED: ${s.text}`);
     return starved.length > 0 ? { starved } : {};
   };
+  const measured = measureOutside(readQueue(file));
+  const stalls = measured.stalled.length > 0 ? { outsideStalls: measured.stalled } : {};
   if (opts.dryRun === true) {
-    const queue = readQueue(file);
-    return { ...planPick(queue), ...alerts(queue), dryRun: true };
+    const queue = withOutside(readQueue(file), measured);
+    return { ...planPick(queue), ...alerts(queue), ...stalls, dryRun: true };
   }
   return withQueueLock(file, () => {
     const days = archiveAfterDays(readQueue(file));
@@ -2121,15 +2289,17 @@ export async function pickQueue(
         e.tasks.items.push(node);
         queue = parseQueue(e.doc.toString(YAML_OUT), queue.file, queue.archived);
       }
-      const plan = planPick(queue);
+      const seen = withOutside(queue, measured);
+      const plan = planPick(seen);
       const ids = new Set(plan.admitted.map(a => a.id));
       // the claims as this pick leaves them: a line it admitted keeps others out from now on
       const left: Queue = {
-        ...queue,
-        lines: queue.lines.map(l => (ids.has(l.id) ? { ...l, status: "running" } : l)),
+        ...seen,
+        lines: seen.lines.map(l => (ids.has(l.id) ? { ...l, status: "running" } : l)),
       };
       const marks = skipMarks(left, new Date());
-      if (plan.admitted.length > 0 || queue !== e.queue || marks.size > 0) {
+      const drifted = applyOutside(e, queue, seen);
+      if (plan.admitted.length > 0 || queue !== e.queue || marks.size > 0 || drifted) {
         applySkipMarks(e, queue.lines, marks);
         for (const l of queue.lines) {
           if (!ids.has(l.id)) continue;
@@ -2146,6 +2316,7 @@ export async function pickQueue(
       return {
         ...plan,
         ...alerts(left),
+        ...stalls,
         dryRun: false,
         ...(archived.length > 0 ? { archived } : {}),
         ...(curator.note !== undefined ? { curator: curator.note } : {}),
@@ -3139,7 +3310,7 @@ function refuseNewTask(task: NewTask): { readonly id: string; readonly status: s
   for (const k of ["human_wait", "human_passed"])
     if (task[k] !== undefined)
       throw new QueueError(`${id}: ${k} is written by the engine's human wait, not set`);
-  for (const k of ["claim_session", "overlap_since"])
+  for (const k of ["claim_session", "overlap_since", "outside_touches"])
     if (task[k] !== undefined)
       throw new QueueError(`${id}: ${k} is written by the engine, not set`);
   if (task.split_into !== undefined)
@@ -3534,7 +3705,7 @@ export async function editQueueLine(
       throw new QueueError(`${id}: ${k} is written by queue_add / queue_edit, not set`);
     else if (k === "human_wait" || k === "human_passed")
       throw new QueueError(`${id}: ${k} is written by the engine's human wait, not set`);
-    else if (k === "claim_session" || k === "overlap_since")
+    else if (k === "claim_session" || k === "overlap_since" || k === "outside_touches")
       throw new QueueError(`${id}: ${k} is written by the engine, not set`);
     else if (!EDIT_KEYS.has(k))
       throw new QueueError(`unknown field "${k}" (keys: ${[...EDIT_KEYS].join(", ")})`);
@@ -4084,6 +4255,12 @@ export function formatPickSummary(r: PickResult, explain: boolean | "all"): stri
   for (const o of r.overtakes ?? []) out.push(o);
   for (const g of r.gateHints ?? []) out.push(`warning: ${g}`);
   for (const repo of r.probeStalls ?? []) out.push(`warning: ${probeStallWarning(repo)}`);
+  for (const o of r.outsideTouches ?? [])
+    out.push(`warning: ${o.id} ${OUTSIDE_NOTE}${o.files.join(", ")}`);
+  for (const s of r.outsideStalls ?? [])
+    out.push(
+      `warning: git probe of ${s.id}'s branch changes timed out in ${s.tree} (after ${Math.round(probeLimits.timeoutMs / 1000)} s): its recorded outside_touches stand`,
+    );
   if (r.curator !== undefined) out.push(r.curator);
   out.push(...explainLines(r.reasons, explain));
   if (explain !== false && r.unionIgnored !== undefined && r.unionIgnored.length > 0)

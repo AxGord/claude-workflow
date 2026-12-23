@@ -200,6 +200,8 @@ lessons, a report, a handover) in the dispatching session when it arises; the pl
 redelivers an unacknowledged one after a restart. The dispatcher agent sends main nothing.
 An `urgent` or `high` line that a `touches:` overlap keeps out past `starved_after:` minutes (queue header,
 default 60), and a line a running task waits on that the pick cannot admit, raise a `STARVED` line.
+A file a running line's branch changed outside its `touches:` counts in the overlap as that line's own
+(`outside_touches:`, one note per file, a warning in the pick's reply).
 A blocked task can retry in the same session and follow the usual worktree preparation.
 While a newer session owns a running queue line, closing the earlier session leaves the line
 running and records which session owns it.

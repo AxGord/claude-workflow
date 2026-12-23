@@ -58,7 +58,7 @@ The window is not the agent cap. A project's `agents.max_live` ([Agent cap](/get
 **Task keys**
 
 `id, status, difficulty, kind, priority, model, effort, repo, workflow, after, touches, owner, sweep, on_end_tell_parent, owed_handed, dead_after_handed,
-human_gate, human_passed, human_wait, overlap_since, exclusive, breaking, parked, ended, restored, added, base, text_hash, text, notes`, and `split_from`, `split_into` after `touches`.
+human_gate, human_passed, human_wait, overlap_since, outside_touches, exclusive, breaking, parked, ended, restored, added, base, text_hash, text, notes`, and `split_from`, `split_into` after `touches`.
 
 - `human_gate: <kind>` (one lower-case word, e.g. `look`): the line lands only after its task passed a human wait (§ Human waits). `human_passed` and `human_wait` are the engine's.
 
@@ -185,6 +185,13 @@ A pick fills the window (`batch_size` minus the running tasks) in `priority:` or
     - A directory or glob entry (`src/query`, `src/format/Doc*`) is a hint and conflicts with nothing (`queue_add` / `queue_edit` warn for each directory entry, never refuse).
     - `overlap: paths` (the default) keeps every entry a path prefix.
     - Any other value refuses the pick (exit 2) while marks, edits and `queue_header` still work;
+  - edits outside `touches:`: a file that a running or awaiting line's branch changed, and no `touches:` entry names or covers as a directory, counts in the overlap as that line's own, under either `overlap:` mode:
+    - changed means committed since the merge base with the repo's HEAD, uncommitted, or untracked and not ignored; each pick reads it;
+    - the tree is the linked worktree the line's session names (`wt` / `worktree`), else `<repo>/../.wt/<repo-name>/<ID>`; a line working in the main checkout is not read;
+    - `touches:` is never narrowed or rewritten and the running line is never stopped; `merge=union` files stay out;
+    - the engine records the files in `outside_touches:` (refused as input) and notes `edits outside touches: <files>` once per file;
+    - the pick's reply prints `warning: <ID> edits outside touches: …`;
+    - the git reads are bounded to 10 s each: when one does not answer, the recorded list stands and the pick says so;
 - name a `repo:` that resolves (absolute path; a name = the `base:` repo of that basename, else the directory of that name beside the queue's project; none = the queue's project);
 - name, in `workflow:` if any, one word: the task's own task workflow (then the header's `workflow:`, then the dispatcher's `task_workflow`). It is started with the task's repo as `cwd`, so it may live in that repo's `.claude/workflows/` — one queue can mix tasks of several repos, each run by its repo's procedure;
   - a `kind: research` line with no line or header workflow runs the project's [research flow](#the-research-flow-research-task): `.claude/workflows/research-task.yaml` (or `.yml`), else the one workflow file there that `extends: research-task` (directly or through another), in its repo or else in the queue's project. With none, or with several heirs and no `research-task` file, it runs the default task workflow;
