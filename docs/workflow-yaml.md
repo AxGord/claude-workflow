@@ -44,6 +44,7 @@ states:
 - Set `on_skip: <state>` on a state that can be skipped by its [model table](/queue#difficulty-→-model-and-effort-model-table).
 - Set `claude_fallback: true` on a Claude rerun state to resolve its model and effort from the table’s Claude rows while that state is active. This applies when `codex.on_failure` allows Claude. The next state resolves its own rows normally.
 - Set `recheck_on_resume: true` on a read-only foreground exec whose exit selects a route based on current settings. After a restart the engine waits for the recorded exec to finish and runs the check again before routing.
+- Set `detach: { result_key: <key>, stdout?: line | all }` on an exec to start a job and not wait for it: the state routes on at once, and the result lands in the context later ([Detached exec](/action-states#detached-exec-—-detach)).
 - `queue_mark: failed | released` on a terminal state with no transitions (on any other state it is a load error):
   - The engine marks a still-running line owned by this session (context `queue_file` and `task`). The queue note uses `ended <state>: <reason>` with `fail_note` as the reason when present.
   - A stale session ends and records the skipped mark in its reply and history. The queue keeps the newer claim.

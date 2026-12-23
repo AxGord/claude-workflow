@@ -1022,7 +1022,8 @@ Codex judges screenshots against a brief and never routes. The workflow records 
 
 ```bash
 "$WF_PLUGIN_ROOT/scripts/wf-codex" judge --images /abs/a.png,/abs/b.png --brief brief.txt --out verdict.txt \
-  [--account NAME[,NAME…]] [--model codex:<id> --effort LEVEL] [--wait-timeout SEC] [--attempt-timeout SEC]
+  [--account NAME[,NAME…]] [--model codex:<id> --effort LEVEL] [--wait-timeout SEC] [--attempt-timeout SEC] \
+  [--context SESSION:KEY]
 ```
 
 - The first line of `--out` is `MATCH` or `MISMATCH`, then the reasons. In any other case it is one line `SKIPPED: <reason>`: every account at its usage limit, a failed Codex run, an unreadable brief, a missing image, no account, or an answer that opens with neither word.
@@ -1031,16 +1032,22 @@ Codex judges screenshots against a brief and never routes. The workflow records 
 - The accounts are `--account`, else `codex.default_account`, else the one mapped account, each under its pool lease as for any run. The model is `--model` and `--effort`, else the built-in row for difficulty 4.
 - Codex runs as a stage does (sandbox, `CODEX_HOME`, gates), with the brief as the whole prompt and no stage preamble. Measured on a PNG of a red rectangle, a blue circle and one line of text: `--image`, and a path named in the prompt that Codex opens with its `view_image` tool, both gave an exact description.
 
+A look takes minutes and routes nothing, so the state runs it [detached](/action-states#detached-exec-—-detach): the task moves on at once, and the verdict reaches `context.look_codex` by itself.
+
 ```yaml
   look_shadow:                          # next to the tester's verdict; same next state on any answer
     type: exec
     command: '"$WF_PLUGIN_ROOT/scripts/wf-codex" judge --images "$SHOTS" --brief "$BRIEF" --out "$OUT" >/dev/null 2>&1; head -n 1 "$OUT" 2>/dev/null; true'
     env: { SHOTS: "{{context.look_shots}}", BRIEF: "{{context.look_brief}}", OUT: "{{context.look_dir}}/codex-verdict.txt" }
-    timeout: 1500000
-    context_set: { look_codex: "{{stdout}}" }
+    detach: { result_key: look_codex }
+    timeout: 3600000
     on_success: look_next
     on_error: look_next
 ```
+
+- `look_codex` is empty while Codex judges, then the verdict line; `look_codex_exit` is the exit code. A state that reads it early must allow for the empty value.
+- Do not `context_set` either key on that state: it is a load error.
+- A caller that starts `judge` outside a detached state passes `--context <session>:<key>`. `judge` then writes the verdict line under `<key>` and `0` under `<key>_exit` itself. A session it cannot write is one stderr line, never a failed look.
 
 #### The bundled `batch-task` table
 

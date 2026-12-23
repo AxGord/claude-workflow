@@ -11,6 +11,8 @@ import {
   StateDefinitionSchema,
   ResourceObjectSchema,
   FanoutObjectSchema,
+  DetachObjectSchema,
+  detachExitKey,
   ModelTableObjectSchema,
   ModelSelectionObjectSchema,
 } from "./types.js";
@@ -99,6 +101,7 @@ function knownKeysAt(issuePath: readonly (string | number)[]): readonly string[]
   if (issuePath[2] === "retry") return ["max", "interval"];
   if (issuePath[2] === "resource") return Object.keys(ResourceObjectSchema.shape);
   if (issuePath[2] === "fanout") return Object.keys(FanoutObjectSchema.shape);
+  if (issuePath[2] === "detach") return Object.keys(DetachObjectSchema.shape);
   return Object.keys(StateDefinitionSchema.shape);
 }
 
@@ -793,6 +796,24 @@ export class Loader {
           errors.push(`state "${name}" fanout cannot run as a background exec`);
         if (state.fanout && state.resource)
           errors.push(`state "${name}" fanout leases threads_each per shard; drop resource`);
+        if (state.detach) {
+          if (state.type !== "exec" || state.background || state.fanout || state.resource)
+            errors.push(
+              `state "${name}" detach is for a single foreground exec without resource or fanout`,
+            );
+          if (state.on_timeout !== undefined || state.recheck_on_resume)
+            errors.push(
+              `state "${name}" detach routes before the command ends: drop on_timeout / recheck_on_resume`,
+            );
+          const key = state.detach.result_key;
+          const own = Object.keys(state.context_set ?? {}).filter(
+            k => k === key || k === detachExitKey(key),
+          );
+          if (own.length > 0)
+            errors.push(
+              `state "${name}" context_set cannot name "${own.join('", "')}": the detached result is written there`,
+            );
+        }
         if (state.on_timeout !== undefined) {
           if (state.type !== "exec" || state.background)
             errors.push(`state "${name}" on_timeout is for foreground exec states`);
@@ -821,6 +842,7 @@ export class Loader {
 
         if (state.resource || state.fanout || state.on_timeout !== undefined)
           errors.push(`state "${name}" resource, fanout and on_timeout are for exec states`);
+        if (state.detach) errors.push(`state "${name}" detach is for exec states`);
       }
 
       if (state.stale_after !== undefined && (state.terminal || state.sub_workflow))

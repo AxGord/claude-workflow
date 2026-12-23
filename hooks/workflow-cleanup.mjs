@@ -107,6 +107,8 @@ async function main() {
   for (const { f, s } of sessionFiles()) {
     // `stack` an empty array: a file without a stack array is a placeholder, not a terminal session.
     if (!Array.isArray(s.stack) || s.stack.length !== 0) continue;
+    // A session whose `detach:` job has not ended stays: its result has nowhere else to go.
+    if (Object.values(s.detached_jobs ?? {}).some(job => job?.ended_at === undefined)) continue;
     // A terminal child of a parent that is not terminal (running or absent) stays: the parent's ledger spend sums
     // its children's agents when it ends.
     const parent = s.parent_session_id;

@@ -8,7 +8,7 @@
 //   wf-codex --failure-mode [--cwd DIR]
 //   wf-codex --wait-reset ISO
 //   wf-codex judge --images P1,P2,… --brief FILE --out FILE [--account NAME[,NAME…]] [--model codex:<id>] [--effort LEVEL]
-//            [--cwd DIR] [--wait-timeout SEC] [--attempt-timeout SEC] [--events FILE]
+//            [--cwd DIR] [--wait-timeout SEC] [--attempt-timeout SEC] [--events FILE] [--context SESSION:KEY]
 // The pool serializes runs for each account and grants the first available lock in preference order.
 // The launcher excludes accounts limited in this run. Exit 76 reports those limits and the earliest reset.
 // In wait mode every entry must answer with a limit before exit 76.
@@ -49,6 +49,9 @@ import {
 } from "./codex-processes.js";
 import { CODEX_AGENT_TYPE_ENV } from "./codex-gate.js";
 import { delegatedOwnerPid } from "./owner-pid.js";
+import { withExternalResult } from "./detached-result.js";
+import { Storage } from "./storage.js";
+import { stateDir } from "./workflow-dirs.js";
 import { Pool, describeWait, resolvePoolDir } from "./pool.js";
 import { commandPriority, FORWARDED, runCommand } from "./pool-command.js";
 import { DEFAULT_CODEX_BANDS } from "./model-table.js";
@@ -64,7 +67,7 @@ const USAGE =
   "[--prompt TEXT | --prompt-file FILE] [--result FILE] [--last-message FILE] [--events FILE] [--wait-timeout SEC] [--tool-timeout SEC] [--attempt-timeout SEC] [--expect-verdict repro|review] [--probe-until ISO] [--image ABS_PATH]…\n" +
   "       wf-codex --failure-mode [--cwd DIR]\n" +
   "       wf-codex --wait-reset ISO\n" +
-  "       wf-codex judge --images P1,P2,… --brief FILE --out FILE [--account NAME[,NAME…]] [--model codex:<id>] [--effort LEVEL] [--cwd DIR] [--wait-timeout SEC] [--attempt-timeout SEC] [--events FILE]\n";
+  "       wf-codex judge --images P1,P2,… --brief FILE --out FILE [--account NAME[,NAME…]] [--model codex:<id>] [--effort LEVEL] [--cwd DIR] [--wait-timeout SEC] [--attempt-timeout SEC] [--events FILE] [--context SESSION:KEY]\n";
 
 /** The default longest MCP call: a `transition` that runs a worker session's gate. */
 const DEFAULT_TOOL_TIMEOUT_SEC = 7200;
@@ -845,6 +848,8 @@ export interface JudgeOptions {
   readonly events?: string;
   readonly waitTimeoutSec: number;
   readonly attemptTimeoutSec: number;
+  /** `--context SESSION:KEY`: the verdict line also goes into that session's context. */
+  readonly context?: { readonly sessionId: string; readonly key: string };
 }
 
 /** How long a shadow look waits for a free account, and how long Codex may run, unless the call says. */
@@ -860,7 +865,7 @@ export function parseJudgeArgs(argv: readonly string[], cwd: string): JudgeOptio
       !["--images", "--brief", "--out", "--account", "--model", "--effort", "--cwd"].includes(
         flag,
       ) &&
-      !["--events", "--wait-timeout", "--attempt-timeout"].includes(flag)
+      !["--events", "--wait-timeout", "--attempt-timeout", "--context"].includes(flag)
     )
       throw new Error(`unknown argument ${flag}`);
     const v = argv[++i];
@@ -881,7 +886,11 @@ export function parseJudgeArgs(argv: readonly string[], cwd: string): JudgeOptio
     .map(p => p.trim())
     .filter(p => p !== "");
   if (images.length === 0) throw new Error("--images: give at least one path");
+  const context =
+    o.context === undefined ? undefined : /^([A-Za-z0-9_-]+):([A-Za-z_]\w*)$/.exec(o.context);
+  if (context === null) throw new Error(`--context: SESSION:KEY, got ${o.context}`);
   return {
+    ...(context ? { context: { sessionId: context[1], key: context[2] } } : {}),
     images,
     brief: path.resolve(cwd, o.brief),
     out: path.resolve(cwd, o.out),
@@ -929,12 +938,38 @@ function writeAtomic(file: string, text: string): void {
   fs.renameSync(tmp, file);
 }
 
+/** `--context`: the verdict line into the session's context. A session that cannot be written never fails the look. */
+async function recordVerdict(
+  context: NonNullable<JudgeOptions["context"]>,
+  line: string,
+): Promise<void> {
+  const { sessionId, key } = context;
+  try {
+    const written = await new Storage(stateDir(), { eventLog: false }).update(sessionId, cur =>
+      cur ? withExternalResult(cur, key, line, 0) : null,
+    );
+    if (!written)
+      process.stderr.write(`wf-codex judge: no session ${sessionId}: ${key} not written\n`);
+  } catch (err) {
+    process.stderr.write(`wf-codex judge: ${key} not written: ${(err as Error).message}\n`);
+  }
+}
+
 /**
  * Run a shadow look. The verdict file starts with MATCH or MISMATCH, else `SKIPPED: <reason>` (an all-accounts
  * limit, a Codex failure, an unreadable brief or image, no account): the exit is 0 either way, so a workflow's
- * `exec` state never fails on it.
+ * `exec` state never fails on it. With `--context` that first line also goes into a session's context.
  */
 export async function runJudge(opts: JudgeOptions): Promise<number> {
+  const code = await judgeToFile(opts);
+  if (opts.context) {
+    const line = fs.readFileSync(opts.out, "utf8").split("\n", 1)[0];
+    await recordVerdict(opts.context, line);
+  }
+  return code;
+}
+
+async function judgeToFile(opts: JudgeOptions): Promise<number> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wf-codex-judge-"));
   const skipped = (reason: string): number => {
     const line = reason.replace(/\s+/g, " ").trim().slice(0, 400);

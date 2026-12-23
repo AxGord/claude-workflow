@@ -415,7 +415,12 @@ After a restart, `status` shows any current Codex wait immediately while recover
 `wf-codex --image ABS_PATH` hands Codex an image with the prompt. `wf-codex judge` is a shadow look at
 screenshots for a workflow's `exec:` state: it takes the account chain and lease of any Codex run, writes
 `MATCH` or `MISMATCH` and the reasons (else `SKIPPED: <reason>`) to `--out`, exits 0, and never waits on a
-limit. See [a shadow look](docs/queue.md#a-shadow-look-at-screenshots-wf-codex-judge).
+limit. With `--context SESSION:KEY` it also writes the verdict line into that session's context. See
+[a shadow look](docs/queue.md#a-shadow-look-at-screenshots-wf-codex-judge).
+
+A job a workflow starts and does not wait for hands its result back by itself: an `exec:` state with
+`detach: { result_key: KEY }` routes on at once, and the command's first stdout line lands in
+`context.KEY` when it ends. See [detached exec](docs/action-states.md#detached-exec-—-detach).
 
 ## License
 

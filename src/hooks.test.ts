@@ -117,6 +117,26 @@ describe("hooks", () => {
     expect(fs.existsSync(path.join(env.STATE_DIR, `claude-session-${process.pid}`))).toBe(false);
   });
 
+  it("workflow-cleanup.mjs keeps an ended session whose `detach:` job is live, past the retention cap", () => {
+    const env = sandbox();
+    const write = writer(env.STATE_DIR);
+    const job = { id: "j", seq: 1, started_at: "2026-01-01T00:00:00.000Z" };
+    write(session("aaaa0000", { stack: [], detached_jobs: { look: job } }));
+    write(
+      session("aaaa1111", {
+        stack: [],
+        detached_jobs: { look: { ...job, ended_at: job.started_at } },
+      }),
+    );
+    for (const id of ["cccc1111", "cccc2222", "cccc3333"])
+      write(session(id, { stack: [], updated_at: "2026-02-01T00:00:00.000Z" }));
+
+    runHook("workflow-cleanup.mjs", env, { session_id: "conv", reason: "other" });
+
+    expect(fs.existsSync(path.join(env.STATE_DIR, "aaaa0000.json"))).toBe(true);
+    expect(fs.existsSync(path.join(env.STATE_DIR, "aaaa1111.json"))).toBe(false);
+  });
+
   it("workflow-start.mjs records the conversation id and, on resume, lists that conversation's suspended root sessions", () => {
     const env = sandbox();
     const write = writer(env.STATE_DIR);

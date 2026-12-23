@@ -65,6 +65,7 @@ import { ENTRY_WORKFLOW, canonicalWorkflowName } from "./entry-alias.js";
 import type { ExecContext } from "./executor.js";
 import type { ExecPhase } from "./progress.js";
 import { Executor } from "./executor.js";
+import { DetachedJobs } from "./detached-jobs.js";
 import { SHELL_MISSING, shellCommand } from "./posix-shell.js";
 import { actionContextSet, actionRoute, withResult } from "./action-outcome.js";
 import { OWNER_START_KEY, killProcessGroup, ownerAlive, processStart } from "./process.js";
@@ -605,11 +606,14 @@ export class Engine {
   private readonly _staleWoken = new Set<string>();
   private readonly _holdWoken = new Set<string>();
   private _watchdog: ReturnType<typeof setInterval> | undefined;
+  /** The jobs of `detach:` exec states. */
+  private readonly _detached: DetachedJobs;
 
   constructor(storage: Storage, loader: Loader, executor: Executor, options: EngineOptions = {}) {
     this._storage = storage;
     this._loader = loader;
     this._executor = executor;
+    this._detached = new DetachedJobs(storage, executor);
     this._options = options;
     storage.events?.setDriverResolver(session => this._driverOf(session));
     storage.events?.setStateResolver((session, workflow, state) => {
@@ -1740,6 +1744,7 @@ export class Engine {
   private _killSessionProcesses(session: SessionState): void {
     for (const pid of Object.values(session.background_pids ?? {})) killProcessGroup(pid);
     this._executor.killSession(session.session_id);
+    this._detached.kill(session);
     const run = session.running_exec;
     if (run) {
       // a written exit code means the run is over and its pgid may be anyone's by now
@@ -1789,6 +1794,7 @@ export class Engine {
     };
 
     await this._storage.write(sessionId, updated);
+    await this._detached.settle(sessionId);
     await this._endHuman(session, event);
     await this._finalize(updated);
     await this._cascadeAbandonChildren(sessionId);
@@ -2395,6 +2401,8 @@ export class Engine {
    */
   public async watchdogPass(now: number = Date.now()): Promise<string[]> {
     const woken: string[] = [];
+    // a `detach:` job whose own server is gone: its result is written by this one
+    await this._detached.recover(this._storage.readAll()).catch(() => undefined);
     // every hand-back that has come due is recorded for main, whatever state the dispatching session stands at
     for (const d of this._storage.readAll())
       if (d.stack.length > 0 && !d.suspended_at && typeof d.context.task_workflow === "string")
@@ -2811,6 +2819,11 @@ export class Engine {
     } catch {
       return LESSONS_EVERY_DEFAULT;
     }
+  }
+
+  /** Stop watching this server's `detach:` jobs, as its exit does: they run on for the next one. */
+  public releaseDetached(): void {
+    this._detached.close();
   }
 
   /** Starts the task watchdog's timer once (an unref'd interval that never keeps the process alive). */
@@ -3308,8 +3321,9 @@ export class Engine {
   /**
    * On server start: suspend the active sessions whose owner process is gone
    * (a Claude Code that crashed past its SessionEnd hook), abandon — with
-   * a ledger line — every session left suspended longer than the TTL, and
-   * remove exec run files older than a day that no session references.
+   * a ledger line — every session left suspended longer than the TTL,
+   * take over the `detach:` jobs a previous server started (ended sessions'
+   * too), and remove exec run files older than a day that no session references.
    */
   public async reapOrphanedSessions(
     now: number = Date.now(),
@@ -3317,12 +3331,18 @@ export class Engine {
     const suspended: string[] = [];
     const expired: string[] = [];
     const ttlMs = (this._options.suspendedTtlDays ?? DEFAULT_SUSPENDED_TTL_DAYS) * DAY_MS;
-    const sessions = this._storage.readAll().filter(s => s.stack?.length > 0);
+    const all = this._storage.readAll();
+    const sessions = all.filter(s => s.stack?.length > 0);
     const referenced = new Set(
-      sessions.flatMap(s =>
-        s.running_exec ? [s.running_exec.out, s.running_exec.err, s.running_exec.rc] : [],
-      ),
+      [
+        ...sessions.map(s => s.running_exec),
+        ...all.flatMap(s => Object.values(s.detached_jobs ?? {}).map(job => job.run)),
+      ].flatMap(run => (run ? [run.out, run.err, run.rc] : [])),
     );
+    // a result that could not be written now is left to the watchdog; the rest of the reap goes on
+    await this._detached
+      .recover(all)
+      .catch(err => console.error("Detached results not recovered:", err));
     this._executor.sweepRuns(referenced, DAY_MS, now);
     for (const session of sessions) {
       if (session.suspended_at) {
@@ -4943,7 +4963,13 @@ export class Engine {
           throw new Error(
             `Session "${session.session_id}" ended while its action state ran (aborting)`,
           );
-        if (!codexWait || !this._storage.read(session.session_id)?.codex_retry_requested)
+        if (state.detach) {
+          // a step that is no longer this server's starts no job, as it starts no exec
+          if (execCtx.mayStart!())
+            result = await this._detached.launch(session.session_id, state, vars, execCtx, () =>
+              this._aborting.has(session.session_id),
+            );
+        } else if (!codexWait || !this._storage.read(session.session_id)?.codex_retry_requested)
           result = await this._executor.execute(state, vars, execCtx);
       } else {
         run = own;
@@ -5109,9 +5135,11 @@ export class Engine {
       from: frame.current_state,
       to: targetStateName,
       event: "action",
-      detail: exhausted ? `${detail}; ${exhausted}` : detail,
+      detail: [state.detach ? `detached: ${state.detach.result_key}` : detail, exhausted]
+        .filter(Boolean)
+        .join("; "),
       at: now,
-      ...(result.type === "exec" && result.exit_code !== undefined
+      ...(result.type === "exec" && result.exit_code !== undefined && !state.detach
         ? { exit_code: result.exit_code }
         : {}),
       ...(result.duration_ms !== undefined ? { duration_ms: result.duration_ms } : {}),
@@ -5146,6 +5174,8 @@ export class Engine {
         agent_links: current.agent_links,
         claude_session_id: current.claude_session_id,
         pending_pickup_from: current.pending_pickup_from,
+        // a job this step started, and the ends written while it ran
+        detached_jobs: current.detached_jobs,
         stack: current.stack.map((f, i) =>
           i === session.active_frame ? { ...updatedFrame, dispatcher: f.dispatcher } : f,
         ),
@@ -5686,6 +5716,7 @@ export class Engine {
         codex_retry_requested: undefined,
       };
       await this._storage.write(child.session_id, updated);
+      await this._detached.settle(child.session_id);
       await this._endHuman(child, "cascade_abandon");
       await this._finalize(updated);
       await this._cascadeAbandonChildren(child.session_id);

@@ -57,6 +57,7 @@ When Claude Code exits (SessionEnd), its active sessions and their active descen
   - Without a build or node the hook lists the suspended roots for an explicit `resume` instead. A fresh `startup` picks up and lists nothing.
 - **`/compact`** (and `/clear`): the hook's output becomes part of the new context, so it prints this process's active sessions as a tree (id, workflow @ state, the stack when nested, agent, the action step it stopped in) — a compacted orchestrator knows where it is.
 - A read-only foreground exec with `recheck_on_resume: true` runs again after its saved result is adopted. Routing uses the fresh exit code.
+- A [`detach:` job](#detached-exec-—-detach) is not part of the step: it runs on, and its result is written by whichever server sees it end, ended sessions included.
 - **`resume({ session_id })`** — the explicit path (startup, another account, `--fork-session`) — hands the session and its sub-tree to the current process and returns the session's state.
   - A session records its owner's start time (`context.claude_code_pid_start`, `ps -o lstart`): a recorded PID that now runs a program started at another time is a recycled number, so its owner counts as gone (restart pickup, `resume`, the startup reaper, `STALE`). A session older than the key trusts the bare PID.
   - `resume({ session_id, force: true })` takes a session (and its active sub-tree) whose recorded owner still looks alive, which a plain `resume` refuses (`is active in PID …`, naming this option); each session so taken gets a history `takeover` event naming the old owner and the new one.
@@ -116,6 +117,33 @@ How it runs:
 - A command killed by a signal exits 128+signal.
 - On `timeout` the group gets SIGTERM, then SIGKILL after 5 s if anything in it is still alive, and the step resolves only once the group is gone (a lease is released with it).
 - `max_output` counts bytes of the output's tail. The history entry records `exit_code` and `duration_ms`.
+
+### Detached exec — `detach:`
+
+For a job the workflow starts and does not wait for. The engine starts the command, routes on at once as if it exited 0, and writes its result into the session's context when it ends. No agent or parent turn is needed.
+
+```yaml
+look_shadow:
+  type: exec
+  command: "./judge.sh"
+  detach: { result_key: look_verdict }   # stdout: all = the whole stdout
+  timeout: 3600000                       # ms from the start; default 1 h
+  on_success: next
+  on_error: next
+```
+
+| Context key | Value |
+|---|---|
+| `<result_key>` | the first stdout line; with `stdout: all` the whole stdout, its tail up to `max_output` |
+| `<result_key>_exit` | the exit code: `124` timed out, `130` aborted or replaced, `127` not started, `1` died without one |
+
+- Both keys are empty while the job runs.
+- The write moves nothing, wakes nobody and blocks nothing. A session that ended gets the value too, and is not dropped by the retention of ended sessions while its job runs.
+- A session keeps one job per key: entering the state again kills the running one.
+- `abort`, also a parent's cascade, kills the job. A normal end of the session does not.
+- The job runs in its own process group. A server that exits leaves it running; another server writes the result, at its start or on a watchdog pass.
+- The command counts as a process of its `cwd`: [`wf-orphans`](/getting-started) lists it while it runs.
+- Load errors: `background`, `resource`, `fanout`, `on_timeout`, `recheck_on_resume`, or a `context_set` of either result key.
 
 ### Heavy work — the machine-wide thread pool
 

@@ -7,6 +7,7 @@ import { EventLog } from "./event-log.js";
 import { ENTRY_WORKFLOW, LEGACY_ENTRY_WORKFLOW, canonicalWorkflowName } from "./entry-alias.js";
 import { parseLedger, taskCostRows, type LedgerEntry } from "./ledger.js";
 import { TRUST_FILE } from "./trust.js";
+import { hasLiveDetached, keepDetachedResults } from "./detached-result.js";
 
 export const LEDGER_FILE = "ledger.jsonl";
 /**
@@ -151,7 +152,8 @@ export class Storage {
 
     return this._withFileLock(fp, async () => {
       const prev = this._current(sessionId);
-      const state = next(prev);
+      const wanted = next(prev);
+      const state = wanted && keepDetachedResults(prev, wanted);
       if (state) {
         const write = () => {
           const tmp = fp + ".tmp";
@@ -434,11 +436,13 @@ export function prunePolicy(
   // counts as terminal, so its orphan children age out as usual.
   const allIds = new Set(sessions.map(s => s.session_id));
   const terminalIds = new Set(terminal.map(s => s.session_id));
+  // A session whose `detach:` job has not ended stays too: its result has nowhere else to go.
   const retainable = terminal.filter(
     s =>
-      !s.parent_session_id ||
-      terminalIds.has(s.parent_session_id) ||
-      !allIds.has(s.parent_session_id),
+      !hasLiveDetached(s) &&
+      (!s.parent_session_id ||
+        terminalIds.has(s.parent_session_id) ||
+        !allIds.has(s.parent_session_id)),
   );
   retainable.sort(
     (a, b) => b.updated_at.localeCompare(a.updated_at) || b.session_id.localeCompare(a.session_id),

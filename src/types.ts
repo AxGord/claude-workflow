@@ -82,6 +82,21 @@ export const FanoutSchema = FanoutObjectSchema.refine(
   { message: "fanout needs exactly one of count, items_command" },
 );
 
+/**
+ * The keys of `detach:` (the loader names the nearest one for a typo): the engine starts the exec's
+ * command and routes on at once; its result reaches the session context when the command ends.
+ */
+export const DetachObjectSchema = z
+  .object({
+    result_key: z.string().regex(/^[A-Za-z_]\w*$/, "result_key is one context key: \\w characters"),
+    // `line` (default): the first stdout line; `all`: the whole stdout, its tail up to `max_output`
+    stdout: z.enum(["line", "all"]).optional(),
+  })
+  .strict();
+
+/** The context key that holds a detached result's exit code. */
+export const detachExitKey = (resultKey: string): string => `${resultKey}_exit`;
+
 /** A task's difficulty as a queue line's `difficulty:` and a session's `context.difficulty` carry it. */
 export const DIFFICULTY_MIN = 1;
 export const DIFFICULTY_MAX = 10;
@@ -554,6 +569,8 @@ export const StateDefinitionSchema = z
     resource: ResourceSchema.optional(),
     // run the command as N shards, each under its own pool lease; exit 0 only if every shard exits 0
     fanout: FanoutSchema.optional(),
+    // start the command and route on at once; its result is written to the context when it ends
+    detach: DetachObjectSchema.optional(),
     // exec killed by its `timeout` (exit 124) routes here instead of on_error/cases
     on_timeout: z.string().optional(),
 
@@ -773,6 +790,25 @@ export interface ServerRef {
   readonly start?: string;
 }
 
+/**
+ * A `detach:` job, kept on its session under its result key: one per key. It is live until `ended_at`
+ * is written, with the result, into the session context.
+ */
+export interface DetachedJob {
+  readonly id: string;
+  /** Which launch of this key it is: a write of an older snapshot never brings an older job back. */
+  readonly seq: number;
+  readonly started_at: string;
+  /** The process and its files; absent once ended. */
+  readonly run?: DetachedRun;
+  /** ms from `started_at` after which the job is killed (exit 124). */
+  readonly timeout?: number;
+  readonly max_output?: number;
+  readonly stdout?: "line" | "all";
+  readonly ended_at?: string;
+  readonly exit_code?: number;
+}
+
 /** A session's foreground exec in flight, recorded so a resume can take it over. */
 export interface RunningExec extends DetachedRun {
   readonly frame: number;
@@ -830,6 +866,8 @@ export interface SessionState {
   /** The latest delivery of a state's `delivers:` key; live only while the session stands at the step it names. */
   readonly delivery?: Delivery;
   readonly running_exec?: RunningExec;
+  /** The `detach:` jobs of this session by result key; they outlive the state that started them. */
+  readonly detached_jobs?: Readonly<Record<string, DetachedJob>>;
   /** The parent asked the current Codex limit wait to take its success route. */
   readonly codex_retry_requested?: true;
   /**

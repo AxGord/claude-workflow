@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -701,32 +701,11 @@ export class Executor {
     const env = this._buildEnv(state, vars, ctx, leased);
     const shell = Executor._shell(env, cwd);
     if (typeof shell !== "string") return Promise.resolve(shell);
-    // run output may hold anything a command prints: owner-only
-    fs.mkdirSync(this.runDir, { recursive: true, mode: 0o700 });
-    const base = path.join(
-      this.runDir,
-      `${ctx?.sessionId || "exec"}-${randomBytes(6).toString("hex")}`,
-    );
-    const files = { out: `${base}.out`, err: `${base}.err`, rc: `${base}.rc` };
     const startedAt = new Date().toISOString();
 
     return new Promise(resolve => {
       let killed = false;
-      const outFd = fs.openSync(files.out, "w");
-      const errFd = fs.openSync(files.err, "w");
-      let child;
-      try {
-        const inner = process.platform === "win32" ? "sh" : shell;
-        child = spawn(shell, ["-c", EXEC_WRAPPER, "wf-exec", command, files.rc, inner], {
-          cwd,
-          env,
-          stdio: ["ignore", outFd, errFd],
-          detached: true,
-        });
-      } finally {
-        fs.closeSync(outFd);
-        fs.closeSync(errFd);
-      }
+      const { files, child } = this._spawnRun(command, shell, cwd, env, ctx?.sessionId);
       this._track(ctx?.sessionId, child.pid, true);
       // The lease names the child's group too, so a server that dies mid-exec does not free it.
       if (child.pid && onSpawn) onSpawn(child.pid).catch(() => {});
@@ -819,6 +798,112 @@ export class Executor {
         finish({ ...resultOf(1), error: err.message });
       });
     });
+  }
+
+  /**
+   * Start a `detach:` exec's command and let go of it: its own process group, output and exit code
+   * in files under `runDir`, no deadline and no tracking here (`DetachedJobs` has both). A command
+   * that could not start gives the failed result instead.
+   */
+  spawnDetached(
+    state: StateDefinition,
+    vars: Record<string, unknown>,
+    ctx?: ExecContext,
+  ): DetachedRun | ActionResult {
+    const command = render(state.command!, vars);
+    const cwd = this._cwd(state, vars, ctx);
+    const env = this._buildEnv(state, vars, ctx);
+    const shell = Executor._shell(env, cwd);
+    if (typeof shell !== "string") return shell;
+    const { files, child } = this._spawnRun(command, shell, cwd, env, ctx?.sessionId);
+    // an unhandled 'error' of a child that never started would kill the server
+    child.on("error", () => {});
+    child.unref();
+    if (!child.pid) {
+      Executor.discardRun(files);
+      return { type: "exec", success: false, error: "Failed to start the detached command" };
+    }
+    return {
+      pgid: child.pid,
+      ...files,
+      started_at: new Date().toISOString(),
+      boot_ms: bootTimeMs(),
+    };
+  }
+
+  /** `sh -c` under `EXEC_WRAPPER` in its own process group, its output and exit code in new files of `runDir`. */
+  private _spawnRun(
+    command: string,
+    shell: string,
+    cwd: string | undefined,
+    env: NodeJS.ProcessEnv,
+    sessionId: string | undefined,
+  ): { files: { out: string; err: string; rc: string }; child: ChildProcess } {
+    // run output may hold anything a command prints: owner-only
+    fs.mkdirSync(this.runDir, { recursive: true, mode: 0o700 });
+    const base = path.join(this.runDir, `${sessionId || "exec"}-${randomBytes(6).toString("hex")}`);
+    const files = { out: `${base}.out`, err: `${base}.err`, rc: `${base}.rc` };
+    const outFd = fs.openSync(files.out, "w");
+    const errFd = fs.openSync(files.err, "w");
+    try {
+      const inner = process.platform === "win32" ? "sh" : shell;
+      const child = spawn(shell, ["-c", EXEC_WRAPPER, "wf-exec", command, files.rc, inner], {
+        cwd,
+        env,
+        stdio: ["ignore", outFd, errFd],
+        detached: true,
+      });
+      return { files, child };
+    } finally {
+      fs.closeSync(outFd);
+      fs.closeSync(errFd);
+    }
+  }
+
+  /**
+   * End a detached run from outside (timeout, abort, a later launch): `exitCode` is written as its
+   * result BEFORE the group is signalled, so every reader of the run gives the same answer. A run
+   * that already ended, or of another boot, is left alone: its pgid may be anyone's.
+   */
+  static endRun(run: DetachedRun, exitCode: number): void {
+    if (Executor._readExitCode(run.rc) !== undefined || !Executor.sameBoot(run)) return;
+    try {
+      fs.writeFileSync(`${run.rc}.end`, `${exitCode}\n`);
+      fs.renameSync(`${run.rc}.end`, run.rc);
+    } catch {
+      /* the run's files are gone: the kill still has to happen */
+    }
+    killProcessGroup(run.pgid, "SIGTERM");
+    setTimeout(() => {
+      if (isGroupAlive(run.pgid)) killProcessGroup(run.pgid, "SIGKILL");
+    }, SIGKILL_GRACE_MS).unref();
+  }
+
+  /**
+   * What an ended detached run left: its exit code (1 when it died without writing one) and its
+   * stdout — the first line, or all of it — up to `maxOutput` bytes.
+   */
+  static runOutcome(
+    run: Pick<DetachedRun, "out" | "rc">,
+    stdout: "line" | "all",
+    maxOutput: number = DEFAULT_MAX_OUTPUT,
+  ): { value: string; exitCode: number } {
+    const exitCode = Executor._readExitCode(run.rc) ?? 1;
+    if (stdout === "all")
+      return { value: Executor._readTail(run.out, maxOutput).replace(/[\r\n]+$/, ""), exitCode };
+    let head = "";
+    try {
+      const fd = fs.openSync(run.out, "r");
+      try {
+        const buf = Buffer.alloc(maxOutput);
+        head = buf.toString("utf8", 0, fs.readSync(fd, buf, 0, maxOutput, 0));
+      } finally {
+        fs.closeSync(fd);
+      }
+    } catch {
+      /* no output file: an empty result */
+    }
+    return { value: head.split("\n", 1)[0].replace(/\r$/, ""), exitCode };
   }
 
   /**

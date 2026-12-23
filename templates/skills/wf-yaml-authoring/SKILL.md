@@ -288,6 +288,23 @@ A sub-workflow `push` history entry carries `workflow` and `to` (the sub-workflo
 Unknown keys are a LOAD ERROR (strict schema): a typo like `comand:` drops
 the whole workflow, and stderr names the file, state, key and nearest known key.
 
+### Detached Exec (a result nobody waits for)
+
+```yaml
+look_shadow:
+  type: exec
+  command: "./judge.sh"
+  detach: { result_key: look_verdict }   # stdout: all = the whole stdout
+  timeout: 3600000                       # from the start; default 1 h
+  on_success: next
+  on_error: next
+```
+
+- Routes on at once as if exit 0; the command's first stdout line lands in `context.<result_key>` and its exit code in `context.<result_key>_exit` when it ends (both empty until then).
+- The write never moves, wakes or blocks anything, and reaches an ended session too. One job per key: a second launch kills the first; `abort` kills it (exit 130); a restart does not lose it.
+- Never with `background`, `resource`, `fanout`, `on_timeout`, `recheck_on_resume`, or a `context_set` of those two keys (load errors).
+- Use `background: true` only for a process whose result nobody reads (a server, a watcher).
+
 ### Background Exec
 
 ```yaml
