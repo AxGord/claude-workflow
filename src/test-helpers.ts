@@ -380,6 +380,43 @@ export function copyHook(hooksDir: string, name: string): string {
   return path.join(hooksDir, `${name}.mjs`);
 }
 
+/**
+ * A Codex path per stage (an exec naming it as `codex_stage`, leading to `to`), for a fixture whose table gives a
+ * stage a `codex:` row: the load refuses such a row on a stage with no path.
+ */
+export function withCodexRoutes(
+  workflow: { initial: string; states: Readonly<Record<string, object>> },
+  ...stages: string[]
+) {
+  const { initial } = workflow;
+  const names = [...stages.map(stage => `codex_route_${stage}`), "codex_route_run"];
+  const routes = names.map((name, i) => {
+    const next = names[i + 1] ?? initial;
+    const exec = { type: "exec" as const, on_success: next, on_error: next };
+    const stage = stages[i];
+    return [
+      name,
+      stage === undefined
+        ? { ...exec, command: "wf-codex" }
+        : { ...exec, command: "true", context_set: { codex_stage: stage } },
+    ] as const;
+  });
+  const start = workflow.states[initial] as {
+    type?: string;
+    transitions?: Record<string, string>;
+  };
+  // A move no test takes (an answer nobody gives; for an exec, a timeout): it only makes the routes reachable.
+  const edge =
+    start.type === "exec"
+      ? { on_timeout: names[0] }
+      : { transitions: { ...start.transitions, codex_route: names[0] } };
+  return {
+    ...workflow.states,
+    [initial]: { ...start, ...edge },
+    ...Object.fromEntries(routes),
+  };
+}
+
 /** Whether a hooks.json command runs the hook script `name` (`node -e "<loader>" <name> [args]`). */
 export function runsHook(command: string, name: string): boolean {
   return new RegExp(`" ${name}(?: |$)`).test(command);

@@ -25,7 +25,7 @@ import { ownerPid } from "./owner-pid.js";
 import { Pool, type PoolState } from "./pool.js";
 import { processStart } from "./process.js";
 import { editQueueLine, formatTask, planPick, readQueue, setQueueHeaderKey } from "./queue.js";
-import { cleanupDir, createTestEngine, isolatePoolDir } from "./test-helpers.js";
+import { cleanupDir, createTestEngine, isolatePoolDir, withCodexRoutes } from "./test-helpers.js";
 import { ModelTableObjectSchema } from "./types.js";
 
 const SRC = path.dirname(fileURLToPath(import.meta.url));
@@ -124,10 +124,16 @@ describe("model_table Codex rows", () => {
         task: {
           initial: "work",
           model_table: SOURCE,
-          states: {
-            work: { prompt: "{{context.model_plan}}", transitions: { done: "end" } },
-            end: { terminal: true, outcome: "complete" },
-          },
+          states: withCodexRoutes(
+            {
+              initial: "work",
+              states: {
+                work: { prompt: "{{context.model_plan}}", transitions: { done: "end" } },
+                end: { terminal: true, outcome: "complete" },
+              },
+            },
+            "plan",
+          ),
         },
       });
       const s = await engine.start("task", undefined, undefined, project);

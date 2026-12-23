@@ -14,7 +14,9 @@ import {
   type CodexBands,
   STAGE_NAME,
   defaultCodexStagesOf,
+  codexPathErrors,
   modelTableErrors,
+  type StateGraph,
   WHEN_ALL_LIMITED_MODES,
   type WhenAllLimited,
   withDefaultCodexRows,
@@ -37,7 +39,6 @@ import {
   type CodexChain,
   type ModelTable,
   type PriorityLevel,
-  type StateDefinition,
   type WorkflowDefinition,
   accountChain,
 } from "./types.js";
@@ -459,7 +460,7 @@ export function projectModelTable(
   cwd: string,
   name: string,
   table: ModelTable,
-  states: Readonly<Record<string, StateDefinition>>,
+  workflow: StateGraph,
 ): ModelTable {
   const stages = readProjectSettings(cwd).model_table?.[name];
   if (stages === undefined) return table;
@@ -471,7 +472,10 @@ export function projectModelTable(
       );
   }
   const merged = withStageOverrides(table, stages);
-  const errors = modelTableErrors(merged, new Set(Object.keys(states)), states);
+  const errors = [
+    ...modelTableErrors(merged, new Set(Object.keys(workflow.states)), workflow.states),
+    ...codexPathErrors(workflow, stages),
+  ];
   if (errors.length > 0) throw new Error(`${where()}: ${errors.join("; ")}`);
   return merged;
 }

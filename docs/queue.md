@@ -177,9 +177,9 @@ A pick fills the window (`batch_size` minus the running tasks) in `priority:` or
     - Any other value refuses the pick (exit 2) while marks, edits and `queue_header` still work;
 - name a `repo:` that resolves (absolute path; a name = the `base:` repo of that basename, else the directory of that name beside the queue's project; none = the queue's project);
 - name, in `workflow:` if any, one word: the task's own task workflow (then the header's `workflow:`, then the dispatcher's `task_workflow`). It is started with the task's repo as `cwd`, so it may live in that repo's `.claude/workflows/` — one queue can mix tasks of several repos, each run by its repo's procedure;
-  - a `kind: research` line with no line or header workflow runs `research-task` when `.claude/workflows/research-task.yaml` (or `.yml`) exists in its repo or in the queue's project;
-  - the curator's hygiene `research` check flags such a line when there is no `research-task`; a project that runs research lines through its own task workflow sets the hygiene job's `research_workflow: <name>`, and the check then passes a line with no workflow when `.claude/workflows/<name>.yaml` (or `.yml`) exists, and a line whose own `workflow:` is that name (see the curator below);
-  - `queue_add` / `queue_edit` say `runs workflow <name>` for it, and warn when its resolved workflow has no `research` in its name, or when neither repo nor queue project has a `research-task` and no workflow was set;
+  - a `kind: research` line with no line or header workflow runs the project's [research flow](#the-research-flow-research-task): `.claude/workflows/research-task.yaml` (or `.yml`), else the one workflow file there that `extends: research-task` (directly or through another), in its repo or else in the queue's project. With none, or with several heirs and no `research-task` file, it runs the default task workflow;
+  - the curator's hygiene `research` check flags such a line when the project has no research flow; a project that runs research lines through its own task workflow sets the hygiene job's `research_workflow: <name>`, and the check then passes a line with no workflow when `.claude/workflows/<name>.yaml` (or `.yml`) exists, and a line whose own `workflow:` is that name (see the curator below);
+  - `queue_add` / `queue_edit` say `runs workflow <name>` for it, and warn when its resolved workflow is no research flow and has no `research` in its name, when several files extend `research-task`, or when neither repo nor queue project has a research flow and no workflow was set;
 - carry, in `difficulty:` if any, a whole number 1..10 (`-` = none): what the task workflow's `model_table` turns into the agents' model and effort (below);
 - carry, in `executor:` if any, `claude` or `codex` (absent = the header's `executor:`, else `claude`): `codex` opts the task in to its table's Codex rows, else the engine's default ones (below). The pick passes it on (`executor=codex` at the end of the exec form's row, `| executor: codex` in `queue_next`), and the dispatcher starts the task with it as `context.executor`;
 - carry, in `kind:` if any, `bug`, `feature` or `research` (`-` or absent = `feature`): the task's type. The pick reports it (`queue_next`'s admitted line, the exec form's last column) and, for `research`, chooses the workflow (above); a task workflow reads it as `kind` the way it reads `difficulty`.
@@ -581,6 +581,8 @@ model_table:
 - A Codex row names its `account` (a name or an [ordered account chain](#an-account-chain)) and a Claude `fallback` written as `<model> <effort>`. Its effort may also be Codex's `ultra`. A Codex row can also set `service_tier`, shared across its accounts. Claude rows reject these Codex-only options.
 - Map each `account` name to its `CODEX_HOME` directory under `codex.accounts` in
   `.claude/workflows/settings.yaml` or `settings.local.yaml`. The interactive default `~/.codex` is refused.
+- A `codex:` row (in the workflow's own table or in the settings, `review` classes included) on a stage that a prompt spawns needs a workflow that runs the stage on Codex: an exec starts `wf-codex` (or `codex exec`), and an exec names the stage as `codex_stage` or the running exec reads its model. Both count only when reachable from `initial`, else the row is refused at load.
+  - A stage no prompt spawns is left alone, and the engine's default rows are not checked.
 - The row runs as Codex only for a task whose `context.executor` is `codex` (the line's or the header's `executor:`). Any other task runs the fallback, so a trial opts lines in one by one.
 - Taken as Codex, the stage's keys are `model_<stage>` = `codex:<id>`, `effort_<stage>`, `account_<stage>` (the first configured account) and `accounts_<stage>` (all account names, comma-joined). Execute also has the bare keys. Configured bands and rows with a service tier also give `codex_account_chain_<stage>` and `codex_account_chain` as JSON launch entries. Fallbacks clear the account keys.
 - In `claude` mode, a nonempty `executor_fallback` puts every Codex row of the task on its fallback. The `model` history line names the reason.
@@ -676,6 +678,49 @@ An heir that replaces `project_prepare` keeps `on_success: recon_route`.
 - A heir that sets its own `model_table` replaces the bundled one whole, so it must declare `recon: {}` under `stages:` itself. Without it a settings row for `recon` is refused when the task starts (`stage "recon" is not a stage of the workflow's model_table`); with it and no row the recon stays off.
 - `recon_next` also repeats the preparation message and the recon's first line, which the next prompt shows as `{{stderr}}`; the heir's planner brief can do the same.
 - Tell the planner and the worker to read `<wt>.log/recon.md` first when it exists. The bundled worker briefs say so.
+
+#### The research flow (`research-task`)
+
+The bundled `research-task` answers one `kind: research` line with a report: no code and no land. A project adopts it with a workflow file that extends it:
+
+```yaml
+# .claude/workflows/research-task.yaml
+name: research-task
+extends: research-task
+```
+
+Its research lines with no `workflow:` then run that file. A line or header `workflow: research-task` resolves by the usual precedence: the project's own file of that name, as above, when it has one, else the bundled flow.
+
+| Step | What happens |
+|---|---|
+| `project_prepare` | A worktree detached at the repo's commit, `<repo>/../.wt/<repo-name>/<ID>` |
+| `investigate` | A read-only investigator writes `report.md`, the question check first |
+| `check` | A script checks the report's sections and asked-for counts; a failure reruns the investigator |
+| `verify` | An independent read-only verifier writes `verify.md`: `verdict: OK` or `FIXES`, and `right-question:` |
+| fix round | One at most; a second `FIXES` closes the line with the verdict kept |
+| `close`, `present` | The line is done, the worktree removed; the driver answers `REPORT task=<ID> see=…present.md` |
+
+- **The report** holds, in order: `## Question check` (`same-question: yes|no`), `## Asks`, the findings, `## For the parent`, and last `## For the user` with `### 1.` to `### 6.`.
+- **Files.** `<worktree>.log/` keeps `report.md`, `verify.md`, `check.txt`, `pinned.txt` and `present.md`.
+- **Project rules.** `.claude/workflows/research-notes.md`, when it exists, is read first by both agents: how to read and measure here.
+- **Heirs.** Replace `project_prepare`, `investigate_brief`, `verify_brief` or `close` and keep their routes.
+- **Models.** `model_table` stages `investigate` and `verify`; `execute` is only the fallback of a line without a difficulty.
+
+A Codex form of either stage runs it through `wf-codex` as a read-only agent, with the account chain, limit wait and `codex.on_failure` policy of `batch-task`. A failed run falls back to the Claude agent:
+
+```yaml
+# .claude/workflows/settings.local.yaml
+codex:
+  accounts: { codex-w1: ~/.codex-w1 }
+model_table:
+  research-task:
+    investigate:
+      1-10: { model: codex:gpt-6.2-sol, effort: high, account: codex-w1, fallback: opus high }
+    verify:
+      1-10: { model: codex:gpt-6.2-sol, effort: high, account: codex-w1, fallback: opus high }
+```
+
+The rows run as Codex for a line with `executor: codex`. A heir under another name keys its settings by that name.
 
 #### An account chain
 

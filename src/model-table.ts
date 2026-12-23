@@ -266,6 +266,108 @@ export function modelTableErrors(
   return errors;
 }
 
+/** A command that starts a Codex run: the engine's runner, or the CLI itself. */
+const CODEX_RUN = /\bwf-codex\b|\bcodex exec\b/;
+
+/** A workflow's state graph, as the Codex path rule walks it. */
+export interface StateGraph {
+  readonly initial: string;
+  readonly states: Readonly<Record<string, StateDefinition>>;
+}
+
+/** The state names one state can move to. */
+function movesOf(state: StateDefinition): string[] {
+  return [
+    ...Object.values(state.transitions ?? {}),
+    ...Object.values(state.cases ?? {}),
+    state.default,
+    state.on_success,
+    state.on_error,
+    state.on_skip,
+    state.on_exhausted,
+    state.on_complete,
+    state.on_fail,
+    state.on_timeout,
+    state.human?.moved,
+  ].filter(name => typeof name === "string");
+}
+
+/** The states a session entered at `from` can get to, `from` included. */
+function reachable(states: StateGraph["states"], from: string): [string, StateDefinition][] {
+  const seen = new Set<string>();
+  const queue = [from];
+  const found: [string, StateDefinition][] = [];
+  for (const name of queue) {
+    const state = states[name];
+    if (seen.has(name) || state === undefined) continue;
+    seen.add(name);
+    found.push([name, state]);
+    queue.push(...movesOf(state));
+  }
+  return found;
+}
+
+const isExec = (state: StateDefinition): boolean => state.type === "exec";
+const startsCodex = (state: StateDefinition): boolean =>
+  isExec(state) && CODEX_RUN.test(state.command ?? "");
+
+/** Whether an exec's own command or env reads the model of `stage` (the bare keys stand for execute and review). */
+function readsStage(state: StateDefinition, stage: string): boolean {
+  const reads = { command: state.command, env: state.env };
+  const alias = SPAWN_ALIASES[stage];
+  return (
+    stagesRead(reads).includes(stage) ||
+    (alias !== undefined &&
+      new RegExp(`context\\.${alias.model}(?![a-z_])`).test(JSON.stringify(reads)))
+  );
+}
+
+/**
+ * Whether the workflow can run `stage` on Codex: among the states reachable from the initial one, an exec that reads
+ * the stage's model and starts a Codex run, or one that hands the stage over as `codex_stage` and leads to a run. A
+ * probe that only routes on `codex:` runs nothing. The order against the spawning prompt is not read: a prompt may
+ * itself choose the Codex route.
+ */
+function runsOnCodex({ initial, states }: StateGraph, stage: string): boolean {
+  return reachable(states, initial).some(([name, state]) => {
+    if (!isExec(state)) return false;
+    if (startsCodex(state) && readsStage(state, stage)) return true;
+    return (
+      state.context_set?.codex_stage === stage &&
+      reachable(states, name).some(([, next]) => startsCodex(next))
+    );
+  });
+}
+
+/**
+ * Why a `codex:` row of `stages` (or of a `review` class) cannot run: a prompt state spawns its stage and the workflow
+ * does not run it on Codex, so the model would reach the Agent tool, which refuses it. A stage no prompt spawns
+ * is never spawned. For the rows a workflow or a project declares, not the engine's default Codex rows.
+ */
+export function codexPathErrors(
+  workflow: StateGraph,
+  stages: Readonly<Record<string, readonly ModelRow[]>>,
+  review: ModelTable["review"] = undefined,
+): string[] {
+  const spawned = new Set(
+    Object.values(workflow.states)
+      .filter(state => state.type !== "exec" && state.type !== "fetch")
+      .flatMap(state => stagesSpawned(state)),
+  );
+  const routed = [...spawned].filter(stage => runsOnCodex(workflow, stage)).sort();
+  const rows: (readonly [string, readonly { model: string }[]])[] = Object.entries(stages);
+  rows.push(["review", Object.values(review ?? {}).filter(row => row !== undefined)]);
+  const stuck = rows
+    .filter(([name]) => spawned.has(name) && !routed.includes(name))
+    .filter(([, list]) => list.some(row => isCodexModel(row.model)))
+    .map(([name]) => name);
+  return [...new Set(stuck)].map(
+    name =>
+      `model_table stage "${name}": a codex: row, but no state of the workflow runs that stage on Codex ` +
+      `(Codex stages: ${routed.join(", ") || "none"})`,
+  );
+}
+
 /** Each override replaces a whole stage, including its gaps. */
 export function withStageOverrides(
   t: ModelTable,

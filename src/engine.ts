@@ -557,6 +557,7 @@ export class Engine {
     "docs",
     "batch",
     "batch-task",
+    "research-task",
     "curator",
   ]);
 
@@ -3864,7 +3865,7 @@ export class Engine {
         const optedIn = codexOn(session.context, wait);
         const defaults =
           optedIn && !wait ? projectCodexDefaults(cwd, wf.model_table) : { table: wf.model_table };
-        const table = projectModelTable(cwd, frame.workflow, defaults.table, wf.states);
+        const table = projectModelTable(cwd, frame.workflow, defaults.table, wf);
         this._assertSettingsTables(session);
         return {
           table: wait && optedIn ? projectCodexDefaults(cwd, table, wait).table : table,

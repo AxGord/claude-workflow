@@ -164,7 +164,7 @@ it("converts both settings layers and preserves mixed chains and declared stage 
   });
   expect(projectCodexAccounts(cwd)).toEqual({ ...ACCOUNTS, "codex-w2": "~/.codex-local" });
   expect(projectCodexWhenAllLimited(cwd)).toBe("wait");
-  const overridden = projectModelTable(cwd, "task", TABLE, {});
+  const overridden = projectModelTable(cwd, "task", TABLE, { initial: "s", states: {} });
   expect(chooseStages(overridden, 10, {}).execute).toMatchObject({
     model: "opus",
     effort: "xhigh",

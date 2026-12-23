@@ -19,7 +19,7 @@ import { stationWarnings } from "./stations.js";
 import { driverRefError } from "./driver.js";
 import { POOL_GATE_FILE } from "./pool-gate.js";
 import { isProjectSettingsFile, parseWorkflowSource } from "./model-table-source.js";
-import { modelTableErrors } from "./model-table.js";
+import { codexPathErrors, modelTableErrors } from "./model-table.js";
 import { resumeErrors } from "./resume.js";
 import { ENTRY_WORKFLOW, LEGACY_ENTRY_WORKFLOW, canonicalWorkflowName } from "./entry-alias.js";
 import {
@@ -702,7 +702,11 @@ export class Loader {
 
     const hasTerminal = Object.values(wf.states).some(s => s.terminal);
     if (!hasTerminal) errors.push("no terminal state defined");
-    if (wf.model_table) errors.push(...modelTableErrors(wf.model_table, stateNames, wf.states));
+    if (wf.model_table)
+      errors.push(
+        ...modelTableErrors(wf.model_table, stateNames, wf.states),
+        ...codexPathErrors(wf, wf.model_table.stages, wf.model_table.review),
+      );
     errors.push(...resumeErrors(wf));
     if (wf.driver) {
       const refError = driverRefError(wf.driver);

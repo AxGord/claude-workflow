@@ -144,7 +144,7 @@ function validateDir(
       try {
         const wf = loadedFile(loader, file, broken.get(file));
         if (projectCwd !== undefined) {
-          if (wf.model_table) projectModelTable(projectCwd, wf.name, wf.model_table, wf.states);
+          if (wf.model_table) projectModelTable(projectCwd, wf.name, wf.model_table, wf);
           else assertNoProjectModelStages(projectCwd, wf.name);
         }
         checked.set(wf.name, wf);

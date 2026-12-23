@@ -52,7 +52,7 @@ Claude Code to restore the gate, including for a same-version cache. See
 - **Thread pool** — jobs share a machine-wide budget and return threads with `wf-run --shrink N` ([Pool][pool])
 - **Task queue** — worktrees, drivers, Codex chains and stalled picks recovered on queue writes ([Queue][queue])
 - **Subagents** — driver, experimental dispatcher (off unless `WF_DISPATCHER`), recon, reviewer ([Agent types][agents])
-- **22 bundled workflows**, **31 bundled skills** (15 default, 16 stack, plugin-served) ([Concepts][concepts])
+- **23 bundled workflows**, **31 bundled skills** (15 default, 16 stack, plugin-served) ([Concepts][concepts])
 - **Survives a restart** — resumes sessions; roots posted during delivery get a later turn ([Restart][restart])
 - **Live dashboard** — Next ranks picks; queue errors appear immediately ([Dashboard][dashboard])
 
@@ -286,6 +286,12 @@ settings give `model_table.batch-task.recon` a difficulty range, then from diffi
 `premise_failed` or `split`; the last two go to the parent. A heir with its own planner replaces
 `recon_next` to put the planner after the recon. See
 [the recon](docs/queue.md#an-optional-recon-before-the-work-recon).
+
+The bundled `research-task` answers a `kind: research` line with a checked and verified report,
+on Claude or Codex, and no code. A project adopts it with a workflow file that says
+`extends: research-task`; its research lines with no `workflow:` then run that file. A `codex:`
+row on a stage that no state runs on Codex is refused when it loads. See
+[the research flow](docs/queue.md#the-research-flow-research-task).
 
 ### Process checks on Windows
 

@@ -18,7 +18,7 @@ import {
   withDefaultCodexRows,
 } from "./model-table.js";
 import { projectCodexDefaults, projectDefaultCodexAccounts } from "./project-settings.js";
-import { cleanupDir, createTestEngine, isolatePoolDir } from "./test-helpers.js";
+import { cleanupDir, createTestEngine, isolatePoolDir, withCodexRoutes } from "./test-helpers.js";
 import { ModelTableObjectSchema } from "./types.js";
 import { runValidate } from "./validate-cli.js";
 
@@ -523,6 +523,7 @@ describe("a session under the default Codex rows", () => {
   it("a workflow with Codex rows of its own is never given the default", async () => {
     const own = {
       ...TASK,
+      states: withCodexRoutes(TASK, "execute"),
       model_table: {
         ...SOURCE,
         stages: {

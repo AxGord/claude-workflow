@@ -40,6 +40,7 @@ import {
   readCuratorConfig,
 } from "./curator.js";
 import { PRIORITIES, type Priority } from "./priority.js";
+import { RESEARCH_WORKFLOW, researchWorkflows } from "./research-workflow.js";
 import { projectRoot } from "./pool.js";
 import { kindMark } from "./map-layout.js";
 import { difficultyError, parseDifficulty } from "./model-table.js";
@@ -615,20 +616,16 @@ function workflowOf(line: QueueLine): string | undefined | null {
   return ID_RE.test(v) ? v : null;
 }
 
-/** The workflow a `kind: research` line runs when it names none (the project's own, when it has it). */
-export const RESEARCH_WORKFLOW = "research-task";
-
 /**
- * True when a session started in `repo` finds `research-task`: in the repo's own `.claude/workflows/`
- * or in the queue's project, the server tier every session also loads (`.yaml` or `.yml`).
+ * The research workflows a session started in `repo` finds (see `researchWorkflows`): the repo's own, else the queue
+ * project's, the server tier every session also loads.
  */
-function hasResearchWorkflow(queue: Queue, repo: string): boolean {
-  const roots = [repo, projectRoot(path.dirname(queue.file))];
-  return roots.some(root =>
-    [".yaml", ".yml"].some(ext =>
-      fs.existsSync(path.join(root, ".claude", "workflows", `${RESEARCH_WORKFLOW}${ext}`)),
-    ),
-  );
+function researchWorkflowsFor(queue: Queue, repo: string): string[] {
+  for (const root of [repo, projectRoot(path.dirname(queue.file))]) {
+    const found = researchWorkflows(root);
+    if (found.length > 0) return found;
+  }
+  return [];
 }
 
 /**
@@ -640,9 +637,9 @@ function effectiveWorkflow(queue: Queue, line: QueueLine, repo: string): string 
   if (own !== undefined) return own;
   const header = queue.header.workflow?.trim();
   if (header && ID_RE.test(header)) return header;
-  return kindOf(line) === "research" && hasResearchWorkflow(queue, repo)
-    ? RESEARCH_WORKFLOW
-    : undefined;
+  if (kindOf(line) !== "research") return undefined;
+  const found = researchWorkflowsFor(queue, repo);
+  return found.length === 1 ? found[0] : undefined;
 }
 
 /** The workflow a line will run, as an answer says it: the line's own, the research pick, else the project default. */
@@ -660,13 +657,18 @@ function kindWorkflowWarnings(queue: Queue, line: QueueLine): string[] {
   const own = workflowOf(line);
   const repo = resolveRepo(queue, line);
   const effective = repo === null ? undefined : effectiveWorkflow(queue, line, repo);
-  if (effective !== undefined && !effective.includes("research"))
+  const found = repo === null ? [] : researchWorkflowsFor(queue, repo);
+  if (effective !== undefined && !effective.includes("research") && !found.includes(effective))
     return [
       `${line.id} is kind: research but runs workflow ${effective}: the pane draws ${kindMark({ kind: "research" })} and the line runs ${effective}; without a line or header workflow, an available ${RESEARCH_WORKFLOW} is used`,
     ];
+  if (own === undefined && repo !== null && effective === undefined && found.length > 1)
+    return [
+      `${line.id} is kind: research and ${found.join(", ")} all extend ${RESEARCH_WORKFLOW}: set workflow: on the line or the header; it runs the project's default task workflow`,
+    ];
   if (own === undefined && repo !== null && effective === undefined)
     return [
-      `${line.id} is kind: research but neither ${repo} nor the queue's project has .claude/workflows/${RESEARCH_WORKFLOW}.yaml: it runs the project's default task workflow`,
+      `${line.id} is kind: research but neither ${repo} nor the queue's project has .claude/workflows/${RESEARCH_WORKFLOW}.yaml or a workflow that extends ${RESEARCH_WORKFLOW}: it runs the project's default task workflow`,
     ];
   return [];
 }

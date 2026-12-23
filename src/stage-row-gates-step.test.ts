@@ -9,7 +9,7 @@ import { Loader } from "./loader.js";
 import { chooseModel, chooseStages, withDefaultCodexRows } from "./model-table.js";
 import { parseWorkflowSource } from "./model-table-source.js";
 import { projectModelTable } from "./project-settings.js";
-import { cleanupDir, createTestEngine } from "./test-helpers.js";
+import { cleanupDir, createTestEngine, withCodexRoutes } from "./test-helpers.js";
 import { WorkflowFileSchema } from "./types.js";
 import { runValidate } from "./validate-cli.js";
 
@@ -43,6 +43,19 @@ states:
     terminal: true
 `;
 
+/** A Codex path for the stages a fixture's `codex:` rows name: the load refuses such a row on a stage without one. */
+function routed(source: string): string {
+  if (!source.includes("codex:")) return source;
+  const workflow = parse(source) as Parameters<typeof withCodexRoutes>[0];
+  return stringify({
+    ...workflow,
+    states: withCodexRoutes(workflow, "plan", "execute", "review"),
+  });
+}
+
+/** TABLE without its Codex row, for a project-tier file: an exec route there would need the project's trust. */
+const CLAUDE_TABLE = TABLE.replace(/1-3: \{.*\}/, "1-3: sonnet high");
+
 const WIZARD = `model_table:
   stages:
     execute: { 1-10: opus high }
@@ -64,7 +77,7 @@ function fixture(sources: Record<string, string> = { task: TABLE + STATES }) {
   const instance = createTestEngine({});
   dirs.push(instance.dir);
   for (const [name, source] of Object.entries(sources))
-    fs.writeFileSync(path.join(instance.dir, `${name}.yaml`), `name: ${name}\n${source}`);
+    fs.writeFileSync(path.join(instance.dir, `${name}.yaml`), `name: ${name}\n${routed(source)}`);
   instance.loader.reload();
   return instance;
 }
@@ -107,7 +120,7 @@ describe("stage validation by workflow tier", () => {
 
   it("rejects a YAML execute gap even when the owning project's settings would fill it", () => {
     const { loader, dir: global } = fixture({});
-    const source = TABLE.replace("4-8: opus", "5-8: opus") + STATES;
+    const source = CLAUDE_TABLE.replace("4-8: opus", "5-8: opus") + STATES;
     const { cwd, workflows, file, env } = projectWorkflow(global, source);
     fs.writeFileSync(
       path.join(workflows, "settings.yaml"),
@@ -157,7 +170,7 @@ describe("stage validation by workflow tier", () => {
     async (stage, range, diagnostic) => {
       const { loader, storage, executor, dir: global } = fixture({});
       const source =
-        TABLE.replace(/7-8: opus xhigh\s+9-10: fable xhigh/, "1-10: opus xhigh") +
+        CLAUDE_TABLE.replace(/7-8: opus xhigh\s+9-10: fable xhigh/, "1-10: opus xhigh") +
         STATES.replace("    on_skip: work\n", "");
       const { cwd, workflows, file, env } = projectWorkflow(global, source);
       const settings = path.join(workflows, "settings.local.yaml");
@@ -567,7 +580,10 @@ describe("model table migration", () => {
     const { dir } = fixture({});
     const loader = new Loader(TEMPLATES, dir, null);
     expect(loader.broken()).toEqual([]);
-    const bundled = [...loader.getAll()].filter(([, def]) => def.model_table !== undefined);
+    // research-task was written with ranges: it has no older form to convert from.
+    const bundled = [...loader.getAll()].filter(
+      ([name, def]) => def.model_table !== undefined && name !== "research-task",
+    );
     expect(bundled.map(([name]) => `${name}.yaml`).sort()).toEqual(Object.keys(legacy).sort());
     for (const [file, { model_table: before }] of Object.entries(legacy)) {
       const bundledText = fs.readFileSync(path.join(TEMPLATES, file), "utf8");
@@ -633,7 +649,7 @@ describe("model table migration", () => {
 `;
     fs.writeFileSync(legacy, old);
     const wf = loader.get("task")!;
-    expect(() => projectModelTable(project, "task", wf.model_table!, wf.states)).toThrow(
+    expect(() => projectModelTable(project, "task", wf.model_table!, wf)).toThrow(
       /settings\.json.*wf-validate --convert-model-table/,
     );
     expect(runValidate(["--convert-model-table", legacy], {}, dir).code).toBe(0);
@@ -655,7 +671,7 @@ describe("model table migration", () => {
       local,
       '{"model_table":{"task":{"plan":{"7-8":"opus xhigh","10":"fable high"}}}}\n',
     );
-    const over = projectModelTable(project, "task", wf.model_table!, wf.states);
+    const over = projectModelTable(project, "task", wf.model_table!, wf);
     expect(chooseStages(over, 5, {})).not.toHaveProperty("plan");
     expect(chooseStages(over, 10, {}).plan).toMatchObject({ model: "fable", effort: "high" });
   });

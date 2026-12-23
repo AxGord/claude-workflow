@@ -33,6 +33,7 @@ import { historyGitDir, historyLog } from "./curator-history.js";
 import { shellCommand } from "./posix-shell.js";
 import type { LedgerEntry } from "./ledger.js";
 import { EDIT_KEYS, owedDueLines, type Queue } from "./queue.js";
+import { researchWorkflows } from "./research-workflow.js";
 import {
   type HygieneFill,
   type HygieneViolation,
@@ -256,6 +257,7 @@ const norm = (t: string): string => t.toLowerCase().replace(/\s+/g, " ").trim().
  * A rule whose missing key has one admissible value carries a `fill`.
  * The job's `research_workflow: <name>` names the task workflow a project runs its research lines through: a
  * research line with no workflow passes when `.claude/workflows/<name>.yaml|yml` exists, and so does a line naming it.
+ * Without it, a line passes when the project has one research workflow (`researchWorkflows`), and so does a line naming one.
  */
 export function hygieneFindings(
   queue: Queue,
@@ -269,7 +271,8 @@ export function hygieneFindings(
     ["yaml", "yml"].some(x =>
       fs.existsSync(path.join(project, ".claude", "workflows", `${name}.${x}`)),
     );
-  const research = workflowExists("research-task");
+  const researchNames = researchWorkflows(project);
+  const research = researchNames.length === 1;
   // `research_workflow: <name>`: the project runs its research lines through that task workflow (its own hygiene
   // rules hold the deliverable). A line with no workflow of its own passes when the file exists; a line naming it
   // is no "not a research workflow". Unset: the checks below are the name test and research-task.
@@ -304,7 +307,9 @@ export function hygieneFindings(
     if (open && l.meta.kind === "research") {
       const wf = l.meta.workflow;
       const bad =
-        wf !== undefined ? !wf.includes("research") && wf !== alt : !research && !altExists;
+        wf !== undefined
+          ? !wf.includes("research") && wf !== alt && !researchNames.includes(wf)
+          : !research && !altExists;
       if (bad)
         out.push({
           id: l.id,

@@ -1,0 +1,716 @@
+name: research-task
+description: "One `kind: research` queue line — a child session a cheap DRIVER agent runs for the batch dispatcher: claim → project_prepare [exec: a worktree detached at a pinned commit] → investigate (a read-only Claude or Codex run: report.md, the question check first) → check [exec: the report's shape and asked-for counts] → verify (an independent read-only Claude or Codex run: verify.md, `verdict: OK|FIXES` and `right-question: yes|no`; one fix round at most) → close [exec: the line is done, the worktree removed, the logs kept] → present (`REPORT task=<ID>`: the parent reads the report). No code, no land. A project adopts it with a file that `extends: research-task`: its research lines with no workflow then run that file. Project rules for reading and measuring go into `.claude/workflows/research-notes.md`; a Codex row (`codex:<id>`) on investigate or verify runs that stage through wf-codex, read-only, with a Claude fallback."
+initial: claim
+max_transitions: 100
+
+# The line's `difficulty:` (1..10) → the two agents' models. `execute` is required by the table and only sets the
+# fallback `model` / `effort` of a line without a difficulty; it has no Codex path, so it takes no `codex:` row.
+model_table:
+  stages:
+    execute:
+      1-10: sonnet high
+    investigate:
+      1-6: sonnet high
+      7-10: opus high
+    verify:
+      1-3: sonnet high
+      4-10: opus high
+
+# The task's DRIVER, the same as batch-task's.
+driver:
+  model: haiku
+  effort: medium
+  prompt_ref: task-driver
+
+# Extension points (a heir replaces a state whole and keeps its routes):
+#   project_prepare   — stdout = the worktree path alone (→ context.wt); on_success: investigate_brief, on_error: prepare_failed
+#   investigate_brief — the investigator's brief (context `investigate_brief`); on_success: investigate_executor
+#   verify_brief      — the verifier's brief (context `verify_brief`); on_success: verify_executor
+#   close             — marks the line done; stdout = the parent's instruction sheet; on_success: present
+# Files: <wt>.log/report.md, verify.md, check.txt, pinned.txt, present.md (beside the worktree, kept after cleanup).
+# The agents write /tmp/wf-batch-logs/<ID>/report.md and verify.md (the only paths a read-only agent type writes);
+# the execs file them into <wt>.log.
+states:
+  claim:
+    resets_visits: [investigate_brief, verify_brief, fix_round]
+    prompt: |-
+      Research line session {{session_id}} (dispatcher {{parent_session_id}}), repo {{context.cwd}}. The pick already
+      set the line running. Every `transition` reply IS the next prompt — never call `status` after it.
+      Set these keys on THIS session (session_id {{session_id}}) in the `set` of the ONE `transition`
+      `prepare` below — skip a key the dispatcher already passed to `start` (task {{context.task}}, queue_file
+      {{context.queue_file}}, difficulty {{context.difficulty}}; empty = not passed):
+        task       — the line's ID
+        queue_file — the queue's absolute path (the dispatcher's `queue_file`)
+        difficulty — the line's difficulty column, when it is not `-`: the engine then sets the agents' models from
+                     this workflow's model_table — do not set them yourself
+        model, effort — ONLY when the line has no difficulty: its columns (effort `-` → high)
+      Then `transition({session_id: {{session_id}}, transition: "prepare", set: {<those keys>}})`.
+    transitions:
+      prepare: project_prepare
+
+  project_prepare:
+    type: exec
+    station: false
+    # A worktree detached at the repo's commit of now: every reading in the report is of that commit (pinned.txt).
+    # stdout is the worktree path alone; messages go to stderr.
+    command: |-
+      case "$TASK" in ''|*[!A-Za-z0-9._-]*) echo "refused task id: '$TASK'" >&2; exit 2;; esac
+      repo=$(git rev-parse --show-toplevel) || exit 2
+      root=$(dirname "$repo")/.wt/$(basename "$repo")
+      wt=$root/$TASK
+      if [ -d "$wt" ]; then
+        echo "kept $wt (@ $(git -C "$wt" rev-parse --short HEAD))" >&2
+      else
+        mkdir -p "$root" || exit 1
+        git worktree add -q --detach "$wt" HEAD >&2 || exit 1
+        echo "made $wt detached at $(git rev-parse --short HEAD)" >&2
+      fi
+      mkdir -p "$wt.log" "/tmp/wf-batch-logs/$TASK" || exit 1
+      [ -f "$wt.log/pinned.txt" ] || git -C "$wt" rev-parse HEAD > "$wt.log/pinned.txt" || exit 1
+      printf %s "$wt"
+    env:
+      TASK: "{{context.task}}"
+    timeout: 60000
+    context_set:
+      wt: "{{stdout}}"
+    on_success: investigate_brief
+    on_error: prepare_failed
+
+  prepare_failed:
+    ask: parent
+    prompt: |-
+      The worktree for {{context.task}} was not made (exit {{exit_code}}):
+      {{stderr}}
+      A driver: `context_set` `ask_parent`, hand back NEEDS-PARENT reason=prepare-failed, and take NO transition. Only the
+      parent picks: `retry` (the cause is gone), `release` (back to pending, nothing was made) or `close` with
+      `set: {fail_note: "<the reason, one line>"}`.
+    transitions:
+      retry: project_prepare
+      release: released
+      close: closed
+
+  investigate_brief:
+    type: exec
+    station: false
+    # Every run of the investigator passes here: the first, a repair of the report's shape and the one fix round.
+    max_visits: 4
+    on_exhausted: blocked
+    command: |-
+      case "$TASK" in ''|*[!A-Za-z0-9._-]*) echo "refused task id: '$TASK'" >&2; exit 2;; esac
+      mkdir -p "/tmp/wf-batch-logs/$TASK" && rm -f "/tmp/wf-batch-logs/$TASK/report.md"
+    env:
+      TASK: "{{context.task}}"
+    timeout: 10000
+    context_set:
+      investigate_brief: |-
+        You are the INVESTIGATOR of research line {{context.task}}. The deliverable is a report for a decision, no code.
+        READ-ONLY: change no tracked file and no queue, call no workflow tool (no mcp__plugin_workflow_wf__*), make no
+        commit, spawn no sub-agent. No build and no test run unless your line asks for a measurement by running and the
+        project's notes say how; what you could not run goes under not measured, with the reason.
+        Your line is the entry `id: {{context.task}}` of {{context.queue_file}}: read only that. Its `Report:` sentence, when
+        it has one, is the body of your report; do not widen the scope.
+        When {{project_root}}/.claude/workflows/research-notes.md exists, read it first: the project's own rules for reading
+        and measuring here.
+        The tree is {{context.wt}} at the commit in {{context.wt}}.log/pinned.txt: every number you give is a reading of
+        that commit, named with it.
+        STEP 1, before anything else, the QUESTION CHECK: the user's own words the line quotes, the question as the line
+        asks it, and whether they are the same question. When they are not the same, stop there: the whole report is that
+        one finding (the shape below still applies).
+        Your report, in exactly this order (a script checks the shape):
+          `## Question check` — the FIRST line of the report; the next line `same-question: yes` or `same-question: no`; then
+          the user's words quoted, the question as the line states it, and when they differ what the user's words ask.
+          `## Asks` — one line per count the line asks for by number, `- <what> | section: <its heading text, exact> | count: <N>`
+          (that section then holds a table with exactly N data rows), or the single line `none`.
+          Your findings: the sections the line asks for, each number with what it is a reading of (commit, date, command).
+          `## For the parent` — what the parent places, one item per row, `- <dest> | <exact text or edit>`; dest is one of
+          tool, workflow, skill, instructions, docs, decision, memory. You edit none of it. `none` when there is nothing.
+          `## For the user`, the LAST section, for a reader who has not seen the queue and in no internal vocabulary:
+          `### 1. The answer` (two sentences); `### 2. Question check` (the same question as asked: yes or no);
+          `### 3. Headline numbers` (each with its commit, date and command); `### 4. What would make the answer wrong`;
+          `### 5. The choices` (one line each, then a recommendation with its reason); `### 6. Proposed lines` (a table:
+          id | one sentence | size | expected effect and how it is measured | what is lost if skipped; or the word none).
+        A repair or a fix round: when {{context.wt}}.log/report.md exists it is the earlier report. A file
+        {{context.wt}}.log/check.txt starting `REPORT SHAPE:` lists what is wrong with its shape; line 1 of
+        {{context.wt}}.log/verify.md `verdict: FIXES` is the one fix round: read it whole and answer every item. Write the
+        whole report again; do not redo the reading a shape repair does not need.
+    on_success: investigate_executor
+    on_error: blocked
+
+  investigate_executor:
+    type: exec
+    station: false
+    # A `codex:` row (the line opted in with `executor: codex`) takes the Codex runner; any other row the Agent spawn.
+    command: 'case "$MODEL" in codex:?*) exit 10;; esac'
+    env:
+      MODEL: "{{?context.model_investigate}}"
+    timeout: 10000
+    cases: { "0": investigate, "10": investigate_codex }
+    default: blocked
+
+  investigate:
+    claude_fallback: true
+    full_on_revisit: true
+    prompt: |-
+      Research line {{context.task}}: one read-only investigator answers it in a report. Worktree {{context.wt}}.
+      1. Spawn ONE investigator: Agent, `subagent_type: "workflow:recon"` (read-only, no workflow tools), model
+         {{?context.model_investigate}}, effort {{?context.effort_investigate}} (both empty → {{context.model}},
+         {{context.effort}}); prompt:
+
+           {{context.investigate_brief}}
+           Your report is a FILE: write it, with the Write tool, to /tmp/wf-batch-logs/{{context.task}}/report.md. Your LAST
+           step is ONE SubagentHandback call with ONE line: `REPORT-WRITTEN /tmp/wf-batch-logs/{{context.task}}/report.md`
+           {{rules.reviewer_waits}}
+
+      2. END your turn on this task (the agent has no session to `link_agent` to). On its notification: `done`.
+    transitions:
+      done: check
+
+  investigate_codex:
+    type: exec
+    station: false
+    command: "true"
+    timeout: 10000
+    context_set:
+      codex_stage: investigate
+      codex_model: "{{?context.model_investigate}}"
+      codex_effort: "{{?context.effort_investigate}}"
+      codex_account: "{{?context.accounts_investigate}}"
+      codex_chain: "{{?context.codex_account_chain_investigate}}"
+      codex_brief: |-
+        {{context.investigate_brief}}
+        You run non-interactively and read-only: call no workflow tool, write no file. Wait for every command you start to
+        end. Your ENTIRE final message is the whole report, its first line `## Question check`.
+    on_success: codex_mode
+    on_error: blocked
+
+  check:
+    type: exec
+    # The report's shape and the counts the line asked for, no content judgement. The report's own `## Asks` names what
+    # to count. A failure reruns the investigator, which reads check.txt.
+    command: |-
+      case "$TASK" in ''|*[!A-Za-z0-9._-]*) echo "refused task id: '$TASK'"; exit 2;; esac
+      src="/tmp/wf-batch-logs/$TASK/report.md"
+      mkdir -p "$WT.log" || exit 2
+      if [ ! -s "$src" ]; then
+        printf 'REPORT SHAPE:\n- the investigator wrote no report\n' > "$WT.log/check.txt"
+        cat "$WT.log/check.txt"
+        exit 30
+      fi
+      f="$WT.log/report.md"
+      cp "$src" "$f" || exit 2
+      node -e '
+        const fs = require("fs");
+        const lines = fs.readFileSync(process.argv[1], "utf8").split(/\r?\n/);
+        const errors = [];
+        const next = (i) => { while (i < lines.length && lines[i].trim() === "") i++; return i; };
+        const heading = (l) => /^(#{2,3}) +(.*\S) *$/.exec(l);
+        // the section starting at the heading line index: up to the next heading of the same or a higher level
+        const sectionEnd = (i) => {
+          const lvl = heading(lines[i])[1].length;
+          for (let j = i + 1; j < lines.length; j++) { const h = heading(lines[j]); if (h && h[1].length <= lvl) return j; }
+          return lines.length;
+        };
+        const find = (level, text) => lines.findIndex((l) => { const h = heading(l); return h && h[1].length === level && h[2] === text; });
+        const first = next(0);
+        if (lines[first] !== "## Question check") errors.push("the first non-blank line must be exactly: ## Question check");
+        else if (!/^same-question: (yes|no)\b/.test(lines[next(first + 1)] || "")) errors.push("the line after `## Question check` must start: same-question: yes|no");
+        const asksAt = find(2, "Asks"), parentAt = find(2, "For the parent"), userAt = find(2, "For the user");
+        if (asksAt < 0) errors.push("no `## Asks` section");
+        if (parentAt < 0) errors.push("no `## For the parent` section");
+        if (userAt < 0) errors.push("no `## For the user` section");
+        if (userAt >= 0) {
+          if (parentAt > userAt) errors.push("`## For the parent` must come before `## For the user`");
+          if (asksAt > parentAt && parentAt >= 0) errors.push("`## Asks` must come before `## For the parent`");
+          const end = sectionEnd(userAt);
+          if (end !== lines.length) errors.push("`## For the user` must be the last section");
+          let at = userAt;
+          for (let n = 1; n <= 6; n++) {
+            let k = -1;
+            for (let j = at + 1; j < end; j++) if (lines[j].startsWith("### " + n + ".")) { k = j; break; }
+            if (k < 0) { errors.push("`## For the user` has no `### " + n + ".` in order"); break; }
+            at = k;
+          }
+        }
+        if (asksAt >= 0) {
+          const body = lines.slice(asksAt + 1, sectionEnd(asksAt)).map((l) => l.trim()).filter((l) => l !== "");
+          if (body.length === 0) errors.push("`## Asks` is empty: one line per count, or `none`");
+          else if (!(body.length === 1 && body[0] === "none")) for (const l of body) {
+            const m = /^- .*\| *section: *(.+?) *\| *count: *(\d+) *$/.exec(l);
+            if (!m) { errors.push("bad `## Asks` line: " + l); continue; }
+            const want = Number(m[2]);
+            const at = lines.findIndex((x) => { const h = heading(x); return h && h[2] === m[1]; });
+            if (at < 0) { errors.push("`## Asks` names a section that does not exist: " + m[1]); continue; }
+            const rows = lines.slice(at + 1, sectionEnd(at)).filter((x) => x.trimStart().startsWith("|"));
+            const data = Math.max(0, rows.length - (rows.length >= 2 && /^[\s|:-]+$/.test(rows[1]) ? 2 : 1));
+            if (data !== want) errors.push("`" + m[1] + "`: the line asks for " + want + " rows, the table has " + data);
+          }
+        }
+        if (errors.length) { console.log("REPORT SHAPE:\n- " + errors.join("\n- ")); process.exit(1); }
+        console.log("report shape OK: " + process.argv[1]);
+      ' "$f" > "$WT.log/check.txt"
+      rc=$?
+      cat "$WT.log/check.txt"
+      [ "$rc" = 0 ] || exit 30
+    env:
+      TASK: "{{context.task}}"
+      WT: "{{context.wt}}"
+    timeout: 30000
+    cases: { "0": verify_brief, "30": investigate_brief }
+    default: blocked
+
+  verify_brief:
+    type: exec
+    station: false
+    max_visits: 3
+    on_exhausted: blocked
+    command: |-
+      case "$TASK" in ''|*[!A-Za-z0-9._-]*) echo "refused task id: '$TASK'" >&2; exit 2;; esac
+      mkdir -p "/tmp/wf-batch-logs/$TASK" && rm -f "/tmp/wf-batch-logs/$TASK/verify.md"
+    env:
+      TASK: "{{context.task}}"
+    timeout: 10000
+    context_set:
+      verify_brief: |-
+        You are the VERIFIER of research line {{context.task}}, independent of the investigator who wrote the report.
+        READ-ONLY: change no tracked file and no queue, call no workflow tool (no mcp__plugin_workflow_wf__*), no build, no
+        test run, no commit, no sub-agent.
+        Read: your line (the entry `id: {{context.task}}` of {{context.queue_file}}), {{context.wt}}.log/report.md whole,
+        {{context.wt}}.log/verify.md when it exists (your earlier list: the report must answer it), and
+        {{project_root}}/.claude/workflows/research-notes.md when it exists (the project's rules).
+        The data is the tree {{context.wt}} at the commit in {{context.wt}}.log/pinned.txt.
+        Required, each with what you ran and what it showed:
+          1. Re-derive at least one headline number yourself; state the report's number and yours; a disagreement is a finding.
+          2. One candidate search WIDER than the investigator's: name the search the report ran, run one that covers a shape
+             it excluded, list what it finds that the report misses. Say what you ran when it finds nothing.
+          3. Reconcile the counts the report states against each other (totals against rows; `## Asks` against its table).
+          4. The right question: do the user's words the line quotes ask what the report answers? An answer to a different
+             question is a finding even when every number is right.
+          5. Read `## For the user`: can a reader decide from it alone, and does the body support each claim in it.
+        Your verify text: line 1 exactly `verdict: OK` or `verdict: FIXES`; line 2 `right-question: yes` or
+        `right-question: no`; then `## Re-derived`, `## Wider search`, `## Counts`, `## Question`, and for FIXES `## Fixes`
+        (numbered, each: the part of the report, what is wrong, what fixes it).
+    on_success: verify_executor
+    on_error: blocked
+
+  verify_executor:
+    type: exec
+    station: false
+    command: 'case "$MODEL" in codex:?*) exit 10;; esac'
+    env:
+      MODEL: "{{?context.model_verify}}"
+    timeout: 10000
+    cases: { "0": verify, "10": verify_codex }
+    default: blocked
+
+  verify:
+    claude_fallback: true
+    full_on_revisit: true
+    prompt: |-
+      Research line {{context.task}}: the report has the required shape. One independent read-only verifier reads it.
+      1. Spawn ONE verifier: Agent, `subagent_type: "workflow:reviewer"` (read-only, no workflow tools), model
+         {{?context.model_verify}}, effort {{?context.effort_verify}} (both empty → {{context.model}},
+         {{context.effort}}); prompt:
+
+           {{context.verify_brief}}
+           Your verify text is a FILE: write it, with the Write tool, to /tmp/wf-batch-logs/{{context.task}}/verify.md. Your
+           LAST step is ONE SubagentHandback call with ONE line: `VERDICT <OK|FIXES> verify=/tmp/wf-batch-logs/{{context.task}}/verify.md`
+           {{rules.reviewer_waits}}
+
+      2. END your turn on this task. On its notification: `done` — the engine reads the file, never the agent's line.
+    transitions:
+      done: verify_end
+
+  verify_codex:
+    type: exec
+    station: false
+    command: "true"
+    timeout: 10000
+    context_set:
+      codex_stage: verify
+      codex_model: "{{?context.model_verify}}"
+      codex_effort: "{{?context.effort_verify}}"
+      codex_account: "{{?context.accounts_verify}}"
+      codex_chain: "{{?context.codex_account_chain_verify}}"
+      codex_brief: |-
+        {{context.verify_brief}}
+        You run non-interactively and read-only: call no workflow tool, write no file. Wait for every command you start to
+        end. Your ENTIRE final message is the verify text, its line 1 `verdict: OK` or `verdict: FIXES`.
+    on_success: codex_mode
+    on_error: blocked
+
+  verify_end:
+    type: exec
+    station: false
+    # The verdict is read from the verifier's file. A missing or unreadable one reruns the verifier.
+    command: |-
+      case "$TASK" in ''|*[!A-Za-z0-9._-]*) echo "refused task id: '$TASK'"; exit 2;; esac
+      src="/tmp/wf-batch-logs/$TASK/verify.md"
+      [ -s "$src" ] || { echo "no $src: the verifier wrote nothing"; exit 30; }
+      h=$(head -1 "$src" | tr -d '\r')
+      case "$h" in "verdict: OK"|"verdict: FIXES") ;; *) echo "line 1 of $src is not 'verdict: OK' or 'verdict: FIXES': $h"; exit 30;; esac
+      q=$(sed -n 2p "$src" | tr -d '\r')
+      case "$q" in "right-question: yes"|"right-question: no") ;; *) echo "line 2 of $src is not 'right-question: yes' or 'right-question: no': $q"; exit 30;; esac
+      cp "$src" "$WT.log/verify.md" || exit 2
+      echo "$h ($WT.log/verify.md)"
+      [ "$h" = "verdict: OK" ] || exit 10
+    env:
+      TASK: "{{context.task}}"
+      WT: "{{context.wt}}"
+    timeout: 10000
+    cases: { "0": close, "10": fix_round, "30": verify_brief }
+    default: blocked
+
+  fix_round:
+    type: exec
+    station: false
+    # At most one fix round: a second FIXES goes on to `close` and is relayed beside the report.
+    max_visits: 1
+    on_exhausted: close
+    command: "true"
+    on_success: investigate_brief
+    on_error: blocked
+
+  close:
+    type: exec
+    # The line is done before the user answers: what is proposed stays in the report. The mark, then the parent's
+    # instruction sheet, then the worktree (kept when not clean). The logs beside it stay. stdout = present.md.
+    command: |-
+      case "$TASK" in ''|*[!A-Za-z0-9._-]*) echo "refused task id: '$TASK'" >&2; exit 2;; esac
+      case "$WT" in /*/"$TASK"|?:*/"$TASK") ;; *) echo "refused worktree path: '$WT'" >&2; exit 2;; esac
+      [ -s "$WT.log/report.md" ] || { echo "no report at $WT.log/report.md: nothing closed" >&2; exit 2; }
+      verdict=$(head -2 "$WT.log/verify.md" 2>/dev/null | tr '\r\n' '  ')
+      [ -n "$verdict" ] || verdict="no verifier verdict"
+      p="$WT.log/present.md"
+      {
+        printf '# Research line %s: what the parent does\n\n' "$TASK"
+        printf 'Report: %s.log/report.md (pinned commit in pinned.txt beside it). Verifier: %s.log/verify.md, %s\n\n' "$WT" "$WT" "$verdict"
+        printf '1. Tell the user, from the report'"'"'s `## For the user`: the answer, what would make it wrong, the choices with the recommendation, and the proposed lines. Nothing proposed is queued before the user answers. A second `verdict: FIXES` is said beside what would make it wrong.\n'
+        printf '2. Place the rows of the report'"'"'s `## For the parent`.\n'
+        printf '3. Lines with `after: %s` are admissible now: re-check any the report changes.\n' "$TASK"
+      } > "$p" || exit 1
+      # a re-run (a retry, a restart) finds the line already done: that is not a failure
+      out=$("$WF_PLUGIN_ROOT/scripts/wf-queue" "$QUEUE" --done "$TASK" --note "research report: $verdict; $WT.log/report.md" 2>&1) ||
+        case "$out" in *"$TASK is done, expected"*) ;; *) printf '%s\n' "$out" >&2; exit 3;; esac
+      if [ -d "$WT" ]; then
+        dirty=$(git -C "$WT" status --porcelain)
+        if [ -z "$dirty" ]; then git worktree remove --force "$WT" >&2 || echo "worktree $WT not removed" >&2
+        else echo "kept $WT: not clean" >&2; echo "$dirty" | head -5 >&2; fi
+      fi
+      git worktree prune
+      printf %s "$p"
+    env:
+      TASK: "{{context.task}}"
+      WT: "{{context.wt}}"
+      QUEUE: "{{context.queue_file}}"
+    timeout: 120000
+    context_set:
+      present: "{{stdout}}"
+    on_success: present
+    on_error: close_failed
+
+  close_failed:
+    ask: parent
+    prompt: |-
+      Closing {{context.task}} failed (exit {{exit_code}}):
+      {{stdout}}
+      {{stderr}}
+      A driver: `context_set` `ask_parent`, hand back NEEDS-PARENT reason=research-close-failed see={{context.wt}}.log, and take
+      NO transition. Only the parent picks: `retry`, or `close` with `set: {fail_note: "<the reason, one line>"}`.
+    transitions:
+      retry: close
+      close: closed
+
+  present:
+    prompt: |-
+      The research line {{context.task}} is done and its report is kept; the parent's sheet is {{context.present}}.
+      Do this in order, each its own call: `context_set` the key `report_line` on THIS session to EXACTLY the line below (the
+      engine records it for the parent), transition `done`, then SubagentHandback with the same one line (nothing is asked
+      of the parent, and the dispatcher frees the slot itself):
+      REPORT task={{context.task}} session={{session_id}} see={{context.present}}
+    transitions:
+      done: presented
+
+  # The Codex run of a stage: batch-task's runner (wf-codex, its account chain, limit wait and Claude fallback), as a
+  # read-only agent type, the run's final message being the deliverable.
+  codex_mode:
+    type: exec
+    station: false
+    recheck_on_resume: true
+    command: |-
+      mode=$("$WF_PLUGIN_ROOT/scripts/wf-codex" --failure-mode --cwd "$PROJECT") || { echo "wf-codex --failure-mode failed (exit $?)" >&2; exit 1; }
+      case "$mode" in claude) exit 0;; wait) exit 10;; *) echo "Unknown Codex failure mode '$mode' (claude or wait expected)" >&2; exit 1;; esac
+    env:
+      PROJECT: "{{project_root}}"
+    cases:
+      "0": codex_run
+      "10": codex_run_wait
+    default: blocked
+
+  codex_run:
+    type: exec
+    station: false
+    command: &codex_launch |-
+      mkdir -p "$WT".log || { echo "Cannot create the log directory $WT.log" >&2; exit 1; }
+      last="$WT.log/codex-$S.last.md"
+      result="$RUNS.result.json"
+      rm -f "$last" "$result"
+      set --
+      case "$S" in
+        investigate) set -- --agent-type workflow:recon;;
+        verify) set -- --agent-type workflow:reviewer;;
+        *) echo "unknown Codex stage '$S'" >&2; exit 1;;
+      esac
+      if [ -n "$CHAIN" ]; then set -- --chain "$CHAIN" "$@"; else set -- --account "$A" --model "$M" --effort "$E" "$@"; fi
+      out=$("$WF_PLUGIN_ROOT/scripts/wf-codex" "$@" --cwd "$WT" --add-dir "$WT.log" --prompt "$BRIEF" --result "$result" --last-message "$last" 2>"$RUNS.err")
+      rc=$?
+      cat "$RUNS.err" >&2
+      sed -n '/^wf-codex: codex:/p' "$RUNS.err" >> "$RUNS" || { echo "Cannot append to the run record $RUNS" >&2; exit 1; }
+      # Emit context on a successful wrapper exit, even when the CLI failed.
+      if [ "$rc" = 0 ] && [ ! -s "$last" ]; then rc=77; fi
+      case "$out" in ''|*[!0-9]*) out=0;; esac
+      node -e '
+        const [file, stage, status, stdout] = process.argv.slice(1);
+        const fs = require("node:fs");
+        const runs = file.slice(0, -".result.json".length);
+        const result = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
+        const ran = result.account ? result.model + "@" + result.account : "unlaunched";
+        const tokens = result.tokens?.total ?? Number(stdout);
+        const report = result.limit_answers ?? [];
+        const reset = result.all_accounts_limited && report.every(a => a.resets_at) ? (result.limit?.resets_at ?? "") : "";
+        const retry = !result.all_accounts_limited ? "some entries did not report a limit" : reset ? "retry " + reset : "no reset reported";
+        const wait = status === "76" ? "codex limit wait: " + stage + " — " + report.map(a => a.account + " " + (a.resets_at ?? "reset not reported") + (a.reason?.includes("workspace_member_credits_depleted") ? ": workspace_member_credits_depleted" : "")).join(", ") + "; " + retry : "";
+        fs.appendFileSync(runs, stage + " " + ran + " tokens=" + tokens + " exit=" + status + "\n");
+        const total = [...fs.readFileSync(runs, "utf8").matchAll(/ tokens=(\d+) exit=/g)].reduce((sum, m) => sum + Number(m[1]), 0);
+        console.log([status, total, result.account ?? "", result.model ?? "", reset, wait].join("\n"));
+      ' "$result" "$S" "$rc" "$out"
+    env: &codex_env
+      A: "{{context.codex_account}}"
+      CHAIN: "{{context.codex_chain}}"
+      M: "{{context.codex_model}}"
+      E: "{{context.codex_effort}}"
+      S: "{{context.codex_stage}}"
+      WT: "{{context.wt}}"
+      BRIEF: "{{context.codex_brief}}"
+      RUNS: "{{context.wt}}.log/codex-runs-{{session_id}}.txt"
+    timeout: 10800000
+    context_set: &codex_result_keys
+      codex_status: "{{stdout_lines.0}}"
+      tokens_codex: "{{stdout_lines.1}}"
+      codex_ran_stage: "{{context.codex_stage}}"
+      codex_ran_account: "{{stdout_lines.2}}"
+      codex_ran_model: "{{stdout_lines.3}}"
+      codex_retry_at: "{{stdout_lines.4}}"
+      codex_limit_wait: "{{stdout_lines.5}}"
+    on_success: codex_result
+    on_error: codex_failure
+    on_timeout: codex_failure
+
+  codex_run_wait:
+    type: exec
+    station: false
+    command: *codex_launch
+    env: *codex_env
+    # wf-codex bounds the wait and run of each account attempt in wait mode.
+    timeout: 2147483647
+    context_set: *codex_result_keys
+    on_success: codex_result
+    on_error: codex_failure
+    on_timeout: codex_failure
+
+  codex_result:
+    type: exec
+    station: false
+    command: |-
+      case "$RC" in
+        76) exit 76;;
+        0) case "$S" in investigate) exit 14;; verify) exit 15;; esac;;
+        *) echo "Codex $S ended with exit $RC. See $LOG." >&2; exit 1;;
+      esac
+      echo "unknown Codex stage '$S'" >&2; exit 1
+    env:
+      S: "{{context.codex_stage}}"
+      RC: "{{context.codex_status}}"
+      LOG: "{{context.wt}}.log/codex-runs-{{session_id}}.txt"
+    cases:
+      "14": investigate_codex_end
+      "15": verify_codex_end
+      "76": codex_limit_mode
+    default: codex_failure
+
+  investigate_codex_end:
+    type: exec
+    station: false
+    # The Codex run is read-only: its final message, from the report's first heading on, is filed where the Claude
+    # investigator writes.
+    command: |-
+      dest="/tmp/wf-batch-logs/$TASK/report.md"
+      mkdir -p "$(dirname "$dest")" && sed -n '/^## Question check/,$p' "$WT.log/codex-investigate.last.md" > "$dest"
+    env:
+      TASK: "{{context.task}}"
+      WT: "{{context.wt}}"
+    timeout: 10000
+    on_success: check
+    on_error: codex_failure
+
+  verify_codex_end:
+    type: exec
+    station: false
+    command: |-
+      dest="/tmp/wf-batch-logs/$TASK/verify.md"
+      mkdir -p "$(dirname "$dest")" && sed -n '/^verdict: /,$p' "$WT.log/codex-verify.last.md" > "$dest"
+    env:
+      TASK: "{{context.task}}"
+      WT: "{{context.wt}}"
+    timeout: 10000
+    on_success: verify_end
+    on_error: codex_failure
+
+  codex_limit_mode:
+    type: exec
+    station: false
+    recheck_on_resume: true
+    command: |-
+      mode=$("$WF_PLUGIN_ROOT/scripts/wf-codex" --failure-mode --cwd "$PROJECT") || { echo "wf-codex --failure-mode failed (exit $?)" >&2; exit 1; }
+      case "$mode" in wait) exit 10;; claude) exit 0;; *) echo "Unknown Codex failure mode '$mode' (claude or wait expected)" >&2; exit 1;; esac
+    env:
+      PROJECT: "{{project_root}}"
+    cases: { "0": codex_failure, "10": codex_wait }
+    default: blocked
+
+  codex_wait:
+    type: exec
+    station: false
+    command: |-
+      case "$LIMIT_WAIT" in
+        *workspace_member_credits_depleted*)
+          plan=$(node "$WF_PLUGIN_ROOT/scripts/codex-wait-plan.mjs" "$RUNS" "$LIMIT_WAIT") || exit 1
+          weekly_plan=$(node "$WF_PLUGIN_ROOT/scripts/codex-wait-plan.mjs" "$RUNS" "$LIMIT_WAIT" weekly) || exit 1
+          set -- $weekly_plan
+          weekly=${1:-}
+          set -- $plan
+          target=${1:-}
+          kind=${2:-}
+          if [ -n "$RESET" ]; then
+            earlier=$(node -p 'const r = Date.parse(process.argv[1]), t = Date.parse(process.argv[2]); Number.isFinite(r) && r > Date.now() && (!Number.isFinite(t) || r < t) ? "yes" : ""' "$RESET" "$target") || exit 1
+            if [ -n "$earlier" ]; then target=$RESET; kind=; fi
+          fi
+          if [ -z "$target" ]; then
+            target=$(node -p 'new Date(Date.now() + 18000000).toISOString()') || exit 1
+          fi
+          printf '%s; next probe or retry %s\n' "$LIMIT_WAIT" "$target"
+          while :; do
+            "$WF_PLUGIN_ROOT/scripts/wf-codex" --wait-reset "$target" || exit 1
+            if [ -n "$CHAIN" ]; then set -- --chain "$CHAIN"; else set -- --account "$A" --model "$M" --effort "$E"; fi
+            "$WF_PLUGIN_ROOT/scripts/wf-codex" "$@" --cwd "$WT" --prompt 'Reply OK.' >/dev/null
+            rc=$?
+            [ "$rc" = 0 ] && exit 0
+            [ "$rc" = 76 ] || exit "$rc"
+            if [ "$kind" = weekly ]; then
+              printf 'Codex billing stop suspected after weekly reset: %s\n' "$LIMIT_WAIT" >&2
+              exit 1
+            fi
+            kind=
+            target=$(node -p 'new Date(Date.now() + 18000000).toISOString()') || exit 1
+            if [ -n "$weekly" ]; then
+              earlier=$(node -p 'Date.parse(process.argv[1]) <= Date.parse(process.argv[2]) ? "yes" : ""' "$weekly" "$target") || exit 1
+              if [ -n "$earlier" ]; then target=$weekly; kind=weekly; fi
+            fi
+          done;;
+      esac
+      notice_interval=1800000
+      case "$LIMIT_WAIT" in *workspace_member_credits_depleted*) notice_interval=18000000;; esac
+      next_notice=$(node -p 'const r = Date.parse(process.argv[1]); const p = Date.now() + Number(process.argv[2]); new Date(Number.isFinite(r) && r < p ? r : p).toISOString()' "$RESET" "$notice_interval") || exit 1
+      printf '%s; next probe or retry %s\n' "$LIMIT_WAIT" "$next_notice"
+      case "$LIMIT_WAIT" in *'some entries did not report a limit') exit 1;; esac
+      if [ -z "$LIMIT_WAIT" ]; then exit 0; fi
+      if [ -n "$RESET" ]; then exec "$WF_PLUGIN_ROOT/scripts/wf-codex" --wait-reset "$RESET"; fi
+      if [ -n "$CHAIN" ]; then set -- --chain "$CHAIN"; else set -- --account "$A" --model "$M" --effort "$E"; fi
+      interval=1800000
+      case "$LIMIT_WAIT" in *workspace_member_credits_depleted*) interval=18000000;; esac
+      while :; do
+        next=$(node -p 'new Date(Date.now() + Number(process.argv[1])).toISOString()' "$interval") || exit 1
+        "$WF_PLUGIN_ROOT/scripts/wf-codex" --wait-reset "$next" || exit 1
+        "$WF_PLUGIN_ROOT/scripts/wf-codex" "$@" --cwd "$WT" --prompt 'Reply OK.' >/dev/null
+        rc=$?
+        [ "$rc" = 0 ] && exit 0
+        [ "$rc" = 76 ] || exit "$rc"
+      done
+    env:
+      A: "{{context.codex_account}}"
+      CHAIN: "{{context.codex_chain}}"
+      M: "{{context.codex_model}}"
+      E: "{{context.codex_effort}}"
+      WT: "{{context.wt}}"
+      RESET: "{{context.codex_retry_at}}"
+      LIMIT_WAIT: "{{context.codex_limit_wait}}"
+      RUNS: "{{context.wt}}.log/codex-runs-{{session_id}}.txt"
+    timeout: 2147483647
+    context_set:
+      codex_retry_at: ""
+      codex_limit_wait: ""
+    on_success: codex_mode
+    on_error: blocked
+    on_timeout: codex_wait
+
+  codex_failure:
+    type: exec
+    station: false
+    recheck_on_resume: true
+    # A failed or limited run falls back to the Claude spawn of its stage, unless the project says `wait`.
+    command: |-
+      printf '%s\n' "$LIMIT_WAIT" "$OUT" "$ERR" >&2
+      if [ -f "$LOG.err" ]; then tail -c 4096 "$LOG.err" >&2; fi
+      mode=$("$WF_PLUGIN_ROOT/scripts/wf-codex" --failure-mode --cwd "$PROJECT") || { echo "wf-codex --failure-mode failed (exit $?)" >&2; exit 1; }
+      [ "$mode" = claude ] || { echo "Codex $S blocked. See $LOG." >&2; exit 1; }
+      case "$S" in investigate) exit 10;; verify) exit 11;; *) echo "Codex stage '$S' has no fallback route" >&2; exit 1;; esac
+    env:
+      S: "{{context.codex_stage}}"
+      PROJECT: "{{project_root}}"
+      LOG: "{{context.wt}}.log/codex-runs-{{session_id}}.txt"
+      LIMIT_WAIT: "{{context.codex_limit_wait}}"
+      OUT: "{{stdout}}"
+      ERR: "{{stderr}}"
+    cases: { "10": investigate, "11": verify }
+    default: blocked
+
+  blocked:
+    ask: parent
+    prompt: |-
+      The research line {{context.task}} could not produce a checked report (a stage ran out of tries or cannot run). Keep
+      the worktree {{context.wt}} and {{context.wt}}.log.
+      {{stdout}}
+      {{stderr}}
+      A driver: `context_set` `ask_parent`, hand back NEEDS-PARENT reason=research-blocked see={{context.wt}}.log, and take NO
+      transition. Only the parent picks: `retry` (from the claim, the tries counted again), `close` or `stop`, each of the
+      last two with `set: {fail_note: "<the reason, one line>"}`.
+    transitions:
+      retry: claim
+      close: closed
+      stop: stopped
+
+  presented:
+    terminal: true
+    outcome: complete
+    prompt: "Research line {{context.task}} presented: hand back the REPORT line from the previous step and stop; the dispatcher frees the slot."
+
+  closed:
+    terminal: true
+    outcome: complete
+    # The engine fails a still-running line owned by this session.
+    queue_mark: failed
+    prompt: "Research line {{context.task}} closed without a report. A driver: reply with your last line (CLOSED …) and stop — the dispatcher's session is not yours. The dispatcher itself (no driver): in {{parent_session_id}} transition `slot_free`."
+
+  released:
+    terminal: true
+    outcome: complete
+    queue_mark: released
+    prompt: "Research line {{context.task}} ended before any work. A driver: reply with your last line (CLOSED …) and stop. The dispatcher itself (no driver): in {{parent_session_id}} transition `slot_free`."
+
+  stopped:
+    terminal: true
+    outcome: fail
+    queue_mark: failed
+    prompt: |-
+      Research line {{context.task}} STOPPED. A driver: reply with the last line `CLOSED task=<ID> reason=stopped: <the reason,
+      one line> lessons=none see=state stopped` and stop — the dispatcher's session is not yours. The dispatcher itself (no
+      driver): in {{parent_session_id}} transition `stop`.

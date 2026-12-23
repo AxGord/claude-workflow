@@ -9,7 +9,7 @@ import {
   projectLocalSettingsPath,
   projectModelTable,
 } from "./project-settings.js";
-import { cleanupDir, createTestEngine, isolatePoolDir } from "./test-helpers.js";
+import { cleanupDir, createTestEngine, isolatePoolDir, withCodexRoutes } from "./test-helpers.js";
 import { ModelRangesSchema, ModelTableObjectSchema } from "./types.js";
 
 // Use an isolated test pool.
@@ -71,6 +71,9 @@ const TASK = {
   },
 };
 
+/** TASK with a Codex path for its review stage, which the `codex:` settings rows below name. */
+const ROUTED = { ...TASK, states: withCodexRoutes(TASK, "review") };
+
 describe("project settings: the local layer", () => {
   it("merges settings.local.yaml over settings.yaml: objects key by key, a scalar replaced", () => {
     const dir = project(
@@ -125,17 +128,17 @@ describe("project settings: model_table overrides", () => {
     const dir = project(undefined, {
       model_table: { task: { review: CODEX }, other: { plan: CODEX } },
     });
-    const table = projectModelTable(dir, "task", TABLE, TASK.states);
+    const table = projectModelTable(dir, "task", TABLE, ROUTED);
     expect(table.stages?.review).toEqual(CODEX_ROWS);
     expect(table.stages?.execute).toEqual(TABLE.stages?.execute);
-    expect(projectModelTable(dir, "unnamed", TABLE, TASK.states)).toBe(TABLE);
-    expect(projectModelTable(project(), "task", TABLE, TASK.states)).toBe(TABLE);
+    expect(projectModelTable(dir, "unnamed", TABLE, TASK)).toBe(TABLE);
+    expect(projectModelTable(project(), "task", TABLE, TASK)).toBe(TABLE);
   });
 
   it("refuses an override the table checks refuse, naming the settings", () => {
     const noAccount = { "1-10": "codex:gpt-5 high" };
     const dir = project(undefined, { model_table: { task: { review: noAccount } } });
-    expect(() => projectModelTable(dir, "task", TABLE, TASK.states)).toThrow(
+    expect(() => projectModelTable(dir, "task", TABLE, TASK)).toThrow(
       /settings\.local\.yaml.*model_table\.task.*needs account/,
     );
     const short = project(undefined, {
@@ -143,8 +146,8 @@ describe("project settings: model_table overrides", () => {
     });
     expect(() =>
       projectModelTable(short, "task", TABLE, {
-        ...TASK.states,
-        work: { prompt: "{{context.model_plan}}" },
+        ...TASK,
+        states: { ...TASK.states, work: { prompt: "{{context.model_plan}}" } },
       }),
     ).toThrow(/needs on_skip/);
   });
@@ -152,13 +155,13 @@ describe("project settings: model_table overrides", () => {
   it("refuses an undeclared stage even when a state reads it, naming the file the rows came from", () => {
     const rows = { "1-10": "opus high" };
     const local = project(undefined, { model_table: { task: { reveiw: rows } } });
-    expect(() => projectModelTable(local, "task", TABLE, TASK.states)).toThrow(
+    expect(() => projectModelTable(local, "task", TABLE, TASK)).toThrow(
       /settings\.local\.yaml: model_table\.task: stage "reveiw" is not a stage/,
     );
     const shared = project({ model_table: { task: { reveiw: rows } } });
     const err = (() => {
       try {
-        projectModelTable(shared, "task", TABLE, TASK.states);
+        projectModelTable(shared, "task", TABLE, TASK);
       } catch (e) {
         return (e as Error).message;
       }
@@ -175,7 +178,7 @@ describe("project settings: model_table overrides", () => {
         project(undefined, { model_table: { task: { fix: rows } } }),
         "task",
         TABLE,
-        reads,
+        { ...TASK, states: reads },
       ),
     ).toThrow(/stage "fix" is not a stage/);
   });
@@ -203,7 +206,7 @@ describe("project settings: model_table overrides", () => {
         task: { review: CODEX, plan: { "1-10": "haiku low" } },
       },
     });
-    const { engine, storage } = createTestEngine({ task: TASK });
+    const { engine, storage } = createTestEngine({ task: ROUTED });
 
     const local = await engine.start("task", undefined, undefined, dir);
     await engine.setContext(local.sessionId, "difficulty", 3);

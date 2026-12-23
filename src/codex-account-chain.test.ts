@@ -11,7 +11,7 @@ import {
   projectDefaultCodexAccounts,
   projectModelTable,
 } from "./project-settings.js";
-import { cleanupDir, createTestEngine, isolatePoolDir } from "./test-helpers.js";
+import { cleanupDir, createTestEngine, isolatePoolDir, withCodexRoutes } from "./test-helpers.js";
 import { ModelTableObjectSchema, accountChain, type ModelTable } from "./types.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -115,7 +115,13 @@ describe("an account chain in the settings and the rows", () => {
       root,
       "task",
       { stages: { execute: [{ from: 1, upto: 10, model: "sonnet", effort: "high" }] } },
-      { s: { prompt: "{{context.model_execute}}" } },
+      {
+        initial: "s",
+        states: withCodexRoutes(
+          { initial: "s", states: { s: { prompt: "{{context.model_execute}}" } } },
+          "execute",
+        ),
+      },
     );
     expect(merged.stages.execute[0].account).toEqual(["w1", "w2"]);
   });
@@ -172,12 +178,18 @@ describe("the engine resolves each stage independently of past limits", () => {
       task: {
         initial: "work",
         model_table: SOURCE,
-        states: {
-          work: { prompt: "{{context.account_execute}}", transitions: { next: "again" } },
-          again: { prompt: "{{context.account_execute}}", transitions: { next: "last" } },
-          last: { prompt: "{{context.account_execute}}", transitions: { done: "end" } },
-          end: { terminal: true, outcome: "complete" },
-        },
+        states: withCodexRoutes(
+          {
+            initial: "work",
+            states: {
+              work: { prompt: "{{context.account_execute}}", transitions: { next: "again" } },
+              again: { prompt: "{{context.account_execute}}", transitions: { next: "last" } },
+              last: { prompt: "{{context.account_execute}}", transitions: { done: "end" } },
+              end: { terminal: true, outcome: "complete" },
+            },
+          },
+          "execute",
+        ),
       },
     });
     dirs.push(dir);
