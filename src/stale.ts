@@ -49,6 +49,22 @@ export function activeParents(sessions: readonly SessionState[]): Set<string> {
   return parents;
 }
 
+/** When the last ended child of session `parent` was written, which its end is; undefined without one. */
+export function childEndedAt(
+  sessions: readonly SessionState[],
+  parent: string,
+): string | undefined {
+  let latest: string | undefined;
+  for (const s of sessions)
+    if (
+      s.parent_session_id === parent &&
+      !(s.stack?.length > 0) &&
+      (latest === undefined || Date.parse(s.updated_at) > Date.parse(latest))
+    )
+      latest = s.updated_at;
+  return latest;
+}
+
 /**
  * Whether `session`, sitting in `state`, is STALE at `now`. Never: an ended or suspended session
  * (suspension is its own mark), one with an active child (it waits for its children, each judged on
@@ -56,7 +72,8 @@ export function activeParents(sessions: readonly SessionState[]): Set<string> {
  * wait at it), a terminal state or `stale_after: 0`, and a `resource:` / `fanout:` exec waiting for its
  * pool lease (before its run began, or marked `pool_starved`) while the owning process is alive — the
  * wait is the pool's, reported as POOL STARVED. The clock runs from the session's last write, or from
- * the start of the state's run when that is later (`running_exec`, else `pending_action.run_at`).
+ * the start of the state's run when that is later (`running_exec`, else `pending_action.run_at`),
+ * or from `childEnded` (`childEndedAt`) when that is later still: the wait on a child is no silence.
  */
 export function staleness(
   session: SessionState,
@@ -64,6 +81,7 @@ export function staleness(
   parents: ReadonlySet<string>,
   now: number,
   ownerAlive: boolean,
+  childEnded?: string,
 ): Staleness | undefined {
   if (session.stack.length === 0 || session.suspended_at || parents.has(session.session_id))
     return undefined;
@@ -81,10 +99,9 @@ export function staleness(
   const waits =
     (run === undefined && here(session.pending_action) !== undefined) || !!session.pool_starved;
   if (leased && waits && ownerAlive) return undefined;
-  const since =
-    run !== undefined && Date.parse(run) > Date.parse(session.updated_at)
-      ? run
-      : session.updated_at;
+  let since = session.updated_at;
+  for (const later of [run, childEnded])
+    if (later !== undefined && Date.parse(later) > Date.parse(since)) since = later;
   const at = Date.parse(since);
   if (Number.isNaN(at)) return undefined;
   const idle = Math.floor((now - at) / 1000);

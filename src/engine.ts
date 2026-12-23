@@ -182,6 +182,7 @@ import {
   activeParents,
   askStanding,
   askStandingNote,
+  childEndedAt,
   formatSeconds,
   staleNote,
   staleness,
@@ -1907,8 +1908,11 @@ export class Engine {
     } catch {
       state = undefined;
     }
-    const st = staleness(session, state, parents, now, ownerAlive(session.context));
-    // the queue is read only for a session the clock would mark
+    const alive = ownerAlive(session.context);
+    // the ended children and the queue are read only for a session its own clock would mark
+    if (!staleness(session, state, parents, now, alive)) return undefined;
+    const ended = childEndedAt(this._storage.readAll(), session.session_id);
+    const st = staleness(session, state, parents, now, alive, ended);
     return st && !this._lineAwaiting(session) ? st : undefined;
   }
 
@@ -1956,7 +1960,11 @@ export class Engine {
       const of = s.parent_session_id ? `, child of ${s.parent_session_id}` : "";
       const agent = s.agent_id ? `, agent ${s.agent_id}` : "";
       const activity = st ? workerActivity(s) : { linked: false, at: undefined };
-      const active = activity.at !== undefined && now - activity.at < limit * 60000;
+      // a worker heard within the state's own silence limit is as good as the session heard
+      const active =
+        st !== undefined &&
+        activity.at !== undefined &&
+        now - activity.at < Math.max(limit * 60, st.after_s) * 1000;
       const wait = !st
         ? ""
         : active

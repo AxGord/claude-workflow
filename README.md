@@ -377,8 +377,11 @@ The first Codex round uses the `execute` row.
 Codex fix rounds, including rebase conflicts, use the `fix` row and its `codex.stage_bands.fix` chain when configured.
 
 A stale task with a linked worker checks its transcript, worktree and log directory for recent writes.
-An active worker means wait; otherwise the stale notice reports its last known activity. The dispatcher
-returns the notice without proposing closure, and the parent can wait or respawn the driver.
+A write within `stale_task_after` or the state's `stale_after` (the longer) means wait; otherwise the
+stale notice reports the last known activity. The dispatcher returns the notice without proposing
+closure, and the parent can wait or respawn the driver.
+A session whose child ran longer than its `stale_after` is timed from the child's end, not from its
+own last call.
 A task waiting for your answer is never stale, even to a server that cannot load its workflow.
 
 Held task conditions and deadlines are checked every minute, waking the dispatcher or main when

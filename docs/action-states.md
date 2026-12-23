@@ -682,6 +682,8 @@ Never stale:
 
 The clock runs from the session's last write, or from the start of the state's run when that is later (`running_exec`, else `pending_action.run_at`, written when the step's first lease is granted — a `fanout:` has no `running_exec`). So a takeover, resume or `context_set` during a run resets it. A fetch or a light exec is timed from its last write.
 
+A child's end restarts the parent's clock too: the parent made no call while it waited, so it is timed from the end of its last ended child.
+
 Where it shows:
 
 - `sessions` marks one `[STALE: no engine call for 47m (since …), past its state's stale_after 30m]`.

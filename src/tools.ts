@@ -1384,7 +1384,7 @@ export function registerTools(
     "sessions",
     {
       description:
-        "List all workflow sessions (active shown first, recent inactive limited to 3). Active Codex limit waits show their retry time. [STALE] marks an active session whose state saw no engine call for longer than its stale_after (its agent may be dead or stuck). [asks the parent: …] marks a driver's open `ask_parent`: `unanswered <age>`, or `answered, acked <time>` once its driver wrote `parent_answer_ack`.",
+        "List all workflow sessions (active shown first, recent inactive limited to 3). Active Codex limit waits show their retry time. [STALE] marks an active session whose state saw no engine call, and no child of it ended, for longer than its stale_after (its agent may be dead or stuck). [asks the parent: …] marks a driver's open `ask_parent`: `unanswered <age>`, or `answered, acked <time>` once its driver wrote `parent_answer_ack`.",
       annotations: ENGINE_STATE_ONLY,
       inputSchema: z
         .object({

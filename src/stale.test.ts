@@ -329,6 +329,9 @@ describe("STALE in sessions / status / transition and {{stale_sessions}}", () =>
     expect(engine.staleLines(run.sessionId)).toEqual([]);
     await engine.transition(task.sessionId, "end");
     await age(storage, run.sessionId, STALE_AFTER_DEFAULTS.prompt + 1);
+    // the child has only just ended
+    expect(engine.staleLines(run.sessionId)).toEqual([]);
+    await age(storage, task.sessionId, STALE_AFTER_DEFAULTS.prompt + 1);
     expect(engine.staleLines(run.sessionId)).toHaveLength(1);
     expect(engine.staleLines(run.sessionId, true)).toEqual([]);
   });

@@ -191,8 +191,8 @@ workflows share the server process — their first delivery may be a digest;
 the status() hint is the recovery, but don't rely on it for load-bearing
 one-shot instructions).
 
-A linked worker’s recent transcript, worktree or log writes suppress a stale task escalation; the
-STALE mark says to wait. Older or unknown activity is named in the escalation. The dispatcher
+A linked worker’s transcript, worktree or log writes, recent within `stale_task_after` or the state’s
+`stale_after` (the longer), suppress a stale task escalation; the STALE mark says to wait. Older or unknown activity is named in the escalation. The dispatcher
 hands it back without proposing closure; the parent can wait or respawn the driver.
 
 **stale_after** (per state, seconds; `0` = never): a session whose state saw no engine call
@@ -204,7 +204,8 @@ ended or suspended session, one with an active child (it waits; each child is ju
 queue too, so a server that cannot load the workflow skips it), a
 `resource:`/`fanout:` exec waiting for its pool lease (no run yet, or `pool_starved`) while its
 owner process lives. Clock = the later of the last write and the run's start (`running_exec`, else
-`pending_action.run_at`), so a takeover / resume / `context_set` during a run resets it. Marks:
+`pending_action.run_at`), so a takeover / resume / `context_set` during a run resets it. The end of
+a child restarts the parent's clock. Marks:
 `sessions` → `[STALE: no engine call for 47m (since …), past its state's stale_after 30m]`;
 `status` → the STALE sessions BELOW it on top (`STALE: session <id> (<wf @ state>, child of <p>,
 agent <a>) — …`) plus one what-to-do line (SendMessage the agent; no answer → abort, or a new agent
