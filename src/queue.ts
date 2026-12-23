@@ -3816,15 +3816,20 @@ export interface HeaderResult {
   readonly droppedUntil?: string;
 }
 
-interface WindowWake {
-  readonly id: string;
-  readonly conversation?: string;
-  readonly claim?: WakeClaim;
+/** A header number that grew and may let a pick admit more: `batch_size`, or `reserve_slots` with `knob`. */
+export interface Raise {
+  readonly knob?: "reserve";
   readonly from: number;
   readonly to: number;
 }
 
-/** The CLI's unfinished window wake, written atomically with the new window. */
+interface WindowWake extends Raise {
+  readonly id: string;
+  readonly conversation?: string;
+  readonly claim?: WakeClaim;
+}
+
+/** The CLI's unfinished wake of a window or reserve raise, written atomically with the new number. */
 export function pendingWindowWake(queue: Queue): WindowWake | undefined {
   try {
     const wake = JSON.parse(queue.header[WINDOW_WAKE] ?? "null") as WindowWake | null;
@@ -3833,7 +3838,7 @@ export function pendingWindowWake(queue: Queue): WindowWake | undefined {
       typeof wake.id === "string" &&
       Number.isInteger(wake.from) &&
       wake.from < wake.to &&
-      wake.to === queue.batchSize
+      wake.to === (wake.knob === "reserve" ? queue.reserveSlots : queue.batchSize)
     )
       return wake;
   } catch {
@@ -3941,6 +3946,7 @@ export async function setQueueWindow(
     e => {
       const wake = recordWake === undefined ? undefined : pendingWindowWake(e.queue);
       if (
+        wake?.knob === undefined &&
         wake?.to === batchSize &&
         task !== undefined &&
         task === windowUntilOf(e.queue.header)?.task &&
@@ -4120,12 +4126,43 @@ export async function setQueueHeaderKey(
   return (await setQueueHeader(file, undefined, [[key, value]])).keys[0];
 }
 
-/** Apply a window and header keys atomically, validating their combined state before writing. */
+/** What a pick would admit; nothing from a queue the pick refuses. */
+function admissibleIds(queue: Queue): string[] {
+  try {
+    return planPick(queue).admitted.map(a => a.id);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The reserve raise of a header write that makes a line admissible: the pick admits one after it that it
+ * did not before (only an answered wait or an `urgent` line can take a reserve slot). Undefined otherwise,
+ * so such a raise wakes nobody.
+ */
+function reserveRaise(before: Queue, after: Queue): Raise | undefined {
+  if (after.reserveSlots <= before.reserveSlots) return undefined;
+  const had = new Set(admissibleIds(before));
+  return admissibleIds(after).some(id => !had.has(id))
+    ? { knob: "reserve", from: before.reserveSlots, to: after.reserveSlots }
+    : undefined;
+}
+
+/**
+ * Apply a window and header keys atomically, validating their combined state before writing. A grown window
+ * covers a reserve raised in the same call; else `reserveRaise` is set, and `recordWake` records its wake.
+ */
 export async function setQueueHeader(
   file: string,
   window: { batchSize: number; reason: string; until?: string } | undefined,
   keys: readonly (readonly [string, HeaderValue | null])[],
-): Promise<{ window?: HeaderResult; keys: HeaderKeyResult[] }> {
+  recordWake?: Pick<WindowWake, "id" | "conversation">,
+): Promise<{
+  window?: HeaderResult;
+  keys: HeaderKeyResult[];
+  reserveRaise?: Raise;
+  wakePending?: true;
+}> {
   let task: string | undefined;
   let why = "";
   if (window !== undefined) {
@@ -4166,7 +4203,18 @@ export async function setQueueHeader(
         }
         return { key, from, to: stored ?? undefined };
       });
-      return { window: result, keys: results };
+      const done = { window: result, keys: results };
+      if (!keys.some(([key]) => key === "reserve_slots")) return done;
+      const next = parseQueue(e.doc.toString(YAML_OUT), e.queue.file, e.queue.archived);
+      // a pending wake of another reserve value no longer matches the header: drop its record
+      if (next.reserveSlots !== e.queue.reserveSlots && pendingWindowWake(e.queue)?.knob)
+        e.doc.delete(WINDOW_WAKE);
+      const raise =
+        result !== undefined && result.to > result.from ? undefined : reserveRaise(e.queue, next);
+      if (raise === undefined) return done;
+      if (recordWake === undefined) return { ...done, reserveRaise: raise };
+      e.doc.set(WINDOW_WAKE, { ...recordWake, ...raise });
+      return { ...done, reserveRaise: raise, wakePending: true as const };
     },
     lessonsEvery,
   );

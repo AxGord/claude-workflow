@@ -272,6 +272,8 @@ dispatcher at `dispatch`. With the plan pane open, a raise at `collect` is
 refilled by the engine itself; the dispatcher agent is woken only when that pick
 admitted lines. `status` at `collect` marks its `Last pick:` block with its time
 and window, and `stale: header changed since` once the window changed.
+A `reserve_slots` raise that makes an answered wait or an `urgent` line admissible
+wakes the dispatcher the same way; a raise that admits nothing wakes nobody.
 
 Set `lessons_every` through `queue_header` or `wf-queue`. It also covers task sync and linear landing,
 the model table, drivers, agent types, the curator (`wf-curator`; hygiene at `queue_add`), and the routing census

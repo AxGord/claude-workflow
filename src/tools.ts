@@ -73,9 +73,9 @@ import {
   resolveQueueFile,
   setQueueHeader,
   type HeaderValue,
-  type HeaderResult,
   type MarkTarget,
   type PickResult,
+  type Raise,
 } from "./queue.js";
 
 /**
@@ -641,8 +641,8 @@ function dispatcherRetry(storage: Storage, session: string): string {
     : `recover with transition({ session_id: "${session}", transition: "retry" })`;
 }
 
-/** The dispatcher nudge of a window change (`windowNudge`): what a pick would admit now, read after the write. */
-function windowNudgeLines(storage: Storage, file: string, r: HeaderResult): string[] {
+/** The dispatcher nudge of a window change or a reserve raise (`windowNudge`): what a pick would admit now, read after the write. */
+function windowNudgeLines(storage: Storage, file: string, r: Raise): string[] {
   try {
     if (r.to <= r.from) return [];
     return windowNudge(storage.readAll(), file, r, planPick(readQueue(file)).admitted.length);
@@ -2017,7 +2017,7 @@ export function registerTools(
         "And/or `reserve_slots: N` (a whole number ≥ 0, `0` or `null` = none: up to N lines run above the window, admitted only for an answered human wait or an `urgent` pending line; they remain available when `batch_size: 0`). " +
         '`until: "<TASK-ID> done"` with the window makes it temporary: the engine restores the window and reason it replaced at the mark of that line that leaves running (done, failed, dropped or released), so a raised window is never left raised; a plain window set meanwhile drops the pending revert. ' +
         "One call sets the window, either key or all; the other header keys are untouched. " +
-        "When the window grows and a live dispatcher session holds the queue, the answer adds one line naming that session, its state and the call that makes it use the new window (`lines added` to its agent at `collect`, `retry` at `paused`; `transition` `refill` / `retry` when main drives it); a hand edit of the file is not noticed. At report, if a pick can admit work and the workflow declares `refill: pick`, the engine runs that route for a linked dispatcher agent. If it fails, the reply directs an available retry to the owning conversation. An admissible window raise records an owner wake for an agentless dispatcher at report, collect or dispatch. The plan pane claims it inside the delivery callback, confirms when the owner’s turn starts, and retries on refresh if reload canceled the callback. Delivery to main is at least once: after a sender exits, an unacknowledged wake can be resent with the same ID. If no dispatcher session holds the queue, the reply asks main to start one. For a raise made in the pane, the owner receives start instructions only if the request is still valid when the turn starts.",
+        "When the window grows and a live dispatcher session holds the queue, the answer adds one line naming that session, its state and the call that makes it use the new window (`lines added` to its agent at `collect`, `retry` at `paused`; `transition` `refill` / `retry` when main drives it); a hand edit of the file is not noticed. At report, if a pick can admit work and the workflow declares `refill: pick`, the engine runs that route for a linked dispatcher agent. If it fails, the reply directs an available retry to the owning conversation. An admissible window raise records an owner wake for an agentless dispatcher at report, collect or dispatch. The plan pane claims it inside the delivery callback, confirms when the owner’s turn starts, and retries on refresh if reload canceled the callback. Delivery to main is at least once: after a sender exits, an unacknowledged wake can be resent with the same ID. If no dispatcher session holds the queue, the reply asks main to start one. For a raise made in the pane, the owner receives start instructions only if the request is still valid when the turn starts. A `reserve_slots` raise that makes an answered wait or an `urgent` line admissible does all of this as a window raise does; one that makes nothing admissible wakes nobody.",
       inputSchema: z
         .object({
           ...QUEUE_SEL,
@@ -2170,10 +2170,12 @@ export function registerTools(
             ...windowNudgeLines(storage, file, result.window),
           );
         lines.push(...result.keys.map(formatHeaderKey));
+        if (result.reserveRaise !== undefined)
+          lines.push(...windowNudgeLines(storage, file, result.reserveRaise));
         const windowGrew = result.window !== undefined && result.window.to > result.window.from;
         const note = await pickNote(engine, storage, file, {
           reportOnly: true,
-          notifyMain: windowGrew,
+          notifyMain: windowGrew || result.reserveRaise !== undefined,
         });
         return { content: [{ type: "text", text: lines.join("\n") + note }] };
       } catch (err) {

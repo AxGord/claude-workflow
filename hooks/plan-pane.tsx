@@ -1652,8 +1652,8 @@ function knobsText(q: QueueView): string {
 
 /**
  * Sets the window (`batch_size`) or the reserve (`reserve_slots`) of the queue the pane shows through this engine's own
- * `wf-queue`. A grown window can wake the dispatcher agent or message the main conversation that owns the session.
- * A reserve change still takes effect at the next pick. Returns the command's text and the toast of a button press: the toast is ONE short line, no newline, since
+ * `wf-queue`. A grown window, or a reserve raise that makes a line admissible, can wake the dispatcher agent or message
+ * the main conversation that owns the session. Returns the command's text and the toast of a button press: the toast is ONE short line, no newline, since
  * `$.ui.toast` shows a single clipped line and draws a `\n` as `�`; its reason stays in the queue header.
  */
 async function setKnob($: any, knob: 'window' | 'reserve', n: number, why: string): Promise<{ text: string; toast: string }> {
@@ -1666,8 +1666,8 @@ async function setKnob($: any, knob: 'window' | 'reserve', n: number, why: strin
   const grew = n > was
   const label = knob === 'window' ? 'window' : 'reserve'
   const argv = [cli, q.file, ...(knob === 'window'
-    ? ['--batch-size', String(n), '--reason', why, '--defer-wake', '--conversation', await $.session.id()]
-    : ['--header-set', `reserve_slots=${n}`])]
+    ? ['--batch-size', String(n), '--reason', why]
+    : ['--header-set', `reserve_slots=${n}`]), '--defer-wake', '--conversation', await $.session.id()]
   const res = await $.process.run(argv, { timeoutMs: 20000 }).catch((err: unknown) => ({ exitCode: -1, stdout: '', stderr: String(err) }))
   if (res.exitCode !== 0) {
     const why1 = String(res.stderr || res.stdout).trim().split('\n')[0] ?? 'wf-queue failed'
@@ -1677,10 +1677,11 @@ async function setKnob($: any, knob: 'window' | 'reserve', n: number, why: strin
   await update($, snap, cur => (cur?.queue ? { ...cur, queue: knob === 'window' ? { ...cur.queue, window: n } : withReserve(cur.queue, n) } : cur))
   const head = String(res.stdout).trim().split('\n')[0] ?? ''
   const moved = `${label} ${was} → ${n}`
-  const pending = knob === 'window' && String(res.stdout).includes('note: dispatcher wake pending.')
+  const pending = String(res.stdout).includes('note: dispatcher wake pending.')
   if (!grew && !pending) return { text: head, toast: moved }
   let woken = 0
-  if (knob === 'window') {
+  // a reserve raise wakes only when `wf-queue` recorded one: it made a line admissible
+  if (knob === 'window' || pending) {
     const wakePending = () => ({ text: `${head}\nDispatcher wake pending. The owning pane retries on refresh.`, toast: toastLine(`${moved} · wake pending`) })
     const wake = pending ? await processWindowWake($, cli, q.file) : undefined
     if (wake?.recoveryNeeded) return { text: `${head}\n${WINDOW_WAKE_RECOVERY}`, toast: 'Run /wf-window recover' }
@@ -1704,8 +1705,9 @@ async function setKnob($: any, knob: 'window' | 'reserve', n: number, why: strin
     const failed = stdout.split('\n').find(line => line.startsWith('note: the automatic pick failed'))
     if (failed) return { text: `${head}\n${failed}`, toast: toastLine(`${moved} · pick failed`) }
   }
+  const idle = knob === 'window' ? 'takes effect at the next land (a window that grows admits nothing by itself)' : 'takes effect at the next land'
   return {
-    text: `${head}\n${woken > 0 ? 'the dispatcher is woken: the grown window admits at once' : 'takes effect at the next land (a window that grows admits nothing by itself)'}`,
+    text: `${head}\n${woken > 0 ? `the dispatcher is woken: the grown ${label} admits at once` : idle}`,
     toast: `${moved} · ${woken > 0 ? 'woken' : 'next land'}`,
   }
 }
@@ -1744,10 +1746,10 @@ async function knobCommand($: any, knob: 'window' | 'reserve', args: string): Pr
   const n = countOf(args)
   if (n === undefined) return { text: `${name} N: N is a whole number ≥ 0, not "${args.trim()}".`, isTextDisplayOnly: true }
   const set = () => setKnob($, knob, n, `owner, ${name}`)
-  return { text: (await (knob === 'window' ? windowChange(set) : set())).text, isTextDisplayOnly: true }
+  return { text: (await windowChange(set)).text, isTextDisplayOnly: true }
 }
 
-// Serialize window changes and refresh recovery through delivery and acknowledgment.
+// Serialize window and reserve changes and refresh recovery through delivery and acknowledgment.
 let windowChanges: Promise<unknown> = Promise.resolve()
 function windowChange<T>(change: () => Promise<T>): Promise<T> {
   const next = windowChanges.then(change, change)

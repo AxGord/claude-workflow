@@ -1,9 +1,10 @@
 // Window-change nudges outside `report`: a dispatcher at `collect` moves on a land's
-// `slot_free` or main's `refill`, and one at `paused` only on `retry`. `queue_header` and
-// `wf-queue --batch-size` therefore name the live dispatcher session that holds the queue and the
-// one call that makes it pick. Both use Engine.pickOnQueueWrite for report refills and wakes owed to main.
+// `slot_free` or main's `refill`, and one at `paused` only on `retry`. `queue_header`,
+// `wf-queue --batch-size` and `--header-set reserve_slots` (on a raise that admits a line) therefore name the live
+// dispatcher session that holds the queue and the one call that makes it pick. All use Engine.pickOnQueueWrite for
+// report refills and wakes owed to main.
 import path from "node:path";
-import type { HeaderResult } from "./queue.js";
+import type { Raise } from "./queue.js";
 import { MODULE_DISPATCHER_ID } from "./driver.js";
 import { dispatcherHandoffOf, where } from "./takeover.js";
 import type { SessionState } from "./types.js";
@@ -64,15 +65,15 @@ export function dispatcherSessionsOf(
 }
 
 /**
- * The lines to add to a window change's answer: for each live dispatcher session of the queue, its state and
- * the exact call that makes it use the grown window. Empty when the window did not grow, or no session
+ * The lines to add to the answer of a window change or a reserve raise (`knob`): for each live dispatcher session of the queue, its state and
+ * the exact call that makes it use the grown number. Empty when it did not grow, or no session
  * holds the queue. `admitNow` = the lines a pick would admit now (a dispatcher at `collect` is told only when
  * it is above zero; one at `paused` always, since `retry` is its only way out of the pause).
  */
 export function windowNudge(
   sessions: readonly SessionState[],
   file: string,
-  r: Pick<HeaderResult, "from" | "to">,
+  r: Raise,
   admitNow: number,
 ): string[] {
   if (r.to <= r.from) return [];
@@ -88,7 +89,7 @@ export function windowNudge(
         : agent !== undefined && agent !== MODULE_DISPATCHER_ID
           ? `SendMessage({ to: "${agent}", message: "${message}" })`
           : `transition({ session_id: "${id}", transition: "${transition}" })`;
-    const head = `note: batch_size ${r.from} → ${r.to}; dispatcher session ${id} (${where(s)}) holds this queue`;
+    const head = `note: ${r.knob === "reserve" ? "reserve_slots" : "batch_size"} ${r.from} → ${r.to}; dispatcher session ${id} (${where(s)}) holds this queue`;
     if (at === "paused") {
       out.push(
         `${head} and leaves the pause only on \`retry\`: ${send("retry", "retry")} (the pick then admits ${admitNow} line(s)).`,

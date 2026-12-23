@@ -2558,7 +2558,7 @@ test('/wf-window N and /wf-reserve N set the header through wf-queue on the queu
   const runs = ran.map(r => JSON.parse(r) as { argv: string[] }).filter(r => r.argv[0] === WF_QUEUE).map(r => r.argv)
   expect(runs).toEqual([
     [WF_QUEUE, QUEUE_FILE, '--batch-size', '4', '--reason', 'owner, /wf-window', '--defer-wake', '--conversation', SID],
-    [WF_QUEUE, QUEUE_FILE, '--header-set', 'reserve_slots=1'],
+    [WF_QUEUE, QUEUE_FILE, '--header-set', 'reserve_slots=1', '--defer-wake', '--conversation', SID],
   ])
 })
 

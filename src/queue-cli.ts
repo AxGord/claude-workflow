@@ -22,6 +22,7 @@
 //     --window-wake recover ID CONVERSATION assigns and claims an unowned dispatcher-start wake.
 //     --window-wake authorize ID TOKEN CONVERSATION prints start instructions at turn entry if still valid.
 //   wf-queue <q> --header-set archive_after_days=N | lessons_every=N | reserve_slots=N | exclusive_hold=yes|no | overlap=paths|files | base=/repo=sha[,/repo2=sha2] | review_base=/repo=sha[,/repo2=sha2] | land_test=CMD | record_file=FILE | land_branch=BRANCH | land_mode=linear|merge | merge_driver=NAME=CMD | sync_build=CMD [--reason TEXT]   queue_header (a header key: N ≥ 1 / yes|no / a mode / a list / one line, `key=` removes; any other key refused; --reason is echoed, not written)
+//     A reserve_slots raise that makes an answered wait or an urgent line admissible wakes as a grown window does; it takes --defer-wake [--conversation ID] too.
 //   wf-queue <q> --archive --older-than <days> [--include-unended] [--dry-run]   the manual archive (done/failed/dropped lines → <q>.archive.yaml); a pick does it by the header's archive_after_days
 //   wf-queue <q> --restore <ID>   one archived line back into the queue (CLI only, no MCP tool)
 //   wf-queue --convert <old.md|config.json> [--into <file.yaml>] [--status S] [--dry-run]
@@ -70,19 +71,19 @@ import {
   resolveQueueFile,
   formatHeaderKey,
   formatWindow,
-  setQueueHeaderKey,
+  setQueueHeader,
   setQueueWindow,
   updateWindowWakeClaim,
   STATUSES,
-  type HeaderResult,
   type MarkTarget,
   type Queue,
+  type Raise,
   type Status,
 } from "./queue.js";
 
 const USAGE =
   "usage: wf-queue [<queue.yaml>|--queue NAME] [--dry-run] [--explain|--explain-all] | --done|--failed|--release|--running|--promote|--shelve|--drop <ID> [--retry] [--force REASON] [--if-running] [--note TEXT] [--from WHO] | --header <key> | --gate <ID> | --path" +
-  ' | --add <YAML-MAPPING> [--after ID|--before ID] | --add-batch <FILE|-> [--after ID|--before ID] [--split ID] | --edit <ID> [--set key=value]… [--append-note TEXT] [--from WHO] | --lessons <ID> --records FILE… [--triage FILE] [--repo DIR] [--workflow NAME] | --lessons-take [--triage FILE] | --batch-size <N> --reason TEXT [--until "<ID> done"] [--defer-wake [--conversation ID]] | --window-wake [claim|recover ID CONVERSATION | prepare|release|confirm ID TOKEN | authorize ID TOKEN CONVERSATION] | --header-set archive_after_days=N|lessons_every=N|reserve_slots=N|exclusive_hold=yes|no|overlap=paths|files|base=/repo=sha[,…]|review_base=/repo=sha[,…]|land_test=CMD|record_file=FILE|land_branch=B|land_mode=linear|merge|merge_driver=NAME=CMD|sync_build=CMD [--reason TEXT] | --archive --older-than <days> [--include-unended] [--dry-run] | --restore <ID>' +
+  ' | --add <YAML-MAPPING> [--after ID|--before ID] | --add-batch <FILE|-> [--after ID|--before ID] [--split ID] | --edit <ID> [--set key=value]… [--append-note TEXT] [--from WHO] | --lessons <ID> --records FILE… [--triage FILE] [--repo DIR] [--workflow NAME] | --lessons-take [--triage FILE] | --batch-size <N> --reason TEXT [--until "<ID> done"] [--defer-wake [--conversation ID]] | --window-wake [claim|recover ID CONVERSATION | prepare|release|confirm ID TOKEN | authorize ID TOKEN CONVERSATION] | --header-set archive_after_days=N|lessons_every=N|reserve_slots=N|exclusive_hold=yes|no|overlap=paths|files|base=/repo=sha[,…]|review_base=/repo=sha[,…]|land_test=CMD|record_file=FILE|land_branch=B|land_mode=linear|merge|merge_driver=NAME=CMD|sync_build=CMD [--reason TEXT] [reserve_slots: --defer-wake [--conversation ID]] | --archive --older-than <days> [--include-unended] [--dry-run] | --restore <ID>' +
   " | --convert <old.md|config.json> [--into FILE.yaml] [--status S] [--dry-run]";
 
 /** `--flag value` pairs after an op; a flag outside `allowed`, a missing value, or a repeat of a non-list flag is a usage error. */
@@ -181,7 +182,7 @@ function canStartDispatcher(queue: Queue): boolean {
  */
 async function windowNudgeLines(
   file: string,
-  r: Pick<HeaderResult, "from" | "to"> & { id: string },
+  r: Raise & { id: string },
   pane: boolean,
 ): Promise<{ lines: string[]; start?: string }> {
   const dir = stateDir();
@@ -244,6 +245,18 @@ async function finishWindowNudges(file: string, includeStartId = false): Promise
   } finally {
     await release();
   }
+}
+
+/** A recorded wake of this write: said to be pending for the pane to process, or processed now. */
+async function announceWake(file: string, deferred: boolean): Promise<void> {
+  if (deferred) {
+    process.stdout.write("note: dispatcher wake pending.\n");
+    return;
+  }
+  const lines = await finishWindowNudges(file).catch((e: unknown) => [
+    `note: dispatcher wake could not be recorded: ${(e as Error).message}`,
+  ]);
+  if (lines.length > 0) process.stdout.write(`${lines.join("\n")}\n`);
 }
 
 /** The triage file: `--triage`, else the header's `lessons_triage:` (relative = beside the queue), else `../backups/slice-logs/lessons-triage.txt` of the queue's directory. */
@@ -455,14 +468,7 @@ async function main(args: string[]): Promise<number> {
       ...(conversation !== undefined ? { conversation } : {}),
     });
     process.stdout.write(`${formatWindow(r)}\n`);
-    if (!r.wakePending) return 0;
-    if (o.has("--defer-wake")) process.stdout.write("note: dispatcher wake pending.\n");
-    else {
-      const lines = await finishWindowNudges(file).catch((e: unknown) => [
-        `note: dispatcher wake could not be recorded: ${(e as Error).message}`,
-      ]);
-      if (lines.length > 0) process.stdout.write(`${lines.join("\n")}\n`);
-    }
+    if (r.wakePending) await announceWake(file, o.has("--defer-wake"));
     return 0;
   }
   if (op === "--window-wake") {
@@ -500,12 +506,17 @@ async function main(args: string[]): Promise<number> {
     return 0;
   }
   if (op === "--header-set") {
-    const o = options(args.slice(2), ["--reason"]);
+    const o = options(args.slice(2), ["--reason", "--conversation"], [], ["--defer-wake"]);
     const kv = args[1] ?? "";
     const eq = kv.indexOf("=");
     if (eq < 1) throw new QueueError("--header-set needs key=value (`key=` removes the key)");
     const key = kv.slice(0, eq);
     const raw = kv.slice(eq + 1);
+    const conversation = o.get("--conversation")?.[0];
+    if (o.has("--defer-wake") && key !== "reserve_slots")
+      throw new QueueError("--defer-wake goes with --header-set reserve_slots or --batch-size");
+    if (conversation !== undefined && (!conversation.trim() || !o.has("--defer-wake")))
+      throw new QueueError("--conversation needs a conversation ID and --defer-wake");
     const numeric =
       key === "archive_after_days" || key === "reserve_slots" || key === "lessons_every";
     if (raw !== "" && numeric && key !== "lessons_every" && !/^\d+$/.test(raw))
@@ -519,9 +530,13 @@ async function main(args: string[]): Promise<number> {
         : numeric && (key === "lessons_every" ? /^[1-9]\d*$/.test(raw) : /^\d+$/.test(raw))
           ? Number(raw)
           : raw;
-    const r = await setQueueHeaderKey(file, key, raw === "" ? null : value);
+    const r = await setQueueHeader(file, undefined, [[key, raw === "" ? null : value]], {
+      id: randomUUID(),
+      ...(conversation !== undefined ? { conversation } : {}),
+    });
     const why = o.get("--reason")?.[0];
-    process.stdout.write(`${formatHeaderKey(r)}${why === undefined ? "" : `  # ${why}`}\n`);
+    process.stdout.write(`${formatHeaderKey(r.keys[0])}${why === undefined ? "" : `  # ${why}`}\n`);
+    if (r.wakePending) await announceWake(file, o.has("--defer-wake"));
     return 0;
   }
   const unknown = args.find(a => a !== "--dry-run" && a !== "--explain" && a !== "--explain-all");

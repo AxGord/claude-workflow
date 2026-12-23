@@ -216,7 +216,7 @@ const SLOT_OWED_KEY = "slot_owed";
 /**
  * The dispatcher's context key set when the engine ran a pick for a queue write while the dispatcher agent was idle at
  * `collect` or `report`: its value is the time of the pick, the session now stands at `dispatch` and its agent has to be woken to
- * start the admitted lines. A CLI window raise wakes a dispatcher at `dispatch`; at `collect` the pane's raise is picked by the engine, and the wake is owed only when that pick reached `dispatch` (a dispatcher with no pick route there still owes `window-refill:`).
+ * start the admitted lines. A CLI window raise (or a reserve raise that admits a line) wakes a dispatcher at `dispatch`; at `collect` the pane's raise is picked by the engine, and the wake is owed only when that pick reached `dispatch` (a dispatcher with no pick route there still owes `window-refill:`).
  * The owning conversation's workflow module sends that wake, including wakes for held parent answers.
  */
 export const WAKE_OWED_KEY = "wake_owed";
