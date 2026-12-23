@@ -284,6 +284,10 @@ filed review). A route that files elsewhere records its own file. A state named 
 `signal_vars` of its own signals both on a revisit, so an heir's replaced `work` still shows them.
 See [Codex stages](docs/queue.md#codex-paths-in-batch-task) for the routes.
 
+A fix round that answers only `[docs]` or `[report]` items, and changes only prose, gets no new
+review in `batch-task` or `engine-task`. See
+[prose-only fix rounds](docs/queue.md#a-prose-only-fix-round-is-not-reviewed-again).
+
 `batch-task` also has an optional read-only recon before the first worker, off until a project's
 settings give `model_table.batch-task.recon` a difficulty range, then from difficulty 4 (context
 `recon_min_difficulty` moves it). It runs the project's `.claude/workflows/recon-facts` hook when

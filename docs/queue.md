@@ -432,7 +432,7 @@ The child is `batch-task`:
 3. `work` (a linked Claude worker session or a Codex run on the execute or fix row);
 4. `work_check` (exec: one clean commit on the branch, no rebase left in progress; the shell-less `workflow:driver` runs no git itself);
 5. `sync` (exec under the land lock: the branch rebased onto the repo's branch, § Sync and the land), then `sync_rebuild` (exec: the header's `sync_build:`);
-6. `review_scope` (exec: the diff's class);
+6. `review_scope` (exec: the diff's class), then `fix_scope` (exec: [a prose-only fix round](#a-prose-only-fix-round-is-not-reviewed-again) goes to the land);
 7. `review` (a read-only Claude or Codex reviewer, with verification on later rounds; FIXES → `work`);
 8. `project_land` (the land + `land_test` under the repo's land lock). Its exit 4 prints the repo state, and a timeout goes to `land_timeout`; `stop` goes through `stop_state`, an exec that records `repo_state`;
 9. `mark_done`;
@@ -630,6 +630,23 @@ An `extends: batch-task` workflow inherits these states and routes. A replacemen
 `work`, `review`, `sync_conflict` or `blocked` must carry the corresponding prompt and
 routes if it needs the Codex path. A replacement work check or sync chain must pass
 the synced commit as `reviewed_sha` before review.
+
+#### A prose-only fix round is not reviewed again
+
+In `batch-task` and `engine-task` the reviewer starts a FIXES item with `[docs]` when all it asks for is a text change in CHANGELOG.md, README.md or `docs/**/*.md`, and with `[report]` when only the worker's report changes. An item that asks for a pin or test, an evidence run or code gets no tag.
+
+The fix round lands with no new review when both hold:
+
+- every item of the previous list is tagged (`scripts/fixes-docs-only.sh`);
+- the fix changed no path outside the prose set, compared with the commit that list was given on.
+
+A list with a `[report]` item counts once the report was rewritten after the filed review: `<worktree>.log/report.md` in `batch-task`, `<worktree>-logs/report.md` in `engine-task`. When every item is `[report]`, the unamended commit passes `work_check` and goes through the same checks.
+
+The deterministic checks still run: `engine-task`'s gate, and in `batch-task` the sync with its `sync_build` and the land's `land_test`. A `human_gate:` or `breaking: true` line still waits.
+
+Anything else keeps today's review: one untagged item, a changed code path, text after the list, or a parent-directed review in `engine-task`. A `batch-task` review file older than the last check counts as none.
+
+`engine-task` decides in `review_route`. `batch-task` decides in `fix_scope`, after `review_scope`. A heir whose `review_scope` routes straight to `review`, or whose reviewer brief drops the tag, reviews every round.
 
 #### An optional recon before the work (`recon`)
 

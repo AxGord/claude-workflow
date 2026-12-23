@@ -1,7 +1,7 @@
 name: engine-task
 extends: batch-task
 max_transitions: 160
-description: "One slice of the workflow engine itself (a line of this repo's .claude/batch/queue.md, or a line with `workflow: engine-task` in another project's queue): claim → project_prepare [exec: worktree <repo>/../.wt/<repo-name>/<ID> (outside /tmp: a reboot keeps it; a surviving branch whose directory is gone is re-attached), branch eng/<id>, node_modules linked] → work (one worker agent, no workflow tools) → project_gate [exec: npm run check under the pool; failures the slice can fix loop through gate_fix up to three times] → review_route [exec: a round with no code change since the reviewed commit skips `review`: MERGE → land, FIXES or a code-changing rebase_fix → review_verify] → review (one read-only reviewer: MERGE / FIXES) → project_land [exec: ff-merge into master + npm run build; master moved → rebase + gate again] → mark_done → lessons_file (the agents' lesson records → queue lines / triage rows, never fails the land) → cleanup → done (says whether Claude needs a restart). A line with `executor: codex` (or a queue header's) runs every stage of its model_table on Codex by the engine's default Codex table (docs/queue.md § The engine's default Codex rows); A failed Codex run uses the Claude fallback by default. With `codex.on_failure: wait`, the stage stays on Codex or blocks with the reason."
+description: "One slice of the workflow engine itself (a line of this repo's .claude/batch/queue.md, or a line with `workflow: engine-task` in another project's queue): claim → project_prepare [exec: worktree <repo>/../.wt/<repo-name>/<ID> (outside /tmp: a reboot keeps it; a surviving branch whose directory is gone is re-attached), branch eng/<id>, node_modules linked] → work (one worker agent, no workflow tools) → project_gate [exec: npm run check under the pool; failures the slice can fix loop through gate_fix up to three times] → review_route [exec: a round with no code change since the reviewed commit skips `review`: MERGE → land, a FIXES list of only `[docs]` items → land too, any other FIXES or a code-changing rebase_fix → review_verify] → review (one read-only reviewer: MERGE / FIXES) → project_land [exec: ff-merge into master + npm run build; master moved → rebase + gate again] → mark_done → lessons_file (the agents' lesson records → queue lines / triage rows, never fails the land) → cleanup → done (says whether Claude needs a restart). A line with `executor: codex` (or a queue header's) runs every stage of its model_table on Codex by the engine's default Codex table (docs/queue.md § The engine's default Codex rows); A failed Codex run uses the Claude fallback by default. With `codex.on_failure: wait`, the stage stays on Codex or blocks with the reason."
 
 # The model table follows batch-task's Claude rows, escalating on the third fix; an `executor: codex` line gets the engine's default Codex rows over
 # it, on the account the project's settings.local.yaml names (never written here). A user's own rows for this workflow go to
@@ -211,7 +211,7 @@ states:
         live workflows or queues. No `git stash`, no `pkill -f`, no push. Check the on-disk state first — work
         already applied is reconciled, not done twice. Edit and create files ONLY with the Edit/Write tools;
         never through an interpreter script, `sed -i` or a heredoc redirect (the log, pid and marker files of the Waits procedure are the one exception): a hook `ask` stalls a background
-        agent (nobody answers it), and code that merely mentions a guarded path draws one. Report: what changed and why, the check's result, what is
+        agent (nobody answers it), and code that merely mentions a guarded path draws one. A FIXES item tagged `[report]` asks only for your report: write the corrected report, whole, to {{context.wt}}-logs/report.md (`mkdir -p` the directory); when every item is `[report]`, leave the commit as it is. Report: what changed and why, the check's result, what is
         left open. Lessons, only when you have one that deserves its own queue line: put ONE line `LESSONS: <compact one-line JSON>` in your final message = {"lessons":[{"id":"UPPER-CASE-ID","kind":"<kind>","dest":"<dest>","touches":["a file that exists in the repo","a path (new)"],"repro":"one line that shows it","text":"the brief"}]}; kind: unverified (not reproduced on a real tree; filed by script as a backlog line, priority low), arm-rot-on-base (a check you waived or routed around; filed pending, priority high), reproduced-on-real-tree, loss, process (those go to the dispatcher's triage file, read in a batch); dest (optional, the word of the first that fits, leave the key out when unsure): tool (a check a tool, hook, lint rule or gate can hold), workflow (a flow's routing or order, or the rule of one step), skill (true across projects), instructions (a rule every agent of the project obeys at every command), docs (project knowledge read on demand), decision (a call of the user, with his quote), memory (none of the others fits); touches: 1-8 files, never a directory or a glob; no private names. On a fix round repeat the records you still stand by. What is not a lesson stays in your report. Never run `playwright install` (or `npx playwright install`) as is: it replaces browsers in the machine-wide
         ~/Library/Caches/ms-playwright in place, which every parallel slice's gate launches from. A browser the tests
         need and the shared cache lacks: `PLAYWRIGHT_BROWSERS_PATH={{context.wt}}-browsers npx playwright install <browser>`, and
@@ -226,11 +226,11 @@ states:
       context_set `worker_agent` = its id.
       A later visit on Claude — the worker has NOT seen the cause yet: SendMessage `{{context.worker_agent}}` with it
       verbatim (the review's FIXES list) BEFORE anything else; it amends its
-      ONE commit. If `worker_agent` is empty, the Claude fix round uses a fresh
+      ONE commit. When EVERY item of that list is tagged `[report]`, tell it instead: "Rewrite {{context.wt}}-logs/report.md, amend nothing, and return DONE at the existing commit." If `worker_agent` is empty, the Claude fix round uses a fresh
       worker, Agent, using `model_fix` / `effort_fix` (if empty, use `model` / `effort`), the prompt above plus the cause verbatim and
-      "the branch already holds the previous round's ONE commit: amend it". Never `check` on entering this state: the tree is still the one that was reviewed or failed.
+      "the branch already holds the previous round's ONE commit: amend it", or, when every item is tagged `[report]`, "the branch already holds the ONE commit: rewrite {{context.wt}}-logs/report.md, amend nothing, and return DONE at that commit". Never `check` on entering this state: the tree is still the one that was reviewed or failed.
       Then END your turn on this task. Only the worker's DONE for THIS round → `check`, with `set: {lessons: <the JSON of the `LESSONS:` line of its final message, verbatim; leave the key out when it has none>}` (the engine reads the tree; you
-      have no Bash; a check on the unamended reviewed commit is refused); the worker is stuck, or the work is wrong and
+      have no Bash; a check on the unamended reviewed commit is refused unless every item was `[report]` and the report was rewritten); the worker is stuck, or the work is wrong and
       another round would not help → `blocked`.
     transitions:
       check: work_check
@@ -259,10 +259,15 @@ states:
       # A MERGE verdict over a FIXES line with an item (after `FIXES:` on its own line, or a numbered or bulleted line after it) is a contradiction (c=1): the engine cannot tell which half is right. review_filed refuses it to the parent (exit 12); after the parent's `filed` the text counts as FIXES here, so the fix round is taken whatever the last line says.
       c=; case "$v" in MERGE*) printf '%s\n' "$TEXT" | awk '/^(VERDICT +)?FIXES/{f=1; r=$0; if (sub(/^(VERDICT +)?FIXES:[[:space:]]*/,"",r) && r!="" && tolower(r)!~/^none[.[:space:]]*$/) c=1; next} f&&/^[[:space:]]*([0-9]+[.)]|[-*])[[:space:]]/{c=1} END{exit !c}' && c=1;; esac
       [ -z "$c" ] || v=FIXES
+      # A list of only `[report]` items asks for no change of the tree: once the worker's report was rewritten after the filed review, the unamended commit goes on to the gate.
+      report_only() {
+        d="$(dirname "$QUEUE")/../backups/slice-logs/$TASK"; filed="$d/review-$(ls "$d"/review-*.md 2>/dev/null | wc -l | tr -d ' ').md"
+        [ "$(printf '%s\n' "$TEXT" | sh "$WF_PLUGIN_ROOT/scripts/fixes-docs-only.sh" "$WT-logs/report.md" "$filed")" = report ]
+      }
       case "$v" in
         MERGE*) ;;
-        *) if [ -n "$TEXT" ] && [ -n "$REVIEWED" ] && [ "$(git rev-parse HEAD)" = "$(git rev-parse --verify -q "$REVIEWED^{commit}" 2>/dev/null)" ]; then
-             echo "not ready: the review asked for FIXES and HEAD is still the reviewed commit $(git rev-parse --short HEAD): the worker has not amended. Send it this review's FIXES list verbatim first, then check on its DONE:"
+        *) if [ -n "$TEXT" ] && [ -n "$REVIEWED" ] && [ "$(git rev-parse HEAD)" = "$(git rev-parse --verify -q "$REVIEWED^{commit}" 2>/dev/null)" ] && ! report_only; then
+             echo "not ready: the review asked for FIXES and HEAD is still the reviewed commit $(git rev-parse --short HEAD): the worker has not amended (only a list of [report] items needs no amend, once $WT-logs/report.md is rewritten). Send it this review's FIXES list verbatim first, then check on its DONE:"
              printf '%s\n' "$TEXT" | tail -c 8000
              exit 3
            fi;;
@@ -272,7 +277,7 @@ states:
       [ -z "$nolog" ] || echo "not ready: no CHANGELOG.md entry for this change (add one under ## Unreleased)"
       [ -z "$dirty" ] || { echo uncommitted:; echo "$dirty" | head -10; }
       exit 3
-    env: { TEXT: "{{context.review_text}}", REVIEWED: "{{context.reviewed_sha}}" }
+    env: { TEXT: "{{context.review_text}}", REVIEWED: "{{context.reviewed_sha}}", QUEUE: "{{context.queue_file}}", TASK: "{{context.task}}", WT: "{{context.wt}}" }
     timeout: 20000
     cases: { "0": project_gate, "3": work_unready }
     default: gate_failed
@@ -283,7 +288,7 @@ states:
     prompt: |-
       {{stdout}}
       The worker said DONE but its tree is not ready. Read `model_fix` and `effort_fix` with `status`. If `model_fix` starts with `codex:`, take ONE `transition` `codex_fix` with `set: {fix_cause: "Your tree is not ready: <the lines above>. Finish with one commit over master and a clean worktree."}`.
-      Otherwise SendMessage `{{context.worker_agent}}`: "Your tree is not ready: <the lines above>. Finish this round: ONE commit (amend), clean worktree, then DONE in a response after the commit's output."
+      Otherwise SendMessage `{{context.worker_agent}}`: "Your tree is not ready: <the lines above>. Finish this round: ONE commit (amend; a list of only `[report]` items instead rewrites {{context.wt}}-logs/report.md and keeps the commit), clean worktree, then DONE in a response after the commit's output."
       If `worker_agent` is empty, spawn a fresh Claude worker with `model_fix` / `effort_fix` (if empty, use `model` / `effort`), the worker brief from `work`, and the refusal above. END your turn; on the Claude worker's DONE → `check`; stuck → `blocked`.
     transitions: { check: work_check, blocked: blocked, codex_fix: fix_codex }
 
@@ -336,10 +341,12 @@ states:
     # the site's own code under docs/ is code, as in scripts/review-class.sh) left out and only the +/- lines read (hunk
     # headers and context lines move with a rebase). Equal code patches mean the round changed no code: a rebase_fix that
     # kept only the conflicted prose hunks, or a fix round that answered a verify-only FIXES item with a record. MERGE was
-    # already given at that code → the land (a `breaking: true` line still waits for the parent); FIXES → `review_verify`
-    # (exit 20), a verify-only review that spends no `review` visit. A rebase_fix after MERGE whose code patch changed (HEAD's
-    # parent is not the reviewed commit's) → `review_verify` too (exit 25), naming the range-diff of the two patches.
-    # Anything else, or no review yet → `review`.
+    # already given at that code → the land (a `breaking: true` line still waits for the parent). FIXES whose list holds
+    # only `[docs]` / `[report]` items (scripts/fixes-docs-only.sh) → the land too, on the green gate with no new review
+    # (HEAD may still be the reviewed commit when every item is `[report]`); any other FIXES → `review_verify` (exit 20), a
+    # verify-only review that spends no `review` visit. A rebase_fix after MERGE whose code patch changed (HEAD's parent is
+    # not the reviewed commit's) → `review_verify` too (exit 25), naming the range-diff of the two patches. Anything else,
+    # or no review yet → `review`.
     cwd: "{{context.wt}}"
     command: |-
       d="$WT-logs/decisions.md"
@@ -351,8 +358,12 @@ states:
       start_review() { printf %s "$head"; exit 0; }
       [ -n "$TEXT" ] && [ -n "$REVIEWED" ] || start_review
       git cat-file -e "$REVIEWED^{commit}" 2>/dev/null && git cat-file -e "$REVIEWED^" 2>/dev/null && git rev-parse -q --verify HEAD^ >/dev/null || start_review
-      [ "$head" != "$(git rev-parse "$REVIEWED")" ] || start_review
-      code() { git diff -U0 --no-color --no-ext-diff "$1^" "$1" -- . ':!CHANGELOG.md' ':!README.md' ':(exclude,glob)docs/**/*.md' | grep -Ev '^(index |@@ )'; }
+      list() {
+        r="$(dirname "$QUEUE")/../backups/slice-logs/$TASK"; filed="$r/review-$(ls "$r"/review-*.md 2>/dev/null | wc -l | tr -d ' ').md"
+        printf '%s\n' "$TEXT" | sh "$WF_PLUGIN_ROOT/scripts/fixes-docs-only.sh" "$WT-logs/report.md" "$filed"
+      }
+      [ "$head" != "$(git rev-parse "$REVIEWED")" ] || [ "$(list)" = report ] || start_review
+      code() { git diff -U0 --no-color --no-ext-diff --no-textconv --binary "$1^" "$1" -- . ':!CHANGELOG.md' ':!README.md' ':(exclude,glob)docs/**/*.md' | grep -Ev '^(index |@@ )'; }
       v=$(printf '%s\n' "$TEXT" | grep -E '^(VERDICT +)?(MERGE|FIXES)' | tail -1 | sed -E 's/^VERDICT +//')
       [ -n "$v" ] || { printf '%s\n' "$TEXT" | sed '/^[[:space:]]*$/d' | tail -1 | grep -Eq '(^|[^A-Za-z])MERGE[.[:space:]]*$' && v=MERGE; }
       # A MERGE verdict over a FIXES line with an item (after `FIXES:` on its own line, or a numbered or bulleted line after it) is a contradiction (c=1): the engine cannot tell which half is right. review_filed refuses it to the parent (exit 12); after the parent's `filed` the text counts as FIXES here, so the fix round is taken whatever the last line says.
@@ -368,11 +379,23 @@ states:
         esac
         start_review
       fi
+      to_land() {
+        if awk -v id="$TASK" '$0=="  - id: "id{f=1;next} f&&/^  - id:/{exit} f&&/^    breaking: true$/{b=1} END{exit !b}' "$QUEUE"; then exit 30; fi
+        echo "no code change since the reviewed commit $short, $1: to the land"; exit 10
+      }
+      # Over the same parent the two trees compare exactly; the +/- lines alone would not see an edit moved between equal lines.
+      same_tree() {
+        [ "$(git rev-parse HEAD^)" != "$(git rev-parse "$REVIEWED^")" ] ||
+          git diff --quiet "$REVIEWED" HEAD -- . ':!CHANGELOG.md' ':!README.md' ':(exclude,glob)docs/**/*.md'
+      }
       case "$v" in
-        MERGE) if awk -v id="$TASK" '$0=="  - id: "id{f=1;next} f&&/^  - id:/{exit} f&&/^    breaking: true$/{b=1} END{exit !b}' "$QUEUE"; then exit 30; fi
-                echo "no code change since the reviewed commit $short, MERGE already given: to the land"; exit 10;;
-        *) echo "kind: fixes. No code change since the reviewed commit $short; files changed:"; git diff --name-only "$REVIEWED" HEAD | head -10; printf 'review tip: %s\n' "$head"; exit 20;;
+        MERGE) to_land "MERGE already given";;
+        FIXES*) if list >/dev/null; then
+                  same_tree || start_review
+                  to_land "and every FIXES item is [docs] or [report], so no new review"
+                fi;;
       esac
+      echo "kind: fixes. No code change since the reviewed commit $short; files changed:"; git diff --name-only "$REVIEWED" HEAD | head -10; printf 'review tip: %s\n' "$head"; exit 20
     env: { EXACT: "{{context.parent_exact_review}}", TEXT: "{{context.review_text}}", REVIEWED: "{{context.reviewed_sha}}", QUEUE: "{{context.queue_file}}", TASK: "{{context.task}}", WT: "{{context.wt}}" }
     timeout: 20000
     context_set: &start_review_context
@@ -399,7 +422,9 @@ states:
       kept, nothing of your reviewed change lost). Run every command in the foreground. The parent's rulings in
       {{context.wt}}-logs/decisions.md bind your verdict: an item a ruling there settles is not a finding, and `no parent rulings`
       there, or no file, is no finding. Last line MERGE or FIXES: and a
-      numbered list." On its answer, take `filed` with the same keys as `review`, including `reviewed_sha` set to
+      numbered list, an item starting with `[docs]` only when all it asks for is a text change in CHANGELOG.md, README.md or
+      docs/**/*.md, or with `[report]` when only the worker's report changes (answered in {{context.wt}}-logs/report.md); a
+      pin, test, evidence run or code item gets no tag." On its answer, take `filed` with the same keys as `review`, including `reviewed_sha` set to
       `review_pending_sha` (the SHA captured before contacting the reviewer).
     transitions:
       filed: review_filed
@@ -699,7 +724,7 @@ states:
       round for {{context.task}}: the worker amended. Re-check YOUR list: if `git -C {{context.wt}} merge-base --is-ancestor {{context.reviewed_sha}} HEAD` succeeds, use `git -C {{context.wt}} diff {{context.reviewed_sha}} HEAD`; otherwise use `git -C {{context.wt}} range-diff {{context.reviewed_sha}}^..{{context.reviewed_sha}} master..HEAD`. FIXES only for unresolved items from YOUR previous list or a regression the fix
       round introduced. New edge cases and unnamed crash, restart or race paths go in LESSONS, never FIXES.
       Run every command in the foreground. The parent's rulings in {{context.wt}}-logs/decisions.md bind your verdict: read it again, an item a ruling there settles is not a finding, and `no parent rulings` there, or no file, is no finding.
-      Last line MERGE or FIXES: and a numbered list." Handle its answer as below. (A reviewer that no longer answers → spawn a fresh one as on the first entry.)
+      Last line MERGE or FIXES: and a numbered list, `[docs]` / `[report]` on an item only as your first brief says." Handle its answer as below. (A reviewer that no longer answers → spawn a fresh one as on the first entry.)
       First entry — spawn ONE reviewer: Agent, model {{context.review_model}}, effort {{context.review_effort}} (both empty → {{context.model}}, {{context.effort}}), prompt:
 
         Review engine slice {{context.task}} READ-ONLY: change no file, make no commit, call no workflow tool
@@ -717,7 +742,7 @@ states:
         a CLAUDE.md row the change makes stale is never a FIXES item: before the verdict line, one line per row,
         `CLAUDE.md: <file:line> → <exact new text>` (the parent edits it); no live state touched; a hook that returns updatedInput without permissionDecision "allow" makes auto mode
         refuse the call — a FIXES item; on a security or allow-list line, a bypass
-        outside the families the line names is a follow-up. {{rules.reviewer_waits}} Lessons of your own, only when you have one: ONE line `LESSONS: <compact one-line JSON>` just before the verdict line, the worker's form, kinds and `dest` words ({"lessons":[{"id","kind","dest"?,"touches","repro","text"}]}); never the worker's own items. Last line, on a line of its own with nothing else on it — the verdict: `MERGE` or `FIXES:` and a numbered list.{{context.repro_review_note}}
+        outside the families the line names is a follow-up. {{rules.reviewer_waits}} Lessons of your own, only when you have one: ONE line `LESSONS: <compact one-line JSON>` just before the verdict line, the worker's form, kinds and `dest` words ({"lessons":[{"id","kind","dest"?,"touches","repro","text"}]}); never the worker's own items. Last line, on a line of its own with nothing else on it — the verdict: `MERGE` or `FIXES:` and a numbered list. In that list, start an item with `[docs]` only when all it asks for is a text change in CHANGELOG.md, README.md or docs/**/*.md, or with `[report]` only when all it asks for is a text change in the worker's report (the worker answers it in {{context.wt}}-logs/report.md, changing no file of the tree); an item that asks for a pin or test (its strength too), an evidence run or code gets no tag. A list of only tagged items is not reviewed again.{{context.repro_review_note}}
 
         Previous review, if any, of commit `{{context.reviewed_sha}}`: {{context.review_text}}
         When there is a previous review, check `git -C {{context.wt}} merge-base --is-ancestor {{context.reviewed_sha}} HEAD`. If it succeeds, compare `git -C {{context.wt}} diff {{context.reviewed_sha}} HEAD`; otherwise compare `git -C {{context.wt}} range-diff {{context.reviewed_sha}}^..{{context.reviewed_sha}} master..HEAD`. Check for unresolved items and regressions introduced by the fix round.
@@ -1135,7 +1160,7 @@ states:
         call any workflow tool (the `wf` MCP server's tools): this is the engine itself. Never touch the main
         checkout {{context.cwd}}, ~/.claude/workflow-state, the live pool, the installed hooks, nor any project's
         live workflows or queues. No `git stash`, no `pkill -f`, no push. Check the on-disk state first — work
-        already applied is reconciled, not done twice. Report: what changed and why, the check's result, what is
+        already applied is reconciled, not done twice. A FIXES item tagged `[report]` asks only for your report: write the corrected report, whole, to {{context.wt}}-logs/report.md (`mkdir -p` the directory); when every item is `[report]`, leave the commit as it is. Report: what changed and why, the check's result, what is
         left open. Lessons, only when you have one that deserves its own queue line: put ONE line `LESSONS: <compact one-line JSON>` in your final message = {"lessons":[{"id":"UPPER-CASE-ID","kind":"<kind>","dest":"<dest>","touches":["a file that exists in the repo","a path (new)"],"repro":"one line that shows it","text":"the brief"}]}; kind: unverified (not reproduced on a real tree; filed by script as a backlog line, priority low), arm-rot-on-base (a check you waived or routed around; filed pending, priority high), reproduced-on-real-tree, loss, process (those go to the dispatcher's triage file, read in a batch); dest (optional, the word of the first that fits, leave the key out when unsure): tool (a check a tool, hook, lint rule or gate can hold), workflow (a flow's routing or order, or the rule of one step), skill (true across projects), instructions (a rule every agent of the project obeys at every command), docs (project knowledge read on demand), decision (a call of the user, with his quote), memory (none of the others fits); touches: 1-8 files, never a directory or a glob; no private names. On a fix round repeat the records you still stand by. What is not a lesson stays in your report. Never run `playwright install` (or `npx playwright install`) as is: it replaces browsers in the machine-wide
         ~/Library/Caches/ms-playwright in place, which every parallel slice's gate launches from. A browser the tests
         need and the shared cache lacks: `PLAYWRIGHT_BROWSERS_PATH={{context.wt}}-browsers npx playwright install <browser>`, and
@@ -1148,7 +1173,7 @@ states:
         another agent asks: put the row and its exact new text in your report.
         Wait for checks and probes in the foreground. Finish every process you start before sending DONE.
         You run under Codex CLI, with no SendMessage and no other agent: your run is over when you have sent your final message (DONE and the report).
-        This is a fix round when the cause below is not empty. Address the cause first and check the commit count over master. Create the slice's commit if the branch has none, or amend the existing slice commit. Cause (empty on the first round): {{context.fix_cause}}
+        This is a fix round when the cause below is not empty. Address the cause first and check the commit count over master. Create the slice's commit if the branch has none, or amend the existing slice commit. The one exception: when EVERY item of the cause's FIXES list is tagged `[report]`, change no file of the tree and do not amend; rewrite {{context.wt}}-logs/report.md and send DONE at the existing commit, its `git log -1` output in front of you. Cause (empty on the first round): {{context.fix_cause}}
     on_success: codex_run_mode
     on_error: blocked
 
@@ -1245,7 +1270,7 @@ states:
         a CLAUDE.md row the change makes stale is never a FIXES item: before the verdict line, one line per row,
         `CLAUDE.md: <file:line> → <exact new text>` (the parent edits it); no live state touched; a hook that returns updatedInput without permissionDecision "allow" makes auto mode
         refuse the call — a FIXES item; on a security or allow-list line, a bypass
-        outside the families the line names is a follow-up. Waits: every command you run is in the FOREGROUND; a command that would outlast one call (a full suite, a lease wait) you do not run: name it in your verdict as unverified, with the command. Never end your run while anything you started is alive. Lessons of your own, only when you have one: ONE line `LESSONS: <compact one-line JSON>` just before the verdict line, the worker's form, kinds and `dest` words ({"lessons":[{"id","kind","dest"?,"touches","repro","text"}]}); never the worker's own items. Last line, on a line of its own with nothing else on it — the verdict: `MERGE` or `FIXES:` and a numbered list.{{context.repro_review_note}}
+        outside the families the line names is a follow-up. Waits: every command you run is in the FOREGROUND; a command that would outlast one call (a full suite, a lease wait) you do not run: name it in your verdict as unverified, with the command. Never end your run while anything you started is alive. Lessons of your own, only when you have one: ONE line `LESSONS: <compact one-line JSON>` just before the verdict line, the worker's form, kinds and `dest` words ({"lessons":[{"id","kind","dest"?,"touches","repro","text"}]}); never the worker's own items. Last line, on a line of its own with nothing else on it — the verdict: `MERGE` or `FIXES:` and a numbered list. In that list, start an item with `[docs]` only when all it asks for is a text change in CHANGELOG.md, README.md or docs/**/*.md, or with `[report]` only when all it asks for is a text change in the worker's report (the worker answers it in {{context.wt}}-logs/report.md, changing no file of the tree); an item that asks for a pin or test (its strength too), an evidence run or code gets no tag. A list of only tagged items is not reviewed again.{{context.repro_review_note}}
         You run under Codex CLI, with no SendMessage and no other agent: your run is over when you have sent your final message.
         A previous round of this review, when there is one (empty on the first round): the reviewed commit was `{{context.reviewed_sha}}` and the review said:
         {{context.review_text}}
@@ -1277,7 +1302,7 @@ states:
         The reviewed commit was `{{context.reviewed_sha}}` and the review said:
         {{context.review_text}}
         What changed since, from the engine: {{context.verify_note}}
-        kind fixes: the worker amended and no code changed (`git -C {{context.wt}} diff {{context.reviewed_sha}} HEAD` lists only the files named); check that the amendment answers YOUR FIXES list, no more. kind rebase: master moved, the rebase conflicted and the worker resolved it; check ONLY the resolution with the range-diff named (both sides kept, nothing of your reviewed change lost). Run every command in the foreground; a command that would outlast one call you do not run: name it in your verdict as unverified. The parent's rulings in `{{context.wt}}-logs/decisions.md` bind your verdict: an item a ruling there settles is not a finding, and `no parent rulings` there, or no file, is no finding. Lessons of your own, only when you have one: ONE line `LESSONS: <compact one-line JSON>` just before the verdict line ({"lessons":[{"id","kind","dest"?,"touches","repro","text"}]}). Last line, on a line of its own with nothing else on it — the verdict: `MERGE` or `FIXES:` and a numbered list.
+        kind fixes: the worker amended and no code changed (`git -C {{context.wt}} diff {{context.reviewed_sha}} HEAD` lists only the files named); check that the amendment answers YOUR FIXES list, no more. kind rebase: master moved, the rebase conflicted and the worker resolved it; check ONLY the resolution with the range-diff named (both sides kept, nothing of your reviewed change lost). Run every command in the foreground; a command that would outlast one call you do not run: name it in your verdict as unverified. The parent's rulings in `{{context.wt}}-logs/decisions.md` bind your verdict: an item a ruling there settles is not a finding, and `no parent rulings` there, or no file, is no finding. Lessons of your own, only when you have one: ONE line `LESSONS: <compact one-line JSON>` just before the verdict line ({"lessons":[{"id","kind","dest"?,"touches","repro","text"}]}). Last line, on a line of its own with nothing else on it — the verdict: `MERGE` or `FIXES:` and a numbered list. In that list, start an item with `[docs]` only when all it asks for is a text change in CHANGELOG.md, README.md or docs/**/*.md, or with `[report]` only when all it asks for is a text change in the worker's report (the worker answers it in {{context.wt}}-logs/report.md, changing no file of the tree); an item that asks for a pin or test (its strength too), an evidence run or code gets no tag. A list of only tagged items is not reviewed again.
         You run under Codex CLI, with no SendMessage and no other agent: your run is over when you have sent your final message.
     on_success: codex_run_mode
     on_error: blocked

@@ -346,11 +346,12 @@ it.each(["batch-task", "heir"])(
     expect(amended).not.toBe(first);
     expect(review.currentStateName).toBe("review");
     expect(review.prompt).toContain("Review 1 of 3");
-    expect(review.history.flatMap(entry => (entry.to ? [entry.to] : [])).slice(-5)).toEqual([
+    expect(review.history.flatMap(entry => (entry.to ? [entry.to] : [])).slice(-6)).toEqual([
       "work_check",
       "sync",
       "sync_rebuild",
       "review_scope",
+      "fix_scope",
       "review",
     ]);
     expect(context()).toMatchObject({

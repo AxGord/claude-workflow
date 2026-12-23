@@ -1257,10 +1257,16 @@ export class Engine {
     // recorded here, not in a state an heir's own route skips. The verdict rides on `set.review_text` or, when the
     // driver sets none, is the verdict line of the review file that route files.
     const task = session.context.task;
-    if (
+    const batchFix =
       transitionName === "fix" &&
       requested === "work" &&
-      BATCH_REVIEW_STATES.has(frame.current_state) &&
+      BATCH_REVIEW_STATES.has(frame.current_state);
+    // The commit this FIXES list was given on: `fix_scope` compares the fix round's code patch with it.
+    if (batchFix && typeof session.context.reviewed_sha === "string") {
+      session = this._withKey(session, "fix_reviewed_sha", session.context.reviewed_sha, actor);
+    }
+    if (
+      batchFix &&
       typeof task === "string" &&
       task !== "" &&
       !keys.some(([key]) => key === "fix_cause")
@@ -1281,7 +1287,14 @@ export class Engine {
     const failNote = session.context.fail_note;
     if (retryTask) {
       const context = { ...session.context };
-      for (const key of ["fail_note", "review_text", "reviewed_sha", "review_class", "fix_cause"])
+      for (const key of [
+        "fail_note",
+        "review_text",
+        "reviewed_sha",
+        "review_class",
+        "fix_cause",
+        "fix_reviewed_sha",
+      ])
         delete context[key];
       session = { ...session, context, fail_queue_on_terminal: undefined };
     } else if (

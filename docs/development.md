@@ -97,7 +97,9 @@ The engine's own slice workflow is a tracked file: `.claude/workflows/engine-tas
 - After a green gate, `review_route` decides whether the tree still needs a `review` visit: it compares the reviewed commit's patch and HEAD's patch over their own parents with the prose paths (CHANGELOG.md, README.md, `docs/**/*.md`) left out and only the +/- lines read (a rebase's moved hunk headers, index lines and context do not count).
 - The site's own code under docs/ (`.vitepress/`, `.vue`, scripts) stays code, as in `scripts/review-class.sh`.
 - Equal code patches after a MERGE go to `project_land` (a `breaking: true` line to `breaking_ready`).
-- Equal code patches after FIXES go to `review_verify`, one verify-only question to the same reviewer that spends no `review` visit (`max_visits: 2`).
+- Equal code patches after FIXES whose list holds only `[docs]` / `[report]` items go to `project_land` too, with no new review (`scripts/fixes-docs-only.sh`; over an unchanged parent the trees must match outside the prose paths).
+- A list of only `[report]` items leaves HEAD at the reviewed commit: `work_check` and `review_route` accept it once `<worktree>-logs/report.md` is newer than the filed review. `src/docs-only-fix-round.test.ts` pins both.
+- Equal code patches after any other FIXES go to `review_verify`, one verify-only question to the same reviewer that spends no `review` visit (`max_visits: 2`).
 - A `rebase_fix` after MERGE whose resolution changed code (HEAD's parent is no longer the reviewed commit's) goes to `review_verify` too, naming the range-diff of the two patches; any other code change enters `review` as before.
 - `src/review-visits-verify-only-fix.test.ts` pins it.
 
