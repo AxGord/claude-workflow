@@ -1126,9 +1126,11 @@ driver:
   - then the `link_agent` to make.
 - A missing instructions file is named there as a WARNING; a bare name that is no shipped driver fails the load. A heir inherits `driver:` unless it sets its own whole.
 - `start({ …, context: { task, queue_file, difficulty } })` starts the session with those context keys. The dispatcher includes `executor` when admission supplies it. The model table uses `difficulty` from 1 to 10. The engine reserves `cwd`, `claude_code_pid`, `claude_code_pid_start`, `project` and `project_root`.
-- `start({ …, reply: "id" })` answers `SESSION: <id> @ <state>` and nothing else (a `driver:` workflow's DRIVER block still follows).
+- `start({ …, reply: "id" })` answers `SESSION: <id> @ <state>` and no prompt (`NOTE:` lines, when due, come before it; a `driver:` workflow's DRIVER block still follows).
   - The state's prompt and the workflow rules are left out, for a parent that starts a child only to hand its id on; the child's own agent reads the prompt with `status`.
   - Without `reply` the answer is the full prompt as before. Only the value `id` exists.
+- A global or project file that still calls the entry workflow [`master`](/workflow-yaml) is named, with the edits to make, in a `NOTE:` of one `start` or `list` reply per server.
+- `start` of a name that two files of one directory define refuses, naming both paths.
 
 **The shipped prompts and the driver's rules**
 

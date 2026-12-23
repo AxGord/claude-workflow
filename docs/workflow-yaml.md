@@ -177,9 +177,13 @@ was called `master`. Until a later major release removes the alias, the old name
 - A saved session whose stack holds `master` (`master @ run_project_sub`): it resumes as `entry`.
 
 Each use logs one deprecation line naming `entry`, once per process per source (a file, a lookup),
-never per call. `entry.yaml` and `master.yaml` in ONE directory is a load error naming both
-files and neither loads: the bundled `entry` runs until one is removed. Files in different
-tiers follow the usual order: the project tier over the global one over the bundled one.
+never per call. A global or project file using the old name is also named, with the edits to make, in
+a `NOTE:` of one `start()` or `list` reply per server.
+
+`entry.yaml` and `master.yaml` in ONE directory is a load error naming both files: neither loads.
+Any other name two files there define still loads, and lookups read the later file. Either way
+`start()` of that name (the default start for `entry`) refuses, naming both paths, until one is
+removed. Files in different tiers follow the usual order: project over global over bundled.
 
 **The engine's brief rules survive a replaced state.** A bundled prompt that spawns a worker or a
 reviewer names the engine's protocol rules for that agent (waits in the foreground, the `DELIVERED`

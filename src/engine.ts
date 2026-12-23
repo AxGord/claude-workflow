@@ -63,7 +63,7 @@ import {
 import { LEDGER_FILE, type Storage } from "./storage.js";
 import { Estimates } from "./estimate.js";
 import type { Loader } from "./loader.js";
-import { ENTRY_WORKFLOW, canonicalWorkflowName } from "./entry-alias.js";
+import { ENTRY_WORKFLOW, canonicalWorkflowName, type LegacyEntryUse } from "./entry-alias.js";
 import type { ExecContext } from "./executor.js";
 import type { ExecPhase } from "./progress.js";
 import { Executor } from "./executor.js";
@@ -776,6 +776,8 @@ export class Engine {
     do {
       sessionId = randomBytes(4).toString("hex");
     } while (this._storage.read(sessionId));
+    const clash = this.clashNote(workflowName, cwd);
+    if (clash) throw new Error(`start refused: ${clash}`);
     const workflows = this._workflowsAt(cwd);
     const wf = workflows.get(workflowName);
     if (!wf) {
@@ -6007,6 +6009,24 @@ export class Engine {
       .map(l => l.untrustedNote(workflow))
       .filter(n => n !== "")
       .join(" ");
+  }
+
+  /**
+   * Why a start of `workflow` in `cwd` must be refused: two files define it in the tier that would
+   * serve it, and running either (or the bundled one) would be a silent guess.
+   */
+  public clashNote(workflow: string, cwd: string | undefined): string {
+    const own = this._projectLoaderAt(cwd);
+    const mine = own?.clashNote(workflow) ?? "";
+    if (mine !== "" || own?.projectWorkflows().has(workflow)) return mine;
+    return this._loader.clashNote(workflow);
+  }
+
+  /** The workflow files a session in `cwd` reads that still use the entry workflow's old name. */
+  public legacyUses(cwd: string | undefined): readonly LegacyEntryUse[] {
+    const own = this._projectLoaderAt(cwd);
+    const uses = [this._loader, ...(own ? [own] : [])].flatMap(l => l.legacyUses());
+    return [...new Map(uses.map(u => [u.file, u])).values()];
   }
 
   /** The load failures of the files that define `workflow` (every failed file with no name), the loader's own reason each. */

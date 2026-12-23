@@ -23,7 +23,13 @@ import { POOL_GATE_FILE } from "./pool-gate.js";
 import { isProjectSettingsFile, parseWorkflowSource } from "./model-table-source.js";
 import { codexPathErrors, modelTableErrors } from "./model-table.js";
 import { resumeErrors } from "./resume.js";
-import { ENTRY_WORKFLOW, LEGACY_ENTRY_WORKFLOW, canonicalWorkflowName } from "./entry-alias.js";
+import {
+  ENTRY_WORKFLOW,
+  LEGACY_ENTRY_WORKFLOW,
+  canonicalWorkflowName,
+  legacyEntryUse,
+  type LegacyEntryUse,
+} from "./entry-alias.js";
 import {
   TrustStore,
   actionStateNames,
@@ -47,6 +53,19 @@ export interface BrokenFile {
   readonly reason: string;
   /** The bundled template's last good copy is still served: only the new text was refused. */
   readonly stale: boolean;
+}
+
+/** A workflow name two files of one directory define: neither is the one the user meant. */
+export interface NameClash {
+  readonly name: string;
+  readonly dir: string;
+  readonly reason: string;
+}
+
+/** What reading a user's workflow directory finds besides its definitions. */
+interface TierReport {
+  readonly clashes: NameClash[];
+  readonly legacy: LegacyEntryUse[];
 }
 
 /** The bundled tier as a server read it: handed to a project loader so it never re-reads the live checkout. */
@@ -79,9 +98,13 @@ function templateDirsOnDisk(bundledDir: string): string[] {
   return [...dirs];
 }
 
-/** The one diagnostic of a directory where two files claim the entry workflow. */
-function entryClashReason(dir: string, files: readonly string[]): string {
-  return `"${ENTRY_WORKFLOW}" is defined twice in ${dir}: ${files.join(" and ")} ("${LEGACY_ENTRY_WORKFLOW}" is the deprecated name of "${ENTRY_WORKFLOW}"): keep one of them`;
+/** The one diagnostic of a directory where two files define `name`. */
+function clashReason(name: string, dir: string, files: readonly string[]): string {
+  const alias =
+    name === ENTRY_WORKFLOW
+      ? ` ("${LEGACY_ENTRY_WORKFLOW}" is the deprecated name of "${ENTRY_WORKFLOW}")`
+      : "";
+  return `"${name}" is defined twice in ${dir}: ${files.join(" and ")}${alias}: keep one of them`;
 }
 
 const OLDER_SERVER =
@@ -167,6 +190,8 @@ export class Loader {
   private _tiers: readonly Tier[] = [];
   private _untrusted: readonly UntrustedFile[] = [];
   private _broken: readonly BrokenFile[] = [];
+  private _clashes: readonly NameClash[] = [];
+  private _legacy: readonly LegacyEntryUse[] = [];
   /** The bundled tier of the last load; a file that fails the next read keeps its entry here. */
   private _bundled: BundledTier = { tier: new Map(), broken: [] };
   private readonly _inherited: BundledTier | null;
@@ -228,6 +253,29 @@ export class Loader {
   public broken(): readonly BrokenFile[] {
     this._syncTrust();
     return this._broken;
+  }
+
+  /** The names two files of one global or project directory define. */
+  public clashes(): readonly NameClash[] {
+    this._syncTrust();
+    return this._clashes;
+  }
+
+  /** Why a start of `name` must be refused (two files define it); empty when it is unambiguous. */
+  public clashNote(name: string): string {
+    // the project's own file of a name wins over an ambiguous global one
+    const project =
+      this._projectDir && this._projectDir !== this._globalDir ? this._tiers.at(-1) : undefined;
+    return this.clashes()
+      .filter(c => c.name === name && !(c.dir === this._globalDir && project?.has(name)))
+      .map(c => c.reason)
+      .join("\n");
+  }
+
+  /** The global and project files that still use the entry workflow's old name. */
+  public legacyUses(): readonly LegacyEntryUse[] {
+    this._syncTrust();
+    return this._legacy;
   }
 
   /** What to tell the agent about the files that failed to load (empty when none, or none named by `only`). */
@@ -473,8 +521,9 @@ export class Loader {
       tiers.push(this._bundled.tier);
       failures.push(...this._bundled.broken);
     }
-    tiers.push(this._loadDir(this._globalDir, failures));
-    if (this._projectDir) tiers.push(this._loadDir(this._projectDir, failures, untrusted));
+    const report: TierReport = { clashes: [], legacy: [] };
+    tiers.push(this._loadDir(this._globalDir, failures, report));
+    if (this._projectDir) tiers.push(this._loadDir(this._projectDir, failures, report, untrusted));
 
     const next = new Map<string, WorkflowDefinition>();
     const own = new Set<string>();
@@ -529,6 +578,8 @@ export class Loader {
     this._tiers = tiers;
     this._untrusted = untrusted;
     this._broken = failures;
+    this._clashes = report.clashes;
+    this._legacy = report.legacy;
   }
 
   private static _resolveWorkflow(
@@ -647,7 +698,7 @@ export class Loader {
    */
   private _loadBundled(dir: string, last: BundledTier): BundledTier {
     const broken: BrokenFile[] = [];
-    const tier = this._loadDir(dir, broken, undefined, true);
+    const tier = this._loadDir(dir, broken, undefined, undefined, true);
     for (const [name, entry] of tier) {
       try {
         const errors = this._validate(Loader._resolveWorkflow([tier], name, 0));
@@ -662,13 +713,15 @@ export class Loader {
   }
 
   /**
-   * `failures` collects the files that did not load. `untrusted` given: the project tier, whose
-   * files may run exec/fetch states only once approved. `bundled`: the bundled tier, whose
+   * `failures` collects the files that did not load. `report` (a user's directory) collects the
+   * names defined twice and the uses of the old entry name. `untrusted` given: the project tier,
+   * whose files may run exec/fetch states only once approved. `bundled`: the bundled tier, whose
    * unknown key means the server is older than the template.
    */
   private _loadDir(
     dir: string,
     failures: BrokenFile[],
+    report?: TierReport,
     untrusted?: UntrustedFile[],
     bundled = false,
   ): Tier {
@@ -691,16 +744,20 @@ export class Loader {
 
     // `entry` and its deprecated name `master` are one workflow: two files of one directory that
     // both claim it are refused together, since neither is the one the user meant.
-    const entryFiles: string[] = [];
+    const definers = new Map<string, string[]>();
+    const clash = (name: string, paths: readonly string[]): string => {
+      const reason = clashReason(name, dir, paths);
+      report?.clashes.push({ name, dir, reason });
+      console.error(reason);
+      return reason;
+    };
     // The files NAMED entry and master clash whatever they declare inside.
     const namedEntry = files.filter(f => ENTRY_FILE_STEMS.has(f.replace(/\.ya?ml$/, "")));
     const namedClash =
       new Set(namedEntry.map(f => f.replace(/\.ya?ml$/, ""))).size === ENTRY_FILE_STEMS.size;
     if (namedClash) {
       const paths = namedEntry.map(f => path.join(dir, f));
-      const reason = entryClashReason(dir, paths);
-      fail(paths[0], ENTRY_WORKFLOW, reason);
-      console.error(reason);
+      fail(paths[0], ENTRY_WORKFLOW, clash(ENTRY_WORKFLOW, paths));
     }
     for (const file of files) {
       if (namedClash && namedEntry.includes(file)) continue;
@@ -732,16 +789,13 @@ export class Loader {
           name === written.name && base === written.extends
             ? written
             : { ...written, name, ...(base === undefined ? {} : { extends: base }) };
-        if (name === ENTRY_WORKFLOW) {
-          entryFiles.push(fp);
-          if (entryFiles.length > 1) {
-            tier.delete(ENTRY_WORKFLOW);
-            const reason = entryClashReason(dir, entryFiles);
-            fail(entryFiles.length === 2 ? entryFiles[0] : fp, ENTRY_WORKFLOW, reason);
-            console.error(reason);
-            continue;
-          }
-        }
+        const use = legacyEntryUse(fp, written);
+        if (use) report?.legacy.push(use);
+        const same = definers.get(name);
+        if (same) same.push(fp);
+        else definers.set(name, [fp]);
+        // another name's later file still serves a lookup; only a start of it is refused
+        if (same && name === ENTRY_WORKFLOW) continue;
         if (untrusted && actionStateNames(def.states).length > 0) {
           const hash = hashContent(raw);
           const root = projectOfWorkflowsDir(dir);
@@ -758,6 +812,13 @@ export class Loader {
         console.error(`Failed to load workflow ${fp}:`, err);
         fail(fp, file.replace(/\.ya?ml$/, ""), (err as Error).message);
       }
+    }
+    for (const [name, paths] of definers) {
+      if (paths.length < 2) continue;
+      const reason = clash(name, paths);
+      if (name !== ENTRY_WORKFLOW) continue;
+      tier.delete(name);
+      fail(paths[0], name, reason);
     }
     return tier;
   }

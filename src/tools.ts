@@ -6,7 +6,12 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { Engine, ResumeResult, StatusResult } from "./engine.js";
 import type { Modifier } from "./modifier.js";
 import type { Loader } from "./loader.js";
-import { canonicalWorkflowName } from "./entry-alias.js";
+import {
+  ENTRY_WORKFLOW,
+  canonicalWorkflowName,
+  legacyEntryNote,
+  type LegacyEntryUse,
+} from "./entry-alias.js";
 import type { Storage } from "./storage.js";
 import {
   PriorityLevelSchema,
@@ -655,6 +660,15 @@ export function registerTools(
   pool: Pool = new Pool(resolvePoolDir()),
 ): void {
   const recoveringWaits = new Set<string>();
+  // Each file that uses the old entry name is named in one `start` or `list` reply of this server.
+  const notedLegacyFiles = new Set<string>();
+  const legacyNotes = (uses: readonly LegacyEntryUse[]): string[] =>
+    uses
+      .filter(u => !notedLegacyFiles.has(u.file))
+      .map(u => {
+        notedLegacyFiles.add(u.file);
+        return legacyEntryNote(u);
+      });
   // An id that does not resolve yet — the session a parallel top-level start
   // is creating — queues behind that start (once the session is written,
   // later calls key by its id); otherwise the handler reports the error itself.
@@ -697,7 +711,13 @@ export function registerTools(
     async () => {
       const workflows = loader.getAll();
       const broken = loader.broken();
+      // an ambiguous entry name is already listed as broken
+      const twice = loader.clashes().filter(c => c.name !== ENTRY_WORKFLOW);
       const untrusted = [
+        legacyNotes(loader.legacyUses()).join("\n"),
+        twice.length > 0
+          ? `DEFINED TWICE (start() of it is refused):\n${twice.map(c => `  ${c.reason}`).join("\n")}`
+          : "",
         loader.untrustedNote(),
         broken.length > 0
           ? `BROKEN (did not load):\n${broken
@@ -747,7 +767,7 @@ export function registerTools(
     "start",
     {
       description:
-        "Start a workflow. Returns the first prompt, session ID, and available transitions (the rules block is one line after the first start in a context; `full: true` prints it whole). An opted-in dispatcher at report, collect or dispatch with no linked agent returns its DRIVER handoff. Starting a task under an opted-in dispatcher requires the linked dispatcher's agent id as `actor`. A concurrent start of the same live task is refused. A start without parent_session_id while this process already has an active root session is refused (a sub-agent never gets a root: pass parent_session_id). When entry waits at run_project, starting its selected project workflow as a separate root is refused even with force; use modify and transition execute on entry. The old name master still starts entry (deprecated).",
+        "Start a workflow. Returns the first prompt, session ID, and available transitions (the rules block is one line after the first start in a context; `full: true` prints it whole). An opted-in dispatcher at report, collect or dispatch with no linked agent returns its DRIVER handoff. Starting a task under an opted-in dispatcher requires the linked dispatcher's agent id as `actor`. A concurrent start of the same live task is refused. A start without parent_session_id while this process already has an active root session is refused (a sub-agent never gets a root: pass parent_session_id). When entry waits at run_project, starting its selected project workflow as a separate root is refused even with force; use modify and transition execute on entry. The old name master still starts entry (deprecated); one reply per server names each workflow file that still uses it. A name two files of one directory define is refused.",
       annotations: ENGINE_STATE_ONLY,
       inputSchema: z
         .object({
@@ -795,17 +815,24 @@ export function registerTools(
               args.force,
             ),
           );
+          const legacy = legacyNotes(engine.legacyUses(args.cwd));
           if (status.dispatcherHandoff)
             return {
-              content: [{ type: "text", text: formatStatus(status, { showSessionId: true }) }],
+              content: [
+                {
+                  type: "text",
+                  text: [...legacy, formatStatus(status, { showSessionId: true })].join("\n\n"),
+                },
+              ],
             };
           // No forceFullPrompt here: a digest_on_repeat initial state (entry
           // route) digests on repeat start() calls in the same process — the
           // main ceremony saving. status() still always returns the full text.
           // a project file of the SAME name was left out (the bundled one runs instead): say so
           const shadowed = engine.untrustedNote(workflow, args.cwd);
+          const notes = [...(shadowed ? [`NOTE: ${shadowed}`] : []), ...legacy];
           const text =
-            (shadowed ? `NOTE: ${shadowed}\n\n` : "") +
+            (notes.length > 0 ? `${notes.join("\n")}\n\n` : "") +
             (args.reply === "id"
               ? `SESSION: ${status.sessionId} @ ${status.currentStateName}` +
                 (status.driverCall ? `\n\n${status.driverCall}` : "")

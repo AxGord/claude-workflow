@@ -98,7 +98,8 @@ project workflow. Starting that workflow as a separate root is refused, even wit
 entry workflow can finish its remaining steps. Child starts remain available.
 
 `entry` was called `master` before. The old name still works (`extends: master`, a project `master.yaml`,
-a saved session) and logs a deprecation line; a later major release removes it.
+a saved session) and logs a deprecation line; a later major release removes it. `start()` names a file
+still using it, and refuses a name two files of one directory define.
 
 ## Quick start
 
