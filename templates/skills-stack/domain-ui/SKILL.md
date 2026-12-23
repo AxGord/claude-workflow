@@ -56,3 +56,8 @@ A generic "item busy" mark was reused to show a spinner on a row whose item was 
 **Rule:** Disable a control only when the action is impossible, not when it is merely slow or pending. A pending action stays usable; show the pending state (spinner, tooltip).
 
 **Related gotcha:** many hand-rolled checkbox components IGNORE value writes while disabled. When a state change both disables the control and clears its value, clear the value first, then disable - the reverse order leaves the old value drawn on a disabled control.
+
+## Cross-fade Between Two States of One Element: Fade Only the Old One
+
+**DON'T:** Fade the old state out and the new one in at the same time - halfway both are at 0.5 and together cover only 0.75, so the background shows through and the element blinks
+**DO:** Put the new state fully opaque underneath and fade only the old one out on top of it

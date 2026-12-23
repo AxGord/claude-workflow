@@ -293,6 +293,11 @@ filed review). A route that files elsewhere records its own file. A state named 
 `signal_vars` of its own signals both on a revisit, so an heir's replaced `work` still shows them.
 See [Codex stages](docs/queue.md#codex-paths-in-batch-task) for the routes.
 
+A `batch-task` reviewer asks for FIXES only on an unmet requirement, a regression or real defect,
+or a missing test or pin the brief asks for. New edge cases, extra evidence, harness hardening and
+wording go to a `## Follow-up lines` section of the review. A re-review asks only for unresolved
+items and regressions of the fix round.
+
 A fix round that answers only `[docs]` or `[report]` items, and changes only prose, gets no new
 review in `batch-task` or `engine-task`. See
 [prose-only fix rounds](docs/queue.md#a-prose-only-fix-round-is-not-reviewed-again).

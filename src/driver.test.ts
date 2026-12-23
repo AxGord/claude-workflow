@@ -148,6 +148,7 @@ describe("batch-task links (template text)", () => {
     const md = fs.readFileSync(resolveDriverRef("task-driver", "/"), "utf8").replace(/\s+/g, " ");
     expect(md).toContain("lessons=<phrase (file)>; <phrase (file)>|none");
     expect(md).toContain("COPIED (not judged)");
+    expect(md).toContain('review.md "Follow-up lines", "Notes (non-blocking)"');
     const d = def();
     expect(d.states.work.prompt).toContain("## Follow-up not done");
     expect(d.states.work.prompt).toContain("## Tool defect found");

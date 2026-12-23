@@ -212,7 +212,7 @@ Two kinds, never mixed.
   that line's `filed N, triage M` verbatim (`lessons=not run` when it is empty). Read no file for it.
 - **Prose follow-ups**, for a `CLOSED` line (no land, so nothing was filed): collect up to two `lessons` for the parent to
   act on, COPIED (not judged) from the agents' own files: report.md / handoff.md "Follow-up not done", "Tool defect found",
-  "Open" items; review.md "Notes (non-blocking)". One short phrase each, with the file it came from. None → `lessons=none`.
+  "Open" items; review.md "Follow-up lines", "Notes (non-blocking)". One short phrase each, with the file it came from. None → `lessons=none`.
   Read only those sections, never the whole files: `sed -n '/^## <heading>/,/^## /p' <file>` prints one
   section's items; skip a section whose body is `none`.
 

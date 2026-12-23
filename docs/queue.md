@@ -622,6 +622,8 @@ A `fix` from `review` or `batch_codex_review_claude` (or a heir's state of that 
 
 A route that files elsewhere records its own file: engine-task's `review_fixes_filed` records the `backups/slice-logs/<task>/review-N.md` its `review_filed` wrote.
 
+The Claude and Codex reviewers ask FIXES only for an unmet requirement, a regression or real defect, or a missing test or pin the brief asks for. New edge cases, extra evidence, harness hardening and wording go under `## Follow-up lines` in the review. Queue those after the land; no engine step does. From round 2, FIXES covers only unresolved items and fix-round regressions. A replaced review prompt keeps its own rule.
+
 A state named `work` without its own `signal_vars` signals `context.fix_cause` and `context.review_file` on a revisit. A heir's replaced `work` therefore gets the verdict and the review path in its short `Revisit #N` reply; `signal_vars: []` opts out.
 
 The route follows the review's resolved model, not the line's `executor:`. A `light` review
@@ -1170,7 +1172,7 @@ driver:
 - The spawn prompts also say once that a transition reply IS the next prompt — never `status` after it.
 - The files hold named sections the driver copies as `lessons`:
   - `report.md` / `handoff.md`: `## Follow-up not done`, `## Tool defect found`, `## Open`;
-  - `review.md`: `## Notes (non-blocking)`;
+  - `review.md`: `## Follow-up lines`, `## Notes (non-blocking)`;
   - a fix round or a later review carries the previous file's items forward.
 - Bundled `batch` `collect` turns each prose lesson of a `CLOSED` line into a queue line, a placement by the `knowledge-placement` skill or nothing; a `LANDED` line's records are filed by the script (see "Lesson records").
 - Records (`lessons=<JSON>` on an answer line) are the other lesson channel, below; the sections above are the prose a `CLOSED` line still copies.

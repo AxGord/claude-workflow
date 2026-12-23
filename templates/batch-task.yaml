@@ -650,13 +650,18 @@ states:
            change is `git -C {{context.cwd}} diff HEAD...{{context.reviewed_sha}}`; the change's working tree is
            {{context.wt}}: read the sources there. When that diff is empty (a research line commits nothing) its
            deliverable is the worker's report {{context.wt}}.log/report.md and the files it names: review them
-           against the brief. You have no workflow session: call no workflow tool. Your review is a
+           against the brief. You have no workflow session: call no workflow tool. This is review round
+           {{cycle_visits.review}}. FIXES only for: an unmet requirement of the line's brief, a regression or a real
+           defect, or a missing test or pin the brief asks for. A new edge case the brief does not name, extra
+           evidence, harness hardening and wording are never FIXES: each goes under `## Follow-up lines`, one line
+           each (the parent queues them after the land). From round 2 on (a re-review), FIXES only for unresolved
+           items from the previous FIXES list or a regression the fix round introduced. Your review is a
            FILE: write, with the Write tool, /tmp/wf-batch-logs/{{context.task}}/review.md (the verdict, the reasons; for FIXES the full fix list,
            numbered, under a line that is only `FIXES:`, after the reasons; start an item with `[docs]` only when all it
            asks for is a text change in CHANGELOG.md, README.md or docs/**/*.md, or with `[report]` only when all it
            asks for is a text change in the worker's report.md, no file of the tree (a pin, test, its strength, an
            evidence run or code item gets no tag; a list of only tagged items is not reviewed again);
-           then a section `## Notes (non-blocking)` with the follow-ups you saw, `none` when empty; when review.md already exists (an earlier round), carry its `## Notes (non-blocking)` items into the new file; the Write tool creates the dir). Your LAST step is ONE SubagentHandback call with ONE line: `VERDICT MERGE|FIXES|REJECT <one-line summary>
+           then a section `## Follow-up lines` and a section `## Notes (non-blocking)` with any other remarks, each `none` when empty; when review.md already exists (an earlier round), carry its `## Notes (non-blocking)` items and its `## Follow-up lines` items into the new file; the Write tool creates the dir). Your LAST step is ONE SubagentHandback call with ONE line: `VERDICT MERGE|FIXES|REJECT <one-line summary>
            review=/tmp/wf-batch-logs/{{context.task}}/review.md design=yes|no` (design=yes: a fix needs a design choice).
            Lessons of your own, only when you have one: end that line with ` lessons=<compact one-line JSON>`, the worker's form, kinds and `dest` words ({"lessons":[{"id","kind","dest"?,"touches","repro","text"}]}); never the worker's own items.
            {{rules.reviewer_waits}}
@@ -788,13 +793,20 @@ states:
         deliverable instead: the worker's report {{context.wt}}.log/report.md and the files it names, against the
         brief. Call no workflow tool and make no edits or commits.
         Previous verdict (empty on the first review): {{context.review_text}}
-        If this is a verification round, read the previous review file before reviewing the fixes and check
-        for unresolved items and regressions in the changes. Carry forward any open non-blocking notes.
+        This is review round {{cycle_visits.review}}. From round 2 on (a verification round), read the previous
+        review file before reviewing the fixes and check for unresolved items and regressions in the changes.
+        FIXES only for: an unmet requirement of the line's brief, a regression or a real defect, or a missing test
+        or pin the brief asks for. A new edge case the brief does not name, extra evidence, harness hardening and
+        wording are never FIXES. From round 2 on, FIXES only for unresolved items from the previous FIXES list or
+        a regression the fix round introduced.
         Return MERGE on its own line, or FIXES: on its own line followed by the full numbered fix list.
         In that list, start an item with `[docs]` only when all it asks for is a text change in CHANGELOG.md,
         README.md or docs/**/*.md, or with `[report]` only when all it asks for is a text change in the worker's
         report.md, no file of the tree; a pin or test (its strength too), evidence run or code item gets no tag. A
         list of only tagged items is not reviewed again.
+        After the verdict and any list, add a `## Follow-up lines` section (what is never FIXES, one line each; the
+        parent queues them after the land) and a `## Notes (non-blocking)` section for any other remarks, each
+        `none` when empty; carry the previous review file's open items of both.
         Put any lesson records on one line beginning LESSONS: followed by the queue's one-line JSON.
     on_success: batch_codex_mode
     on_error: blocked

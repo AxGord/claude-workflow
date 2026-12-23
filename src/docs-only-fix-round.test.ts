@@ -63,6 +63,7 @@ describe("scripts/fixes-docs-only.sh", () => {
     expect(docsOnly(DOCS_ONLY)).toBe(true);
     expect(docsOnly(`Reviewed.\nVERDICT FIXES: design=no\n\n- [docs] a\nLESSONS: {}\n`)).toBe(true);
     expect(docsOnly(`${DOCS_ONLY}\n\n## Notes (non-blocking)\n- add a test one day\n`)).toBe(true);
+    expect(docsOnly(`${DOCS_ONLY}\n\n## Follow-up lines\n- harden the harness\n`)).toBe(true);
   });
 
   it.each([
