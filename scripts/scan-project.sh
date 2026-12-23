@@ -8,7 +8,7 @@
 #
 # Usage: scan-project.sh [project-dir]
 # Output: one line per extension, most files first, e.g.
-#   hx: 912 files (gate: hxq gate-hook) (hxq OK)
+#   hx: 912 files (gate: apq gate-hook) (apq OK)
 #   md: 14 files
 # A tool that advertises a read gate gets a gate command before its availability marker.
 
@@ -39,8 +39,9 @@ while read -r n ext; do
             if tool_has_gate "$tool"; then
                 extra=" (gate: $tool gate-hook)"
             fi
-            # Keep the existing Haxe parser health probe for skill selection.
-            if [ "$ext" != hx ] || APQ_QUIET=1 "$tool" probe 'class C{}' </dev/null >/dev/null 2>&1; then
+            # Keep the existing Haxe parser health probe for skill selection. An inline
+            # probe names no file, so it names the language: apq refuses it otherwise.
+            if [ "$ext" != hx ] || APQ_QUIET=1 "$tool" probe --lang haxe 'class C{}' </dev/null >/dev/null 2>&1; then
                 status=OK
             fi
         fi

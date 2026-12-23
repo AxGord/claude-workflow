@@ -459,7 +459,7 @@ The hook decides only and never rewrites the call. Without a build, or on an unr
 
 ### Tool read gate
 
-The project language menu adds a gate command when a language tool on PATH supports one. For example, a Haxe project can show `hx: 912 files (gate: hxq gate-hook) (hxq OK)`. The availability marker still guides skill selection.
+The project language menu adds a gate command when a language tool on PATH supports one. For example, a Haxe project can show `hx: 912 files (gate: apq gate-hook) (apq OK)`. The availability marker still guides skill selection.
 
 A tool listed in `scripts/language-tools.sh` advertises the capability by returning exit 0 from `gate-hook --probe`. The probe should finish quickly and work in any directory. The hook then runs the tool's `gate-hook` command with the original hook JSON on stdin. The tool uses the payload's `cwd` to decide whether its rules apply.
 
@@ -469,7 +469,7 @@ An empty answer or `{}` passes. An invalid answer, a nonzero exit, or an exit 0 
 
 `hooks/tool-gate.mjs` handles Bash, the Grep tool and SubagentStart in Claude Code. Codex uses the same delegate for Bash. On a Bash call, the hook checks the whole payload, including cwd, for a registered extension or a grep-family word. An unrelated payload starts neither a tool probe nor the gate. A matching payload starts the gate only when a tool advertises one.
 
-For example, hxq owns the Haxe read policy. In a Haxe project it can refuse `grep x src/Example.hx` with an hxq replacement, guide the agent toward `--limit N` after an hxq query, or suggest loading the hxq skill at SubagentStart. Use the command in the tool's refusal.
+For example, apq owns the Haxe read policy. In a Haxe project it can refuse `grep x src/Example.hx` with an apq replacement, guide the agent toward `--limit N` after an apq query, or suggest loading the apq skill at SubagentStart. Use the command in the tool's refusal.
 
 Restart Claude Code to load the renamed hook.
 

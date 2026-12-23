@@ -137,11 +137,11 @@ describe("tool and pool hooks with native fixtures", () => {
       outdir: path.join(plugin, "build"),
       logLevel: "silent",
     });
-    // The language tool is node itself under the tool's name: `hxq gate-hook` runs the script `gate-hook` of the
+    // The language tool is node itself under the tool's name: `apq gate-hook` runs the script `gate-hook` of the
     // call's cwd (no shell script, no .cmd shim).
     fs.mkdirSync(bin, { recursive: true });
     fs.mkdirSync(empty, { recursive: true });
-    const tool = path.join(bin, WIN ? "hxq.exe" : "hxq");
+    const tool = path.join(bin, WIN ? "apq.exe" : "apq");
     try {
       if (WIN) fs.linkSync(process.execPath, tool);
       else fs.symlinkSync(process.execPath, tool);
@@ -208,7 +208,7 @@ describe("tool and pool hooks with native fixtures", () => {
     const r = runTool(cwd, payload, { RUN_STATUS: "7", RECEIVED: received });
     expect(r.status).toBe(0);
     expect(r.stdout).toBe("");
-    expect(r.stderr).toBe("tool-gate: hxq gate-hook failed (tool error) — call passes this gate\n");
+    expect(r.stderr).toBe("tool-gate: apq gate-hook failed (tool error) — call passes this gate\n");
   });
 
   it("an unrelated payload starts no tool", () => {

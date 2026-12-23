@@ -1,18 +1,18 @@
 name: file-review
 description: "Deep review of one file or a small coupled batch — spawned as an agent per batch, or run inline as a sub-workflow for a single file"
-initial: probe_hxq
+initial: probe_apq
 max_transitions: 25
 map: false
 
 states:
   # Spawned agents start a fresh session — parent context does not carry over,
   # so tool availability is probed here, deterministically, by the engine.
-  probe_hxq:
+  probe_apq:
     type: exec
-    command: "command -v hxq >/dev/null 2>&1 && APQ_QUIET=1 hxq probe 'class C{}' >/dev/null 2>&1"
+    command: "command -v apq >/dev/null 2>&1 && APQ_QUIET=1 apq probe --lang haxe 'class C{}' >/dev/null 2>&1"
     timeout: 15000
     context_set:
-      hxq_available: "true"
+      apq_available: "true"
     on_success: load_skills
     on_error: load_skills
 
@@ -46,17 +46,17 @@ states:
          project's); a batch = one space-separated value (paths containing
          spaces are unsupported in batch mode):
          `context_set(key: "file_path", value: "<ABSOLUTE path(s), space-separated>")`
-      6. hxq availability (engine probe): "{{context.hxq_available}}" (empty = unavailable).
-         If it is non-empty, any batch file is .hx, and `Skill("hxq")` was not loaded
-         at the skill gate → load it now (top-up); if empty, do not attempt hxq at all.
+      6. apq availability (engine probe): "{{context.apq_available}}" (empty = unavailable).
+         If it is non-empty, any batch file is .hx, and `Skill("apq")` was not loaded
+         at the skill gate → load it now (top-up); if empty, do not attempt apq at all.
 
       Then → transition `done`.
     transitions:
       done: mechanical_probe
 
   # Engine-run lint pass — the agent cannot skip or water it down. The script
-  # self-gates (non-.hx file or missing hxq → "SKIP: ..." output, exit 0).
-  # LINT_LIST_RULES=1 prepends the rule state hxq actually runs for these
+  # self-gates (non-.hx file or missing apq → "SKIP: ..." output, exit 0).
+  # LINT_LIST_RULES=1 prepends the rule state apq actually runs for these
   # files (on/off per rule, per config chain): build_checklist subtracts by it
   # instead of spending a call on --list-rules.
   # Runs before authorship is known on purpose: for external/vendored files
@@ -66,7 +66,7 @@ states:
   # reviewed repo must not execute.
   #
   # The probe self-gates first, without a lease: nothing to lint (non-.hx,
-  # no hxq) stores its SKIP lines and exit 0 skips the pass; exit 10 (work)
+  # no apq) stores its SKIP lines and exit 0 skips the pass; exit 10 (work)
   # or anything else runs it.
   mechanical_probe:
     type: exec
@@ -137,11 +137,11 @@ states:
       ---
       Decide ONCE what the linter verified, and record it for the
       downstream states — they read these two keys and never re-derive them:
-      - USABLE = non-empty, the `=== hxq lint` / `=== fmt drift` headers name
+      - USABLE = non-empty, the `=== apq lint` / `=== fmt drift` headers name
         THIS batch's files, and so do the `file:` lines under each
         `=== effective lint rules` block (other files anywhere = stale report
         from an earlier pass in a reused session), and the lint section is
-        real output — not "SKIP: ..." and not a mid-report "SKIP: hxq lint
+        real output — not "SKIP: ..." and not a mid-report "SKIP: apq lint
         failed" (a broken linter verified nothing). Per-file SKIP lines for
         the batch's non-.hx files are normal — the report is usable for the
         .hx files it covers; but a report with NO `===` lint section at all
@@ -150,7 +150,7 @@ states:
         and `context_set(key: "lint_rules_ran", value: "")`.
       - USABLE → its findings are review facts: carry them into your report
         as-is, whatever the rule-state section says. Then read that section:
-        - `=== hxq lint rules: effective state per file` → one block per
+        - `=== apq lint rules: effective state per file` → one block per
           config chain, each listing its `file:` lines and then
           `<rule-id>  on|off  <reason>  <description>` per rule. A rule
           counts as RAN only if it is `on` in the block of EVERY batch .hx
@@ -165,8 +165,8 @@ states:
           `// CHECKSTYLE:OFF` region had its findings there suppressed, so
           nothing was verified for that code: subtract nothing for that file
           (a `// noqa` line likewise leaves that line to you).
-        - `=== hxq lint rules: registry only` (hxq too old to report the
-          effective state), `=== hxq lint rules: unavailable`, a SKIP there,
+        - `=== apq lint rules: registry only` (apq too old to report the
+          effective state), `=== apq lint rules: unavailable`, a SKIP there,
           or no rule-state section at all → the linter's coverage is
           unknown: subtract nothing. Record
           `context_set(key: "lint_rules_ran", value: "")` and

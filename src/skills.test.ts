@@ -433,7 +433,7 @@ describe("the cpp skills split", () => {
     expect(openfl).toContain('Skill("target-hxcpp")');
     expect(openfl).toContain('Skill("target-openfl-native")');
     expect(openfl).toContain("html5 only → neither");
-    expect(selector).toMatch(/`hxq-write`,\s*`target-hxcpp`,\s*`target-openfl-native`/);
+    expect(selector).toMatch(/`apq-write`,\s*`target-hxcpp`,\s*`target-openfl-native`/);
   });
 
   it("target-openfl-native no longer carries the general hxcpp text and points at target-hxcpp", () => {
@@ -518,9 +518,9 @@ describe("a shipped skill file carries no heading twice", () => {
     ]);
   });
 
-  it("passes the repaired hxq ops.md, and reads a heading inside a code fence as text", () => {
+  it("passes the repaired apq ops.md, and reads a heading inside a code fence as text", () => {
     const repaired = fs.readFileSync(
-      path.join(REPO, "templates", "skills-stack", "hxq", "references", "ops.md"),
+      path.join(REPO, "templates", "skills-stack", "apq", "references", "ops.md"),
       "utf8",
     );
     expect(doubledHeadings("ops.md", repaired)).toEqual([]);

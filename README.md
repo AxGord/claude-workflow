@@ -27,9 +27,12 @@ a scratch git history, so it also runs in a depth-one CI checkout.
 
 The [subagent stop hook][hooks] prompts agents to await or stop their own running background shells before hand-back.
 It also catches Bash commands that print output before Claude Code moves them to the background at timeout.
-The bundled hxq skills use test runner output or the shard aggregate for suite counts and omit removed hxq commands.
+The bundled `apq` and `apq-write` skills (formerly `hxq` and `hxq-write`, after anyparse renamed
+the Haxe query CLI) use test runner output or the shard aggregate for suite counts and omit removed
+commands. The bundled templates, scripts and skill menu call `apq`; the language menu reports a Haxe
+project as `(apq OK)`.
 
-The language menu discovers [tool read gates][tool-read-gate] such as `hxq gate-hook`.
+The language menu discovers [tool read gates][tool-read-gate] such as `apq gate-hook`.
 Delegates can decide permissions or add context. The engine discards any answer that
 rewrites a call and reports delegate failures, including stderr-only errors on exit zero.
 A missing registered hook script passes quietly; refresh the installed plugin and restart

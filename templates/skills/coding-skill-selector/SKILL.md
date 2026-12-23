@@ -37,8 +37,8 @@ Load coding skills for the languages/domains THIS TASK will touch.
 
 3. By file extension (menu-picked or fallback):
    - .py → `Skill("lang-python")`
-   - .hx → `Skill("lang-haxe")`, plus `Skill("hxq")` per the tool-bound rule
-     above (`hx … (hxq OK)`, or `command -v hxq` succeeds)
+   - .hx → `Skill("lang-haxe")`, plus `Skill("apq")` per the tool-bound rule
+     above (`hx … (apq OK)`, or `command -v apq` succeeds)
    - .as → `Skill("lang-as3")`
    <!-- Add your own language mappings, e.g.: -->
    <!-- - .cs → `Skill("preferences-csharp")` -->
@@ -84,7 +84,7 @@ Load coding skills for the languages/domains THIS TASK will touch.
 Call `Skill(name)` for EVERY matched skill.
 
 **Stack skills load by name.** The skills for languages, domains and tools
-above (`lang-*`, `domain-*`, `hxq`, `hxq-write`, `target-hxcpp`,
+above (`lang-*`, `domain-*`, `apq`, `apq-write`, `target-hxcpp`,
 `target-openfl-native`, `build-cmake`, `aws-lambda`, `ide-zed`) ship with the
 workflow plugin, which serves them itself: they are not in the skill list, and
 `Skill("<name>")` loads one wherever the plugin is enabled. Nothing to install.

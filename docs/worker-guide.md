@@ -5,7 +5,7 @@ description: What an agent working on this repository's code needs on its first 
 
 # Engine worker guide
 
-For a worker, reviewer or investigator of an engine slice. The engine repo is TypeScript and public. A session started in another project loads that project's rules: its language, linter, `hxq` and `.hx` gates do not apply to this code. `CLAUDE.md` in this repo holds the full map and is not loaded for you, so read its section on the area you touch.
+For a worker, reviewer or investigator of an engine slice. The engine repo is TypeScript and public. A session started in another project loads that project's rules: its language, linter, `apq` and `.hx` gates do not apply to this code. `CLAUDE.md` in this repo holds the full map and is not loaded for you, so read its section on the area you touch.
 
 ## First
 

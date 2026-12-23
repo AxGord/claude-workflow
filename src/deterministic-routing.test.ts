@@ -198,10 +198,10 @@ describe("review lint pass: probe without a lease, the pass under one", () => {
   beforeEach(() => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), "wf-lint-"));
     fs.mkdirSync(path.join(dir, "bin"));
-    // a stand-in hxq that reports the oracle parallelism it was given
+    // a stand-in apq that reports the oracle parallelism it was given
     fs.writeFileSync(
-      path.join(dir, "bin", "hxq"),
-      '#!/bin/sh\necho "hxq $1 APQ=${APQ_ORACLE_PARALLEL-unset}"\n',
+      path.join(dir, "bin", "apq"),
+      '#!/bin/sh\necho "apq $1 APQ=${APQ_ORACLE_PARALLEL-unset}"\n',
       { mode: 0o755 },
     );
     fs.writeFileSync(path.join(dir, "A.hx"), "class A {}\n");
@@ -215,10 +215,10 @@ describe("review lint pass: probe without a lease, the pass under one", () => {
     if (outerParallel !== undefined) process.env.APQ_ORACLE_PARALLEL = outerParallel;
     fs.rmSync(dir, { recursive: true, force: true });
   });
-  const withHxq = () => {
+  const withApq = () => {
     process.env.PATH = [path.join(dir, "bin"), outerPath].join(path.delimiter);
   };
-  const withoutHxq = () => {
+  const withoutApq = () => {
     process.env.PATH = barePath();
   };
   const ctx = (files: string) => ({ context: { file_path: files } });
@@ -228,21 +228,21 @@ describe("review lint pass: probe without a lease, the pass under one", () => {
     ["lint-review", "probe", "run", "act"],
   ] as const) {
     describe(workflow, () => {
-      it("nothing to lint (non-.hx, no hxq) skips the leased pass; a .hx with hxq runs it", async () => {
+      it("nothing to lint (non-.hx, no apq) skips the leased pass; a .hx with apq runs it", async () => {
         const state = templateState(workflow, probe);
-        withHxq();
+        withApq();
         expect(await route(state, ctx(path.join(dir, "a.ts")))).toBe(skip);
         expect(await route(state, ctx(`${path.join(dir, "a.ts")} ${path.join(dir, "A.hx")}`))).toBe(
           pass,
         );
-        withoutHxq();
+        withoutApq();
         expect(await route(state, ctx(path.join(dir, "A.hx")))).toBe(skip);
       });
 
       it("the pass leases threads and hands them to the oracle as APQ_ORACLE_PARALLEL", async () => {
         const state = templateState(workflow, pass);
         expect(state.resource?.threads).toBe(4);
-        withHxq();
+        withApq();
         const poolDir = path.join(dir, "pool");
         fs.mkdirSync(poolDir);
         fs.writeFileSync(
@@ -251,13 +251,13 @@ describe("review lint pass: probe without a lease, the pass under one", () => {
         );
         const r = await new Executor(new Pool(poolDir)).execute(state, ctx(path.join(dir, "A.hx")));
         expect(r.exit_code).toBe(0);
-        expect(r.stdout).toMatch(/hxq lint APQ=4/);
+        expect(r.stdout).toMatch(/apq lint APQ=4/);
         // a value the caller set wins
         process.env.APQ_ORACLE_PARALLEL = "2";
         expect(
           (await new Executor(new Pool(poolDir)).execute(state, ctx(path.join(dir, "A.hx"))))
             .stdout,
-        ).toMatch(/hxq lint APQ=2/);
+        ).toMatch(/apq lint APQ=2/);
       });
     });
   }

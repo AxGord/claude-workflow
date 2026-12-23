@@ -391,8 +391,8 @@ states:
       Group the changed files into LOGICAL BATCHES, then spawn one Agent per
       BATCH for deep review. Use `subagent_type="general-purpose"`.
       Batching rules (strongest tie wins; a file joins exactly one batch):
-      source+test together; change-coupled files (for .hx with hxq:
-      `hxq importers`/`callees`); then by directory; cap at most 5 files AND
+      source+test together; change-coupled files (for .hx with apq:
+      `apq importers`/`callees`); then by directory; cap at most 5 files AND
       roughly 500 changed lines per batch, oversized files solo. A batch of
       one is fine. Mass gate (overrides the file cap): batch by CHANGED-LINE
       mass, not file count — mechanical one-line diffs (ratchet bumps, count
@@ -400,7 +400,7 @@ states:
       would-be batch of under ~40 changed lines of purely mechanical/wiring
       diffs gets NO agent at all — you review those lines inline at
       cross_file. Structure/size queries for grouping (`git diff <baseline>
-      --numstat`, hxq graph queries) are fine — reviewing content is the
+      --numstat`, apq graph queries) are fine — reviewing content is the
       agents' job.
 
       RE-ENTRY after a fix round (write_fix → review): review the FIX

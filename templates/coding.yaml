@@ -276,7 +276,7 @@ states:
       Batching rules (strongest tie wins; a file joins exactly one batch):
       1. A source file and its test always share a batch.
       2. Files coupled by the change — caller+callee, interface+impls (for .hx
-         with hxq: `hxq importers` / `callees` over the changed set).
+         with apq: `apq importers` / `callees` over the changed set).
       3. Remaining files group by directory/module.
       4. Cap: at most 5 files AND roughly 500 changed lines per batch;
          oversized files solo. A batch of one is fine.
@@ -290,7 +290,7 @@ states:
          fixed cost (skill load + fresh read) must be paid for by review
          substance, not by file count.
       Structure/size queries for grouping (`git diff <baseline> --numstat`,
-      hxq graph queries) are fine here — reviewing content is the agents' job.
+      apq graph queries) are fine here — reviewing content is the agents' job.
 
       RE-ENTRY after a fix round (write_fix → review): review the FIX
       DELTA only. Adversarial live-probing is owed ONLY to new or
@@ -324,7 +324,7 @@ states:
       - "Report one section per file + a batch-level cross-file section."
 
       ALWAYS pass an explicit `model` to the Agent tool: `sonnet` for
-      linter-covered (.hx with hxq) / routine batches, `opus` for
+      linter-covered (.hx with apq) / routine batches, `opus` for
       macro-heavy / concurrency / engine-critical / no-linter batches
       (opus wins on overlap). Never silent session-model inheritance;
       pass `effort` too (task-delegation table); fable only on user request.

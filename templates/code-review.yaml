@@ -95,7 +95,7 @@ states:
       CRITICAL: You are a DISPATCHER in this state, not a reviewer.
       Do NOT read diffs, files, or code CONTENT yourself. Structure and size
       queries needed for batching ARE dispatcher-legal: `git diff HEAD
-      --numstat`, `git status`, and hxq graph queries (`importers`/`callees`).
+      --numstat`, `git status`, and apq graph queries (`importers`/`callees`).
       Your ONLY job is to group, spawn Agent tools, and collect results.
 
       Group the changed files into LOGICAL BATCHES, then spawn one Agent per
@@ -106,9 +106,9 @@ states:
       Batching rules (strongest tie wins; a file joins exactly one batch):
       1. A source file and its test always share a batch.
       2. Files coupled by the change — caller+callee, interface+its
-         implementations, type+its consumers. For .hx with hxq available,
+         implementations, type+its consumers. For .hx with apq available,
          derive coupling structurally over the changed set:
-         `hxq importers <module> <scope>` / `hxq callees 'Type.method' <scope>`.
+         `apq importers <module> <scope>` / `apq callees 'Type.method' <scope>`.
       3. Remaining files group by directory/module.
       4. Size cap: at most 5 files AND roughly 500 changed lines per batch;
          a file exceeding that alone gets its own agent. A batch of one is fine.
@@ -148,7 +148,7 @@ states:
 
       ALWAYS pass an explicit `model` to the Agent tool — never let a spawn
       silently inherit the session model: `sonnet` for batches whose
-      mechanics the linter covers (.hx with hxq) and routine code; `opus`
+      mechanics the linter covers (.hx with apq) and routine code; `opus`
       for macro-heavy / engine-critical / no-linter batches. Never silent session-model inheritance; pass `effort` too (task-delegation table); fable only on user request.
 
       Launch up to N batch agents in ONE message (N = the room left under the
@@ -189,7 +189,7 @@ states:
       3. Take the current package. Output: "**Package: <name>** (<N> files)".
       4. Group the package's files into LOGICAL BATCHES — same rules as
          review_delegate: source+test together, import/call coupling
-         (for .hx via `hxq importers`/`callees`), then by subdirectory;
+         (for .hx via `apq importers`/`callees`), then by subdirectory;
          cap 5 files per batch, oversized files (≈ >500 lines) solo.
       5. Spawn one Agent per BATCH for deep review.
          Use `subagent_type="general-purpose"`.

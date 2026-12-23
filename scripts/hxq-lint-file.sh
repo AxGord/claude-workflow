@@ -5,13 +5,13 @@
 # the batch as a single value; paths with spaces are unsupported in batches).
 # Self-gating: a non-.hx or missing path is reported as an observable
 # "SKIP: ..." line while the remaining .hx files still lint; no .hx at all,
-# or no hxq on PATH, prints SKIP and exits 0 — the exec state never blocks.
+# or no apq on PATH, prints SKIP and exits 0 — the exec state never blocks.
 #
-# Output: with LINT_LIST_RULES=1, the rule state hxq ACTUALLY runs for these
-# files (`hxq lint --list-rules <files>`: every rule on/off after the
+# Output: with LINT_LIST_RULES=1, the rule state apq ACTUALLY runs for these
+# files (`apq lint --list-rules <files>`: every rule on/off after the
 # apqlint.json chain, default-off rules and the languageVersion gate, one
 # block per distinct config chain, each naming its files) — the reviewer
-# subtracts its manual checklist by the rules reported ON; an hxq too old to
+# subtracts its manual checklist by the rules reported ON; an apq too old to
 # answer that gets its bare registry plus a line saying it is an upper bound.
 # Then lint findings (all severities, grouped by file) and the
 # writer-canonical drift list, those two headed with the file list so a stale
@@ -50,7 +50,7 @@ done
 # glob-resolve a path like foo[1].hx onto a different existing file.
 
 [ -n "$hx" ] || { echo "SKIP: no .hx files to lint"; exit 0; }
-command -v hxq >/dev/null 2>&1 || { echo "SKIP: hxq unavailable"; exit 0; }
+command -v apq >/dev/null 2>&1 || { echo "SKIP: apq unavailable"; exit 0; }
 [ "$LINT_PROBE" = "1" ] && exit 10
 if [ -n "$WF_THREADS" ] && [ -z "$APQ_ORACLE_PARALLEL" ]; then
     APQ_ORACLE_PARALLEL=$WF_THREADS
@@ -62,32 +62,32 @@ fi
 # headers below are what file-review.yaml build_checklist tells the reviewer
 # to look for — reword them there too, or the reviewer stops finding them.
 if [ "$LINT_LIST_RULES" = "1" ]; then
-    # An hxq without the scoped form stops at --list-rules and prints its bare
+    # An apq without the scoped form stops at --list-rules and prints its bare
     # registry, exit 0 — so support is read off the output, not the exit code.
-    rules=$(APQ_QUIET=1 hxq lint --list-rules $hx 2>&1)
+    rules=$(APQ_QUIET=1 apq lint --list-rules $hx 2>&1)
     rc=$?
     if [ $rc -ne 0 ]; then
-        echo "=== hxq lint rules: unavailable ==="
+        echo "=== apq lint rules: unavailable ==="
         printf '%s\n' "$rules"
-        echo "SKIP: hxq lint --list-rules failed (exit $rc)"
+        echo "SKIP: apq lint --list-rules failed (exit $rc)"
     elif printf '%s\n' "$rules" | grep -q '^=== effective lint rules'; then
-        echo "=== hxq lint rules: effective state per file (on = the linter ran it) ==="
+        echo "=== apq lint rules: effective state per file (on = the linter ran it) ==="
         printf '%s\n' "$rules"
     else
-        echo "=== hxq lint rules: registry only ==="
+        echo "=== apq lint rules: registry only ==="
         echo "effective state unavailable — treat registry as upper bound"
         printf '%s\n' "$rules"
     fi
 fi
 
-# hxq exits 0 even with findings/drift; a non-zero exit means hxq itself
+# apq exits 0 even with findings/drift; a non-zero exit means apq itself
 # broke — surface that as a SKIP so an empty report is never read as clean.
-# A report over hxq's reportSummaryThreshold is printed as a per-rule summary;
-# a review needs every finding, so ask for the full list where hxq offers it.
+# A report over apq's reportSummaryThreshold is printed as a per-rule summary;
+# a review needs every finding, so ask for the full list where apq offers it.
 full=""
-hxq lint --help 2>/dev/null | grep -q -- '--full ' && full="--full"
-echo "=== hxq lint (all severities):$hx ==="
-APQ_QUIET=1 hxq lint $hx --all $full 2>&1 || echo "SKIP: hxq lint failed (exit $?)"
+apq lint --help 2>/dev/null | grep -q -- '--full ' && full="--full"
+echo "=== apq lint (all severities):$hx ==="
+APQ_QUIET=1 apq lint $hx --all $full 2>&1 || echo "SKIP: apq lint failed (exit $?)"
 echo "=== fmt drift (empty = writer-canonical):$hx ==="
-APQ_QUIET=1 hxq fmt -l $hx 2>&1 || echo "SKIP: hxq fmt failed (exit $?)"
+APQ_QUIET=1 apq fmt -l $hx 2>&1 || echo "SKIP: apq fmt failed (exit $?)"
 exit 0

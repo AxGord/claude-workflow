@@ -17,7 +17,7 @@ states:
       run: probe
 
   # Engine-run lint on the whole change — the same self-gating script the
-  # full file-review uses (non-.hx / missing hxq -> observable SKIP lines).
+  # full file-review uses (non-.hx / missing apq -> observable SKIP lines).
   # The probe gates without a lease (exit 0 = nothing to lint, its SKIP lines
   # are the report); the pass takes the same lease as file-review's
   # mechanical_pass (see there).

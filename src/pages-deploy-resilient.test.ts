@@ -77,9 +77,9 @@ describe("pages.yml: runs only when the site's inputs changed", () => {
     const paths = pages().on.push.paths ?? [];
     const skillsOnly = [
       "templates/skills-history.txt",
-      "templates/skills-stack/hxq/SKILL.md",
-      "templates/skills-stack/hxq-write/SKILL.md",
-      "templates/skills-stack/hxq/references/commands.md",
+      "templates/skills-stack/apq/SKILL.md",
+      "templates/skills-stack/apq-write/SKILL.md",
+      "templates/skills-stack/apq/references/commands.md",
       "templates/skills/x/SKILL.md",
     ];
     for (const file of skillsOnly)

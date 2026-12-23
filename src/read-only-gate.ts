@@ -23,7 +23,7 @@ export const DEFAULT_READ_ONLY_AGENTS: readonly string[] = ["workflow:recon", "w
 export interface ReadOnlyConfig {
   /** Extra write commands: leading words (`apq patch`) or `/regex/flags` on the simple command's text. */
   readonly write: readonly string[];
-  /** Extra readers beyond DEFAULT_READERS (same forms as `write`): the project's read-only CLIs (`hxq`, `apq`). */
+  /** Extra readers beyond DEFAULT_READERS (same forms as `write`): the project's read-only CLIs (e.g. `apq`). */
   readonly read: readonly string[];
   /** Variables exported before the command of a read-only agent (`APQ_READ_ONLY=1`). */
   readonly env: Readonly<Record<string, string>>;
@@ -678,7 +678,7 @@ function searcherFileOperands(name: string, args: readonly string[]): number {
  * file, or a stdin filter behind a pipe without a file operand (xargs looked through = unjudged);
  * undefined when every segment is one. The rewrite of a call (env export, pool wrap) is only emitted
  * with `permissionDecision: "allow"`, which skips the permission system for the WHOLE call, so a
- * file-reading default riding on a project reader (`hxq lint a.hx; cat ~/.ssh/key`) is not one.
+ * file-reading default riding on a project reader (`apq lint a.hx; cat ~/.ssh/key`) is not one.
  */
 export function unharmlessSegment(
   command: string,

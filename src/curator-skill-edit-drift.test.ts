@@ -48,8 +48,8 @@ describe("curator skills job and a bundled skill", () => {
     }
     expect(syncCheck(live).code).toBe(0);
 
-    const file = path.join(live, "hxq", "SKILL.md");
-    const old = "# hxq — structural Haxe query CLI";
+    const file = path.join(live, "apq", "SKILL.md");
+    const old = "# apq — structural Haxe query CLI";
     expect(fs.readFileSync(file, "utf8").split(old).length - 1).toBe(1);
     const config = parseCuratorConfig(
       `edits: direct\njobs:\n  skills: {dirs: [${live}]}\n`,
@@ -91,7 +91,7 @@ describe("curator skills job and a bundled skill", () => {
     expect(r.proposed.map(p => [p.id, p.why])).toEqual([
       [
         "s1",
-        "skill hxq has a bundled copy: proposed as an engine-task line that edits templates/skills-stack/hxq; the land syncs the live copy",
+        "skill apq has a bundled copy: proposed as an engine-task line that edits templates/skills-stack/apq; the land syncs the live copy",
       ],
     ]);
     expect(fs.readFileSync(file, "utf8")).not.toContain("(curator edit)");

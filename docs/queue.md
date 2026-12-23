@@ -79,7 +79,7 @@ An `after:` that names a line which ended `failed` or `dropped` with no `split_i
   - The engine writes `dead_after_handed: <dead ids>` on the queue line once it was delivered (engine-written, refused as input), so the line is told once per failure. An undelivered record is retired when the dependency is revived or removed.
   - Recording the same dead dependencies again is a no-op and does not rewrite the queue.
   - It is told again when its `after:` names another dead line, or when the named line is retried and fails again (a retry clears the record).
-- `sweep` is the command a line runs over a whole tree (a lint rule's `--fix` over many files): one non-empty line, e.g. `sweep: hxq lint --rule r --fix src test`.
+- `sweep` is the command a line runs over a whole tree (a lint rule's `--fix` over many files): one non-empty line, e.g. `sweep: apq lint --rule r --fix src test`.
   - It is data for the project's workflow: the engine gives it no meaning, so it implies no `exclusive` and the pick ignores it. `queue_next` prints it as `| sweep: <command>` on the admitted line; `GET /api/queue` carries it as `sweep`.
   - A value that is empty or spans lines is refused with the key named; `""` / null removes it.
   - It is part of the brief a recon reads, so an edit that changes it rewrites `base` and `text_hash` like one of `touches`.
@@ -181,7 +181,7 @@ A pick fills the window (`batch_size` minus the running tasks) in `priority:` or
   - a `touches:` file that the task's repo merges with `merge=union` (`git check-attr merge`, so a `CHANGELOG.md` line in `.gitattributes`) never conflicts when two tasks both name that same file, since a land cannot conflict on it (a directory entry that covers it still conflicts); the pick reads it once per repo, and `--explain` names it as `ignored (merge=union): <file>`. Any other file, and every directory entry under `overlap: paths`, still conflicts;
   - the git probes of `touches:` (`git check-ignore`, `git check-attr`) are synchronous and bounded to 10 s each: a git that never answers is 'no answer', the entries count as not git-ignored and not `merge=union`, and the pick (and `queue_add` / `queue_edit`) says so once per repo (`warning: git probe of touches timed out in <repo> …`; `probeStalls` in the result);
   - the header's `overlap: files` narrows `touches:`: only an entry naming a FILE conflicts, with the same file in another task.
-    - A FILE is no glob and a regular file under the task's repo (`Makefile`, `bin/hxq`), or, when the path does not exist yet, one whose last segment holds a `.` (`src/x/Foo.hx`, `.gitattributes`).
+    - A FILE is no glob and a regular file under the task's repo (`Makefile`, `bin/apq`), or, when the path does not exist yet, one whose last segment holds a `.` (`src/x/Foo.hx`, `.gitattributes`).
     - A directory or glob entry (`src/query`, `src/format/Doc*`) is a hint and conflicts with nothing (`queue_add` / `queue_edit` warn for each directory entry, never refuse).
     - `overlap: paths` (the default) keeps every entry a path prefix.
     - Any other value refuses the pick (exit 2) while marks, edits and `queue_header` still work;
@@ -1385,7 +1385,7 @@ A PreToolUse(Bash) hook (`hooks/read-only-gate.mjs`) refuses a Bash call made by
   - a project `read` CLI;
   - a default that reads no file (`cd echo printf pwd test date basename dirname true false`);
   - a stdin filter behind a pipe with no file operand (`head tail wc sort uniq cut nl tac tr grep rg`). For grep / rg the value of a value-taking flag is not an operand, so `grep -C 3 x` and `rg -m 5 x` qualify while `grep -C 3 x f` does not; never behind `xargs`, never with `--files0-from`.
-- The allow skips the permission system for the whole call. So a call that needs the rewrite (a project reader's env export, a pool wrap) and carries a file-reading default (`hxq lint a.hx; cat ~/.ssh/id_rsa`, `hxq lint a.hx | xargs head`) is DENIED with `run it in its own call` — the env is neither dropped silently nor exported without an allow.
+- The allow skips the permission system for the whole call. So a call that needs the rewrite (a project reader's env export, a pool wrap) and carries a file-reading default (`apq lint a.hx; cat ~/.ssh/id_rsa`, `apq lint a.hx | xargs head`) is DENIED with `run it in its own call` — the env is neither dropped silently nor exported without an allow.
 
 **What this gate is and is not**: it guards a reviewer / recon against ACCIDENTAL writes, not an adversary — shell parsing cannot close every path.
 

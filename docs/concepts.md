@@ -119,8 +119,8 @@ Both directories are the plugin's skill directories (`skills` in `.claude-plugin
 | `lang-haxe` | Haxe language gotchas (incl. macros, null safety, hxcpp) |
 | `lang-python` | Python language gotchas |
 | `lang-as3` | AS3 / AIR 51 language gotchas |
-| `hxq` | When and how to use hxq for structural Haxe navigation |
-| `hxq-write` | The write side of hxq: mutation ops, patch, new, fmt, lint --fix |
+| `apq` | When and how to use apq for structural Haxe navigation |
+| `apq-write` | The write side of apq: mutation ops, patch, new, fmt, lint --fix |
 | `domain-yolo` | YOLO object detection model selection |
 | `domain-pixi` | Pixi.js v8 masking and graphics gotchas |
 | `domain-reid` | Person re-identification ML gotchas |

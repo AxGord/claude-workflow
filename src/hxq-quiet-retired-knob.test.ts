@@ -12,19 +12,23 @@ import { shellForm, shellPath } from "./test-posix-shell.js";
 
 const root = shellForm(path.join(path.dirname(fileURLToPath(import.meta.url)), ".."));
 
-// The stub refuses the retired knob as apq does, prints the current one with each call,
-// and fails a parser probe that is not quiet.
+// The stub refuses the retired knob as apq does, prints the current one with each call, fails a parser
+// probe that is not quiet, and refuses an inline probe that names no language, as apq does.
 const STUB = `#!/bin/sh
 if [ -n "\${HXQ_QUIET+x}" ]; then
     echo "apq: HXQ_QUIET is no longer read; set APQ_QUIET instead" >&2
     exit 2
 fi
 if [ "$1" = probe ] && [ "$APQ_QUIET" != 1 ]; then exit 1; fi
+if [ "$1" = probe ] && [ "$2 $3" != "--lang haxe" ]; then
+    echo "apq probe: no argument names a file of a known language — pass --lang <name>" >&2
+    exit 2
+fi
 echo "stub-ran quiet=$APQ_QUIET $*"
 exit 0
 `;
 
-describe("engine steps against an hxq that refuses HXQ_QUIET", () => {
+describe("engine steps against an apq that refuses HXQ_QUIET and a probe without a language", () => {
   let dir: string;
   let env: NodeJS.ProcessEnv;
 
@@ -32,7 +36,7 @@ describe("engine steps against an hxq that refuses HXQ_QUIET", () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), "hxq-quiet-"));
     const bin = path.join(dir, "bin");
     fs.mkdirSync(bin);
-    fs.writeFileSync(path.join(bin, "hxq"), STUB, { mode: 0o755 });
+    fs.writeFileSync(path.join(bin, "apq"), STUB, { mode: 0o755 });
     fs.writeFileSync(path.join(dir, "Probe.hx"), "class Probe {}\n");
     env = { ...process.env };
     // Windows spells the variable `Path`, and a second `PATH` key beside it is not reliably the one read.
@@ -64,16 +68,16 @@ describe("engine steps against an hxq that refuses HXQ_QUIET", () => {
   it("scan-project.sh reports the Haxe tool as OK", () => {
     const run = sh([`${root}/scripts/scan-project.sh`, shellForm(dir)]);
     expect(run.status).toBe(0);
-    expect(run.stdout).toContain("(hxq OK)");
+    expect(run.stdout).toContain("(apq OK)");
   });
 
-  it("the file-review probe_hxq command succeeds", () => {
+  it("the file-review probe_apq command succeeds", () => {
     const template = parse(
       fs.readFileSync(path.join(root, "templates", "file-review.yaml"), "utf8"),
     ) as {
-      states: { probe_hxq: { command: string } };
+      states: { probe_apq: { command: string } };
     };
-    const run = sh(["-c", template.states.probe_hxq.command]);
+    const run = sh(["-c", template.states.probe_apq.command]);
     expect(run.status).toBe(0);
   });
 });

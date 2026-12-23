@@ -3,12 +3,12 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 const skill = readFileSync(
-  join(import.meta.dirname, "..", "templates", "skills-stack", "hxq-write", "SKILL.md"),
+  join(import.meta.dirname, "..", "templates", "skills-stack", "apq-write", "SKILL.md"),
   "utf8",
 );
 const flat = skill.replace(/\s+/g, " ");
 
-describe("ENG-SKILL-HXQ-WRITE-ADD-MEMBER-FIX: the bundled hxq-write skill's add-member lesson", () => {
+describe("ENG-SKILL-HXQ-WRITE-ADD-MEMBER-FIX: the bundled apq-write skill's add-member lesson", () => {
   it("a new member is `add-member --write --fix` with no position, never a patch anchored on a neighbour", () => {
     expect(flat).toContain("A new member is `add-member --write --fix`, with no position named");
     expect(flat).toContain("Never anchor a `patch` on a neighbour's text to insert a member");

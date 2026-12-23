@@ -1,4 +1,4 @@
-# hxq — rarely used disambiguation rows (moved from SKILL.md)
+# apq — rarely used disambiguation rows (moved from SKILL.md)
 
 | Question | Tool |
 |---|---|

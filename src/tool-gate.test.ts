@@ -90,14 +90,15 @@ function fixture() {
   function script(name: string, body: string) {
     fs.writeFileSync(path.join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
   }
-  function tool(name = "hxq") {
+  function tool(name = "apq") {
     script(
       name,
       [
         'printf "%s %s %s\\n" "${0##*/}" "$1" "$2" >> "$TRACE"',
         'case "$1:$2" in',
         '  gate-hook:--probe) echo "probe noise" >&2; exit "${PROBE_STATUS:-0}" ;;',
-        "  probe:*) exit 0 ;;",
+        // the menu's probe names no file, so it must name the language, as apq requires
+        "  probe:--lang) exit 0 ;;",
         '  gate-hook:) /bin/cat > "$RECEIVED"',
         '    printf "%s" "$ANSWER"',
         '    if [ -n "$RUN_STATUS" ]; then printf "tool error\\nmore details\\n" >&2; fi',
@@ -155,7 +156,7 @@ describe("tool read gate", () => {
     f.tool();
     const result = f.runHook(JSON.stringify(f.payload("grep target src")), extra);
     expect(result).toMatchObject({ status: 0, stdout: "" });
-    expect(result.stderr).toMatch(/^tool-gate: hxq gate-hook failed .*call passes this gate\n$/);
+    expect(result.stderr).toMatch(/^tool-gate: apq gate-hook failed .*call passes this gate\n$/);
   });
 
   it.each(["tool-gate.mjs", "codex-gate.mjs"])("discards a delegate rewrite in %s", hook => {
@@ -178,7 +179,7 @@ describe("tool read gate", () => {
       status: 0,
       stdout: "",
       stderr:
-        "tool-gate: hxq gate-hook failed (updatedInput is not supported) — call passes this gate\n",
+        "tool-gate: apq gate-hook failed (updatedInput is not supported) — call passes this gate\n",
     });
   });
 
@@ -195,7 +196,7 @@ describe("tool read gate", () => {
       expect(result).toMatchObject({
         status: 0,
         stdout: "",
-        stderr: "tool-gate: hxq gate-hook failed (tool error) — call passes this gate\n",
+        stderr: "tool-gate: apq gate-hook failed (tool error) — call passes this gate\n",
       });
     },
   );
@@ -214,7 +215,7 @@ describe("tool read gate", () => {
       stdout: "",
       stderr: "",
     });
-    expect(fs.readFileSync(f.trace, "utf8")).toBe("hxq gate-hook --probe\n");
+    expect(fs.readFileSync(f.trace, "utf8")).toBe("apq gate-hook --probe\n");
   });
 
   it("spawns nothing for unrelated payloads even when TMPDIR contains .hx", () => {
@@ -322,9 +323,9 @@ it("advertises a capable gate in the language menu and keeps the skill availabil
     });
   expect(scan("0")).toMatchObject({
     status: 0,
-    stdout: "hx: 1 files (gate: hxq gate-hook) (hxq OK)\n",
+    stdout: "hx: 1 files (gate: apq gate-hook) (apq OK)\n",
   });
-  expect(scan("1")).toMatchObject({ status: 0, stdout: "hx: 1 files (hxq OK)\n" });
-  fs.unlinkSync(path.join(f.bin, "hxq"));
-  expect(scan("0")).toMatchObject({ status: 0, stdout: "hx: 1 files (hxq missing)\n" });
+  expect(scan("1")).toMatchObject({ status: 0, stdout: "hx: 1 files (apq OK)\n" });
+  fs.unlinkSync(path.join(f.bin, "apq"));
+  expect(scan("0")).toMatchObject({ status: 0, stdout: "hx: 1 files (apq missing)\n" });
 });
