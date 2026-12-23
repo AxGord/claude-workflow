@@ -121,9 +121,13 @@ import {
   pickSummaryWindow,
   pickWindowText,
   planPick,
+  type Queue,
   readQueue,
+  refreshSkipMarks,
   resolveRepo,
   staleTaskAfter,
+  type Starved,
+  starvedLines,
   taskOffsetOf,
   STALE_TASK_AFTER_DEFAULT_MIN,
 } from "./queue.js";
@@ -2588,6 +2592,19 @@ export class Engine {
       });
     }
     if (watch) {
+      // the pick may not run while the starved line waits (nothing ends), so the pass times it itself
+      const file = d.context.queue_file;
+      if (typeof file === "string") await refreshSkipMarks(file).catch(() => undefined);
+      const starved = this._starvedDue(dispatcherId, now);
+      if (starved !== undefined) {
+        const ids = new Map(starved.map(s => [`STARVED:${textId(s.key)}`, s]));
+        // a line admitted, unblocked or no longer waited on: its undelivered notice is moot
+        const gone = (h: Handback): boolean => h.kind === "STARVED" && !ids.has(h.id);
+        if (have.some(h => h.acked === undefined && gone(h)))
+          await retireHandbacks(this._storage, dispatcherId, gone);
+        for (const [id, s] of ids)
+          due.push({ id, kind: "STARVED", task: s.id, text: `STARVED ${s.text}` });
+      }
       for (const line of this.staleLines(dispatcherId, true, now)) {
         const wait = /^CODEX-WAIT task=(\S+) session=(\S+) notice=([^:]+): /.exec(line);
         if (wait) {
@@ -2888,6 +2905,55 @@ export class Engine {
     } catch {
       return undefined;
     }
+  }
+
+  /**
+   * One `STARVED:` line per pending queue line of the session's `queue_file` the parent must hear of (`starvedLines`):
+   * an urgent or high one skipped for overlap too long, or one a running task holds or asks about that the pick cannot admit.
+   */
+  public starvedAlertLines(sessionId: string): string[] {
+    return (this._starvedDue(sessionId, Date.now()) ?? []).map(s => `STARVED: ${s.text}`);
+  }
+
+  /** The starved lines of a dispatching session, or undefined when the queue cannot be read. */
+  private _starvedDue(sessionId: string, now: number): Starved[] | undefined {
+    const ctx = this._storage.read(sessionId)?.context;
+    const file = ctx?.queue_file;
+    // the dispatching session only: a task session carries `queue_file` too, with its own `task`
+    if (typeof file !== "string" || ctx?.task !== undefined) return undefined;
+    try {
+      const queue = readQueue(file);
+      return starvedLines(queue, now, this._waitedOn(sessionId, queue));
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * The pending queue lines the running tasks below `sessionId` wait on: the id of a task's `hold until_done:`, or
+   * one its open `ask_parent` names as a whole word. Line id → who waits.
+   */
+  private _waitedOn(sessionId: string, queue: Queue): Map<string, string[]> {
+    const pending = new Set(queue.lines.filter(l => l.status === "pending").map(l => l.id));
+    const out = new Map<string, string[]>();
+    for (const id of activeSubtree(this._storage, sessionId).slice(1)) {
+      const s = this._storage.read(id);
+      const task = s?.context.task;
+      if (!s || s.stack.length === 0 || typeof task !== "string") continue;
+      const named = new Map<string, string>();
+      const ask = openAsk(s);
+      // a sentence's closing dot is no part of an id
+      for (const word of ask?.text.split(/[^A-Za-z0-9._-]+/) ?? [])
+        named.set(word.replace(/\.+$/, ""), "ask_parent");
+      const hold = holdOf(s.context);
+      if (hold?.kind === "until_done" && s.stack[s.active_frame]?.current_state === HOLD_STATE)
+        named.set(hold.value, "hold until_done");
+      for (const [line, how] of named) {
+        if (!pending.has(line)) continue;
+        out.set(line, [...(out.get(line) ?? []), `task=${task} session=${id} (${how})`]);
+      }
+    }
+    return out;
   }
 
   /**
@@ -4406,6 +4472,10 @@ export class Engine {
     // the waiting lines whose after: names a failed or dropped line, not yet handed to the parent
     Object.defineProperty(vars, "dead_afters", {
       get: () => this.deadAfterLines(session.session_id).join("\n") || "none",
+    });
+    // the lines an overlap keeps out while the parent does not know (`starvedLines`)
+    Object.defineProperty(vars, "starved_lines", {
+      get: () => this.starvedAlertLines(session.session_id).join("\n") || "none",
     });
     const ar = session.last_action_result;
     if (ar) {

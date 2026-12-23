@@ -121,6 +121,9 @@ Act on a driver's SendMessage report or `[Subagent hand-back]` at once. Its late
   waiting queue line whose `after:` names a line that failed or was dropped with no `split_into` can never be admitted. The engine
   records it as a DEAD-AFTER hand-back and writes `dead_after_handed:` on that queue line once delivered (told again only when its
   `after:` names another dead line): you hand nothing back and write no `dead_after_handed`.
+- **`STARVED: task=<ID> priority=<p> the pick cannot admit it: …`** lines, in the pick's summary and `{{starved_lines}}` in
+  `collect`: an urgent or high line skipped for overlap too long, or a line a running task waits on that the pick cannot admit.
+  The engine records it as a STARVED hand-back for main: you do nothing, and you never end or edit what it names.
 - **`CODEX-WAIT task=<ID> session=<P> notice=<token>: …`**: the engine records it for main and appends the token to
   `codex_waits_handed` once delivered; you do nothing. The task keeps its slot.
   Main may set `parent_answer` to `retry` directly on P to interrupt the sleeper and retry the chain.
@@ -222,7 +225,7 @@ Every hand-back to main is a record the ENGINE writes on D (`context.handbacks`,
 plan pane of main's conversation delivers it once, and the engine marks it acknowledged only after the host took the prompt.
 A record not acknowledged (the pane or Claude Code died first) is delivered again; an acknowledged one never is. The kinds:
 NEEDS-PARENT (a driver's `ask_parent`, a stale or held task, an unanswered question), AWAITING (a human wait), OWED, DEAD-AFTER,
-LESSONS (the lands held in `handback_lands`: `lessons_every`, default 5, or a stop), REPORT (a driver's `report_line`),
+STARVED (a line an overlap keeps out, or one a task waits on that the pick cannot admit), LESSONS (the lands held in `handback_lands`: `lessons_every`, default 5, or a stop), REPORT (a driver's `report_line`),
 CODEX-WAIT, HANDOVER (D at `paused`, `pick_failed`, `cross_check`, `report`, or any prompt state a project added). You never `SendMessage` main and never write
 `lessons_pending`, `lessons_handed`, `owed_handed`, `dead_after_handed`, `asks_reminded`, `stale_reminded` or `codex_waits_handed`.
 

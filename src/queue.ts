@@ -1,6 +1,7 @@
 // A task queue in a YAML file, shared by every project: the top-level keys are the header —
 // `batch_size: N` (the window; `0` pauses ordinary lines) with `reason:` (why it is that), `overlap:`, `base:`,
 // `archive_after_days: N` (a pick first archives the done / failed / dropped lines that ended over N days ago),
+// `starved_after: N` (minutes an urgent or high line may be skipped for overlap before the pick alerts, default 60; `starvedLines`),
 // `reserve_slots: N` (extra slots above the window for an answered or `urgent` line, `0` / absent = none),
 // `executor: claude|codex` (the default of a line without its own) and any other `key: value` a workflow reads (`--header`) — and `tasks:`, a list of
 // `{id, status, difficulty, kind, priority, model, effort, executor, repo, workflow, after, touches, owner, sweep, on_end_tell_parent, exclusive,
@@ -56,6 +57,7 @@ import {
   wordViolations,
 } from "./queue-hygiene.js";
 import { waitTail } from "./queue-wait.js";
+import { formatSeconds } from "./stale.js";
 import { DIFFICULTY_MAX, TASK_PRIORITY_OFFSETS } from "./types.js";
 import { changeWakeClaim, type WakeAction, type WakeClaim } from "./wake-claim.js";
 
@@ -128,6 +130,7 @@ export const TASK_KEYS = [
   "human_passed",
   "human_wait",
   "claim_session",
+  "overlap_since",
   "exclusive",
   "breaking",
   "parked",
@@ -147,6 +150,7 @@ const STATE_KEYS: ReadonlySet<string> = new Set([
   "human_passed",
   "human_wait",
   "claim_session",
+  "overlap_since",
   "ended",
   "restored",
   "added",
@@ -297,6 +301,8 @@ export interface PickResult {
   readonly gateHints?: readonly string[];
   /** Pending lines whose `after:` names a failed or dropped line with no `split_into`: they can never be admitted. */
   readonly deadAfter?: readonly { readonly id: string; readonly dead: readonly string[] }[];
+  /** `STARVED: …` lines: urgent or high lines skipped for overlap past `starved_after:` (`starvedLines`). */
+  readonly starved?: readonly string[];
   /** Shared `touches:` files the overlap check skipped because their repo merges them with `merge=union`, sorted. */
   readonly unionIgnored?: readonly string[];
   /** Repos whose git probe of `touches:` timed out this pick: their entries counted as not ignored and not merge=union. */
@@ -373,6 +379,7 @@ function parseTask(raw: unknown, index: number, file: string): QueueLine {
     "human_gate",
     "human_passed",
     "claim_session",
+    "overlap_since",
     "after",
     "touches",
     "split_from",
@@ -1164,6 +1171,25 @@ export function repoNamed(queue: Queue, repo: string | undefined): string | null
   return null;
 }
 
+/** The lines whose `touches:` / `owner:` / `exclusive:` claim stands: a wait that `frees_touches` claims nothing, unless the line is exclusive or owned. */
+function claimsAmong(taken: readonly QueueLine[]): QueueLine[] {
+  return taken.filter(
+    t =>
+      !(
+        t.status === "awaiting" &&
+        t.humanWait?.freesTouches === true &&
+        !exclusiveOf(t) &&
+        ownerOf(t) === null
+      ),
+  );
+}
+
+/** One blocker of an overlap refusal: the claim's id and why, saying when it is an awaiting line (no slot, claim kept). */
+function blockerText(t: QueueLine, reason: string): string {
+  const note = t.status === "awaiting" ? `; ${t.id} is awaiting: it holds no slot` : "";
+  return `${t.id} (${reason}${note})`;
+}
+
 /** Why a line that would fit only in a reserve slot waits. */
 export const RESERVE_WHY = "not admitted: reserve is for answered/urgent lines";
 
@@ -1323,17 +1349,7 @@ export function planPick(
           block = { after: [], stuck: false, against: { how: "hold", id: held.id } };
         }
         let overlapped = false;
-        // a wait that `frees_touches` is no overlap claim, unless the line is exclusive or owned
-        const claims = taken.filter(
-          t =>
-            !(
-              t.status === "awaiting" &&
-              t.humanWait?.freesTouches === true &&
-              !exclusiveOf(t) &&
-              ownerOf(t) === null
-            ),
-        );
-        for (const t of why === null ? claims : []) {
+        for (const t of why === null ? claimsAmong(taken) : []) {
           const c = conflict(
             l,
             t,
@@ -1344,7 +1360,7 @@ export function planPick(
             unionSkipped,
           );
           if (c !== null) {
-            why = `overlaps ${t.id} (${c.reason})`;
+            why = `overlaps ${blockerText(t, c.reason)}`;
             block = {
               after: [],
               stuck: false,
@@ -1437,6 +1453,149 @@ export function planPick(
       .filter(l => l.unknownKeys.length > 0)
       .map(l => ({ id: l.id, keys: l.unknownKeys })),
   };
+}
+
+/** Minutes an urgent or high line may be skipped for overlap before the pick alerts, unless the header says. */
+export const STARVED_AFTER_DEFAULT_MIN = 60;
+
+/** The header's `starved_after: N` (a whole number of minutes ≥ 1); absent = `STARVED_AFTER_DEFAULT_MIN`. */
+export function starvedAfter(queue: Queue): number | undefined {
+  const raw = queue.header.starved_after?.trim();
+  if (raw === undefined || raw === "") return undefined;
+  if (!/^[1-9]\d*$/.test(raw))
+    throw new QueueError(
+      `${queue.file}: starved_after: "${raw}" is not a whole number of minutes (1 or more)`,
+    );
+  return Number(raw);
+}
+
+const isStarvable = (l: QueueLine): boolean => {
+  const p = priorityOf(l);
+  return p === "urgent" || p === "high";
+};
+
+/**
+ * Those of `lines` (pending) that only an overlap keeps out of a pick, each with every claim it overlaps.
+ * The window is not asked (a line that overlaps cannot use a free slot either); a paused queue starves nothing.
+ */
+function overlapBlocked(queue: Queue, lines: readonly QueueLine[]): Map<string, string> {
+  const out = new Map<string, string>();
+  if (lines.length === 0 || (queue.batchSize === 0 && queue.reserveSlots === 0)) return out;
+  const taken = queue.lines.filter(l => l.status === "running" || l.status === "awaiting");
+  // a breaking line runs alone: what it keeps out waits for it, whatever either touches
+  if (taken.some(breakingOf)) return out;
+  const claims = claimsAmong(taken).map(t => ({ t, key: repoKey(resolveRepo(queue, t)) }));
+  if (claims.length === 0) return out;
+  const byId = new Map(queue.lines.map(l => [l.id, l]));
+  const ignored = ignoredByRepo(queue, lines);
+  const union = unionMergedByRepo(queue);
+  for (const l of lines) {
+    // any other refusal stands on its own: such a line is not skipped for overlap
+    if (l.paused || (l.meta.model ?? "").startsWith("—") || breakingOf(l)) continue;
+    if (workflowOf(l) === null || difficultyOf(l) === null) continue;
+    if (kindOf(l) === null || priorityOf(l) === null) continue;
+    if (blockedBy(l, byId, queue.archived) !== null) continue;
+    const repo = resolveRepo(queue, l);
+    if (repo === null || ignoredTouch(l, ignored.get(repo)) !== null) continue;
+    const key = repoKey(repo);
+    const hits = claims.flatMap(c => {
+      const hit = conflict(l, c.t, queue.overlap, key, c.key, union);
+      return hit === null ? [] : [blockerText(c.t, hit.reason)];
+    });
+    if (hits.length > 0) out.set(l.id, `overlaps ${hits.join(" and ")}`);
+  }
+  return out;
+}
+
+/** The `overlap_since:` writes `queue` is due: a time for an urgent or high line newly skipped for overlap, null to drop a stale one. */
+function skipMarks(queue: Queue, now: Date): Map<string, string | null> {
+  const skipped = overlapBlocked(
+    queue,
+    queue.lines.filter(l => l.status === "pending" && isStarvable(l)),
+  );
+  const out = new Map<string, string | null>();
+  for (const l of queue.lines) {
+    const has = l.meta.overlap_since !== undefined;
+    if (skipped.has(l.id) && !has) out.set(l.id, now.toISOString());
+    else if (!skipped.has(l.id) && has) out.set(l.id, null);
+  }
+  return out;
+}
+
+function applySkipMarks(
+  e: Editable,
+  lines: readonly QueueLine[],
+  marks: ReadonlyMap<string, string | null>,
+): void {
+  for (const l of lines) {
+    const since = marks.get(l.id);
+    if (since === undefined) continue;
+    if (since === null) taskNode(e, l).delete("overlap_since");
+    else setOrdered(e, taskNode(e, l), "overlap_since", since);
+  }
+}
+
+/** Writes the `overlap_since:` marks under the lock when they differ: a line no pick has weighed yet is timed too. */
+export async function refreshSkipMarks(file: string): Promise<void> {
+  if (skipMarks(readQueue(file), new Date()).size === 0) return;
+  await writing(
+    file,
+    e => {
+      const marks = skipMarks(e.queue, new Date());
+      applySkipMarks(e, e.queue.lines, marks);
+      return marks.size;
+    },
+    undefined,
+    size => size === 0,
+  );
+}
+
+/** A starved line: `key` names the episode (its mark, who waits), `text` what the parent reads. */
+export interface Starved {
+  readonly id: string;
+  readonly key: string;
+  readonly text: string;
+}
+
+/**
+ * The pending lines the parent must hear of: an urgent or high one skipped for overlap for `starved_after:` minutes,
+ * and any line a running session waits on (`waited`: line id → the waiters) that the pick cannot admit.
+ */
+export function starvedLines(
+  queue: Queue,
+  now: number,
+  waited: ReadonlyMap<string, readonly string[]> = new Map(),
+): Starved[] {
+  const limit = (starvedAfter(queue) ?? STARVED_AFTER_DEFAULT_MIN) * 60_000;
+  const skippedFor = (l: QueueLine): number => now - Date.parse(l.meta.overlap_since ?? "");
+  const overdue = (l: QueueLine): boolean => isStarvable(l) && skippedFor(l) >= limit;
+  const asked = queue.lines.filter(l => l.status === "pending" && (overdue(l) || waited.has(l.id)));
+  const blocked = overlapBlocked(queue, asked);
+  // the ordinary pick's own refusals, window included: a holder may occupy the slot its awaited line needs
+  let refused: ReadonlyMap<string, string> | undefined;
+  const refusal = (l: QueueLine): string | undefined => {
+    if ((l.meta.model ?? "").startsWith("—")) return "parent-run (model —)";
+    refused ??= new Map(planPick(queue).reasons.map(r => [r.id, r.why]));
+    return refused.get(l.id);
+  };
+  return asked.flatMap(l => {
+    const who = waited.get(l.id);
+    const overlap = blocked.get(l.id);
+    const why = overlap ?? (who === undefined ? undefined : refusal(l));
+    if (why === undefined) return [];
+    const long = overlap !== undefined && overdue(l);
+    const skipped = long
+      ? `, skipped for overlap for ${formatSeconds(Math.floor(skippedFor(l) / 1000))}`
+      : "";
+    const waiting = who === undefined ? "" : `, waited on by ${who.join(", ")}`;
+    return [
+      {
+        id: l.id,
+        key: `${l.id}:${long ? l.meta.overlap_since : ""}:${(who ?? []).join(",")}`,
+        text: `task=${l.id} priority=${priorityOf(l) ?? "normal"} the pick cannot admit it: ${why}${skipped}${waiting}. End what keeps it out (answer it, narrow a touches:, widen the window) or end the wait`,
+      },
+    ];
+  });
 }
 
 export interface QueueLineView {
@@ -1930,7 +2089,15 @@ export async function pickQueue(
 ): Promise<PickResult> {
   lessonsEvery(readQueue(file));
   staleTaskAfter(readQueue(file));
-  if (opts.dryRun === true) return { ...planPick(readQueue(file)), dryRun: true };
+  starvedAfter(readQueue(file));
+  const alerts = (queue: Queue): { starved?: string[] } => {
+    const starved = starvedLines(queue, Date.now()).map(s => `STARVED: ${s.text}`);
+    return starved.length > 0 ? { starved } : {};
+  };
+  if (opts.dryRun === true) {
+    const queue = readQueue(file);
+    return { ...planPick(queue), ...alerts(queue), dryRun: true };
+  }
   return withQueueLock(file, () => {
     const days = archiveAfterDays(readQueue(file));
     const archived = days === undefined ? [] : archiveLocked(file, { olderThanDays: days }).moved;
@@ -1955,8 +2122,15 @@ export async function pickQueue(
         queue = parseQueue(e.doc.toString(YAML_OUT), queue.file, queue.archived);
       }
       const plan = planPick(queue);
-      if (plan.admitted.length > 0 || queue !== e.queue) {
-        const ids = new Set(plan.admitted.map(a => a.id));
+      const ids = new Set(plan.admitted.map(a => a.id));
+      // the claims as this pick leaves them: a line it admitted keeps others out from now on
+      const left: Queue = {
+        ...queue,
+        lines: queue.lines.map(l => (ids.has(l.id) ? { ...l, status: "running" } : l)),
+      };
+      const marks = skipMarks(left, new Date());
+      if (plan.admitted.length > 0 || queue !== e.queue || marks.size > 0) {
+        applySkipMarks(e, queue.lines, marks);
         for (const l of queue.lines) {
           if (!ids.has(l.id)) continue;
           if (l.status === "pending") taskNode(e, l).set("status", "running");
@@ -1971,6 +2145,7 @@ export async function pickQueue(
       }
       return {
         ...plan,
+        ...alerts(left),
         dryRun: false,
         ...(archived.length > 0 ? { archived } : {}),
         ...(curator.note !== undefined ? { curator: curator.note } : {}),
@@ -2964,8 +3139,9 @@ function refuseNewTask(task: NewTask): { readonly id: string; readonly status: s
   for (const k of ["human_wait", "human_passed"])
     if (task[k] !== undefined)
       throw new QueueError(`${id}: ${k} is written by the engine's human wait, not set`);
-  if (task.claim_session !== undefined)
-    throw new QueueError(`${id}: claim_session is written by the engine, not set`);
+  for (const k of ["claim_session", "overlap_since"])
+    if (task[k] !== undefined)
+      throw new QueueError(`${id}: ${k} is written by the engine, not set`);
   if (task.split_into !== undefined)
     throw new QueueError(
       `${id}: split_into is written by the split mark of queue_add_batch, not set`,
@@ -3358,8 +3534,8 @@ export async function editQueueLine(
       throw new QueueError(`${id}: ${k} is written by queue_add / queue_edit, not set`);
     else if (k === "human_wait" || k === "human_passed")
       throw new QueueError(`${id}: ${k} is written by the engine's human wait, not set`);
-    else if (k === "claim_session")
-      throw new QueueError(`${id}: claim_session is written by the engine, not set`);
+    else if (k === "claim_session" || k === "overlap_since")
+      throw new QueueError(`${id}: ${k} is written by the engine, not set`);
     else if (!EDIT_KEYS.has(k))
       throw new QueueError(`unknown field "${k}" (keys: ${[...EDIT_KEYS].join(", ")})`);
   const note = appendNote?.trim() || undefined;
@@ -3902,6 +4078,7 @@ export function formatPickSummary(r: PickResult, explain: boolean | "all"): stri
     out.push(
       `${r.deadAfter.length} line(s) blocked by a dead after: (the line it names failed or was dropped, with no split_into): ${r.deadAfter.map(d => `${d.id} → ${d.dead.join(", ")}`).join("; ")} — ${DEAD_AFTER_FIX}`,
     );
+  out.push(...(r.starved ?? []));
   if (r.archived !== undefined && r.archived.length > 0)
     out.push(`archived ${r.archived.length} old line(s) (archive_after_days)`);
   for (const o of r.overtakes ?? []) out.push(o);

@@ -58,7 +58,7 @@ The window is not the agent cap. A project's `agents.max_live` ([Agent cap](/get
 **Task keys**
 
 `id, status, difficulty, kind, priority, model, effort, repo, workflow, after, touches, owner, sweep, on_end_tell_parent, owed_handed, dead_after_handed,
-human_gate, human_passed, human_wait, exclusive, breaking, parked, ended, restored, added, base, text_hash, text, notes`, and `split_from`, `split_into` after `touches`.
+human_gate, human_passed, human_wait, overlap_since, exclusive, breaking, parked, ended, restored, added, base, text_hash, text, notes`, and `split_from`, `split_into` after `touches`.
 
 - `human_gate: <kind>` (one lower-case word, e.g. `look`): the line lands only after its task passed a human wait (§ Human waits). `human_passed` and `human_wait` are the engine's.
 
@@ -102,6 +102,16 @@ An `after:` that names a line which ended `failed` or `dropped` with no `split_i
   - this `base` is the line's, not the header's `base:` list of repos.
 
 Any other key, a bad status, a duplicate id or a malformed file is refused by every read. Every write edits the parsed document in place: key order and comments stay.
+
+**A starved line**
+
+A line that an overlap keeps out of every pick can wait for good, above all behind an `awaiting` line, which holds its `touches:` but no slot. The pick's refusal says so: `overlaps X (…; X is awaiting: it holds no slot)`.
+
+- An `urgent` or `high` line skipped for overlap gets `overlap_since:` (engine-written, refused as input), dropped once nothing overlaps it.
+- After `starved_after:` minutes (queue header, default 60) the pick's summary prints `STARVED: task=<ID> …`, naming every blocker and the colliding paths.
+- A pending line of any priority that a running task holds (`hold until_done:`) or names in its open `ask_parent`, and that the pick cannot admit (a full window included), is listed at once.
+- Dispatcher mode: `collect` shows the lines, and the engine records one `STARVED task=…` hand-back per episode. The watchdog times the line even when no pick runs.
+- An undelivered record is retired when the line is admitted, unblocked or no longer waited on.
 
 **Keep the file out of git**
 
@@ -1298,6 +1308,7 @@ dispatcher:
 | `REPORT task=<ID> session=<P> see=<file>` | a curator or research task ended with nothing to route (the driver's `report_line`); the slot is already free | read the file and tell the user; nothing to answer |
 | `LESSONS lands=<n> session=<D>` + drivers' last lines | Every `lessons_every` lands, and at once for a stopped task (the engine holds the lines in `handback_lands`) | Judge each line |
 | `OWED task=<ID> …` and `DEAD-AFTER task=<ID> after=…` | a line ended with `on_end_tell_parent`; a waiting line whose `after:` can never be met | do the step; the delivery writes `owed_handed` or `dead_after_handed` |
+| `STARVED task=<ID> priority=<p> …` | a line an overlap keeps out past `starved_after:`, or one a task waits on that the pick cannot admit (§ A starved line) | end or answer the blocker, or `queue_edit` a `touches:` |
 | `HANDOVER session=<D> state=<s> …` | a state it does not drive: `paused`, `pick_failed`, `cross_check`, `report` | drive that state; back at `dispatch` or `collect`, send `continue` |
 
 `lessons_every` is a whole number of 1 or more, default 5. Set it with `queue_header` or

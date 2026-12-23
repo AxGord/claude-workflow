@@ -12,7 +12,7 @@ max_transitions: 100000
 # require the linked dispatcher's agent id as actor (the id is available through status key dispatcher_agent).
 # In this mode,
 # the main conversation gets the task drivers' NEEDS-PARENT lines, informational CODEX-WAIT lines, a LESSONS block per
-# `lessons_every` lands (a queue header key, default 5), an OWED message per ended line that carries `on_end_tell_parent:`, a DEAD-AFTER message per waiting line whose `after:` can never be met, and a HANDOVER at a state the agent does not drive.
+# `lessons_every` lands (a queue header key, default 5), an OWED message per ended line that carries `on_end_tell_parent:`, a DEAD-AFTER message per waiting line whose `after:` can never be met, a STARVED message per line an overlap keeps out too long (`starved_after:`) or a task waits on, and a HANDOVER at a state the agent does not drive.
 # The agent auto-compacts like any agent; the engine never replaces it (main replaces a dead or broken one itself, docs/queue.md).
 # Unset, nothing here applies: the main conversation dispatches as the prompts below say. An environment
 # variable, not a queue header key: `start` answers before a queue file is known, and the nesting depth the
@@ -314,6 +314,13 @@ states:
       {{dead_afters}}
       Each `DEAD-AFTER-DUE: task=<ID> after=<dead ids>: <instruction>` line is the user's / the parent's own call. A dispatcher agent
       does nothing with it. If you drive the dispatcher yourself, tell the user, then `context_set` `dead_after_handed` to `<ID>`. Never twice.
+
+      Starved lines (an urgent or high line skipped for `touches:` overlap past the queue header's `starved_after: N` minutes,
+      default 60, or a pending line a running task holds or asks about that the pick cannot admit; the engine records a STARVED
+      hand-back for main):
+      {{starved_lines}}
+      Each `STARVED: task=<ID> …` line is the user's / the parent's own call. A dispatcher agent does nothing with it. If you
+      drive the dispatcher yourself, end or answer the blocker it names, `queue_edit` a `touches:`, or tell the user.
 
       Parent answers the engine holds (the parent's answer to a task's NEEDS-PARENT, recorded as the task session's `parent_answer`
       key; `slot_free` and `stalled` are refused while one stands):

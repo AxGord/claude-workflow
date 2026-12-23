@@ -30,6 +30,7 @@ export const HANDBACK_KINDS = [
   "NEEDS-PARENT",
   "OWED",
   "DEAD-AFTER",
+  "STARVED",
   "LESSONS",
   "REPORT",
   "CODEX-WAIT",
@@ -207,6 +208,8 @@ const MAIN_DOES: Record<HandbackKind, string> = {
   OWED: "Do the step it names; nothing to answer.",
   "DEAD-AFTER":
     "`queue_edit` its `after:`: drop it when the premise was already met, or retarget it to the requeued or split line.",
+  STARVED:
+    "A queue line cannot be admitted and may wait for good: end or answer the line it names as blocking (an awaiting one holds its touches until the owner answers), `queue_edit` a `touches:`, or end the wait on it; tell the user when it needs their word.",
   LESSONS:
     "Treat each LANDED or CLOSED line as the dispatcher's `collect` prompt says for a landed task (`status` shows it): file the lessons, copied, not judged. A LANDED line that ends `lessons=filed N, triage M triage_file=<path>` names a triage file main reads in a batch with `wf-queue <queue> --lessons-take --triage <path>` (never per land, never by hand).",
   REPORT: "Read the file it names and tell the user; nothing to answer.",
