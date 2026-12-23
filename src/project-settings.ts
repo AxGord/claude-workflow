@@ -428,8 +428,19 @@ export function projectModelTableWorkflows(cwd: string): string[] {
   return Object.keys(readProjectSettings(cwd).model_table ?? {});
 }
 
+/** A refusal's tail for a stage the template on disk declares: this process loaded an older one. */
+function restartHint(name: string, stage: string, onDisk?: () => ReadonlySet<string>): string {
+  return onDisk?.().has(stage)
+    ? `; the ${name} template on disk declares it: restart Claude Code to load the new ${name} template`
+    : "";
+}
+
 /** A workflow with no table cannot accept stage overrides from either settings layer. */
-export function assertNoProjectModelStages(cwd: string, name: string): void {
+export function assertNoProjectModelStages(
+  cwd: string,
+  name: string,
+  onDisk?: () => ReadonlySet<string>,
+): void {
   const root = settingsDir(cwd);
   for (const filename of [PROJECT_SETTINGS_FILE, PROJECT_LOCAL_SETTINGS_FILE]) {
     const file = path.join(root, filename);
@@ -450,17 +461,33 @@ export function assertNoProjectModelStages(cwd: string, name: string): void {
       `${file}: model_table.${name}: ` +
         (stage === undefined
           ? "the workflow declares no model_table"
-          : `stage "${stage}" is not a stage of the workflow's model_table (none declared)`),
+          : `stage "${stage}" is not a stage of the workflow's model_table (none declared)` +
+            restartHint(name, stage, onDisk)),
     );
   }
 }
 
-/** Replace the named workflow's declared stage ranges and check coverage and skip routes at start. */
+function overrideErrors(
+  merged: ModelTable,
+  stages: Readonly<Record<string, ModelTable["stages"][string]>>,
+  workflow: StateGraph,
+): string[] {
+  return [
+    ...modelTableErrors(merged, new Set(Object.keys(workflow.states)), workflow.states),
+    ...codexPathErrors(workflow, stages),
+  ];
+}
+
+/**
+ * Replace the named workflow's declared stage ranges, refusing a row the table cannot take. `onDisk`:
+ * the stages of the template on disk, asked only to word a refusal.
+ */
 export function projectModelTable(
   cwd: string,
   name: string,
   table: ModelTable,
   workflow: StateGraph,
+  onDisk?: () => ReadonlySet<string>,
 ): ModelTable {
   const stages = readProjectSettings(cwd).model_table?.[name];
   if (stages === undefined) return table;
@@ -468,14 +495,29 @@ export function projectModelTable(
   for (const stage of Object.keys(stages)) {
     if (!Object.hasOwn(table.stages, stage))
       throw new Error(
-        `${where()}: stage "${stage}" is not a stage of the workflow's model_table (declared: ${Object.keys(table.stages).join(", ")})`,
+        `${where()}: stage "${stage}" is not a stage of the workflow's model_table (declared: ${Object.keys(table.stages).join(", ")})` +
+          restartHint(name, stage, onDisk),
       );
   }
   const merged = withStageOverrides(table, stages);
-  const errors = [
-    ...modelTableErrors(merged, new Set(Object.keys(workflow.states)), workflow.states),
-    ...codexPathErrors(workflow, stages),
-  ];
+  const errors = overrideErrors(merged, stages, workflow);
   if (errors.length > 0) throw new Error(`${where()}: ${errors.join("; ")}`);
+  return merged;
+}
+
+/** `projectModelTable` that refuses nothing: each row the table can take applies, the others are left out. */
+export function salvageModelTable(
+  cwd: string,
+  name: string,
+  table: ModelTable,
+  workflow: StateGraph,
+): ModelTable {
+  let merged = table;
+  const rows = readProjectSettings(cwd).model_table?.[name] ?? {};
+  for (const [stage, ranges] of Object.entries(rows)) {
+    if (!Object.hasOwn(table.stages, stage)) continue;
+    const next = withStageOverrides(merged, { [stage]: ranges });
+    if (overrideErrors(next, { [stage]: ranges }, workflow).length === 0) merged = next;
+  }
   return merged;
 }

@@ -929,6 +929,7 @@ export function registerTools(
           ...unshownRebind(engine, sid, body),
         ];
         const ask = engine.askStandingLine(sid);
+        const settings = engine.takeSettingsWarning(sid);
         const codexPool = pool
           .heldBy({ sessions: new Set([sid]), dirs: [] })
           .filter(e => e.codex_attempt !== undefined)
@@ -938,6 +939,7 @@ export function registerTools(
               : `Codex holds ${describeHeld(e)} [${e.label}]`,
           );
         const text = [
+          ...(settings === undefined ? [] : [settings, ""]),
           ...(codexPool.length > 0 ? [...codexPool, ""] : []),
           ...(starved.length > 0 ? [...starved, ""] : []),
           ...(stale.length > 0 ? [...stale, ""] : []),
@@ -1021,8 +1023,11 @@ export function registerTools(
           const status = await withProgress(progress, () =>
             engine.transition(sid, args.transition, args.actor, args.set),
           );
+          const settings = status.settingsWarning === undefined ? [] : [status.settingsWarning];
           if (status.dispatcherHandoff)
-            return { content: [{ type: "text", text: formatStatus(status) }] };
+            return {
+              content: [{ type: "text", text: [...settings, formatStatus(status)].join("\n\n") }],
+            };
           const setLine = setKeys.length > 0 ? `Context set: ${setKeys.join(", ")}.\n\n` : "";
           const arriving = Object.keys(status.availableTransitions);
           const body =
@@ -1034,6 +1039,7 @@ export function registerTools(
                 leaving.every((n, i) => n === arriving[i]),
             });
           const notices = [
+            ...settings,
             ...starvationLines(storage, sid),
             ...unshownStale(engine, sid, body),
             ...deliveryNotice(engine, sid),
@@ -1087,15 +1093,19 @@ export function registerTools(
           const sid = engine.resolveSessionId(args.session_id);
           engine.assertNotSuspended(sid);
           const warning = engine.assertOwnership(sid, args.force);
-          const { derived, note: deliveryNote } = await engine.setContextDelivering(
-            sid,
-            args.key,
-            args.value,
-            args.actor,
-          );
+          const {
+            derived,
+            note: deliveryNote,
+            settingsWarning,
+          } = await engine.setContextDelivering(sid, args.key, args.value, args.actor);
           if (retry)
             return {
-              content: [{ type: "text", text: [warning, deliveryNote].filter(Boolean).join("\n") }],
+              content: [
+                {
+                  type: "text",
+                  text: [warning, deliveryNote, settingsWarning].filter(Boolean).join("\n"),
+                },
+              ],
             };
           // the last held answer cleared: a slot the engine owes its pick is taken now
           const settled =
@@ -1112,7 +1122,8 @@ export function registerTools(
             (settled
               ? `\nnote: the engine took the owed slot_free (the pick ran); read \`status\` of this session before the next move.`
               : "") +
-            (deliveryNote ? `\n${deliveryNote}` : "");
+            (deliveryNote ? `\n${deliveryNote}` : "") +
+            (settingsWarning ? `\n${settingsWarning}` : "");
           return { content: [{ type: "text", text }] };
         } catch (err) {
           return {
@@ -1524,7 +1535,9 @@ export function registerTools(
           const resumed = await withProgress(progressOf(extra), () =>
             engine.resume(args.session_id, args.force ? { force: true } : undefined),
           );
-          return { content: [{ type: "text", text: formatResume(resumed) }] };
+          const settings = engine.takeSettingsWarning(resumed.status.sessionId);
+          const text = [settings, formatResume(resumed)].filter(Boolean).join("\n\n");
+          return { content: [{ type: "text", text }] };
         } catch (err) {
           return {
             content: [{ type: "text", text: `ERROR: ${(err as Error).message}` }],
@@ -1557,7 +1570,8 @@ export function registerTools(
     async args => {
       try {
         const r = await engine.answer(args.session_id, args.route, args.text ?? "", "main");
-        return { content: [{ type: "text", text: r.note }] };
+        const settings = engine.takeSettingsWarning(args.session_id);
+        return { content: [{ type: "text", text: [r.note, settings].filter(Boolean).join("\n") }] };
       } catch (err) {
         return {
           content: [{ type: "text", text: `ERROR: ${(err as Error).message}` }],

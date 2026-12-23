@@ -25,6 +25,7 @@ import type {
   Resume,
   ResumeChoice,
   ResumeStep,
+  ModelTable,
 } from "./types.js";
 import {
   MAX_STACK_DEPTH,
@@ -50,6 +51,7 @@ import {
   modelTableSources,
   projectModelTable,
   projectModelTableWorkflows,
+  salvageModelTable,
 } from "./project-settings.js";
 import {
   isCuratorLineId,
@@ -355,6 +357,20 @@ export interface StatusResult {
   readonly driverCall?: string;
   /** While the dispatcher is unlinked, replies show this call in place of its state prompt. */
   readonly dispatcherHandoff?: string;
+  /** A settings error this call went on without: on the first reply after it changed (`takeSettingsWarning`). */
+  readonly settingsWarning?: string;
+}
+
+/** The `model_table` a session's call runs under, with what the settings made of it. */
+interface SettingsTable {
+  readonly table: ModelTable;
+  readonly codexMode: ReturnType<typeof projectCodexWhenAllLimited>;
+  readonly notice?: string;
+}
+
+interface SettingsError {
+  readonly message: string;
+  pending: boolean;
 }
 
 /** Where a move lands after applying its entry routes. */
@@ -586,6 +602,12 @@ export class Engine {
   private readonly _sessionQueues = new Map<string, Promise<void>>();
   // Snapshot: sessions keep the workflow version they started with
   private readonly _snapshots: Map<string, Map<string, WorkflowDefinition>> = new Map();
+  /** Per session and table workflow: the table it last ran under without a settings error. */
+  private readonly _settingsTables = new Map<string, Map<string, SettingsTable>>();
+  /** Per session and table workflow: the settings error a running session went on without. */
+  private readonly _settingsErrors = new Map<string, Map<string, SettingsError>>();
+  /** The session `start` is building: a settings error refuses that start, and no saved session's call. */
+  private _startingSession: string | undefined;
   // Sessions whose processes the abort tool killed ahead of its queued abort:
   // their running action chain must stop, not route the killed exec's result.
   private readonly _aborting = new Set<string>();
@@ -764,7 +786,10 @@ export class Engine {
     }
 
     assertNoLegacyProjectSettings(cwd ?? process.cwd());
-    if (!wf.model_table) assertNoProjectModelStages(cwd ?? process.cwd(), workflowName);
+    if (!wf.model_table)
+      assertNoProjectModelStages(cwd ?? process.cwd(), workflowName, () =>
+        this._diskStages(cwd, workflowName),
+      );
 
     const reserve = async (savedParent: SessionState | null) => {
       const parent = savedParent && this.migrateNestedDispatcher(savedParent);
@@ -835,23 +860,32 @@ export class Engine {
         throw new Error(
           `${difficultyError(initial[MODEL_KEYS.difficulty])} (the workflow's model_table maps it)`,
         );
-      const target = this._enterTarget(created, frame, wf.initial);
       // Entry validates the starting project's effective model table before saving a session.
-      const modelled = this._withEntry(
-        {
-          ...created,
-          stack: [
-            {
-              ...frame,
-              current_state: target.name,
-              ...this._visitsOnEntry(frame, target.state, target.name, target.visits),
-            },
-          ],
-          history: [...created.history, ...skipHistory(target.skipped, 0, now)],
-          global_state_visits: { [`${workflowName}:${target.name}`]: 1 },
-        },
-        new Set(Object.keys(initial)),
-      );
+      const enter = () => {
+        const target = this._enterTarget(created, frame, wf.initial);
+        return this._withEntry(
+          {
+            ...created,
+            stack: [
+              {
+                ...frame,
+                current_state: target.name,
+                ...this._visitsOnEntry(frame, target.state, target.name, target.visits),
+              },
+            ],
+            history: [...created.history, ...skipHistory(target.skipped, 0, now)],
+            global_state_visits: { [`${workflowName}:${target.name}`]: 1 },
+          },
+          new Set(Object.keys(initial)),
+        );
+      };
+      this._startingSession = sessionId;
+      let modelled: SessionState;
+      try {
+        modelled = enter();
+      } finally {
+        this._startingSession = undefined;
+      }
       // Kept in the context: a dispatcher after a restart or compaction re-spawns the driver from it.
       // The opt-in is read once, here: the key's presence is what later calls go by.
       const dispatcherCall =
@@ -894,6 +928,7 @@ export class Engine {
       : reserve(null)
     ).catch(error => {
       this._snapshots.delete(sessionId);
+      this._settingsTables.delete(sessionId);
       throw error;
     });
 
@@ -1127,13 +1162,15 @@ export class Engine {
     await this._clearWakeOwed(sessionId, actor, before?.context[WAKE_OWED_KEY]);
     const status = (await this.settleOwedSlot(sessionId)) ?? moved;
     const call = this._dispatcherCallLeaving(sessionId, movesBefore);
+    const settingsWarning = this.takeSettingsWarning(sessionId);
+    const warned = settingsWarning === undefined ? {} : { settingsWarning };
     if (call !== undefined && this.dispatcherModeOf(sessionId) === "module") {
       // module mode: the module needs no spawn, so the engine links it the moment main hands the session over
       await this.linkAgent(sessionId, MODULE_DISPATCHER_ID, DRIVER_ROLE);
-      return { ...this.getStatus(sessionId), driverCall: call };
+      return { ...this.getStatus(sessionId), driverCall: call, ...warned };
     }
-    if (status.dispatcherHandoff) return status;
-    return call === undefined ? status : { ...status, driverCall: call };
+    if (status.dispatcherHandoff) return { ...status, ...warned };
+    return { ...status, ...(call === undefined ? {} : { driverCall: call }), ...warned };
   }
 
   private async _transition(
@@ -3793,7 +3830,7 @@ export class Engine {
     value: unknown,
     actor?: string,
   ): Promise<string | undefined> {
-    return (await this.setContextDelivering(sessionId, key, value, actor)).derived;
+    return (await this._setContextDelivering(sessionId, key, value, actor)).derived;
   }
 
   /**
@@ -3801,6 +3838,22 @@ export class Engine {
    * session stands at (`delivery`, with the tokens key the engine filled). The reply to the agent that wrote it.
    */
   public async setContextDelivering(
+    sessionId: string,
+    key: string,
+    value: unknown,
+    actor?: string,
+  ): Promise<{
+    derived: string | undefined;
+    delivery?: Delivery;
+    note?: string;
+    settingsWarning?: string;
+  }> {
+    const written = await this._setContextDelivering(sessionId, key, value, actor);
+    const settingsWarning = this.takeSettingsWarning(sessionId);
+    return settingsWarning === undefined ? written : { ...written, settingsWarning };
+  }
+
+  private async _setContextDelivering(
     sessionId: string,
     key: string,
     value: unknown,
@@ -4159,12 +4212,9 @@ export class Engine {
   }
 
   /** The `model_table` the session runs under — the nearest frame's workflow down the stack that declares one — and that frame's visits. */
-  private _modelTableOf(session: SessionState): {
-    table: NonNullable<WorkflowDefinition["model_table"]>;
-    visits: Record<string, number>;
-    notice?: string;
-    codexMode: ReturnType<typeof projectCodexWhenAllLimited>;
-  } | null {
+  private _modelTableOf(
+    session: SessionState,
+  ): (SettingsTable & { visits: Record<string, number> }) | null {
     for (let i = Math.min(session.active_frame, session.stack.length - 1); i >= 0; i--) {
       const frame = session.stack[i];
       let wf: WorkflowDefinition;
@@ -4173,28 +4223,116 @@ export class Engine {
       } catch {
         continue; // a frame whose workflow is gone has no table; the move itself reports it
       }
-      // Claude mode applies the default Codex rows before settings overrides. Wait mode fills
-      // Claude bands after those overrides so every opted-in stage keeps a Codex route.
-      if (wf.model_table) {
-        const cwd = Engine._cwdOf(session) ?? process.cwd();
-        const codexMode = projectCodexWhenAllLimited(cwd);
-        const wait = codexMode === "wait";
-        const optedIn = codexOn(session.context, wait);
-        const defaults =
-          optedIn && !wait ? projectCodexDefaults(cwd, wf.model_table) : { table: wf.model_table };
-        const table = projectModelTable(cwd, frame.workflow, defaults.table, wf);
-        this._assertSettingsTables(session);
+      if (wf.model_table)
         return {
-          table: wait && optedIn ? projectCodexDefaults(cwd, table, wait).table : table,
-          codexMode,
+          ...this._heldSettingsTable(session, frame.workflow, wf, wf.model_table),
           visits: this._taskAttemptVisits(frame),
-          ...("notice" in defaults && defaults.notice !== undefined
-            ? { notice: defaults.notice }
-            : {}),
         };
-      }
     }
     return null;
+  }
+
+  /**
+   * `own`, the table of `wf`, with the project's settings rows laid over it (`rows` picks how) and
+   * the default Codex rows of an opted-in task.
+   */
+  private _settingsTable(
+    session: SessionState,
+    name: string,
+    wf: WorkflowDefinition,
+    own: ModelTable,
+    rows: typeof projectModelTable,
+  ): SettingsTable {
+    const cwd = Engine._cwdOf(session) ?? process.cwd();
+    const codexMode = projectCodexWhenAllLimited(cwd);
+    const wait = codexMode === "wait";
+    const optedIn = codexOn(session.context, wait);
+    // Claude mode applies the default Codex rows before settings overrides. Wait mode fills
+    // Claude bands after those overrides so every opted-in stage keeps a Codex route.
+    const defaults: ReturnType<typeof projectCodexDefaults> =
+      optedIn && !wait ? projectCodexDefaults(cwd, own) : { table: own };
+    const table = rows(cwd, name, defaults.table, wf, () => this._diskStages(cwd, name));
+    return {
+      table: wait && optedIn ? projectCodexDefaults(cwd, table, wait).table : table,
+      codexMode,
+      ...(defaults.notice !== undefined ? { notice: defaults.notice } : {}),
+    };
+  }
+
+  /**
+   * The table a call runs under. A settings error refuses only the start of a session: a saved one
+   * keeps the table it last ran under (after a restart, the template with the rows it can take) and
+   * the error goes to its next reply.
+   */
+  private _heldSettingsTable(
+    session: SessionState,
+    name: string,
+    wf: WorkflowDefinition,
+    own: ModelTable,
+  ): SettingsTable {
+    const id = session.session_id;
+    const starting = id === this._startingSession;
+    const held = this._settingsTables.get(id) ?? new Map<string, SettingsTable>();
+    this._settingsTables.set(id, held);
+    const key = [name, codexOn(session.context), codexOn(session.context, true)].join(" ");
+    let found: SettingsTable | undefined;
+    let failed: unknown;
+    try {
+      found = this._settingsTable(session, name, wf, own, projectModelTable);
+      held.set(key, found);
+    } catch (err) {
+      if (starting) throw err;
+      failed = err;
+      found = held.get(key);
+    }
+    if (!found) {
+      try {
+        found = this._settingsTable(session, name, wf, own, salvageModelTable);
+      } catch {
+        // the settings do not read at all
+        found = { table: own, codexMode: "claude" };
+      }
+    }
+    try {
+      this._assertSettingsTables(session);
+    } catch (err) {
+      if (starting) throw err;
+      failed ??= err;
+    }
+    this._noteSettingsError(id, name, failed);
+    return found;
+  }
+
+  /** Keep `error` for the session's next reply, once per change of its text; no error forgets it. */
+  private _noteSettingsError(sessionId: string, name: string, error: unknown): void {
+    const told = this._settingsErrors.get(sessionId) ?? new Map<string, SettingsError>();
+    this._settingsErrors.set(sessionId, told);
+    if (error === undefined) {
+      told.delete(name);
+      return;
+    }
+    const message = (error as Error).message.replace(/\s*\n\s*/g, " ");
+    if (told.get(name)?.message !== message) told.set(name, { message, pending: true });
+  }
+
+  /**
+   * The one-line warning about a settings error that a running session went on without, when no
+   * reply has carried it yet; reading it marks it told.
+   */
+  public takeSettingsWarning(sessionId: string): string | undefined {
+    try {
+      const session = this._storage.read(sessionId);
+      if (session) this._modelTableOf(session);
+    } catch {
+      // a notice never fails the call it rides on
+    }
+    const pending = [...(this._settingsErrors.get(sessionId)?.values() ?? [])].filter(
+      e => e.pending,
+    );
+    if (pending.length === 0) return undefined;
+    for (const e of pending) e.pending = false;
+    const messages = [...new Set(pending.map(e => e.message))].join("; ");
+    return `WARNING: ${messages}. This call went on with the session's model table: fix or remove that settings row.`;
   }
 
   /**
@@ -5729,6 +5867,7 @@ export class Engine {
    */
   private async _finalize(session: SessionState): Promise<void> {
     this._snapshots.delete(session.session_id);
+    this._settingsTables.delete(session.session_id);
     this._aborting.delete(session.session_id);
     // one line at a time: a task line's parent stretch starts where the line before it ended
     const before = this._ledgerTurn;
@@ -5883,6 +6022,12 @@ export class Engine {
     const all = this._loader.getAll();
     for (const [name, wf] of own.projectWorkflows()) all.set(name, wf);
     return all;
+  }
+
+  /** `Loader.diskStages` of the loader `_workflowsAt(cwd)` takes `name` from. */
+  private _diskStages(cwd: string | undefined, name: string): ReadonlySet<string> {
+    const own = this._projectLoaderAt(cwd);
+    return (own?.projectWorkflows().has(name) ? own : this._loader).diskStages(name);
   }
 
   /** The loader of `cwd`'s project when it has workflows of its own the server does not load. */

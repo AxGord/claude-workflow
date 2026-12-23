@@ -661,6 +661,8 @@ A read-only recon reads the tree before the first worker and answers three ways:
 
 Turn it on in `.claude/workflows/settings.local.yaml` (or `settings.yaml`) with a range for the stage. A line with no `difficulty:` or no row at its difficulty runs no recon.
 
+Add the `recon` rows after the restart that loads the new `batch-task`: a server still on the older template refuses a start with them.
+
 ```yaml
 model_table:
   batch-task:
@@ -869,6 +871,8 @@ The global workflow directory accepts both filenames as workflows.
 - `escalate` and `review` stay the workflow's. A workflow the file does not name is untouched.
 - The loader checks the resolved YAML alone in every tier. A project file that fails validation gives way to a valid same-name workflow in a lower tier.
 - At session start the engine checks the starting project’s override. An undeclared stage, a gap in execute or fix, or a newly skippable state without `on_skip` refuses that start. The error names the settings file, workflow and stage.
+- A stage that only the plugin's template on disk declares is refused with `restart Claude Code to load the new <workflow> template`: the server still runs the older one.
+- A settings error never fails a running session's call. The session keeps the table it last ran under, and the next reply carries one `WARNING:` line with the file and the fix. After a restart it applies the rows its table can take.
 - Run `wf-validate <file.yaml>` for the YAML check, or `wf-validate --project <dir> <file.yaml>` to check that project’s settings as well.
 
 ```yaml

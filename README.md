@@ -148,7 +148,8 @@ workflow with that project’s overrides.
 
 Project settings live in `.claude/workflows/settings.yaml` with an optional `settings.local.yaml`
 layer. The global workflow directory can contain workflows with either filename. Codex default
-and per-stage bands use the same range keys and cover difficulties 1–10. Codex rows and band
+and per-stage bands use the same range keys and cover difficulties 1–10. A settings error refuses
+a new session's start; a running session goes on and its next reply carries one warning. Codex rows and band
 entries can set `service_tier` (for example, `priority`). In the default `claude` mode, a tiered
 explicit row still launches when the cache omits its model. `status` shows configured tiers by stage
 and account, and the `wf-codex` usage line records the tier passed on each run. Before restarting the

@@ -436,6 +436,9 @@ The pane header counts parked and parent-run pending tasks separately from pendi
   workflows in the global workflow directory. Keep execute
   and fix fully covered and supply `on_skip` for newly skippable states. Run `wf-validate <file.yaml>`
   to check the YAML alone or add `--project <dir>` to check the project's overrides as well.
+  A bad override refuses a `start` only; a running session keeps its table and its next reply carries
+  one `WARNING:` line. A stage only the plugin's template on disk declares is refused with
+  `restart Claude Code to load the new <workflow> template`.
 - **Migration.** Run `wf-validate --convert-model-table <file>...` before restart. It rewrites
   workflow YAML and JSON in place, preserves YAML comments and replaces project settings JSON
   with YAML. Session start and command-running `wf-run` refuse legacy project settings.

@@ -57,6 +57,28 @@ interface BundledTier {
 
 const ENTRY_FILE_STEMS: ReadonlySet<string> = new Set([ENTRY_WORKFLOW, LEGACY_ENTRY_WORKFLOW]);
 
+/**
+ * The template directories a restart may load: the loaded one, re-read, and, for a plugin installed
+ * in Claude Code's cache, that of any other version of it that `installed_plugins.json` now names.
+ */
+function templateDirsOnDisk(bundledDir: string): string[] {
+  const root = path.dirname(bundledDir);
+  const dirs = new Set([bundledDir]);
+  try {
+    // <plugins>/cache/<marketplace>/<plugin>/<version>
+    const record = path.resolve(root, "..", "..", "..", "..", "installed_plugins.json");
+    const installed = JSON.parse(fs.readFileSync(record, "utf-8")) as {
+      plugins?: Record<string, readonly { installPath?: string }[]>;
+    };
+    for (const { installPath } of Object.values(installed.plugins ?? {}).flat())
+      if (installPath && path.dirname(installPath) === path.dirname(root))
+        dirs.add(path.join(installPath, path.basename(bundledDir)));
+  } catch {
+    // not an installed plugin: the loaded directory is the only one
+  }
+  return [...dirs];
+}
+
 /** The one diagnostic of a directory where two files claim the entry workflow. */
 function entryClashReason(dir: string, files: readonly string[]): string {
   return `"${ENTRY_WORKFLOW}" is defined twice in ${dir}: ${files.join(" and ")} ("${LEGACY_ENTRY_WORKFLOW}" is the deprecated name of "${ENTRY_WORKFLOW}"): keep one of them`;
@@ -272,6 +294,49 @@ export class Loader {
       return wf;
     }
     return undefined;
+  }
+
+  /**
+   * The stages `name`'s `model_table` would have after a restart: its chain over the templates the
+   * plugin has on disk now, which may be newer than the loaded ones. Read raw, so a key this process
+   * does not know hides nothing; a file or chain that does not read adds no stage.
+   */
+  public diskStages(name: string): ReadonlySet<string> {
+    const stages = new Set<string>();
+    if (!this._bundledDir) return stages;
+    for (const dir of templateDirsOnDisk(this._bundledDir)) {
+      try {
+        const tiers = [Loader._rawTier(dir), ...this._tiers.slice(1)];
+        const table = Loader._resolve(tiers, name, tiers.length - 1, []).model_table;
+        for (const stage of Object.keys(table?.stages ?? {})) stages.add(stage);
+      } catch {
+        // this directory answers nothing about `name`
+      }
+    }
+    return stages;
+  }
+
+  /** The workflow files of `dir`, parsed but not validated. */
+  private static _rawTier(dir: string): Tier {
+    const tier: Tier = new Map();
+    for (const file of fs.readdirSync(dir).filter(f => f.endsWith(".yaml") || f.endsWith(".yml"))) {
+      try {
+        const fp = path.join(dir, file);
+        const written = parseWorkflowSource(fs.readFileSync(fp, "utf-8")) as WorkflowFile;
+        const name = canonicalWorkflowName(written.name, `workflow file ${fp}`);
+        const base =
+          written.extends === undefined
+            ? undefined
+            : canonicalWorkflowName(written.extends, `extends in ${fp}`);
+        tier.set(name, {
+          def: { ...written, name, ...(base === undefined ? {} : { extends: base }) },
+          file: fp,
+        });
+      } catch {
+        // an unreadable file is not part of the answer
+      }
+    }
+    return tier;
   }
 
   /** The workflows the project tier defines itself (not those it only inherits from below). */
