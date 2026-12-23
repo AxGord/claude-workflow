@@ -52,7 +52,8 @@ export function activeParents(sessions: readonly SessionState[]): Set<string> {
 /**
  * Whether `session`, sitting in `state`, is STALE at `now`. Never: an ended or suspended session
  * (suspension is its own mark), one with an active child (it waits for its children, each judged on
- * its own), a terminal state or `stale_after: 0`, and a `resource:` / `fanout:` exec waiting for its
+ * its own), a human wait with no answer recorded (the state is `human:`, or the session records a
+ * wait at it), a terminal state or `stale_after: 0`, and a `resource:` / `fanout:` exec waiting for its
  * pool lease (before its run began, or marked `pool_starved`) while the owning process is alive — the
  * wait is the pool's, reported as POOL STARVED. The clock runs from the session's last write, or from
  * the start of the state's run when that is later (`running_exec`, else `pending_action.run_at`).
@@ -63,19 +64,18 @@ export function staleness(
   parents: ReadonlySet<string>,
   now: number,
   ownerAlive: boolean,
-  /** A human wait's queue line is still `awaiting` (answered or not): no slot is held, nobody is due to act. */
-  lineAwaiting = false,
 ): Staleness | undefined {
   if (session.stack.length === 0 || session.suspended_at || parents.has(session.session_id))
     return undefined;
-  // a human wait waits for a person, then for a slot: no engine call is due until the answer is resumed
-  if (state?.human !== undefined && (session.human_wait?.answer === undefined || lineAwaiting))
-    return undefined;
-  const after = staleAfter(state);
-  if (after <= 0) return undefined;
   const frame = session.stack[session.active_frame];
   const here = <T extends { frame: number; state: string }>(at?: T): T | undefined =>
     at?.frame === session.active_frame && at.state === frame.current_state ? at : undefined;
+  // a human wait waits for a person: no engine call is due. The session's own record says so also where the
+  // state cannot be resolved (a workflow file newer than this server's engine)
+  const human = state?.human !== undefined || here(session.human_wait) !== undefined;
+  if (human && session.human_wait?.answer === undefined) return undefined;
+  const after = staleAfter(state);
+  if (after <= 0) return undefined;
   const run = here(session.running_exec)?.started_at ?? here(session.pending_action)?.run_at;
   const leased = state?.resource !== undefined || state?.fanout !== undefined;
   const waits =

@@ -88,7 +88,7 @@ Rounds and holds:
 
 - The state's own `max_visits` counts every owner round. Every other state's `max_visits` counts from the last answer, so a `fix` round leaves the worker's and the reviewer's caps whole. `{{visits.x}}` still counts all visits.
 - `stop` is what the wait holds while its slot is free (a preview server, a port). The session owns it, and the pool does not count it. The command runs once, in the session's cwd, when the session ends: done, closed, aborted, expired.
-- A waiting session is not STALE while no answer is recorded, nor while its answered line waits for a slot. Once the pick resumes it, the prompt state's clock runs again from the answer.
+- A waiting session is not STALE while no answer is recorded, nor while its answered line waits for a slot. Once the pick resumes it, the prompt state's clock runs again from the answer. A server that cannot load the workflow reads the wait from the session and the queue line.
 - `resume` runs once per pickup of a standing wait, before it is announced. It uses the session cwd and context templates like `stop`. A failure leaves the wait in place and shows its exit code and last stderr line.
 - A `stop:` or `resume:` command needs the same consent as an exec state: an untrusted project file with one is not loaded, and `create` / `modify` refuse it.
 - Load errors: a `human:` on an exec, fetch, terminal, sub-workflow or skill gate; no transitions; a `passes` entry that is no transition; a `moved` that is no state; `human` with `delivers`.

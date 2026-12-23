@@ -1631,14 +1631,16 @@ export class Engine {
     }
   }
 
-  /** Whether the queue line of a session at a human wait is still `awaiting` (the pick has not resumed it); false on any read error. */
-  private _lineAwaiting(session: SessionState, state: StateDefinition | undefined): boolean {
+  /** Whether the session's queue line is `awaiting` its human wait (answered or not, no pick resumed it); false on any read error. */
+  private _lineAwaiting(session: SessionState): boolean {
     const file = session.context.queue_file;
     const task = session.context.task;
-    if (state?.human === undefined || typeof file !== "string" || typeof task !== "string")
-      return false;
+    if (typeof file !== "string" || typeof task !== "string") return false;
     try {
-      return readQueue(file).lines.some(l => l.id === task && l.status === "awaiting");
+      return readQueue(file).lines.some(
+        l =>
+          l.id === task && l.status === "awaiting" && l.humanWait?.session === session.session_id,
+      );
     } catch {
       return false;
     }
@@ -1783,7 +1785,8 @@ export class Engine {
 
   /**
    * Whether `session` is STALE at `now` (`stale.ts`), its state resolved as `status` resolves it — a
-   * workflow no longer loadable counts as a prompt state. `parents`: `activeParents` of the sessions.
+   * workflow no longer loadable counts as a prompt state — and never while its queue line is `awaiting`:
+   * no slot is held and nobody is due to act. `parents`: `activeParents` of the sessions.
    */
   public staleness(
     session: SessionState,
@@ -1798,8 +1801,9 @@ export class Engine {
     } catch {
       state = undefined;
     }
-    const alive = ownerAlive(session.context);
-    return staleness(session, state, parents, now, alive, this._lineAwaiting(session, state));
+    const st = staleness(session, state, parents, now, ownerAlive(session.context));
+    // the queue is read only for a session the clock would mark
+    return st && !this._lineAwaiting(session) ? st : undefined;
   }
 
   /**

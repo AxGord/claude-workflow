@@ -184,8 +184,8 @@ A spawned subagent runs **flat by default** — no workflow session, no
 - **Light** — run a command and report (build/test/repro/extract), zero
   judgement. Flat is fine, but prepend VERBATIM: `Environment rules: a
   bash hook blocks grep/sed/cat/head/tail on parseable .hx — use the Read
-  tool or hxq, never shell text-extraction. hxq is multi-file: ONE
-  hxq <sub> <Type> <dir-or-glob> call, never a per-file loop. Strip
+  tool or apq, never shell text-extraction. apq is multi-file: ONE
+  apq <sub> <Type> <dir-or-glob> call, never a per-file loop. Strip
   noise, but quote every error, failing assertion, and number VERBATIM —
   don't paraphrase the signal or replace it with a verdict; the parent
   judges. Bash: run commands FOREGROUND with an explicit timeout sized

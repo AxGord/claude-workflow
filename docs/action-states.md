@@ -649,6 +649,7 @@ Never stale:
 
 - an ended or suspended session (suspension is its own mark);
 - a session with an active child (it waits for its children, each judged on its own);
+- a `human:` wait with no answer, or whose queue line is still `awaiting`; both are read from the session and the queue too, so a server that cannot load the workflow skips it;
 - a `resource:` / `fanout:` exec waiting for its pool lease (before its run began, or marked `pool_starved`) while the process that owns the session is alive — the pool's wait, reported as `POOL STARVED`; a dead owner's wait counts.
 
 The clock runs from the session's last write, or from the start of the state's run when that is later (`running_exec`, else `pending_action.run_at`, written when the step's first lease is granted — a `fanout:` has no `running_exec`). So a takeover, resume or `context_set` during a run resets it. A fetch or a light exec is timed from its last write.

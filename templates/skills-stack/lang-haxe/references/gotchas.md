@@ -154,7 +154,7 @@ for (f => fData in _frames) { ... }
 for (data in frameData) { ... }
 ```
 
-**Rule: NEVER use `_ =>` in map iteration.** If the key is unused, drop it — `for (val in map)` iterates values directly. (Both cases are linter-owned in hxq projects: `redundant-map-iter-key` for `_ =>`, `map-keys-lookup` for keys-then-lookup.)
+**Rule: NEVER use `_ =>` in map iteration.** If the key is unused, drop it — `for (val in map)` iterates values directly. (Both cases are linter-owned in apq projects: `redundant-map-iter-key` for `_ =>`, `map-keys-lookup` for keys-then-lookup.)
 
 ## `catch (e:Exception)` IS a full catch-all — Dynamic is never needed for coverage
 
@@ -190,7 +190,7 @@ Verified on Haxe 4.3.7 / `--interp`.
 ## Null Coalescing Operator `??`
 
 `a ?? b` returns `a` if non-null, else `b`. ANY `x != null ? x : y` → `x ?? y`
-(linter-owned in hxq projects: `prefer-null-coalescing`); chain with `?.` for
+(linter-owned in apq projects: `prefer-null-coalescing`); chain with `?.` for
 nested fallbacks — `fe?.action ?? be?.action` replaces the verbose
 `fe != null && fe.action != null ? fe.action : (be != null ? be.action : null)`.
 

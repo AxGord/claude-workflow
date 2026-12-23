@@ -200,6 +200,8 @@ hands it back without proposing closure; the parent can wait or respawn the driv
 exec/fetch 3600, a `resource:`/`fanout:` exec 14400; an exec's default is never below its own
 `timeout` x 4 (the ceiling of a pool-wait stretch) + 300. A load error on a terminal or `sub_workflow` state (never read). Never STALE: an
 ended or suspended session, one with an active child (it waits; each child is judged alone), a
+`human:` wait with no answer or whose queue line is still `awaiting` (read from the session and the
+queue too, so a server that cannot load the workflow skips it), a
 `resource:`/`fanout:` exec waiting for its pool lease (no run yet, or `pool_starved`) while its
 owner process lives. Clock = the later of the last write and the run's start (`running_exec`, else
 `pending_action.run_at`), so a takeover / resume / `context_set` during a run resets it. Marks:

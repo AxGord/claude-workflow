@@ -348,6 +348,7 @@ Codex fix rounds, including rebase conflicts, use the `fix` row and its `codex.s
 A stale task with a linked worker checks its transcript, worktree and log directory for recent writes.
 An active worker means wait; otherwise the stale notice reports its last known activity. The dispatcher
 returns the notice without proposing closure, and the parent can wait or respawn the driver.
+A task waiting for your answer is never stale, even to a server that cannot load its workflow.
 
 Held task conditions and deadlines are checked every minute, waking the dispatcher or main when
 attention is due. The dispatcher also reports Codex limit waits whose reset is over an hour away.
