@@ -383,8 +383,9 @@ The stage waits for a usage-limit reset only after every entry reports a limit i
 The plan pane, dashboard, `sessions` and `status` show the accounts, their resets and the retry time.
 At the earliest reported reset, the stage retries the whole chain. If any account omitted its reset,
 it also probes the chain every 30 minutes until a probe succeeds or that reset arrives;
-credits-depleted responses use the last successful account window readings to select a reset,
-or probe every five hours when no future reading is available. A refusal after a weekly reset
+credits-depleted responses use the last successful account window readings to select a reset
+of a window that was at least 80% used and has not reset yet, or probe every five hours when
+no window qualifies. A refusal after a weekly reset
 asks the parent about a possible billing stop, even if an earlier five-hour reset failed.
 The wait notice includes the next probe or retry time.
 The parent can retry early by setting the task session's `parent_answer` to `retry`.
