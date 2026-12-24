@@ -122,24 +122,14 @@ export function buildApp(
     });
   });
 
-  // The queue files root sessions name through context.queue_file.
-  const queueFiles = (): string[] => {
-    const out = new Set<string>();
-    for (const s of storage.readAll()) {
-      const f = s.context.queue_file;
-      if (typeof f === "string" && f !== "") out.add(f);
-    }
-    return [...out].sort();
-  };
-
   app.get("/api/queues", (_req, res) => {
-    res.json(queueFiles());
+    res.json(storage.queueFiles());
   });
 
   // Only a file some session names is readable: the endpoint is not a file server.
   app.get("/api/queue", (req, res) => {
     const file = typeof req.query.file === "string" ? req.query.file : "";
-    if (!queueFiles().includes(file)) {
+    if (!storage.queueFiles().includes(file)) {
       res.status(404).json({ error: "Queue not named by any session" });
       return;
     }

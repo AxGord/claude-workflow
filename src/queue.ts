@@ -640,13 +640,39 @@ function workflowOf(line: QueueLine): string | undefined | null {
   return ID_RE.test(v) ? v : null;
 }
 
+/** The filesystem answers of one synchronous `planPick` / `describeQueue`, which its lines share; undefined outside one. */
+let planReads: Map<string, unknown> | undefined;
+
+/** `read()`, asked at most once per `key` inside a plan; asked each time outside one. */
+function once<T>(key: string, read: () => T): T {
+  if (planReads === undefined) return read();
+  if (!planReads.has(key)) planReads.set(key, read());
+  return planReads.get(key) as T;
+}
+
+/** `plan()` over one set of filesystem answers (a nested call shares the outer's); the next call reads anew. */
+function withPlanReads<T>(plan: () => T): T {
+  if (planReads !== undefined) return plan();
+  planReads = new Map();
+  try {
+    return plan();
+  } finally {
+    planReads = undefined;
+  }
+}
+
+/** The project that holds the queue file. */
+function queueRoot(queue: Queue): string {
+  return once(`project\0${queue.file}`, () => projectRoot(path.dirname(queue.file)));
+}
+
 /**
  * The research workflows a session started in `repo` finds (see `researchWorkflows`): the repo's own, else the queue
  * project's, the server tier every session also loads.
  */
 function researchWorkflowsFor(queue: Queue, repo: string): string[] {
-  for (const root of [repo, projectRoot(path.dirname(queue.file))]) {
-    const found = researchWorkflows(root);
+  for (const root of [repo, queueRoot(queue)]) {
+    const found = once(`research\0${root}`, () => researchWorkflows(root));
     if (found.length > 0) return found;
   }
   return [];
@@ -753,11 +779,15 @@ const ownerOverlap = (a: string, b: string): boolean =>
 function isFileEntry(p: string, repo: string | null): boolean {
   if (/[*?[\]{}]/.test(p)) return false;
   if (repo !== null) {
-    try {
-      return fs.statSync(path.resolve(repo, p)).isFile();
-    } catch {
-      /* not there: judged by its name */
-    }
+    const abs = path.resolve(repo, p);
+    const regular = once(`file\0${abs}`, () => {
+      try {
+        return fs.statSync(abs).isFile();
+      } catch {
+        return undefined; // not there: judged by its name
+      }
+    });
+    if (regular !== undefined) return regular;
   }
   return (p.split("/").pop() ?? "").includes(".");
 }
@@ -960,11 +990,13 @@ function touchesWarnings(queue: Queue, line: QueueLine): string[] {
 /** A line's repo as compared across lines: the resolved path, through symlinks when it exists. */
 function repoKey(repo: string | null): string | null {
   if (repo === null) return null;
-  try {
-    return fs.realpathSync(repo);
-  } catch {
-    return repo;
-  }
+  return once(`real\0${repo}`, () => {
+    try {
+      return fs.realpathSync(repo);
+    } catch {
+      return repo;
+    }
+  });
 }
 
 /** Two repo keys name one repo; a null key (a repo that resolves nowhere) counts as the same. */
@@ -1318,19 +1350,20 @@ export function resolveRepo(queue: Queue, line: QueueLine): string | null {
 
 /** `resolveRepo` for a `repo:` value (undefined = the queue's project). */
 export function repoNamed(queue: Queue, repo: string | undefined): string | null {
-  const own = projectRoot(path.dirname(queue.file));
+  const own = queueRoot(queue);
   const v = repo?.trim();
   if (!v || v === "-" || v === "—") return own;
   if (path.isAbsolute(v)) return path.resolve(v);
   const base = queue.baseRepos.find(r => path.basename(r) === v);
   if (base) return base;
   const sibling = path.join(path.dirname(own), v);
-  try {
-    if (fs.statSync(sibling).isDirectory()) return sibling;
-  } catch {
-    /* no such directory */
-  }
-  return null;
+  return once(`sibling\0${sibling}`, () => {
+    try {
+      return fs.statSync(sibling).isDirectory() ? sibling : null;
+    } catch {
+      return null; // no such directory
+    }
+  });
 }
 
 /** The lines whose `touches:` / `owner:` / `exclusive:` claim stands: a wait that `frees_touches` claims nothing, unless the line is exclusive or owned. */
@@ -1355,18 +1388,21 @@ function blockerText(t: QueueLine, reason: string): string {
 /** Why a line that would fit only in a reserve slot waits. */
 export const RESERVE_WHY = "not admitted: reserve is for answered/urgent lines";
 
+interface PickOpts {
+  readonly ignoreWindow?: boolean;
+  readonly only?: string;
+  /** filled with what keeps each line out that waits on other lines (not a parked, paused or malformed one) */
+  readonly blocks?: Map<string, PickBlock>;
+  /** Filled with parent-run ids even when another refusal takes precedence. */
+  readonly parentRun?: Set<string>;
+}
+
 /** The admission pass over a parsed queue; writes nothing. A bad `overlap:` header is refused. */
-export function planPick(
-  queue: Queue,
-  opts: {
-    readonly ignoreWindow?: boolean;
-    readonly only?: string;
-    /** filled with what keeps each line out that waits on other lines (not a parked, paused or malformed one) */
-    readonly blocks?: Map<string, PickBlock>;
-    /** Filled with parent-run ids even when another refusal takes precedence. */
-    readonly parentRun?: Set<string>;
-  } = {},
-): Omit<PickResult, "dryRun"> {
+export function planPick(queue: Queue, opts: PickOpts = {}): Omit<PickResult, "dryRun"> {
+  return withPlanReads(() => admissionPass(queue, opts));
+}
+
+function admissionPass(queue: Queue, opts: PickOpts): Omit<PickResult, "dryRun"> {
   if (opts.only === undefined && queue.overlapError !== undefined)
     throw new QueueError(queue.overlapError);
   const byId = new Map(queue.lines.map(l => [l.id, l]));
@@ -1901,7 +1937,11 @@ function nextWait(
 }
 
 /** Every line of a queue with, for each pending one, the picker's reason evaluated without the window. */
-export function describeQueue(queue: Queue): {
+export function describeQueue(queue: Queue): ReturnType<typeof queueView> {
+  return withPlanReads(() => queueView(queue));
+}
+
+function queueView(queue: Queue): {
   readonly file: string;
   readonly batchSize: number;
   readonly windowWakePending?: true;

@@ -33,6 +33,7 @@ type StoredHandover = readonly [from: string, to: string, lastUsed?: number];
 export class Storage {
   private readonly _stateDir: string;
   private _taskRows: { stamp: string; rows: Map<string, string[]> } | undefined;
+  private _queueNames = new Map<string, { stamp: string; file: unknown }>();
   /** What sessions did in this server run: derived from every session write. */
   public readonly events: EventLog;
 
@@ -349,6 +350,31 @@ export class Storage {
     if (this._taskRows?.stamp !== stamp)
       this._taskRows = { stamp, rows: taskCostRows(fs.readFileSync(fp, "utf8")) };
     return tasks.flatMap(t => this._taskRows?.rows.get(t) ?? []);
+  }
+
+  /** The queue files sessions name through `context.queue_file`, sorted. A session file is parsed only when it changed: the dashboard asks on every queue poll. */
+  public queueFiles(): string[] {
+    const next = new Map<string, { stamp: string; file: unknown }>();
+    for (const id of this.list()) {
+      try {
+        const st = fs.statSync(this._filePath(id));
+        const stamp = `${st.ino}:${st.size}:${st.mtimeMs}`;
+        const hit = this._queueNames.get(id);
+        if (hit?.stamp === stamp) next.set(id, hit);
+        else {
+          const state = this.read(id);
+          if (state !== null) next.set(id, { stamp, file: state.context.queue_file });
+        }
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === "ENOENT") continue;
+        const message = `Cannot read session ${id}: ${err instanceof Error ? err.message : String(err)}`;
+        console.error(message);
+        throw new Error(message, { cause: err });
+      }
+    }
+    this._queueNames = next;
+    const files = [...next.values()].map(v => v.file);
+    return [...new Set(files.filter((f): f is string => typeof f === "string" && f !== ""))].sort();
   }
 
   /** A JSON file of the state directory (an operator's setting), or null when absent or damaged. */
