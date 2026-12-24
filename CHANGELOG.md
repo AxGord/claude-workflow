@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+## 0.4.0 - 2026-12-24
+
+What a user meets since 0.3.0, grouped; every change has its own entry below. This is a minor release with breaking changes to settings and model tables.
+
+- **Before you upgrade (breaking).** Project settings are now YAML (`settings.yaml`, `settings.local.yaml`), and model tables declare difficulty ranges such as `1-6`. Before restarting, run `wf-validate --convert-model-table <file>...` on your old workflow YAML and on project and local settings JSON.
+- **Renamed and moved.** The entry workflow `master` is now `entry`; the old name still works as a deprecated alias. The plugin serves its bundled skills itself. At the first session start, the unedited copies an earlier release made in `~/.claude/skills` are removed; edited ones are kept.
+- **Codex as a second executor.** A task can opt in to run its stages on Codex, with an ordered chain of accounts and models by difficulty. `codex.on_failure: wait` keeps those stages off Claude.
+- **Windows.** Hooks are now Node scripts, so they need neither `sh` nor `jq`. Exec states run under the `sh` of Git for Windows, and process checks no longer need `ps` or `lsof`.
+- **Queues and unattended runs.** A wait for the owner (`human:`) frees its slot until the answer. New: `reserve_slots`, the `dropped` status and `queue_add_batch`. After a restart, the owning conversation picks the work up by itself. The plan pane delivers every hand-back to the main conversation. Dispatcher agent, experimental: still opt-in, and `WF_DISPATCHER=module` now runs a batch without it.
+- **New workflows and services.** A `research-task` template and an optional recon step. `batch-task` now rebases and lands linearly instead of making a merge commit per task. A curator, enabled per project, runs memory, calibration, hygiene, lessons and skills jobs when they are due.
+- **Plan pane.** Next lists the picks in admission order, blocked ones with the reason. An owner wait raises a notification, and buttons change the window and the pool budget.
+- **Tools and limits.** `wf-orphans`, `wf-validate --routes`, `wf-run --shrink`, time-left estimates for running leases, and an opt-in cap on live agents.
+
+### Entries
+
+Every change of this release, one entry each.
+
 - dashboard and plan pane (ENG-MCP-SERVER-CPU-SATURATED): the MCP server held a full core and `/api/queue` answered so late that the plan pane's queue read timed out. `describeQueue` re-read and re-parsed the project's workflow files for every `kind: research` line without a `workflow:`, on every poll, and asked the filesystem about the same project, repo and `touches:` file once per line or line pair. One `describeQueue` or `planPick` call now asks each of these once (nothing is kept between calls, so an edited workflow file shows on the next poll), and `/api/queue` and `/api/queues` parse a session file only after it changed. Needs a Claude Code restart. Pinned by `src/queue-describe-workflow-parse-once.test.ts` and `src/storage-queue-files.test.ts`.
 
 - stale watch (ENG-STALE-WATCH-FIRES-AT-CHILD-END): the end of a long child handed main a false `NEEDS-PARENT … reason=stale`. A task session makes no engine call while its worker session runs, so when the child ended the parent was judged by its own old write, before its driver could act on the report; every long worker round cost a parent turn. A session is now timed from the latest of its own last write, its run's start and the end of its last ended child. A linked worker agent's writes now count for `stale_task_after` or the state's `stale_after`, whichever is longer. Tests: `src/stale-watch-child-end.test.ts`, `src/stale.test.ts`.

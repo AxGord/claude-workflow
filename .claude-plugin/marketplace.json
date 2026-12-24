@@ -16,7 +16,7 @@
         "ref": "release"
       },
       "description": "Structured workflow orchestration for AI agents via finite-state machines.",
-      "version": "0.3.0"
+      "version": "0.4.0"
     }
   ]
 }
