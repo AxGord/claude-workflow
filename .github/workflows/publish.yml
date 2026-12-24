@@ -71,6 +71,18 @@ jobs:
             echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           fi
 
+      # The rulesets close `release` and `v*` to GITHUB_TOKEN, so the push below needs the deploy key. Checked before
+      # `npm publish`: a missing key must not leave npm with a version that has no tag. Only "is it set" reaches this step.
+      - name: Check the release deploy key
+        if: steps.version.outputs.changed == 'true'
+        env:
+          HAS_DEPLOY_KEY: ${{ secrets.RELEASE_DEPLOY_KEY != '' }}
+        run: |
+          if [ "$HAS_DEPLOY_KEY" != true ]; then
+            echo "::error::The repository secret RELEASE_DEPLOY_KEY is absent or empty. It holds the private half of the write deploy key that pushes the release branch and the v* tag. This run published nothing."
+            exit 1
+          fi
+
       - name: Extract changelog
         if: steps.version.outputs.changed == 'true'
         id: changelog
@@ -120,10 +132,19 @@ jobs:
       # and the tag go in one atomic push with retries, and a tag that already names the sha is left alone (scripts/release-push.sh).
       - name: Make the release commit
         if: steps.version.outputs.changed == 'true'
+        id: release
         run: |
           VERSION="${{ steps.version.outputs.version }}"
           SHA=$(scripts/release-tree.sh --commit --message "Release v$VERSION (master $(git rev-parse --short HEAD) plus build/)")
-          sh scripts/release-push.sh origin refs/heads/release "v$VERSION" "$SHA"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+
+      # Over SSH with the deploy key, not through `origin`: its GITHUB_TOKEN is refused these refs. The only step that
+      # holds the key.
+      - name: Push the release branch and tag
+        if: steps.version.outputs.changed == 'true'
+        env:
+          RELEASE_DEPLOY_KEY: ${{ secrets.RELEASE_DEPLOY_KEY }}
+        run: sh scripts/release-push.sh "ssh://git@github.com/$GITHUB_REPOSITORY.git" refs/heads/release "v${{ steps.version.outputs.version }}" "${{ steps.release.outputs.sha }}"
 
       # softprops/action-gh-release updates the release of an existing tag instead of creating a second one.
       - name: Create GitHub Release

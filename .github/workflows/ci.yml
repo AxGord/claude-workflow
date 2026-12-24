@@ -1,6 +1,12 @@
 name: CI
 
-on: [push, pull_request]
+on:
+  # publish.yml pushes `release` and the `v*` tag with a deploy key, and such a push starts workflows (one by
+  # GITHUB_TOKEN does not). Their commit is a master commit CI already ran plus build/, so neither runs CI: with a
+  # branch filter and no tag filter, a tag push starts nothing.
+  push:
+    branches-ignore: [release]
+  pull_request:
 
 jobs:
   # The suite, once per commit, on every node the engine supports: package.json `engines.node` is the lowest of

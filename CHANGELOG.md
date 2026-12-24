@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- release (ENG-RELEASE-DEPLOY-KEY): the publish job could not push the `release` branch and the `v<version>` tag: the repository rulesets refuse `GITHUB_TOKEN`, so 0.4.0 reached npm without a tag or a GitHub release. The job now pushes both over SSH with the deploy key in the repository secret `RELEASE_DEPLOY_KEY`, which only that step gets; the key is a mode 600 file removed with the step, and only GitHub's pinned host keys are accepted. An absent or empty secret fails the job before `npm publish`. A deploy-key push starts workflows, so CI ignores the `release` branch and tags. Pins: `src/release-deploy-key-push.test.ts`, `src/publish-retry-idempotent.test.ts`.
+
 ## 0.4.0 - 2026-12-24
 
 What a user meets since 0.3.0, grouped; every change has its own entry below. This is a minor release with breaking changes to settings and model tables.

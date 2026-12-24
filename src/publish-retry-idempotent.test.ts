@@ -9,6 +9,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { parse } from "yaml";
 
 const ROOT = join(import.meta.dirname, "..");
 const script = (name: string): string => join(ROOT, "scripts", name);
@@ -268,7 +269,10 @@ describe("publish.yml wiring", () => {
   const wf = (): string => read(".github/workflows/publish.yml");
 
   it("pushes only through release-push.sh: no bare git push, no git identity", () => {
-    expect(wf()).toContain("sh scripts/release-push.sh origin refs/heads/release");
+    // Over SSH, so that the deploy key is what pushes: `origin` carries the workflow's own token.
+    expect(wf()).toContain(
+      'sh scripts/release-push.sh "ssh://git@github.com/$GITHUB_REPOSITORY.git" refs/heads/release',
+    );
     expect(wf()).not.toMatch(/git push/);
     expect(wf()).not.toMatch(/git config user/);
   });
@@ -283,10 +287,82 @@ describe("publish.yml wiring", () => {
     expect(wf()).toContain("softprops/action-gh-release");
   });
 
-  it("the scripts are executable", () => {
+  // Windows has no execute bit and no `test` program.
+  it.skipIf(process.platform === "win32")("the scripts are executable", () => {
     for (const s of ["retry.sh", "release-push.sh", "npm-publish.sh"]) {
       const r = run("test", ["-x", script(s)]);
       expect(r.code, s).toBe(0);
     }
+  });
+});
+
+// The three ways a release is left half-done, through the job's own `run:` blocks against a fake `gh` and `npm`.
+// The job runs on Linux only.
+describe.skipIf(process.platform === "win32")("publish.yml: a re-run of a half-failed run", () => {
+  interface Step {
+    id?: string;
+    name?: string;
+    if?: string;
+    run?: string;
+    uses?: string;
+  }
+  const steps = (): Step[] =>
+    (parse(read(".github/workflows/publish.yml")) as { jobs: { publish: { steps: Step[] } } }).jobs
+      .publish.steps;
+  const CHANGED = "steps.version.outputs.changed == 'true'";
+
+  // Runs the step `id` in a repo at version 1.0.0 and returns what it wrote to $GITHUB_OUTPUT. `gh release view`
+  // answers `released`; `npm view` answers the version when `published`.
+  function outputs(id: string, state: { tag?: boolean; released?: boolean; published?: boolean }) {
+    const dir = tmp();
+    const bin = join(dir, "bin");
+    const out = join(dir, "output");
+    mkdirSync(bin);
+    writeFileSync(join(dir, "package.json"), '{"version":"1.0.0"}');
+    writeFileSync(join(bin, "gh"), `#!/bin/sh\nexit ${state.released ? 0 : 1}\n`);
+    writeFileSync(join(bin, "npm"), `#!/bin/sh\n${state.published ? "echo 1.0.0" : "exit 1"}\n`);
+    for (const f of ["gh", "npm"]) chmodSync(join(bin, f), 0o755);
+    const env = {
+      PATH: `${bin}:${process.env.PATH ?? ""}`,
+      GITHUB_OUTPUT: out,
+      GIT_AUTHOR_NAME: "t",
+      GIT_AUTHOR_EMAIL: "t@example.com",
+      GIT_COMMITTER_NAME: "t",
+      GIT_COMMITTER_EMAIL: "t@example.com",
+    };
+    run("git", ["init", "-q", dir]);
+    run("git", ["commit", "-q", "--allow-empty", "-m", "a"], { cwd: dir, env });
+    if (state.tag) run("git", ["tag", "v1.0.0"], { cwd: dir });
+    const body = steps().find(s => s.id === id)?.run ?? "";
+    const r = run(
+      "bash",
+      ["-e", "-c", body.replaceAll("${{ steps.version.outputs.version }}", "1.0.0")],
+      { cwd: dir, env },
+    );
+    expect(r.code, r.err).toBe(0);
+    return readFileSync(out, "utf8").trim().split("\n");
+  }
+
+  it("npm has the version and the tag is missing: the job goes on, without a second publish", () => {
+    expect(outputs("version", { published: true })).toEqual(["changed=true", "version=1.0.0"]);
+    expect(outputs("npm", { published: true })).toEqual(["published=true"]);
+    expect(outputs("npm", {})).toEqual(["published=false"]);
+    expect(steps().find(s => s.run?.includes("npm-publish.sh"))?.if).toBe(
+      `${CHANGED} && steps.npm.outputs.published != 'true'`,
+    );
+  });
+
+  it("the tag is there and the Release is missing: the job goes on to make it", () => {
+    expect(outputs("version", { tag: true })).toEqual(["changed=true", "version=1.0.0"]);
+    const made = steps().find(s => s.uses?.startsWith("softprops/action-gh-release"));
+    expect(made?.if).toBe(CHANGED);
+  });
+
+  it("the Release exists: every later step is skipped", () => {
+    expect(outputs("version", { tag: true, released: true })).toEqual(["changed=false"]);
+    const all = steps();
+    const later = all.slice(all.findIndex(s => s.id === "version") + 1);
+    expect(later.length).toBeGreaterThan(0);
+    for (const s of later) expect(s.if?.startsWith(CHANGED), s.name ?? s.uses).toBe(true);
   });
 });
