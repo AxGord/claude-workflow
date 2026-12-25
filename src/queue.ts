@@ -2,6 +2,8 @@
 // `batch_size: N` (the window; `0` pauses ordinary lines) with `reason:` (why it is that), `overlap:`, `base:`,
 // `archive_after_days: N` (a pick first archives the done / failed / dropped lines that ended over N days ago),
 // `starved_after: N` (minutes an urgent or high line may be skipped for overlap before the pick alerts, default 60; `starvedLines`),
+// `stale_task_after: N` (minutes a task session stands stale before the parent is told, default 60),
+// `agent_ping_after: N` / `agent_parent_after: N` (the silent-agent watch: minutes before the ping, then before the parent),
 // `reserve_slots: N` (extra slots above the window for an answered or `urgent` line, `0` / absent = none),
 // `executor: claude|codex` (the default of a line without its own) and any other `key: value` a workflow reads (`--header`) — and `tasks:`, a list of
 // `{id, status, difficulty, kind, priority, model, effort, executor, repo, workflow, after, touches, owner, sweep, on_end_tell_parent, exclusive,
@@ -2596,6 +2598,23 @@ export function staleTaskAfter(queue: Queue): number | undefined {
 }
 
 /**
+ * The header's `agent_ping_after: N` / `agent_parent_after: N` (whole minutes ≥ 1): the silent-agent watch's
+ * limits for this queue's campaign. No `agent_ping_after` = no watch unless a state sets `ping_after`.
+ */
+export function agentWatchAfter(queue: Queue): { ping?: number; parent?: number } {
+  const minutes = (key: "agent_ping_after" | "agent_parent_after"): number | undefined => {
+    const raw = queue.header[key]?.trim();
+    if (raw === undefined || raw === "") return undefined;
+    if (!/^[1-9]\d*$/.test(raw))
+      throw new QueueError(
+        `${queue.file}: ${key}: "${raw}" is not a whole number of minutes (1 or more)`,
+      );
+    return Number(raw);
+  };
+  return { ping: minutes("agent_ping_after"), parent: minutes("agent_parent_after") };
+}
+
+/**
  * Pick under the lock and mark every admitted task running; `dryRun` reads without the lock or a write.
  * With the header's `archive_after_days: N`, the done / failed / dropped lines that ended more than N days ago
  * move to the archive first, under the same lock (what `archiveQueue` moves; no line without `ended:`).
@@ -2606,6 +2625,7 @@ export async function pickQueue(
 ): Promise<PickResult> {
   lessonsEvery(readQueue(file));
   staleTaskAfter(readQueue(file));
+  agentWatchAfter(readQueue(file));
   starvedAfter(readQueue(file));
   const alerts = (queue: Queue): { starved?: string[] } => {
     const starved = starvedLines(queue, Date.now()).map(s => `STARVED: ${s.text}`);

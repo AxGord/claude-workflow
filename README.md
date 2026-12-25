@@ -390,6 +390,11 @@ A session whose child ran longer than its `stale_after` is timed from the child'
 own last call.
 A task waiting for your answer is never stale, even to a server that cannot load its workflow.
 
+With `agent_ping_after` in the queue header (or `ping_after` on a state), the watchdog also watches
+each agent linked at a task's step. A silent one is first pinged through its driver, and you hear of
+it only if it stays silent for `agent_parent_after` more. A last line that never reached the driver
+is handed to it, quoted.
+
 Held task conditions and deadlines are checked every minute, waking the dispatcher or main when
 attention is due. The dispatcher also reports Codex limit waits whose reset is over an hour away.
 

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { AgentWatchRecord } from "./stale.js";
 
 // --- Workflow Definition (parsed from YAML) ---
 
@@ -551,6 +552,12 @@ export const StateDefinitionSchema = z
     // STALE (0 = never); unset = the state type's default (`STALE_AFTER_DEFAULTS` in stale.ts)
     stale_after: z.number().int().nonnegative().optional(),
 
+    // the silent-agent watch at this state, seconds, over the queue header's `agent_ping_after` /
+    // `agent_parent_after`: silence before the driver is pinged (0 = no watch here), and after the
+    // ping before the parent is told
+    ping_after: z.number().int().nonnegative().optional(),
+    parent_after: z.number().int().positive().optional(),
+
     // Action state fields
     type: z.enum(["prompt", "exec", "fetch"]).optional(),
 
@@ -865,6 +872,8 @@ export interface SessionState {
   readonly resume_choice?: ResumeChoice;
   /** The latest delivery of a state's `delivers:` key; live only while the session stands at the step it names. */
   readonly delivery?: Delivery;
+  /** The silent-agent watch's records, by agent id: written by the watchdog, never a move of the session. */
+  readonly agent_watch?: Readonly<Record<string, AgentWatchRecord>>;
   readonly running_exec?: RunningExec;
   /** The `detach:` jobs of this session by result key; they outlive the state that started them. */
   readonly detached_jobs?: Readonly<Record<string, DetachedJob>>;

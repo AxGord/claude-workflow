@@ -29,6 +29,8 @@ export type ModulePlan = {
   respawned: string[]
   /** Stale task episodes at `collect` (absent from an older engine's plan). */
   stale?: { task: string; session: string; driver: string; key: string; wakeAgent: boolean }[]
+  /** The silent-agent watch's messages to drivers at `collect` (absent from an older engine's plan). */
+  watch?: { task: string; session: string; driver: string; key: string; text: string }[]
 }
 
 export type SendResult = { isDelivered: boolean; reason?: string }
@@ -50,7 +52,7 @@ export type ModuleMemory = {
   refilled: Set<string>
   /** Drivers woken after a restart or a failed run, by agent id. */
   woken: Set<string>
-  /** Stale task episodes already pinged, `<session>|<since>`. */
+  /** Stale task episodes (`<session>|<since>`) and agent watch notices (their key) already sent. */
   pinged: Set<string>
 }
 
@@ -218,6 +220,12 @@ export async function modulePass(io: ModuleIO, session: string, memory: ModuleMe
       memory.pinged.add(x.key)
       const t = d.children.find(c => c.session === x.session) ?? { task: x.task, session: x.session, driver: x.driver, freed: false }
       await wakeDriver(io, d, { ...t, driver: isAgent(x.driver) ? x.driver : t.driver }, staleText(x.session, x.wakeAgent))
+    }
+    for (const x of d.watch ?? []) {
+      if (memory.pinged.has(x.key)) continue
+      memory.pinged.add(x.key)
+      const t = d.children.find(c => c.session === x.session) ?? { task: x.task, session: x.session, driver: x.driver, freed: false }
+      await wakeDriver(io, d, { ...t, driver: x.driver }, x.text)
     }
     const freed = d.tasks.filter(t => t.freed)
     if (freed.length > 0 && d.routes.includes('slot_free')) {

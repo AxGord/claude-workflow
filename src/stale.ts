@@ -34,6 +34,86 @@ export function staleAfter(state: StateDefinition | undefined): number {
   return STALE_AFTER_DEFAULTS.prompt;
 }
 
+/** Minutes a pinged agent may stay silent before the parent is told, when only the ping limit is set. */
+export const AGENT_PARENT_AFTER_DEFAULT_MIN = 10;
+
+/** The agent watch's limits at a state, seconds: silence before the ping, and after it before the parent. */
+export interface WatchLimits {
+  readonly ping: number;
+  readonly parent: number;
+}
+
+/**
+ * The limits in force at `state`: its `ping_after` / `parent_after`, else the queue header's (given in
+ * seconds). Undefined = no watch: no ping limit is set, the state says `ping_after: 0`, or the state is
+ * terminal or waits (`stale_after: 0`) and sets no `ping_after` of its own.
+ */
+export function watchLimits(
+  state: StateDefinition | undefined,
+  header: { readonly ping?: number; readonly parent?: number },
+): WatchLimits | undefined {
+  if (state?.terminal || (state?.stale_after === 0 && state.ping_after === undefined))
+    return undefined;
+  const ping = state?.ping_after ?? header.ping;
+  if (!ping) return undefined;
+  return {
+    ping,
+    parent: state?.parent_after ?? header.parent ?? AGENT_PARENT_AFTER_DEFAULT_MIN * 60,
+  };
+}
+
+/** What the watch keeps of one agent: the ping it made (and the sign of life it began at), the line it handed over. */
+export interface AgentWatchRecord {
+  readonly ping?: { readonly sign: number; readonly at: string };
+  readonly line?: { readonly at: number };
+}
+
+/** What is known of a watched agent now (times in ms). */
+export interface AgentFacts {
+  /** Its latest sign of life: a step of its own, a new file in the task's folders, or its link at this step. */
+  readonly sign: number;
+  /** The end of its turn in this visit, while nothing followed it. */
+  readonly ended?: number;
+  /** The session was written after that end: the driver acted on the line. */
+  readonly taken: boolean;
+  /** It delivered the state's `delivers:` key: it owes nothing. */
+  readonly delivered: boolean;
+}
+
+/**
+ * `quiet` = within the limit; `ping-due` = silent past it, not pinged; `pinged`; `stalled` = silent past
+ * the parent limit after the ping; `ended` = its turn just ended; `line-due` / `line` = the driver took no
+ * step on it (not yet handed to it / handed); `done` = nothing owed.
+ */
+export type AgentVerdict =
+  | "quiet"
+  | "ping-due"
+  | "pinged"
+  | "stalled"
+  | "ended"
+  | "line-due"
+  | "line"
+  | "done";
+
+export function judgeAgent(
+  facts: AgentFacts,
+  record: AgentWatchRecord | undefined,
+  limits: WatchLimits,
+  graceMs: number,
+  now: number,
+): AgentVerdict {
+  if (facts.ended !== undefined) {
+    if (facts.taken) return "done";
+    if (record?.line?.at === facts.ended) return "line";
+    return now - facts.ended >= graceMs ? "line-due" : "ended";
+  }
+  if (facts.delivered) return "done";
+  // a sign no later than the pinged one is the same silence; a later one ended it
+  if (record?.ping && facts.sign <= record.ping.sign)
+    return now - Date.parse(record.ping.at) >= limits.parent * 1000 ? "stalled" : "pinged";
+  return now - facts.sign >= limits.ping * 1000 ? "ping-due" : "quiet";
+}
+
 /** Why a session is STALE: since when nothing moved it, for how long, and its state's limit (seconds). */
 export interface Staleness {
   readonly since: string;

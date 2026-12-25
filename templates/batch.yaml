@@ -306,6 +306,8 @@ states:
       agent is yours: `status(P)` and advance it. A `NEEDS-PARENT task=… reason=stale …` line in that list is a
       task session stale past the queue header's `stale_task_after: N` (minutes, default 60): treat it as a
       NEEDS-PARENT line of that task (above) once — look at its agent and state, then answer or tell the user.
+      An `AGENT-PING` / `AGENT-LINE` line (the agent watch) names one message for one driver: SendMessage it to that
+      driver, once per `ping=` / `ended=` value; with no driver agent the message is yours.
       A `CODEX-WAIT task=<ID> session=<P> notice=<token>: …` line reports a Codex limit wait with a reset
       more than an hour away. The engine records it for main and marks its token itself (a dispatcher agent sends nothing
       and writes no `codex_waits_handed`). If you drive the dispatcher yourself, tell the user. The task keeps its slot and can

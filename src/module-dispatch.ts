@@ -77,6 +77,17 @@ export interface ModuleDispatchPlan {
     key: string;
     wakeAgent: boolean;
   }[];
+  /**
+   * At `collect`: what the silent-agent watch has for a driver now (a ping about a silent agent, an agent's
+   * lost last line), keyed once per episode; `text` is the message.
+   */
+  readonly watch: readonly {
+    task: string;
+    session: string;
+    driver: string;
+    key: string;
+    text: string;
+  }[];
 }
 
 /** The `start` of an admitted line, as the bundled `dispatch` prompt spells it. */

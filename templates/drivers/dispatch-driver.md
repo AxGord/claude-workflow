@@ -140,7 +140,8 @@ Act on a driver's SendMessage report or `[Subagent hand-back]` at once. Its late
   - `dispatch` (the owning conversation's workflow module sends this after an automatic pick, a held parent answer,
     or a stale watchdog wake) → read `status({session_id: D})`. At `dispatch`, start the admitted lines first as in
     § `dispatch`, then handle held parent answers at `collect`. At `collect`, relay any `PARENT-ANSWER:` lines and
-    ping the drivers of any `NEEDS-PARENT … reason=stale` lines (main hears of them from the engine), then end the turn.
+    ping the drivers of any `NEEDS-PARENT … reason=stale` lines (main hears of them from the engine), send the messages of
+    any agent watch lines (§ Agent watch, below), then end the turn.
     A legacy `answer` message also means to read status and relay held parent answers.
   - `refill` (or `lines added`, or an `answered` wake) → read `status({session_id: D})`. If it shows
     `dispatch`, start the admitted lines. At `collect`, relay any held parent answers and check the state again if
@@ -187,6 +188,10 @@ Act on a driver's SendMessage report or `[Subagent hand-back]` at once. Its late
 - **A `DELIVERY:` line** (`status` / `transition` of D, or a STALE line that says the agent already delivered): the
   agent of that task session has written its deliverable, and its driver, asleep in a wait, never hears of it. SendMessage
   that driver (`tasks`: its `driver=`) ONCE "Delivery is in: call status on your session <P> and continue." Never the agent.
+- **Agent watch** (`AGENT-PING` / `AGENT-LINE` lines of `status` on D): each names a task driver and one message.
+  SendMessage that driver the message verbatim (the text after `value:`), ONCE per `ping=` / `ended=` value, then end the
+  turn. A send that FAILS with an error is a gone driver: the fresh driver of the bullet above. Never message the agent
+  the line names. A `reason=agent-stalled` line is main's already: nothing to do.
 - **Stale sessions** the prompt lists: never offer close, stop or abort for staleness. The engine records the stale line for main (verbatim, once per stale episode); you add no remedy: only ping, respawn a driver on the SAME session, or state the facts. An active worker means wait. A session with an agent → SendMessage that agent asking where it
   stands; gone (its SendMessage fails with an error) → for a task session, the fresh driver of the bullet above; no answer, or "ended without delivering a report", is not gone. A stale task session
   WITHOUT an agent is not yours to advance: write the notice `NEEDS-PARENT task=<ID> session=<P> reason=stale, no agent see=state collect` (§ Hand-backs).

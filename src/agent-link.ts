@@ -31,6 +31,45 @@ export function linkStanding(child: SessionState, now: AgentStep): LinkStanding 
   return child.stack.length > 0 ? "running" : "stale";
 }
 
+/** An agent the watchdog watches at a step: its bare id, role and when it was linked (ms). */
+export interface WatchedAgent {
+  readonly agent: string;
+  readonly role: string;
+  readonly linkedAt: number;
+}
+
+/**
+ * The agents linked at `parent`'s step now, whatever their role but the session's own driver: the
+ * non-driver links onto it, and the agents driving its child sessions (`agent_step`), ended ones too —
+ * a worker whose session ended may still not have been heard. The latest link of each.
+ */
+export function watchedAgents(
+  parent: SessionState,
+  children: readonly SessionState[],
+): WatchedAgent[] {
+  const now = currentStep(parent);
+  if (!now) return [];
+  const here = (at: AgentStep | undefined): boolean =>
+    at?.workflow === now.workflow && at.state === now.state && at.visit >= now.visit;
+  const bare = (id: string): string => id.replace(/^agent-/, "");
+  const found = new Map<string, WatchedAgent>();
+  const add = (id: string, role: string, at: string): void => {
+    const agent = bare(id);
+    const linkedAt = Date.parse(at);
+    if (parent.agent_id && agent === bare(parent.agent_id)) return;
+    if (Number.isFinite(linkedAt) && !(linkedAt < (found.get(agent)?.linkedAt ?? 0)))
+      found.set(agent, { agent, role, linkedAt });
+  };
+  for (const l of parent.agent_links ?? [])
+    if (l.role && l.role !== DRIVER_ROLE && here(l.step)) add(l.agent_id, l.role, l.at);
+  for (const c of children) {
+    if (c.parent_session_id !== parent.session_id || !c.agent_id || !here(c.agent_step)) continue;
+    const link = [...(c.agent_links ?? [])].reverse().find(l => l.agent_id === c.agent_id);
+    add(c.agent_id, "worker", link?.at ?? c.started_at);
+  }
+  return [...found.values()];
+}
+
 /**
  * A state that spawns an agent: its name ends `_spawn` (`work_spawn`, `plan_spawn`).
  */

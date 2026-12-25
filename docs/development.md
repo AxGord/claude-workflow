@@ -345,7 +345,8 @@ A test that needs built files compiles into its own temp dir (`tempPlugin()` in 
 | `src/queue-cli.ts` | The `wf-queue` CLI over `queue.ts` (exec form of `queue_next` / `queue_mark`) |
 | `src/lessons-file.ts` | `wf-queue --lessons`: a landed task's lesson records as queue lines (unverified → backlog, arm-rot-on-base → pending) or triage-file rows, rerun-safe; an optional `dest` word is validated and written into the triage row |
 | `src/process.ts` | Process-group kill and pid liveness |
-| `src/stale.ts` | Stall detection: a state's `stale_after` (type defaults) and whether a session is STALE |
+| `src/stale.ts` | Stall detection: a state's `stale_after` (type defaults) and whether a session is STALE; the agent watch's limits and verdict |
+| `src/agent-watch.ts` | The silent-agent watch: what an agent's transcript ends in, and the `AGENT-PING` / `AGENT-LINE` / `agent-stalled` lines |
 | `src/delivery.ts` | A state's `delivers:` key: the delivery record, the tokens read from the agent's transcript, the `DELIVERY:` line and the live-pool-entry warning |
 | `src/template.ts` | Mustache-style `{{var}}` template rendering for action parameters |
 | `src/dashboard.ts` | Express REST API + static file serving |

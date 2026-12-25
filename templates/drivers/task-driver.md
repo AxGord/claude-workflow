@@ -81,6 +81,10 @@ reset). Do what the prompt says, transition, repeat — until the session ends o
   end the turn with the WAITING line. When you have NOT received its line (it went to another conversation, or you were
   restarted), SendMessage it ONCE "Driver ping: repeat your one line." — a second `DELIVERED` without the line -> hand
   back `NEEDS-PARENT` with reason `agent <id> says DELIVERED but no line reached the driver`.
+- A `Watchdog` message (from the dispatcher or the module) is the engine's word about an agent of P: a ping about a
+  silent agent, or the last line of an agent whose turn ended and that you took no step on. Do what it says, on the agent it
+  names, before anything else. It is not the once-per-wait probe below and does not use it up. After a ping end the turn
+  with the WAITING line; a lost line is that agent's answer, routed as the current prompt says.
 - ONCE per wait, on a LATER wake that comes after a `[Subagent hand-back]` and before the awaited agent's
   notification (a `[handback-send-enforce]` prompt, a message from the parent), or on a turn the awaited agent's
   line did not start: PROBE it — SendMessage it "Driver ping: if your session has ended, repeat your one line;

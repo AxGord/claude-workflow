@@ -80,7 +80,9 @@ import {
   isAgentId,
   measureParentSpend,
   measureSpend,
+  projectsDir,
   subtreeOf,
+  transcriptOf,
 } from "./spend.js";
 import {
   MODEL_KEYS,
@@ -130,6 +132,7 @@ import {
   refreshSkipMarks,
   resolveRepo,
   staleTaskAfter,
+  agentWatchAfter,
   type Starved,
   starvedLines,
   taskOffsetOf,
@@ -170,7 +173,16 @@ import {
   type ModuleDispatchPlan,
   type ModuleTask,
 } from "./module-dispatch.js";
-import { currentStep, linkedAgentLines, type IsRoute } from "./agent-link.js";
+import { currentStep, linkedAgentLines, watchedAgents, type IsRoute } from "./agent-link.js";
+import {
+  AGENT_LINE_GRACE_MS,
+  readAgentTurn,
+  watchNotice,
+  type AgentTurn,
+  type TurnCache,
+  type WatchKind,
+  type WatchNotice,
+} from "./agent-watch.js";
 import { deliveryLine, liveDelivery, waiterWarning, withDelivery } from "./delivery.js";
 import { currentProgress, startHeartbeat } from "./progress.js";
 import { activeSubtree, dispatcherHandoffOf, takeOver, taskEntries, where } from "./takeover.js";
@@ -187,7 +199,11 @@ import {
   staleNote,
   staleness,
   unansweredAskLine,
+  judgeAgent,
+  watchLimits,
+  type AgentWatchRecord,
   type Staleness,
+  type WatchLimits,
 } from "./stale.js";
 import { ASK_KEY, openAsk } from "./event-fold.js";
 import {
@@ -544,16 +560,45 @@ function latestTreeWrite(root: string): number | undefined {
   return latest;
 }
 
+/** The latest write in the task's worktree or its log folders; undefined without a `wt` or any file. */
+function latestTaskWrite(s: SessionState): number | undefined {
+  const wt = s.context.wt;
+  if (typeof wt !== "string" || !wt) return undefined;
+  const found = [wt, `${wt}.log`, `${wt}-logs`]
+    .map(latestTreeWrite)
+    .filter((t): t is number => t !== undefined);
+  return found.length ? Math.max(...found) : undefined;
+}
+
 function workerActivity(s: SessionState): { linked: boolean; at?: number } {
   const workers = (s.agent_links ?? []).filter(l => l.role === "worker");
   if (!workers.length) return { linked: false };
   const times = workers.map(l => agentActivityAt(l.agent_id, s.claude_session_id));
-  const wt = s.context.wt;
-  if (typeof wt === "string" && wt) {
-    for (const dir of [wt, `${wt}.log`, `${wt}-logs`]) times.push(latestTreeWrite(dir));
-  }
+  times.push(latestTaskWrite(s));
   const found = times.filter((t): t is number => t !== undefined);
   return { linked: true, at: found.length ? Math.max(...found) : undefined };
+}
+
+/** What the silent-agent watch sees at one task session (`Engine._agentWatch`). */
+interface WatchView {
+  readonly driver: string;
+  readonly limits: WatchLimits;
+  /**
+   * An agent still owes its line, or its driver still has the parent limit to take it: the watch's limits
+   * decide about this session, not `stale_task_after`.
+   */
+  readonly open: boolean;
+  readonly notices: readonly WatchNotice[];
+  /** The records the watchdog has yet to write. */
+  readonly due: readonly { readonly agent: string; readonly record: AgentWatchRecord }[];
+}
+
+/** Whether the driver wrote the session after `at`: a move, a key, or a link of another agent. */
+function writtenSince(s: SessionState, at: number): boolean {
+  return (
+    s.history.some(h => h.actor !== "engine" && h.event !== "delivery" && Date.parse(h.at) > at) ||
+    (s.agent_links ?? []).some(l => l.role !== DRIVER_ROLE && Date.parse(l.at) > at)
+  );
 }
 
 /** What a STALE line of a session whose driver acked the parent's answer adds: the answer arrived, so the silence is the worker's. */
@@ -628,6 +673,8 @@ export class Engine {
   /** The stale and Codex wait episodes the watchdog already woke a dispatcher for. */
   private readonly _staleWoken = new Set<string>();
   private readonly _holdWoken = new Set<string>();
+  /** Agent transcripts the watch has read, re-read only when they change. */
+  private readonly _turns: TurnCache = new Map();
   private _watchdog: ReturnType<typeof setInterval> | undefined;
   /** The jobs of `detach:` exec states. */
   private readonly _detached: DetachedJobs;
@@ -1959,7 +2006,9 @@ export class Engine {
       const st = this.staleness(s, parents, now);
       const of = s.parent_session_id ? `, child of ${s.parent_session_id}` : "";
       const agent = s.agent_id ? `, agent ${s.agent_id}` : "";
-      const activity = st ? workerActivity(s) : { linked: false, at: undefined };
+      const watch = descendantsOnly ? this._agentWatch(s, now) : undefined;
+      const watched = watch?.open === true;
+      const activity = st && !watched ? workerActivity(s) : { linked: false, at: undefined };
       // a worker heard within the state's own silence limit is as good as the session heard
       const active =
         st !== undefined &&
@@ -1967,17 +2016,21 @@ export class Engine {
         now - activity.at < Math.max(limit * 60, st.after_s) * 1000;
       const wait = !st
         ? ""
-        : active
-          ? `driver idle ${formatSeconds(st.idle_s)}, worker active ${formatSeconds(Math.max(0, (now - activity.at!) / 1000))} ago: wait`
-          : staleNote(st) + driverWaitNote(s, st, now) + ackedNote(s, now);
+        : watch?.open
+          ? `driver idle ${formatSeconds(st.idle_s)}; the agent watch decides here (ping after ${formatSeconds(watch.limits.ping)} of an agent's silence, the parent ${formatSeconds(watch.limits.parent)} after it): wait${ackedNote(s, now)}`
+          : active
+            ? `driver idle ${formatSeconds(st.idle_s)}, worker active ${formatSeconds(Math.max(0, (now - activity.at!) / 1000))} ago: wait`
+            : staleNote(st) + driverWaitNote(s, st, now) + ackedNote(s, now);
       if (st) lines.push(`STALE: session ${s.session_id} (${where(s)}${of}${agent}) — ${wait}`);
+      for (const n of watch?.notices ?? []) lines.push(n.line);
       if (hold) lines.push(hold.line);
       else if (
         st &&
         descendantsOnly &&
         typeof s.context.task === "string" &&
         st.idle_s >= limit * 60 &&
-        !active
+        !active &&
+        !watched
       ) {
         const state = s.stack[s.active_frame].current_state;
         lines.push(
@@ -1986,6 +2039,143 @@ export class Engine {
       }
     }
     return lines;
+  }
+
+  /**
+   * The silent-agent watch of task session `s` of a campaign whose dispatcher stands at `collect` (or
+   * `dispatch`): the agents linked at its step, their silence and their last lines. Undefined without a
+   * ping limit (queue header or state), without such an agent, or while the session waits for someone
+   * else (a parent's answer or hold, a human). Reads only; `_advanceAgentWatch` writes.
+   */
+  private _agentWatch(s: SessionState, now: number): WatchView | undefined {
+    const task = s.context.task;
+    const step = currentStep(s);
+    if (typeof task !== "string" || !step || s.suspended_at || !s.parent_session_id)
+      return undefined;
+    const boss = this._storage.read(s.parent_session_id);
+    if (!boss?.stack.length || typeof boss.context.task_workflow !== "string") return undefined;
+    const at = boss.stack[boss.active_frame].current_state;
+    if (at !== "collect" && at !== "dispatch") return undefined;
+    let state: StateDefinition | undefined;
+    try {
+      state = this._resolveState(s, step.workflow, step.state);
+    } catch {
+      state = undefined;
+    }
+    const file = boss.context.queue_file ?? s.context.queue_file;
+    let header: { ping?: number; parent?: number } = {};
+    try {
+      if (typeof file === "string") header = agentWatchAfter(readQueue(file));
+    } catch {
+      header = {}; // a bad value refuses the pick; here it is no limit
+    }
+    const limits = watchLimits(state, {
+      ping: header.ping && header.ping * 60,
+      parent: header.parent && header.parent * 60,
+    });
+    if (!limits) return undefined;
+    const waitsForAnswer = s.human_wait !== undefined && !s.human_wait.answer;
+    if (state?.human !== undefined || waitsForAnswer || this._lineAwaiting(s)) return undefined;
+    if (openAsk(s) || (step.state === HOLD_STATE && holdOf(s.context))) return undefined;
+    const children = this._storage.readAll().filter(c => c.parent_session_id === s.session_id);
+    const agents = watchedAgents(s, children);
+    if (!agents.length) return undefined;
+    const driver = this._taskDriverId(s.parent_session_id, s.session_id);
+    const entered = [...s.history]
+      .reverse()
+      .find(h => h.frame === s.active_frame && h.from !== undefined && h.to === step.state);
+    const visitStart = Date.parse(entered?.at ?? s.started_at);
+    const delivered = liveDelivery(s)?.agent;
+    let files: { at: number | undefined } | undefined;
+    let open = false;
+    const notices: WatchNotice[] = [];
+    const due: { agent: string; record: AgentWatchRecord }[] = [];
+    for (const a of agents) {
+      const turn = this._agentTurn(a.agent, s.claude_session_id);
+      // a turn that ended before this visit is an earlier round's answer
+      const ended = turn?.ended && turn.ended.at >= visitStart ? turn.ended : undefined;
+      let sign = Math.max(turn?.stepAt ?? 0, a.linkedAt);
+      // the task's folders are walked only where the transcript alone says silent
+      if (!ended && now - sign >= limits.ping * 1000) {
+        files ??= { at: latestTaskWrite(s) };
+        sign = Math.max(sign, files.at ?? 0);
+      }
+      const facts = {
+        sign,
+        ...(ended ? { ended: ended.at } : {}),
+        taken: ended !== undefined && writtenSince(s, ended.at),
+        delivered: delivered === a.agent,
+      };
+      const record = s.agent_watch?.[a.agent];
+      const verdict = judgeAgent(facts, record, limits, AGENT_LINE_GRACE_MS, now);
+      if (verdict === "done") continue;
+      if (!ended || now - ended.at < AGENT_LINE_GRACE_MS + limits.parent * 1000) open = true;
+      const notice = (kind: WatchKind, at: string): WatchNotice =>
+        watchNotice({
+          kind,
+          task,
+          session: s.session_id,
+          driver,
+          agent: a.agent,
+          role: a.role,
+          state: step.state,
+          at,
+          sign: kind === "stalled" ? record!.ping!.sign : sign,
+          now,
+          ...(ended ? { text: ended.text } : {}),
+        });
+      if (verdict === "ping-due")
+        due.push({ agent: a.agent, record: { ping: { sign, at: new Date(now).toISOString() } } });
+      else if (verdict === "line-due")
+        due.push({ agent: a.agent, record: { line: { at: ended!.at } } });
+      else if (verdict === "pinged") notices.push(notice("ping", record!.ping!.at));
+      else if (verdict === "stalled") notices.push(notice("stalled", record!.ping!.at));
+      else if (verdict === "line") notices.push(notice("line", new Date(ended!.at).toISOString()));
+    }
+    return { driver, limits, open, notices, due };
+  }
+
+  private _agentTurn(agent: string, conversation: string | undefined): AgentTurn | undefined {
+    const file = transcriptOf(agent, conversation ? [conversation] : [], projectsDir());
+    return file === undefined ? undefined : readAgentTurn(file, this._turns);
+  }
+
+  /** The watch of every task session below dispatching session `dispatcherId`. */
+  private _watchViews(dispatcherId: string, now: number): { id: string; view: WatchView }[] {
+    return activeSubtree(this._storage, dispatcherId)
+      .slice(1)
+      .flatMap(id => {
+        const s = this._storage.read(id);
+        const view = s && s.stack.length > 0 ? this._agentWatch(s, now) : undefined;
+        return view ? [{ id, view }] : [];
+      });
+  }
+
+  /**
+   * Records the pings and lost lines that came due below `dispatcherId`, each once, whatever server's
+   * watchdog gets there first. True when one of them is for a driver agent, so its dispatcher is owed a wake.
+   */
+  private async _advanceAgentWatch(dispatcherId: string, now: number): Promise<boolean> {
+    let wake = false;
+    for (const { id, view } of this._watchViews(dispatcherId, now))
+      for (const { agent, record } of view.due) {
+        let wrote = false;
+        await this._storage.update(id, cur => {
+          wrote = false;
+          if (!cur?.stack.length) return null;
+          const prior = cur.agent_watch?.[agent];
+          if (record.ping && prior?.ping && prior.ping.sign >= record.ping.sign) return null;
+          if (record.line && prior?.line?.at === record.line.at) return null;
+          wrote = true;
+          // no `updated_at`, no history line: the watch is no move of the session
+          return {
+            ...cur,
+            agent_watch: { ...cur.agent_watch, [agent]: { ...prior, ...record } },
+          };
+        });
+        if (wrote && isAgentId(view.driver)) wake = true;
+      }
+    return wake;
   }
 
   /**
@@ -2451,9 +2641,16 @@ export class Engine {
     // a `detach:` job whose own server is gone: its result is written by this one
     await this._detached.recover(this._storage.readAll()).catch(() => undefined);
     // every hand-back that has come due is recorded for main, whatever state the dispatching session stands at
+    const pinging = new Set<string>();
     for (const d of this._storage.readAll())
-      if (d.stack.length > 0 && !d.suspended_at && typeof d.context.task_workflow === "string")
+      if (d.stack.length > 0 && !d.suspended_at && typeof d.context.task_workflow === "string") {
+        if (
+          d.stack[d.active_frame].current_state === "collect" &&
+          (await this._advanceAgentWatch(d.session_id, now).catch(() => false))
+        )
+          pinging.add(d.session_id);
         await this.recordDueHandbacks(d.session_id, true, now).catch(() => 0);
+      }
     for (const d of this._storage.readAll()) {
       if (
         d.stack.length === 0 ||
@@ -2484,7 +2681,7 @@ export class Engine {
             : [];
         })
         .filter(e => !this._holdWoken.has(e));
-      if (fresh.length === 0 && holds.length === 0) continue;
+      if (fresh.length === 0 && holds.length === 0 && !pinging.has(d.session_id)) continue;
       const agent = dispatcherHandoffOf(d)?.agent_id;
       const marked = await this._storage.update(d.session_id, cur => {
         if (
@@ -2749,6 +2946,22 @@ export class Engine {
           s && verdict && this._holdHandback(s, verdict, now, this._taskDriverId(dispatcherId, id));
         if (rec) due.push(rec);
       }
+      // main hears of an agent still silent after its ping, and is the one who messages it for a task with no driver agent
+      for (const { view } of this._watchViews(dispatcherId, now))
+        for (const n of view.notices) {
+          const driverless = !isAgentId(n.driver);
+          if (n.kind !== "stalled" && !driverless) continue;
+          due.push({
+            id: `NEEDS-PARENT:${n.session}:agent:${n.key}`,
+            kind: "NEEDS-PARENT",
+            task: n.task,
+            session: n.session,
+            text:
+              n.kind === "stalled"
+                ? `${n.line} driver=${n.driver}`
+                : `NEEDS-PARENT task=${n.task} session=${n.session} reason=agent-${n.kind} agent=${n.agent} role=${n.role} driver=${n.driver}: ${n.message}`,
+          });
+        }
       for (const line of this.unansweredAskLines(dispatcherId, now)) {
         const m =
           /^UNANSWERED: task=(\S+) session=(\w+)(?: driver=(\S+))? asked=(\S+) \((.*?) ago\): (.*)$/s.exec(
@@ -3119,7 +3332,19 @@ export class Engine {
       deliveries,
       respawned: typeof respawned === "string" ? respawned.split(/\s+/).filter(Boolean) : [],
       stale: state === "collect" ? this._moduleStale(dispatcherId, drivers, now) : [],
+      watch: state === "collect" ? this._moduleWatch(dispatcherId, now) : [],
     };
+  }
+
+  /** The pings and lost lines of the agent watch that a driver agent is to be sent. */
+  private _moduleWatch(dispatcherId: string, now: number): ModuleDispatchPlan["watch"] {
+    return this._watchViews(dispatcherId, now).flatMap(({ view }) =>
+      view.notices.flatMap(n =>
+        n.kind !== "stalled" && isAgentId(n.driver)
+          ? [{ task: n.task, session: n.session, driver: n.driver, key: n.key, text: n.message }]
+          : [],
+      ),
+    );
   }
 
   /** The stale task episodes of `moduleDispatchPlan`, read off the watchdog's own lines. */

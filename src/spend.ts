@@ -72,7 +72,7 @@ export function projectsDir(): string {
 }
 
 /** The transcript of an agent: the conversations' own directories first, then any under `projects`. */
-function transcriptOf(
+export function transcriptOf(
   id: string,
   conversations: readonly string[],
   projects: string,

@@ -971,10 +971,11 @@ export class Loader {
         if (state.detach) errors.push(`state "${name}" detach is for exec states`);
       }
 
-      if (state.stale_after !== undefined && (state.terminal || state.sub_workflow))
-        errors.push(
-          `state "${name}" stale_after is never read on a ${state.terminal ? "terminal" : "sub_workflow"} state`,
-        );
+      for (const key of ["stale_after", "ping_after", "parent_after"] as const)
+        if (state[key] !== undefined && (state.terminal || state.sub_workflow))
+          errors.push(
+            `state "${name}" ${key} is never read on a ${state.terminal ? "terminal" : "sub_workflow"} state`,
+          );
 
       if (state.delivers !== undefined && (state.terminal || state.sub_workflow || isAction))
         errors.push(

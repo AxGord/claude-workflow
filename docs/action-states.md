@@ -701,6 +701,34 @@ work:
   transitions: { done: review }
 ```
 
+#### A silent agent — ping first, then the parent
+
+In a batch campaign the watchdog can watch each agent of a task session, so a flow needs no clock of its own (an exec that polls a worker in looks, a `watch` route, a `stalled` state). It is off until a ping limit is set.
+
+| Where | Ping after | Parent after the ping |
+|---|---|---|
+| queue header, minutes | `agent_ping_after: 20` | `agent_parent_after: 10` (the default) |
+| one state, seconds, over the header | `ping_after: 1200` | `parent_after: 600` |
+
+`ping_after: 0` turns it off at a state. A state with `stale_after: 0` is not watched unless it sets `ping_after`. Both keys are a load error on a terminal or `sub_workflow` state.
+
+**Who is watched:** every agent linked at the step the task session stands at, whatever its role except the session's own driver (worker, tester, reviewer, recon, investigator), and the agent driving a child session started at that step.
+
+- `link_agent` is required: an agent known only by a context key (`worker_agent`) is not seen.
+- A non-driver agent of the session itself is linked with a `role`. An agent sent on again at a new step or visit is linked again.
+
+**A sign of life** is a step of the agent's own in its transcript (its reply, its call, a call's result), a new file in `context.wt`, `<wt>.log` or `<wt>-logs`, or its link. A message sent to it is none.
+
+**Silent** past the ping limit, its driver gets one `AGENT-PING` message to send it. Still silent for the parent limit after that, main gets one `NEEDS-PARENT … reason=agent-stalled` hand-back. A new step or file ends the episode.
+
+**A lost last line:** the transcript ends in a finished turn or a `SubagentHandback` of this visit, and two minutes later the session has had no write of its driver. The driver gets one `AGENT-LINE` message with that line quoted. A notification the driver acted on leaves nothing to send.
+
+**Delivery:** the engine wakes the dispatcher, which forwards the message to the driver (in module mode the module sends it). For a task with no driver agent, main gets it as a `NEEDS-PARENT` hand-back.
+
+**Against the older rule:** while a watched agent still owes its line, the watch's limits alone decide. `stale_task_after` and the state's `stale_after` raise no `reason=stale` notice for that session. They apply as before with no ping limit, with no agent linked at the step, and once the driver has had the parent limit to take every line.
+
+Not watched: a session that waits for the parent (`ask_parent`, a hold), for a human, or whose dispatcher stands anywhere but `collect` or `dispatch`.
+
 ### Delivery — `delivers`
 
 A driver that waits for a sub-agent is woken by the agent's end-of-turn notification. A command the agent started and left running keeps its turn open, so the notification never comes though the work is done. A prompt state can name the context key the agent delivers to; the write of that key is the delivery.
