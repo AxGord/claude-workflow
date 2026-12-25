@@ -56,6 +56,7 @@ import {
 import {
   LAND_MODES,
   MARK_TARGETS,
+  MINUTE_HEADER_KEYS,
   QueueError,
   addQueueLine,
   addQueueLines,
@@ -2015,6 +2016,10 @@ export function registerTools(
         "`land_mode: linear|merge` (how bundled `batch-task` lands: linear, the default, = one fast-forwarded commit with a `Slice: <ID>` trailer; merge = `git merge --no-ff`), " +
         "`merge_driver: <name>=<command>` (the git merge driver its rebase runs), `record_merge: [<name>]` (the `.gitattributes` merge=<name> drivers that merge JSON record by record: the pick then lets two lines edit different records of one such file), `sync_build: <command run in the task's worktree after its branch is rebased>`, `executor: claude|codex` (the executor of a line without its own: codex runs the task workflow's model_table Codex rows, else the engine's default ones, as Codex). " +
         "And/or `reserve_slots: N` (a whole number ≥ 0, `0` or `null` = none: up to N lines run above the window, admitted only for an answered human wait or an `urgent` pending line; they remain available when `batch_size: 0`). " +
+        "And/or the limits, each a whole number of minutes ≥ 1, `null` removes: `stale_task_after` (a task session stale that long is raised to the parent; default 60), " +
+        "`starved_after` (an `urgent` or `high` line skipped for overlap that long raises `STARVED`; default 60), " +
+        "`agent_ping_after` (a linked agent silent that long is pinged through its driver; without it there is no watch unless a state sets `ping_after`), " +
+        "`agent_parent_after` (still silent that long after the ping, the parent is told; default 10). " +
         '`until: "<TASK-ID> done"` with the window makes it temporary: the engine restores the window and reason it replaced at the mark of that line that leaves running (done, failed, dropped or released), so a raised window is never left raised; a plain window set meanwhile drops the pending revert. ' +
         "One call sets the window, either key or all; the other header keys are untouched. " +
         "When the window grows and a live dispatcher session holds the queue, the answer adds one line naming that session, its state and the call that makes it use the new window (`lines added` to its agent at `collect`, `retry` at `paused`; `transition` `refill` / `retry` when main drives it); a hand edit of the file is not noticed. At report, if a pick can admit work and the workflow declares `refill: pick`, the engine runs that route for a linked dispatcher agent. If it fails, the reply directs an available retry to the owning conversation. An admissible window raise records an owner wake for an agentless dispatcher at report, collect or dispatch. The plan pane claims it inside the delivery callback, confirms when the owner’s turn starts, and retries on refresh if reload canceled the callback. Delivery to main is at least once: after a sender exits, an unacknowledged wake can be resent with the same ID. If no dispatcher session holds the queue, the reply asks main to start one. For a raise made in the pane, the owner receives start instructions only if the request is still valid when the turn starts. A `reserve_slots` raise that makes an answered wait or an `urgent` line admissible does all of this as a window raise does; one that makes nothing admissible wakes nobody.",
@@ -2141,6 +2146,18 @@ export function registerTools(
             .describe(
               "Extra slots above the window, for an answered wait or an `urgent` pending line only; 0 or null = none",
             ),
+          stale_task_after: minutesLimit(
+            "Minutes a task session stays stale before the parent is told; null removes the key (= 60)",
+          ),
+          starved_after: minutesLimit(
+            "Minutes an urgent or high line is skipped for overlap before `STARVED`; null removes the key (= 60)",
+          ),
+          agent_ping_after: minutesLimit(
+            "Minutes a linked agent stays silent before its driver is pinged; null removes the key (= no watch unless a state sets `ping_after`)",
+          ),
+          agent_parent_after: minutesLimit(
+            "Minutes of silence after that ping before the parent is told; null removes the key (= 10)",
+          ),
           until: z
             .string()
             .min(1)
@@ -2157,7 +2174,7 @@ export function registerTools(
         const keys = HEADER_KEY_ARGS.filter(k => args[k] !== undefined);
         if (!window && keys.length === 0)
           throw new QueueError(
-            "queue_header needs batch_size + reason, a header key (archive_after_days, lessons_every, reserve_slots, exclusive_hold, base, review_base, land_test, record_file, land_branch, land_mode, merge_driver, record_merge, sync_build, overlap, executor), or several",
+            `queue_header needs batch_size + reason, a header key (${HEADER_KEY_ARGS.join(", ")}), or several`,
           );
         if (window && (args.batch_size === undefined || args.reason === undefined))
           throw new QueueError("batch_size and reason go together");
@@ -2210,7 +2227,12 @@ const HEADER_KEY_ARGS = [
   "record_merge",
   "sync_build",
   "executor",
+  ...MINUTE_HEADER_KEYS,
 ] as const;
+
+/** A `queue_header` argument of {@link MINUTE_HEADER_KEYS}: a number sets the limit, null removes the key. */
+const minutesLimit = (describe: string) =>
+  z.number().int().min(1).nullable().optional().describe(describe);
 
 /** The queue a call means: `file` (a full path), else `queue` (a name), else the project's default. */
 const QUEUE_SEL = {

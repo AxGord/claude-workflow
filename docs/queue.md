@@ -29,6 +29,8 @@ land_mode: linear             # optional: linear (default: one fast-forwarded co
 merge_driver: mine=node bin/merge.js %O %A %B   # optional: the git merge driver batch-task's rebase runs
 sync_build: npm run build     # optional: run in the task's worktree after its branch is rebased
 record_merge: [mine]           # optional: merge drivers that merge JSON record by record (§ Records of a JSON file)
+stale_task_after: 90          # optional limits, whole minutes: a stale task, a starved line, a silent agent
+starved_after: 90             # (also agent_ping_after / agent_parent_after)
 record_file: records.md
 overlap: files                # optional: only FILE entries of `touches:` conflict (default `paths`)
 land_branch: integration      # optional: the branch the plan pane's Done tree reads (default: the repo's checked-out branch, else main)
@@ -172,7 +174,7 @@ The plugin's PreToolUse hook (`hooks/queue-write-gate.mjs`) denies an agent's `W
 - A queue file is a `.yaml` / `.yml` file directly in a `.claude/batch/` directory (the queue, a named queue, `<queue>.archive.yaml`), or any other existing `.yaml` / `.yml` file with a top-level `batch_size:` and `tasks:` (a queue of another repo, named by a full path).
 - Bash: a redirect onto it, `cp` / `mv` / `rm` / `touch` / `tee` / `sed -i`, `sh -c` bodies and heredocs fed to a shell. A read (`cat`, `grep`, `wf-queue <file> --header …`) passes, so do the MCP tools and `wf-queue`: they are no Edit or Write call and carry the file only as an argument.
 - A speed bump, not a sandbox. An interpreter's inline code (`node -e`, `python -c`) is not examined, because a script that reads the queue is as common as one that writes it; a path built at run time is not seen.
-- The header keys a flow needs (`base`, `review_base`, `land_test`, `record_file`, `land_branch`, `land_mode`, `merge_driver`, `record_merge`, `sync_build`, `overlap`) are set through `queue_header` / `wf-queue --header-set`; the bundled `batch` and `entry` flows do so, and a pin refuses a bundled template that tells an agent to edit a queue by hand.
+- The header keys a flow needs (`base`, `review_base`, `land_test`, `record_file`, `land_branch`, `land_mode`, `merge_driver`, `record_merge`, `sync_build`, `overlap`, and the limits `stale_task_after`, `starved_after`, `agent_ping_after`, `agent_parent_after`) are set through `queue_header` / `wf-queue --header-set`; the bundled `batch` and `entry` flows do so, and a pin refuses a bundled template that tells an agent to edit a queue by hand.
 - A queue file the tools cannot read is repaired by the user in a terminal.
 - The hook needs a Claude Code restart.
 
@@ -307,7 +309,8 @@ Each admitted task is set `running` under the queue's lock (`<file>.lock`, an at
   - An edit of `text`, `touches`, `owner` or `sweep` that changes the brief, or of `repo` to another value, rewrites `base` (at the HEAD of the line's repo then) and `text_hash`; any other edit leaves them.
 - `queue_header` sets header keys under the lock. It takes `queue`, `file`, `batch_size`, `reason`, `until`,
   `archive_after_days`, `lessons_every`, `reserve_slots`, `exclusive_hold`, `overlap`, `base`, `review_base`,
-  `land_test`, `record_file`, `land_branch`, `land_mode`, `merge_driver`, `record_merge` and `sync_build` (all optional):
+  `land_test`, `record_file`, `land_branch`, `land_mode`, `merge_driver`, `record_merge`, `sync_build`, `executor`,
+  `stale_task_after`, `starved_after`, `agent_ping_after` and `agent_parent_after` (all optional):
   - the window: `batch_size: N` with `reason:` (`0` pauses ordinary lines; the two go together);
   - with `until: "<TASK-ID> done"` the window is temporary:
     - the header keeps the window and reason it replaced as `window_until:`;
@@ -318,6 +321,10 @@ Each admitted task is set `running` under the queue's lock (`<file>.lock`, an at
   - and/or `archive_after_days: N` (a whole number ≥ 1; `null` removes the key);
   - and/or `reserve_slots: N` (a whole number ≥ 0; `0` or `null` = none, § Reserve slots);
   - and/or `exclusive_hold: yes|no` (`no` turns off the hold of a waiting exclusive line, see the pick rules; `null` removes the key = on);
+  - and/or the limits, each a whole number of minutes ≥ 1, `null` removes it:
+    - `stale_task_after` (default 60): a task session stale that long is raised to the parent;
+    - `starved_after` (default 60): an `urgent` or `high` line skipped for overlap that long raises `STARVED`;
+    - `agent_ping_after` (absent = no watch unless a state sets `ping_after`) and `agent_parent_after` (default 10): [A silent agent](/action-states#a-silent-agent-—-ping-first-then-the-parent);
   - and/or the run's own keys, each `null` removes: `base: ["<abs repo>=<sha>"]`, `review_base: ["<abs repo>=<sha>"]`, `land_test: <command>`, `record_file: <file>`, `land_branch: <branch>`, `land_mode: linear|merge`, `merge_driver: <name>=<command>`, `record_merge: ["<name>"]`, `sync_build: <command>`, `overlap: paths|files`. A bad value (a relative `base` or `review_base` path, a multi-line command, a `merge_driver` with no `<name>=`) is refused with nothing written. With the hand edit refused, this is how a flow sets them.
     - `review_base` has the shape of `base`: the sha the cross-check reviewed up to, so its next visit diffs only the refill's delta.
     - A set replaces the whole list: give one entry per repo in ONE call.
@@ -403,8 +410,8 @@ An MCP queue write or human-wait answer that opens admission runs or queues a pi
     A wake recorded without a conversation ID still prints a start instruction for the CLI caller when applicable.
   - `--header-set KEY=VALUE [--reason T]` sets `archive_after_days`, `lessons_every`, `reserve_slots`,
     `exclusive_hold`, `overlap`, `base`, `review_base`, `land_test`, `record_file`, `land_branch`, `land_mode`,
-    `merge_driver`, `record_merge` or `sync_build`. `key=` removes the key; another key is refused. The reason is echoed,
-    not written.
+    `merge_driver`, `record_merge`, `sync_build`, `executor`, `stale_task_after`, `starved_after`, `agent_ping_after`
+    or `agent_parent_after`. `key=` removes the key; another key is refused. The reason is echoed, not written.
   - `--archive --older-than <days> [--include-unended] [--dry-run]`;
   - `--restore <ID>` (an archived line back into the queue);
   - `--lessons <ID> --records FILE… [--triage FILE] [--repo DIR] [--workflow NAME]` (a landed task's lesson records as queue lines and triage rows; see "Lesson records");

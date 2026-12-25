@@ -4,6 +4,7 @@
 // `starved_after: N` (minutes an urgent or high line may be skipped for overlap before the pick alerts, default 60; `starvedLines`),
 // `stale_task_after: N` (minutes a task session stands stale before the parent is told, default 60),
 // `agent_ping_after: N` / `agent_parent_after: N` (the silent-agent watch: minutes before the ping, then before the parent),
+// (those four minute limits are set by `queue_header` / `wf-queue --header-set`, `MINUTE_HEADER_KEYS`),
 // `reserve_slots: N` (extra slots above the window for an answered or `urgent` line, `0` / absent = none),
 // `executor: claude|codex` (the default of a line without its own) and any other `key: value` a workflow reads (`--header`) — and `tasks:`, a list of
 // `{id, status, difficulty, kind, priority, model, effort, executor, repo, workflow, after, touches, owner, sweep, on_end_tell_parent, exclusive,
@@ -4394,11 +4395,23 @@ export function formatWindow(r: HeaderResult): string {
 }
 
 /**
+ * The header keys that hold a limit in whole minutes ≥ 1, read by `staleTaskAfter`, `starvedAfter` and
+ * `agentWatchAfter`.
+ */
+export const MINUTE_HEADER_KEYS = [
+  "stale_task_after",
+  "starved_after",
+  "agent_ping_after",
+  "agent_parent_after",
+] as const;
+
+/**
  * The header keys a tool may set besides the window (`batch_size` / `reason`): `archive_after_days`
  * a whole number ≥ 1, `reserve_slots` a whole number ≥ 0, `exclusive_hold` `yes` or `no`, `overlap` a mode, `base` and `review_base` a list of
  * `<abs repo>=<sha>`, `land_mode` `linear` or `merge`, `executor` `claude` or `codex` (the default of a line without one),
  * `merge_driver` `<name>=<command>`, `record_merge` driver names (the `merge` attribute values that merge JSON record
- * by record), `land_test` / `record_file` / `land_branch` / `sync_build` one non-empty line; each removed with `null`.
+ * by record), `land_test` / `record_file` / `land_branch` / `sync_build` one non-empty line, the limits of
+ * {@link MINUTE_HEADER_KEYS} a whole number of minutes ≥ 1; each removed with `null`.
  */
 export const SETTABLE_HEADER_KEYS: readonly string[] = [
   "archive_after_days",
@@ -4416,6 +4429,7 @@ export const SETTABLE_HEADER_KEYS: readonly string[] = [
   "sync_build",
   "reserve_slots",
   "executor",
+  ...MINUTE_HEADER_KEYS,
 ];
 
 /** How bundled `batch-task` lands a branch (header `land_mode:`, absent = `linear`): one fast-forwarded commit, or `git merge --no-ff`. */
@@ -4481,6 +4495,12 @@ function checkHeaderValue(key: string, value: HeaderValue): void {
   } else if (key === "archive_after_days") {
     if (typeof value !== "number" || !Number.isInteger(value) || value < 1)
       throw new QueueError(`${key} is a whole number ≥ 1 (null removes it), not ${String(value)}`);
+  } else if ((MINUTE_HEADER_KEYS as readonly string[]).includes(key)) {
+    // safe integers only: a larger number is written in exponent form, which the key's reader refuses
+    if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1)
+      throw new QueueError(
+        `${key} is a whole number of minutes ≥ 1 (null removes it), not ${String(value)}`,
+      );
   } else if (typeof value !== "string" || value.trim() === "" || /[\r\n]/.test(value))
     throw new QueueError(`${key} is one non-empty line (null removes it)`);
 }

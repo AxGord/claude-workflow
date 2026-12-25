@@ -710,6 +710,8 @@ In a batch campaign the watchdog can watch each agent of a task session, so a fl
 | queue header, minutes | `agent_ping_after: 20` | `agent_parent_after: 10` (the default) |
 | one state, seconds, over the header | `ping_after: 1200` | `parent_after: 600` |
 
+Set the header keys with `queue_header` or `wf-queue --header-set`; `null` / `key=` removes one.
+
 `ping_after: 0` turns it off at a state. A state with `stale_after: 0` is not watched unless it sets `ping_after`. Both keys are a load error on a terminal or `sub_workflow` state.
 
 **Who is watched:** every agent linked at the step the task session stands at, whatever its role except the session's own driver (worker, tester, reviewer, recon, investigator), and the agent driving a child session started at that step.

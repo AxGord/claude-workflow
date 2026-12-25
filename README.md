@@ -204,6 +204,8 @@ Each arrives as one line, those pending together in one prompt; the `status` cal
 whole record and what to do with it.
 An `urgent` or `high` line that a `touches:` overlap keeps out past `starved_after:` minutes (queue header,
 default 60), and a line a running task waits on that the pick cannot admit, raise a `STARVED` line.
+The limits in the header (`starved_after`, `stale_task_after`, `agent_ping_after`, `agent_parent_after`,
+whole minutes) are set and removed with `queue_header` or `wf-queue --header-set`.
 A file a running line's branch changed outside its `touches:` counts in the overlap as that line's own
 (`outside_touches:`, one note per file, a warning in the pick's reply).
 A `touches:` entry may name a Markdown section (`docs/testing.md § The slice gate`): two sections of one file
