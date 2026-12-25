@@ -2,6 +2,7 @@ import type { SessionState, WorkflowDefinition } from "./types.js";
 import type { LedgerEntry } from "./ledger.js";
 import type { Storage } from "./storage.js";
 import { prunePolicy } from "./storage.js";
+import type { WatchClock } from "./stale.js";
 import { EventLog } from "./event-log.js";
 import { Loader } from "./loader.js";
 import { Engine } from "./engine.js";
@@ -81,6 +82,16 @@ export class InMemoryStorage implements Storage {
 
   async appendLedger(entry: object): Promise<void> {
     this.ledger.push(entry);
+  }
+
+  private _watchClock: WatchClock | undefined;
+
+  readWatchClock(): WatchClock | undefined {
+    return this._watchClock;
+  }
+
+  writeWatchClock(clock: WatchClock): void {
+    this._watchClock = clock;
   }
 
   readLedger(): LedgerEntry[] {

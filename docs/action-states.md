@@ -723,6 +723,18 @@ Set the header keys with `queue_header` or `wf-queue --header-set`; `null` / `ke
 
 **Silent** past the ping limit, its driver gets one `AGENT-PING` message to send it. Still silent for the parent limit after that, main gets one `NEEDS-PARENT … reason=agent-stalled` hand-back. A new step or file ends the episode.
 
+**What the notice says:** what the agent did last and when. A call with no result is named with its age, the tool and the first line of its command or input. A call open that long is most likely a permission prompt nobody answered.
+
+- Only what the transcript view shows is quoted: a command, a path, a pattern, a URL, a description. File bodies and messages never are.
+- The line is cut at 80 characters, and what looks like a credential is masked. The masking is a net, not a guarantee.
+
+**Awake time:** silence does not count while the machine slept or no server ran. Every watchdog pass stamps `watch-clock` in the state directory; five minutes or more with no pass is a gap, left out of every silence and age.
+
+**One long call that the pool holds** is work, not silence. The agent is in a call with no result, and the pool has a live waiter or lease of the task: of one of its sessions, or run from its `wt` or a child's directory. Silence counts from when the pool last held it.
+
+- A waiter of one agent of the task covers each agent there that is in a call: the pool does not name the agent.
+- With no `wt` and no session id (a `wf-run` of an agent's own, outside the task's directories), the call is silence.
+
 **A lost last line:** the transcript ends in a finished turn or a `SubagentHandback` of this visit, and two minutes later the session has had no write of its driver. The driver gets one `AGENT-LINE` message with that line quoted. A notification the driver acted on leaves nothing to send.
 
 **Delivery:** the engine wakes the dispatcher, which forwards the message to the driver (in module mode the module sends it). For a task with no driver agent, main gets it as a `NEEDS-PARENT` hand-back.

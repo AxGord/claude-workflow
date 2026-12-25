@@ -16,6 +16,7 @@ import { buildCost } from "./calibration.js";
 import { buildTimeline, localDay } from "./timeline.js";
 import { describeQueue, readQueue, QueueError } from "./queue.js";
 import { recordHumanAnswer, type RecordedAnswer } from "./human-wait.js";
+import type { AgentSign } from "./engine.js";
 
 /** An operator file in the state directory: state name -> stage group, over the timeline's defaults. */
 const TIMELINE_GROUPS_FILE = "timeline-groups.conf";
@@ -51,6 +52,7 @@ export function buildApp(
     route,
     text,
   ) => recordHumanAnswer(storage, id, route, text, "dashboard"),
+  signs: (queueFile: string) => Record<string, AgentSign> = () => ({}),
 ): express.Express {
   const app = express();
   app.use(express.json());
@@ -134,7 +136,12 @@ export function buildApp(
       return;
     }
     try {
-      res.json(describeQueue(readQueue(file)));
+      const view = describeQueue(readQueue(file));
+      const silent = signs(file);
+      res.json({
+        ...view,
+        lines: view.lines.map(l => (silent[l.id] ? { ...l, sign: silent[l.id] } : l)),
+      });
     } catch (err) {
       res.status(err instanceof QueueError ? 422 : 500).json({ error: (err as Error).message });
     }
@@ -349,7 +356,8 @@ export function createDashboard(
   loader: Loader,
   port: number,
   answer: NonNullable<Parameters<typeof buildApp>[4]>,
+  signs?: Parameters<typeof buildApp>[5],
 ): void {
-  const app = buildApp(storage, loader, undefined, undefined, answer);
+  const app = buildApp(storage, loader, undefined, undefined, answer, signs);
   tryListen(app, port);
 }

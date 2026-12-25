@@ -940,8 +940,20 @@ export function paneTree(input: PaneInput): PaneNode {
       const p = pipelineOf.get(id)
       return p ? age(now - (leafOf(p.id) ?? p).since) : ''
     }
+    // the silence of the line's agent beside the time in the state, marked only past the ping limit
+    const signOf = (id: string) => {
+      const sign = q.signs?.[id]
+      if (!sign || !pipelineOf.has(id)) return ''
+      const silent = sign.silentMs < 60000 ? '<1m' : age(sign.silentMs)
+      return sign.past ? `⚠ agent quiet ${silent}` : `agent ${silent}`
+    }
+    const signSeg = (id: string) => {
+      const t = signOf(id)
+      return t === '' ? null : text(q.signs![id]!.past ? { color: TONE.warn } : { dimColor: true }, ` · ${t}`)
+    }
+    const signCells = (id: string) => (signOf(id) === '' ? 0 : cells(signOf(id)) + 3)
     // a section lays out as one: when ANY of its rows does not fit the pane, EVERY row takes two lines
-    const runTwo = !fitsOneLine(q.running.map(l => `  ${BAR_W} ${markOf(l.id)} ${l.id}  ${whereOf(l.id)} ${sinceOf(l.id)}`), columns)
+    const runTwo = !fitsOneLine(q.running.map(l => `  ${BAR_W} ${markOf(l.id)} ${l.id}  ${whereOf(l.id)} ${sinceOf(l.id)}${' '.repeat(signCells(l.id))}`), columns)
     const nextMore = isOpen('next-more')
     // a line kept out only by one Next line hangs under it (a snapshot of an older pane has no `blocked`); the count is every line, hung ones too
     const nextGroupsAll = layout!.next
@@ -1010,10 +1022,10 @@ export function paneTree(input: PaneInput): PaneNode {
             const since = sinceOf(l.id)
             const pad = '  ' + TAB
             const row = !runTwo
-              ? text({}, '  ', level(l.difficulty), ' ', kindOf(l.id), ' ', l.id, '  ', text({ color: p ? TONE.info : TONE.warn }, whereOf(l.id)), text({ dimColor: true }, ` ${since}`))
+              ? text({}, '  ', level(l.difficulty), ' ', kindOf(l.id), ' ', l.id, '  ', text({ color: p ? TONE.info : TONE.warn }, whereOf(l.id)), text({ dimColor: true }, ` ${since}`), signSeg(l.id))
               : col(
                   text({}, '  ', level(l.difficulty), ' ', kindOf(l.id), ' ', fitCells(l.id, Math.max(1, columns - 10))),
-                  text({}, pad, text({ color: p ? TONE.info : TONE.warn }, fitCells(whereOf(l.id), Math.max(1, columns - pad.length - (since === '' ? 0 : cells(since) + 1)))), text({ dimColor: true }, ` ${since}`)),
+                  text({}, pad, text({ color: p ? TONE.info : TONE.warn }, fitCells(whereOf(l.id), Math.max(1, columns - pad.length - (since === '' ? 0 : cells(since) + 1) - signCells(l.id)))), text({ dimColor: true }, ` ${since}`), signSeg(l.id)),
                 )
             const codexWait = codexWaitOf(l.id)
             return codexWait ? col(row, text({ color: TONE.warn }, pad, codexWait)) : row

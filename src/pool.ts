@@ -1194,12 +1194,14 @@ export class Pool {
    * The live waiters and leases a `wf-run` of an agent holds for `owner`, read from `pool.json` without an
    * admission pass or a write: an entry names one of `owner.sessions` (`WF_SESSION_ID`), or ran in one of
    * `owner.dirs` (a worktree the session owns, where an agent's own `wf-run` leaves no session id). The
-   * engine's own exec leases (they carry a `step`) are not the agent's. A waiter is live while its `pid`
+   * engine's own exec leases (they carry a `step`) are not the agent's; `owner.execs` includes them, for a
+   * reader that asks whether the sessions work at all. A waiter is live while its `pid`
    * is; a lease while its `pid` or its process group is.
    */
   heldBy(owner: {
     readonly sessions: ReadonlySet<string>;
     readonly dirs: readonly string[];
+    readonly execs?: boolean;
   }): PoolEntry[] {
     const fp = path.join(this.dir, POOL_FILE);
     let raw: string;
@@ -1210,7 +1212,7 @@ export class Pool {
     }
     const state = readState(raw, fp);
     const mine = (e: PoolEntry): boolean =>
-      e.step === undefined &&
+      (e.step === undefined || owner.execs === true) &&
       ((e.session_id !== "" && owner.sessions.has(e.session_id)) ||
         owner.dirs.some(
           d => e.cwd === d || e.cwd.startsWith(d.endsWith(path.sep) ? d : d + path.sep),

@@ -78,6 +78,8 @@ export type QueueView = {
   failed: number
   pending: number
   running: QueueLine[]
+  /** per running line the watch decides about: its agent's silence, and whether that is past the ping limit */
+  signs?: Record<string, { silentMs: number; past: boolean }>
   /** the lines waiting for the owner's answer (`awaiting`), the oldest wait first */
   awaiting: AwaitingLine[]
   /** pending tasks the picker would admit with the window ignored (file order) */

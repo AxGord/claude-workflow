@@ -40,7 +40,7 @@ import {
 } from "./types.js";
 import { decideResume, resumeInstruction } from "./resume.js";
 import { REBOUND_KEY, REPLACED_KEY, rebindLines } from "./refresh.js";
-import { projectNameOf, projectRoot } from "./pool.js";
+import { projectNameOf, projectRoot, type PoolEntry } from "./pool.js";
 import {
   assertNoLegacyProjectSettings,
   assertNoProjectModelStages,
@@ -201,6 +201,9 @@ import {
   unansweredAskLine,
   judgeAgent,
   watchLimits,
+  tickClock,
+  asleepSince,
+  WATCHDOG_PASS_MS,
   type AgentWatchRecord,
   type Staleness,
   type WatchLimits,
@@ -291,9 +294,6 @@ function closedLine(ended: SessionState, terminal: string): string {
 }
 export const MAIN_WAKE_OWED_KEY = "main_wake_owed";
 export const OWNER_WAKE_CLAIM_KEY = "owner_wake_claimed";
-
-/** Milliseconds between two passes of the task watchdog (`Engine.watchdogPass`). */
-const WATCHDOG_PASS_MS = 60_000;
 
 /** What a queue write did to one dispatcher session that holds the queue (`pickOnQueueWrite`). */
 export interface QueueWriteOutcome {
@@ -591,6 +591,14 @@ interface WatchView {
   readonly notices: readonly WatchNotice[];
   /** The records the watchdog has yet to write. */
   readonly due: readonly { readonly agent: string; readonly record: AgentWatchRecord }[];
+  /** How long each agent still owing its line has been silent, and whether that is past the ping limit. */
+  readonly signs: readonly AgentSign[];
+}
+
+/** An agent's silence: awake milliseconds since its last sign of life, and whether it is past the ping limit. */
+export interface AgentSign {
+  readonly silentMs: number;
+  readonly past: boolean;
 }
 
 /** Whether the driver wrote the session after `at`: a move, a key, or a link of another agent. */
@@ -2046,8 +2054,9 @@ export class Engine {
    * `dispatch`): the agents linked at its step, their silence and their last lines. Undefined without a
    * ping limit (queue header or state), without such an agent, or while the session waits for someone
    * else (a parent's answer or hold, a human). Reads only; `_advanceAgentWatch` writes.
+   * `files` = when the task's folders are read: by default only where a transcript alone says silent.
    */
-  private _agentWatch(s: SessionState, now: number): WatchView | undefined {
+  private _agentWatch(s: SessionState, now: number, filesAfter?: number): WatchView | undefined {
     const task = s.context.task;
     const step = currentStep(s);
     if (typeof task !== "string" || !step || s.suspended_at || !s.parent_session_id)
@@ -2087,6 +2096,10 @@ export class Engine {
     const visitStart = Date.parse(entered?.at ?? s.started_at);
     const delivered = liveDelivery(s)?.agent;
     let files: { at: number | undefined } | undefined;
+    let holds: boolean | undefined;
+    const clock = this._storage.readWatchClock();
+    const asleep = (from: number): number => asleepSince(clock, from, now);
+    const signs: AgentSign[] = [];
     let open = false;
     const notices: WatchNotice[] = [];
     const due: { agent: string; record: AgentWatchRecord }[] = [];
@@ -2094,22 +2107,35 @@ export class Engine {
       const turn = this._agentTurn(a.agent, s.claude_session_id);
       // a turn that ended before this visit is an earlier round's answer
       const ended = turn?.ended && turn.ended.at >= visitStart ? turn.ended : undefined;
-      let sign = Math.max(turn?.stepAt ?? 0, a.linkedAt);
+      const record = s.agent_watch?.[a.agent];
+      let sign = Math.max(turn?.stepAt ?? 0, a.linkedAt, record?.busy ?? 0);
       // the task's folders are walked only where the transcript alone says silent
-      if (!ended && now - sign >= limits.ping * 1000) {
+      if (!ended && now - sign >= (filesAfter ?? limits.ping * 1000)) {
         files ??= { at: latestTaskWrite(s) };
         sign = Math.max(sign, files.at ?? 0);
       }
+      // one long call that waits for the pool or runs under its lease is work, not silence
+      const busy =
+        turn?.open !== undefined &&
+        now - sign >= WATCHDOG_PASS_MS &&
+        (holds ??= this._poolEntries(s, true).length > 0);
+      if (busy) sign = now;
       const facts = {
         sign,
         ...(ended ? { ended: ended.at } : {}),
         taken: ended !== undefined && writtenSince(s, ended.at),
         delivered: delivered === a.agent,
       };
-      const record = s.agent_watch?.[a.agent];
-      const verdict = judgeAgent(facts, record, limits, AGENT_LINE_GRACE_MS, now);
+      const verdict = judgeAgent(facts, record, limits, AGENT_LINE_GRACE_MS, now, asleep);
       if (verdict === "done") continue;
-      if (!ended || now - ended.at < AGENT_LINE_GRACE_MS + limits.parent * 1000) open = true;
+      if (!ended || now - ended.at - asleep(ended.at) < AGENT_LINE_GRACE_MS + limits.parent * 1000)
+        open = true;
+      if (!ended) {
+        const silentMs = Math.max(0, now - sign - asleep(sign));
+        const past = verdict === "pinged" || verdict === "stalled" || verdict === "ping-due";
+        signs.push({ silentMs, past });
+      }
+      if (busy) due.push({ agent: a.agent, record: { busy: now } });
       const notice = (kind: WatchKind, at: string): WatchNotice =>
         watchNotice({
           kind,
@@ -2122,6 +2148,8 @@ export class Engine {
           at,
           sign: kind === "stalled" ? record!.ping!.sign : sign,
           now,
+          asleep,
+          ...(turn ? { turn } : {}),
           ...(ended ? { text: ended.text } : {}),
         });
       if (verdict === "ping-due")
@@ -2132,7 +2160,58 @@ export class Engine {
       else if (verdict === "stalled") notices.push(notice("stalled", record!.ping!.at));
       else if (verdict === "line") notices.push(notice("line", new Date(ended!.at).toISOString()));
     }
-    return { driver, limits, open, notices, due };
+    return { driver, limits, open, notices, due, signs };
+  }
+
+  /**
+   * Per task of queue file `queueFile`, the silence of its agents as the plan pane shows it: the longest
+   * one past the ping limit, else the freshest. A task the watch does not decide about is left out.
+   */
+  public agentSigns(queueFile: string, now: number = Date.now()): Record<string, AgentSign> {
+    const out: Record<string, AgentSign> = {};
+    for (const s of this._storage.readAll()) {
+      const task = s.context.task;
+      if (typeof task !== "string" || !s.stack.length || !s.parent_session_id) continue;
+      const boss = this._storage.read(s.parent_session_id);
+      if ((boss?.context.queue_file ?? s.context.queue_file) !== queueFile) continue;
+      const signs = this._agentWatch(s, now, WATCHDOG_PASS_MS)?.signs ?? [];
+      const past = signs.filter(x => x.past).sort((a, b) => b.silentMs - a.silentMs);
+      const best = past[0] ?? [...signs].sort((a, b) => a.silentMs - b.silentMs)[0];
+      if (best) out[task] = best;
+    }
+    return out;
+  }
+
+  /**
+   * The live pool waiters and leases of `session`'s sub-tree: by session id, or by a directory it owns
+   * (where an agent's own `wf-run` leaves no id). `execs` includes the engine's own exec leases.
+   */
+  private _poolEntries(session: SessionState, execs: boolean): PoolEntry[] {
+    const tree = activeSubtree(this._storage, session.session_id)
+      .map(id => this._storage.read(id))
+      .filter((s): s is SessionState => !!s);
+    const dirs = new Set<string>();
+    for (const s of tree) {
+      const wt = s.context.wt;
+      if (typeof wt === "string" && path.isAbsolute(wt)) dirs.add(wt);
+      const cwd = s.context.cwd;
+      if (
+        s.session_id !== session.session_id &&
+        typeof cwd === "string" &&
+        path.isAbsolute(cwd) &&
+        cwd !== s.context.project_root
+      )
+        dirs.add(cwd);
+    }
+    try {
+      return this._executor.pool.heldBy({
+        sessions: new Set(tree.map(s => s.session_id)),
+        dirs: [...dirs],
+        execs,
+      });
+    } catch {
+      return []; // an unreadable pool names no waiter
+    }
   }
 
   private _agentTurn(agent: string, conversation: string | undefined): AgentTurn | undefined {
@@ -2173,7 +2252,7 @@ export class Engine {
             agent_watch: { ...cur.agent_watch, [agent]: { ...prior, ...record } },
           };
         });
-        if (wrote && isAgentId(view.driver)) wake = true;
+        if (wrote && !record.busy && isAgentId(view.driver)) wake = true;
       }
     return wake;
   }
@@ -2638,6 +2717,11 @@ export class Engine {
    */
   public async watchdogPass(now: number = Date.now()): Promise<string[]> {
     const woken: string[] = [];
+    try {
+      this._storage.writeWatchClock(tickClock(this._storage.readWatchClock(), now));
+    } catch {
+      // an unwritable state directory: silence is counted by the wall clock
+    }
     // a `detach:` job whose own server is gone: its result is written by this one
     await this._detached.recover(this._storage.readAll()).catch(() => undefined);
     // every hand-back that has come due is recorded for main, whatever state the dispatching session stands at
@@ -4321,31 +4405,7 @@ export class Engine {
    * plus the warning when its session still owns a live pool waiter or lease.
    */
   private _deliveryNote(session: SessionState, delivery: Delivery): string {
-    const tree = activeSubtree(this._storage, session.session_id)
-      .map(id => this._storage.read(id))
-      .filter((s): s is SessionState => !!s);
-    const dirs = new Set<string>();
-    for (const s of tree) {
-      const wt = s.context.wt;
-      if (typeof wt === "string" && path.isAbsolute(wt)) dirs.add(wt);
-      const cwd = s.context.cwd;
-      if (
-        s.session_id !== session.session_id &&
-        typeof cwd === "string" &&
-        path.isAbsolute(cwd) &&
-        cwd !== s.context.project_root
-      )
-        dirs.add(cwd);
-    }
-    let held: ReturnType<Executor["pool"]["heldBy"]> = [];
-    try {
-      held = this._executor.pool.heldBy({
-        sessions: new Set(tree.map(s => s.session_id)),
-        dirs: [...dirs],
-      });
-    } catch {
-      held = []; // an unreadable pool names no waiter; the delivery stands
-    }
+    const held = this._poolEntries(session, false);
     const head = `Delivery of "${delivery.key}" recorded: the driver takes the next step without waiting for your turn to end${
       delivery.tokens
         ? `; \`${delivery.tokens.key}\` = ${delivery.tokens.value} set from your transcript`

@@ -192,7 +192,7 @@ export function landShasOf(api: { lines?: { id: string; landedSha?: string }[] }
 }
 
 /** One task of the engine's /api/queue answer (describeQueue). */
-type ApiLine = { id: string; status: QueueLine['status']; difficulty?: string; mark?: string; model?: string; after?: string; exclusive: boolean; paused: boolean; reason?: string; wait?: string; pickOrder?: number; unblockOrder?: number; admitOrder?: number; priority?: string; lastNote?: string; lastNoteDate?: string; landedSha?: string; ended?: string; humanWait?: { since: string; session: string; question?: string; show?: string[]; route?: string; answered?: string } }
+type ApiLine = { id: string; status: QueueLine['status']; difficulty?: string; mark?: string; model?: string; after?: string; exclusive: boolean; paused: boolean; reason?: string; wait?: string; pickOrder?: number; unblockOrder?: number; admitOrder?: number; sign?: { silentMs: number; past: boolean }; priority?: string; lastNote?: string; lastNoteDate?: string; landedSha?: string; ended?: string; humanWait?: { since: string; session: string; question?: string; show?: string[]; route?: string; answered?: string } }
 
 /** The Plan tab's queue, from the engine's /api/queue answer: the picker's own reasons, no parsing of the file here. */
 export function queueView(file: string, api: { batchSize: number; windowWakePending?: true; reserveSlots?: number; next?: readonly { id: string; wait?: string }[]; lines: ApiLine[] }, now: number = Date.now()): QueueView {
@@ -282,6 +282,7 @@ export function queueView(file: string, api: { batchSize: number; windowWakePend
     failed: failedLines.filter(l => l.recent).length,
     pending: pending.filter(l => !l.isParked).length,
     running: lines.filter(l => l.status === 'running').map(strip),
+    ...(api.lines.some(l => l.sign) ? { signs: Object.fromEntries(api.lines.flatMap(l => (l.sign ? [[l.id, l.sign]] : []))) } : {}),
     awaiting: awaitingOf(api.lines),
     ready: pending.filter(l => l.reason === 'ready').sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0)).map(strip),
     unblocked: pending.filter(l => unblockOrder.has(l.id)).sort((a, b) => (unblockOrder.get(a.id) ?? 0) - (unblockOrder.get(b.id) ?? 0)).map(strip),

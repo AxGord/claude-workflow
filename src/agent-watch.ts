@@ -11,10 +11,22 @@ const LINE_MAX = 300;
 /** How much of a transcript's end is read, growing until it holds a step of the agent's own. */
 const TAIL_BYTES = [256 * 1024, 4 * 1024 * 1024, Number.POSITIVE_INFINITY];
 
+/** A tool call as a notice names it: the tool, a short line of its command or input (may be empty), when. */
+export interface AgentCall {
+  readonly tool: string;
+  readonly detail: string;
+  /** The call's time while it has no result; its result's time after. */
+  readonly at: number;
+}
+
 /** What the end of an agent's transcript says. */
 export interface AgentTurn {
   /** Its latest step of its own (ms): its reply or call, or a call's result. A message sent to it is none. */
   readonly stepAt?: number;
+  /** The oldest call with no result yet. */
+  readonly open?: AgentCall;
+  /** Set when its latest step is the result of a call: that call. */
+  readonly returned?: AgentCall;
   /** Set while the transcript ends in a finished turn or a hand-back: when (ms), and the first line of it. */
   readonly ended?: { readonly at: number; readonly text: string };
 }
@@ -23,7 +35,9 @@ interface Block {
   readonly type?: string;
   readonly name?: string;
   readonly text?: string;
-  readonly input?: { readonly message?: unknown };
+  readonly id?: string;
+  readonly tool_use_id?: string;
+  readonly input?: { readonly [key: string]: unknown };
 }
 
 interface Row {
@@ -33,6 +47,7 @@ interface Row {
   readonly origin?: unknown;
   readonly isApiErrorMessage?: boolean;
   readonly message?: {
+    readonly id?: string;
     readonly model?: string;
     readonly stop_reason?: string | null;
     readonly content?: string | readonly Block[];
@@ -45,12 +60,51 @@ const firstLine = (text: string): string => {
   return one.length > LINE_MAX ? `${one.slice(0, LINE_MAX - 1)}…` : one;
 };
 
+const DETAIL_MAX = 80;
+/** The inputs the transcript view shows beside a tool's name; contents and message bodies never. */
+const SHOWN_INPUTS = [
+  "command",
+  "file_path",
+  "notebook_path",
+  "pattern",
+  "url",
+  "query",
+  "description",
+  "skill",
+];
+
+/** Values that look like a credential are masked, before the cut can split one. */
+const SECRETS: readonly (readonly [RegExp, string])[] = [
+  [/\b(Bearer|Basic)\s+[^\s"']+/gi, "$1 ***"],
+  [/:\/\/[^/\s@]+:[^/\s@]+@/g, "://***@"],
+  [/(\s(?:-u|--user)[\s=]+["']?)[^\s"':]+:[^\s"']+/g, "$1***"],
+  [
+    /([\w-]*(?:token|secret|passw(?:or)?d|api[_-]?key|credential)[\w-]*["']?(?:\s*[=:]\s*|\s+))(?!\*\*\*)("[^"]*"|'[^']*'|[^\s"';&|]+)/gi,
+    "$1***",
+  ],
+  [/\b(?:sk-|gh[pousr]_|github_pat_|xox[abposr]-|AKIA)[\w-]{8,}/g, "***"],
+];
+
+const callDetail = (input: Block["input"]): string => {
+  const key = SHOWN_INPUTS.find(k => typeof input?.[k] === "string" && input[k] !== "");
+  if (key === undefined) return "";
+  let line = (input![key] as string).split("\n").find(l => l.trim() !== "") ?? "";
+  line = line.replace(/\s+/g, " ").trim();
+  for (const [pattern, to] of SECRETS) line = line.replace(pattern, to);
+  return line.length > DETAIL_MAX ? `${line.slice(0, DETAIL_MAX - 1)}…` : line;
+};
+
 /** The turn the transcript rows `lines` (in file order) end in. */
 export function foldTurn(lines: readonly string[]): AgentTurn {
   let stepAt: number | undefined;
   let said: { at: number; text: string } | undefined;
   let handed: { at: number; text: string } | undefined;
   let finished = false;
+  // calls with no result yet, oldest first
+  const pending = new Map<string, AgentCall>();
+  let returned: AgentCall | undefined;
+  let turn: string | undefined;
+  let unnamed = 0;
   for (const raw of lines) {
     let row: Row;
     try {
@@ -64,7 +118,18 @@ export function foldTurn(lines: readonly string[]): AgentTurn {
     const content = row.message?.content;
     const blocks = Array.isArray(content) ? (content as readonly Block[]) : [];
     if (row.type === "user") {
-      if (blocks.some(b => b?.type === "tool_result")) stepAt = at;
+      const results = blocks.filter(b => b?.type === "tool_result");
+      if (results.length > 0) {
+        stepAt = at;
+        returned = undefined;
+        for (const r of results) {
+          const id = r.tool_use_id ?? pending.keys().next().value;
+          const call = id === undefined ? undefined : pending.get(id);
+          if (!call) continue;
+          pending.delete(id!);
+          returned = { ...call, at };
+        }
+      }
       // a harness prompt (`[handback-send-enforce]`, a reminder) opens no new round
       else if (row.rowSource !== "harness" || row.origin) {
         finished = false;
@@ -79,6 +144,19 @@ export function foldTurn(lines: readonly string[]): AgentTurn {
       continue;
     }
     stepAt = at;
+    returned = undefined;
+    // a later reply of the model's: whatever the one before it called is over, answered or abandoned
+    const id = row.message?.id;
+    if (id !== undefined && turn !== undefined && id !== turn) pending.clear();
+    turn = id ?? turn;
+    for (const b of blocks) {
+      if (b?.type !== "tool_use" || b.name === "SubagentHandback") continue;
+      pending.set(b.id ?? `unnamed-${++unnamed}`, {
+        tool: b.name ?? "a tool",
+        detail: callDetail(b.input),
+        at,
+      });
+    }
     const back = blocks.find(b => b?.type === "tool_use" && b.name === "SubagentHandback");
     if (back) {
       const message = back.input?.message;
@@ -92,12 +170,19 @@ export function foldTurn(lines: readonly string[]): AgentTurn {
       );
       if (text !== "") said = { at, text };
       finished = true;
+      pending.clear();
     } else if (handed === undefined) {
       finished = false;
     }
   }
   const ended = finished ? (handed ?? said) : undefined;
-  return { ...(stepAt !== undefined ? { stepAt } : {}), ...(ended ? { ended } : {}) };
+  const open = ended ? undefined : pending.values().next().value;
+  return {
+    ...(stepAt !== undefined ? { stepAt } : {}),
+    ...(open ? { open } : {}),
+    ...(returned ? { returned } : {}),
+    ...(ended ? { ended } : {}),
+  };
 }
 
 /** The rows of the last `span` bytes of `file`, and whether they are all of it. */
@@ -177,12 +262,28 @@ export interface NoticeInput {
   readonly now: number;
   /** The agent's last line, for `line`. */
   readonly text?: string;
+  /** What its transcript says of it, for `ping` and `stalled`. */
+  readonly turn?: AgentTurn;
+  /** Milliseconds of `from`..now the machine slept or no watchdog ran, left out of every age. */
+  readonly asleep?: (from: number) => number;
+}
+
+/** What the agent did last and when; an open call is named as such. */
+function lastAct(turn: AgentTurn | undefined, age: (from: number) => string): string {
+  const named = (c: AgentCall): string => (c.detail === "" ? c.tool : `${c.tool} "${c.detail}"`);
+  if (turn?.open)
+    return `a call with no result for ${age(turn.open.at)}: ${named(turn.open)}. A call open this long is most likely a permission prompt nobody answered`;
+  if (turn?.returned) return `${age(turn.returned.at)} ago, the result of ${named(turn.returned)}`;
+  if (turn?.stepAt !== undefined) return `${age(turn.stepAt)} ago, a reply`;
+  return "no step of its own in its transcript";
 }
 
 export function watchNotice(i: NoticeInput): WatchNotice {
   const { kind, task, session, driver, agent, role, state, at } = i;
   const who = `task=${task} session=${session} driver=${driver} agent=${agent} role=${role}`;
-  const silent = formatSeconds(Math.max(0, Math.floor((i.now - i.sign) / 1000)));
+  const age = (from: number): string =>
+    formatSeconds(Math.max(0, Math.floor((i.now - from - (i.asleep?.(from) ?? 0)) / 1000)));
+  const silent = age(i.sign);
   const yours = `your agent ${agent} (${role}) of ${session}`;
   const base = { kind, task, session, driver, agent, role };
   if (kind === "line") {
@@ -194,7 +295,8 @@ export function watchNotice(i: NoticeInput): WatchNotice {
       message,
     };
   }
-  const message = `Watchdog ping (${task}): ${yours} has given no sign (no step of its own, no new file) for ${silent}. SendMessage it once: "Driver ping: no step and no new file of yours for ${silent}. If your session has ended, repeat your one line; otherwise carry on." A SendMessage that fails with an error means it is gone. Then wait as before.`;
+  const did = lastAct(i.turn, age);
+  const message = `Watchdog ping (${task}): ${yours} has given no sign (no step of its own, no new file) for ${silent}. Its last act: ${did}. SendMessage it once: "Driver ping: no step and no new file of yours for ${silent}. If your session has ended, repeat your one line; otherwise carry on." A SendMessage that fails with an error means it is gone. Then wait as before.`;
   if (kind === "ping")
     return {
       ...base,
@@ -205,7 +307,7 @@ export function watchNotice(i: NoticeInput): WatchNotice {
   return {
     ...base,
     key: `${session}|stalled|${agent}|${i.sign}`,
-    line: `NEEDS-PARENT task=${task} session=${session} reason=agent-stalled agent=${agent} role=${role}: no step and no new file for ${silent}, pinged ${at} with no sign since, state=${state} see=state collect`,
+    line: `NEEDS-PARENT task=${task} session=${session} reason=agent-stalled agent=${agent} role=${role}: no step and no new file for ${silent}, pinged ${at} with no sign since; last act: ${did}; state=${state} see=state collect`,
     message,
   };
 }

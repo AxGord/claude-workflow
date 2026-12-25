@@ -220,7 +220,9 @@ step of the agent's own, no new file under `wt` / `<wt>.log` / `<wt>-logs` — i
 once; silent for `parent_after` (default 10 min) more, the parent is told once. A finished turn the
 driver took no step on is handed to it, quoted. `link_agent` is required (an id held only in a
 context key is not seen), so a flow needs no clock state or polling exec of its own. While a watched
-agent owes its line, `stale_task_after` raises no notice for that session.
+agent owes its line, `stale_task_after` raises no notice for that session. The notice names the
+agent's last act (a call with no result: tool, command cut and masked, age). Machine sleep and
+server downtime are no silence, nor is one call while the task holds a pool waiter or lease.
 
 **delivers** (per prompt state; a bare context key, or `{ key, tokens?, agent? }`): the key the agent this state waits on writes its deliverable to. The agent's `context_set` of `key` while the session stands at the state is the DELIVERY, so a driver need not wait for the end of the agent's turn (a command it left running keeps that open for good). The engine records it once per visit, sets `tokens` (a context key) to what it held plus the agent's last turn's context read from its transcript (`agent` = the context key holding the agent's id; absent, the latest non-driver agent linked to the session at this visit), answers the AGENT with the record and, when its session still owns a live pool waiter or lease, with a WARNING naming it (wait for it or stop it before the last message), and adds `DELIVERY: session <id> (...) — agent <a> set <key> at <time>` to the `status` / `transition` of the session and of its parents: the driver then takes the state's transition without the notification (that notification, later, is a no-op), and a dispatcher messages the driver once. A load error on a terminal, `sub_workflow`, `exec` or `fetch` state.
 

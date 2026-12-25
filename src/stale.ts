@@ -62,10 +62,50 @@ export function watchLimits(
   };
 }
 
-/** What the watch keeps of one agent: the ping it made (and the sign of life it began at), the line it handed over. */
+/** Milliseconds between two passes of the task watchdog. */
+export const WATCHDOG_PASS_MS = 60_000;
+
+/** No pass for this long: the machine slept, or no server ran. */
+export const WATCH_GAP_MS = 5 * WATCHDOG_PASS_MS;
+
+/** How long a gap is kept: no silence the watch judges reaches further back. */
+const WATCH_GAP_KEPT_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** When a watchdog of any server last passed, and the spans in which none did (ms). */
+export interface WatchClock {
+  readonly last: number;
+  readonly gaps: readonly (readonly [number, number])[];
+}
+
+/** `clock` after a pass at `now`. */
+export function tickClock(clock: WatchClock | undefined, now: number): WatchClock {
+  const gaps = (clock?.gaps ?? []).filter(([, to]) => now - to < WATCH_GAP_KEPT_MS);
+  if (clock && now - clock.last > WATCH_GAP_MS) gaps.push([clock.last, now]);
+  return { last: now, gaps };
+}
+
+/**
+ * Milliseconds of `from`..`now` that are no silence of anyone's: the clock's gaps, and the one still
+ * open when no pass has recorded it yet (a `status` right after the machine woke).
+ */
+export function asleepSince(clock: WatchClock | undefined, from: number, now: number): number {
+  if (!clock) return 0;
+  const open: readonly [number, number][] =
+    now - clock.last > WATCH_GAP_MS ? [[clock.last, now]] : [];
+  return [...clock.gaps, ...open].reduce(
+    (sum, [a, b]) => sum + Math.max(0, Math.min(b, now) - Math.max(a, from)),
+    0,
+  );
+}
+
+/**
+ * What the watch keeps of one agent: the ping it made (and the sign of life it began at), the line it
+ * handed over, when it was last seen in a call that the pool holds (`busy`).
+ */
 export interface AgentWatchRecord {
   readonly ping?: { readonly sign: number; readonly at: string };
   readonly line?: { readonly at: number };
+  readonly busy?: number;
 }
 
 /** What is known of a watched agent now (times in ms). */
@@ -101,7 +141,9 @@ export function judgeAgent(
   limits: WatchLimits,
   graceMs: number,
   now: number,
+  asleep: (from: number) => number = () => 0,
 ): AgentVerdict {
+  const silentFor = (from: number): number => now - from - asleep(from);
   if (facts.ended !== undefined) {
     if (facts.taken) return "done";
     if (record?.line?.at === facts.ended) return "line";
@@ -110,8 +152,8 @@ export function judgeAgent(
   if (facts.delivered) return "done";
   // a sign no later than the pinged one is the same silence; a later one ended it
   if (record?.ping && facts.sign <= record.ping.sign)
-    return now - Date.parse(record.ping.at) >= limits.parent * 1000 ? "stalled" : "pinged";
-  return now - facts.sign >= limits.ping * 1000 ? "ping-due" : "quiet";
+    return silentFor(Date.parse(record.ping.at)) >= limits.parent * 1000 ? "stalled" : "pinged";
+  return silentFor(facts.sign) >= limits.ping * 1000 ? "ping-due" : "quiet";
 }
 
 /** Why a session is STALE: since when nothing moved it, for how long, and its state's limit (seconds). */

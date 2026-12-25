@@ -7,6 +7,7 @@ import { EventLog } from "./event-log.js";
 import { ENTRY_WORKFLOW, LEGACY_ENTRY_WORKFLOW, canonicalWorkflowName } from "./entry-alias.js";
 import { parseLedger, taskCostRows, type LedgerEntry } from "./ledger.js";
 import { TRUST_FILE } from "./trust.js";
+import type { WatchClock } from "./stale.js";
 import { hasLiveDetached, keepDetachedResults } from "./detached-result.js";
 
 export const LEDGER_FILE = "ledger.jsonl";
@@ -15,6 +16,8 @@ export const LEDGER_FILE = "ledger.jsonl";
  * enumerates sessions skips them, so a new such file is named here once.
  */
 export const NON_SESSION_FILES: ReadonlySet<string> = new Set([TRUST_FILE]);
+/** Not named `*.json`: every `*.json` of the state directory is read as a session. */
+const WATCH_CLOCK_FILE = "watch-clock";
 /** The ledger lines of the last `LEDGER_RECENT_DAYS` days: the plan pane reads this one, since the plugin API rejects a read of a file over 4 MiB and the ledger is never pruned. */
 export const LEDGER_RECENT_FILE = "ledger-recent.jsonl";
 export const LEDGER_RECENT_DAYS = 30;
@@ -384,6 +387,22 @@ export class Storage {
     } catch {
       return null;
     }
+  }
+
+  /** The watchdog's clock, shared by every server of this state directory; undefined when none or damaged. */
+  public readWatchClock(): WatchClock | undefined {
+    const raw = this.readStateJson(WATCH_CLOCK_FILE) as Partial<WatchClock> | null;
+    return typeof raw?.last === "number" && Array.isArray(raw.gaps)
+      ? { last: raw.last, gaps: raw.gaps }
+      : undefined;
+  }
+
+  public writeWatchClock(clock: WatchClock): void {
+    const fp = path.join(this._stateDir, WATCH_CLOCK_FILE);
+    const tmp = `${fp}.${process.pid}.tmp`;
+    fs.mkdirSync(this._stateDir, { recursive: true });
+    fs.writeFileSync(tmp, JSON.stringify(clock));
+    fs.renameSync(tmp, fp);
   }
 
   public list(): string[] {

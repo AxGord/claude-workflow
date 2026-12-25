@@ -396,6 +396,9 @@ With `agent_ping_after` in the queue header (or `ping_after` on a state), the wa
 each agent linked at a task's step. A silent one is first pinged through its driver, and you hear of
 it only if it stays silent for `agent_parent_after` more. A last line that never reached the driver
 is handed to it, quoted.
+The notice says what the agent did last, a call with no result included (most likely a permission
+prompt). Time the machine slept is no silence, nor is one call that waits for the pool or runs under
+its lease. The plan pane shows each running task's agent silence.
 
 Held task conditions and deadlines are checked every minute, waking the dispatcher or main when
 attention is due. The dispatcher also reports Codex limit waits whose reset is over an hour away.

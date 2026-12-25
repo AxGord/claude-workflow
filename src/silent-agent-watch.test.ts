@@ -9,13 +9,21 @@ import { Executor } from "./executor.js";
 import { handbacksOf } from "./handback.js";
 import { Loader } from "./loader.js";
 import { agentWatchAfter, readQueue } from "./queue.js";
-import { judgeAgent, watchLimits } from "./stale.js";
+import { Pool, type PoolEntry } from "./pool.js";
+import { asleepSince, judgeAgent, tickClock, watchLimits } from "./stale.js";
+import { Storage } from "./storage.js";
+import { buildApp } from "./dashboard.js";
+import { nodeText, paneTree } from "../hooks/pane-view.js";
+import type { AddressInfo } from "node:net";
+import type { QueueView, SessionRow } from "../types/index.js";
 import { InMemoryStorage, cleanupDir, createTestLoader } from "./test-helpers.js";
 import type { StateDefinition } from "./types.js";
 
 // ENG-SILENT-AGENT-WATCH: a linked agent that gave no sign (a permission prompt nobody answers), or whose last line never
 // reached its driver, leaves the step standing for hours. The watchdog pings the driver first, and only an agent still
 // silent after that is the parent's; a lost line is handed to the driver.
+
+vi.mock("claude-code", () => ({ atom: () => ({}), read: () => ({}), update: () => ({}) }));
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const TEMPLATES = path.join(ROOT, "templates");
@@ -74,6 +82,18 @@ const result = (at: number): Row => ({
   timestamp: stamp(at),
   message: { content: [{ type: "tool_result", content: "ok" }] },
 });
+/** A pool.json entry as `wf-run` leaves it; this process is its live `pid`. */
+const entry = (over: Partial<PoolEntry>): PoolEntry => ({
+  id: "w1",
+  pid: process.pid,
+  threads: 4,
+  priority: 0,
+  label: "npm run check",
+  cwd: "/elsewhere",
+  session_id: "",
+  arrived: Date.now(),
+  ...over,
+});
 /** A message another agent sent it. */
 const told = (at: number, text: string): Row => ({
   type: "user",
@@ -114,7 +134,17 @@ async function campaign(opts: Setup = {}) {
   fs.mkdirSync(workflows, { recursive: true });
   fs.writeFileSync(path.join(workflows, "watched.yaml"), WATCHED_WF);
   const storage = new InMemoryStorage();
-  const engine = new Engine(storage, new Loader(TEMPLATES, dir, null), new Executor());
+  const poolDir = path.join(dir, "pool");
+  fs.mkdirSync(poolDir);
+  const engine = new Engine(
+    storage,
+    new Loader(TEMPLATES, dir, null),
+    new Executor(new Pool(poolDir)),
+  );
+  const pool = (key: "waiting" | "leases", ...entries: PoolEntry[]): void => {
+    const state = { waiting: [], leases: [], [key]: entries };
+    fs.writeFileSync(path.join(poolDir, "pool.json"), JSON.stringify(state));
+  };
   // not in `dir`: the loader reads every yaml file there as a workflow
   const queue = path.join(dir, "batch", "queue.yaml");
   fs.mkdirSync(path.dirname(queue));
@@ -153,8 +183,14 @@ async function campaign(opts: Setup = {}) {
     return id;
   };
   const lines = (at: number): string => engine.staleLines(d, true, at).join("\n");
-  /** One watchdog pass at `base + minutes`; true when it owed the dispatcher a new wake. */
-  const pass = async (minutes: number): Promise<boolean> => {
+  /**
+   * One watchdog pass at `base + minutes`, the watchdog having passed every minute up to it; true when it
+   * owed the dispatcher a new wake.
+   */
+  const pass = async (minutes: number, awake = true): Promise<boolean> => {
+    const clock = storage.readWatchClock();
+    if (awake)
+      storage.writeWatchClock({ last: base + (minutes - 1) * MIN, gaps: clock?.gaps ?? [] });
     await storage.update(d, cur => ({
       ...cur!,
       context: { ...cur!.context, [WAKE_OWED_KEY]: "" },
@@ -167,7 +203,22 @@ async function campaign(opts: Setup = {}) {
       .filter(h => h.id.startsWith("NEEDS-PARENT:"))
       .map(h => h.text);
   const watch = (minutes: number) => engine.moduleDispatchPlan(d, base + minutes * MIN).watch;
-  return { dir, wt, queue, storage, engine, d, task, base, link, lines, pass, records, watch };
+  return {
+    dir,
+    wt,
+    queue,
+    storage,
+    engine,
+    d,
+    task,
+    base,
+    link,
+    lines,
+    pass,
+    records,
+    watch,
+    pool,
+  };
 }
 
 describe("a silent linked agent", () => {
@@ -468,5 +519,262 @@ describe("the pure halves of the watch", () => {
     expect(fs.readFileSync(path.join(TEMPLATES, "drivers/dispatch-driver.md"), "utf8")).toContain(
       "`AGENT-PING` / `AGENT-LINE`",
     );
+  });
+});
+
+describe("what a watch notice says the agent did last", () => {
+  it("names a call with no result, its command cut to one line, its age and the likely prompt", async () => {
+    const c = await campaign();
+    const worker = await c.link();
+    write(worker, use(c.base, "Bash", { command: "npm run check\necho second" }));
+    await c.pass(21);
+    const lines = c.lines(c.base + 22 * MIN);
+    expect(lines).toContain(
+      'Its last act: a call with no result for 22m: Bash "npm run check". A call open this long is most likely a permission prompt nobody answered.',
+    );
+    expect(lines).not.toContain("echo second");
+    expect(c.watch(22)[0].text).toContain('Bash "npm run check"');
+    await c.pass(32);
+    expect(c.records()[0]).toContain(
+      'last act: a call with no result for 32m: Bash "npm run check"',
+    );
+  });
+
+  it("names a finished call by when its result came, and calls it no prompt", async () => {
+    const c = await campaign();
+    const worker = await c.link();
+    write(worker, use(c.base, "Read", { file_path: "/a/b.ts" }), result(c.base + MIN));
+    await c.pass(22);
+    const lines = c.lines(c.base + 23 * MIN);
+    expect(lines).toContain('Its last act: 22m ago, the result of Read "/a/b.ts".');
+    expect(lines).not.toContain("permission prompt");
+  });
+
+  it("shows no file body or message, masks what looks like a credential and cuts long commands", () => {
+    const detail = (input: object): string | undefined =>
+      foldTurn([JSON.stringify(use(1000, "X", input))]).open?.detail;
+    expect(detail({ content: "file body", message: "to a peer" })).toBe("");
+    const secret = detail({
+      command:
+        "API_TOKEN=abc123 curl -u me:pw1 -H 'Authorization: Bearer zz99' https://u:pw2@host --password hunter2 ghp_0123456789abcdef",
+    })!;
+    for (const value of ["abc123", "pw1", "zz99", "pw2", "hunter2", "ghp_0123"])
+      expect(secret).not.toContain(value);
+    expect(detail({ command: "x".repeat(500) })).toHaveLength(80);
+  });
+
+  it("keeps the oldest of parallel calls open, and drops one a later reply left behind", () => {
+    const two = {
+      type: "assistant",
+      timestamp: stamp(1000),
+      message: {
+        id: "m1",
+        content: [
+          { type: "tool_use", id: "a", name: "Bash", input: { command: "one" } },
+          { type: "tool_use", id: "b", name: "Bash", input: { command: "two" } },
+        ],
+      },
+    };
+    const back = {
+      type: "user",
+      timestamp: stamp(2000),
+      message: { content: [{ type: "tool_result", tool_use_id: "a" }] },
+    };
+    const open = foldTurn([two, back].map(r => JSON.stringify(r)));
+    expect(open.open?.detail).toBe("two");
+    expect(open.returned?.detail).toBe("one");
+    const later = {
+      type: "assistant",
+      timestamp: stamp(3000),
+      message: { id: "m2", content: [{ type: "text", text: "on" }] },
+    };
+    expect(foldTurn([two, later].map(r => JSON.stringify(r))).open).toBeUndefined();
+  });
+});
+
+describe("silence while the machine slept or no server ran", () => {
+  it("is not counted: a gap between two passes pings nobody, before or after the next pass", async () => {
+    const c = await campaign();
+    const worker = await c.link();
+    write(worker, use(c.base, "Bash"));
+    await c.pass(10);
+    expect(c.lines(c.base + 300 * MIN)).not.toContain("AGENT-PING");
+    expect(await c.pass(300, false)).toBe(false);
+    expect(c.lines(c.base + 300 * MIN)).not.toContain("AGENT-PING");
+    // ten awake minutes before the gap and eleven after it
+    expect(await c.pass(311)).toBe(true);
+    expect(c.lines(c.base + 311 * MIN)).toContain("no new file) for 21m");
+  });
+
+  it("does not make a pinged agent the parent's by the wall clock", async () => {
+    const c = await campaign();
+    const worker = await c.link();
+    write(worker, use(c.base, "Bash"));
+    await c.pass(21);
+    expect(c.lines(c.base + 200 * MIN)).not.toContain("agent-stalled");
+    await c.pass(200, false);
+    expect(c.records()).toEqual([]);
+    await c.pass(211);
+    expect(c.records()[0]).toContain("reason=agent-stalled");
+  });
+
+  it("is recorded as a gap only past the pass interval's margin, and old gaps are dropped", () => {
+    let clock = tickClock(undefined, 0);
+    clock = tickClock(clock, 5 * MIN);
+    expect(clock.gaps).toEqual([]);
+    clock = tickClock(clock, 65 * MIN);
+    expect(clock.gaps).toEqual([[5 * MIN, 65 * MIN]]);
+    expect(asleepSince(clock, 30 * MIN, 66 * MIN)).toBe(35 * MIN);
+    const week = 7 * 24 * 60 * MIN;
+    expect(tickClock(clock, 65 * MIN + week).gaps).toEqual([[65 * MIN, 65 * MIN + week]]);
+  });
+
+  it("is kept in a file of the state directory that is no session", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wf-watch-clock-"));
+    dirs.push(dir);
+    const storage = new Storage(dir);
+    expect(storage.readWatchClock()).toBeUndefined();
+    storage.writeWatchClock({ last: 5, gaps: [[1, 2]] });
+    expect(new Storage(dir).readWatchClock()).toEqual({ last: 5, gaps: [[1, 2]] });
+    expect(storage.list()).toEqual([]);
+  });
+});
+
+describe("one long call that the pool holds", () => {
+  const openCall = async () => {
+    const c = await campaign();
+    const worker = await c.link();
+    write(worker, use(c.base, "Bash", { command: "npm run check" }));
+    return c;
+  };
+  it("is no silence while a waiter of the agent's worktree is queued, and silence counts from its end", async () => {
+    const c = await openCall();
+    c.pool("waiting", entry({ cwd: path.join(c.wt, "sub") }));
+    await c.pass(21);
+    await c.pass(40);
+    expect(c.lines(c.base + 40 * MIN)).not.toContain("AGENT-PING");
+    expect(c.records()).toEqual([]);
+    c.pool("waiting");
+    await c.pass(59);
+    expect(c.lines(c.base + 59 * MIN)).not.toContain("AGENT-PING");
+    await c.pass(60);
+    expect(c.lines(c.base + 60 * MIN)).toContain("AGENT-PING");
+  });
+
+  it("is no silence under a live lease of the session, the engine's own exec lease too", async () => {
+    for (const step of [undefined, "batch-task/work"]) {
+      const c = await openCall();
+      c.pool(
+        "leases",
+        entry({ session_id: c.task, started: Date.now(), ...(step ? { step } : {}) }),
+      );
+      // no wake either: the first pass to see the lease makes no ping it would then have to take back
+      expect(await c.pass(21)).toBe(false);
+      expect(c.lines(c.base + 21 * MIN)).not.toContain("AGENT-PING");
+    }
+  });
+
+  it("is pinged when the pool holds nothing of the session's, or the agent is in no call", async () => {
+    const other = await openCall();
+    other.pool("waiting", entry({ cwd: `${other.wt}-other`, session_id: "someone" }));
+    await other.pass(21);
+    expect(other.lines(other.base + 21 * MIN)).toContain("AGENT-PING");
+
+    const idle = await campaign();
+    const worker = await idle.link();
+    write(worker, use(idle.base, "Bash"), result(idle.base));
+    idle.pool("waiting", entry({ cwd: idle.wt }));
+    await idle.pass(21);
+    expect(idle.lines(idle.base + 21 * MIN)).toContain("AGENT-PING");
+  });
+});
+
+describe("the plan pane's running row", () => {
+  const paneOf = async (c: Awaited<ReturnType<typeof campaign>>, minute: number) => {
+    const { queueView } = (await import("../hooks/plan-pane.tsx")) as unknown as {
+      queueView: (file: string, api: unknown, now: number) => QueueView;
+    };
+    const sign = c.engine.agentSigns(c.queue, c.base + minute * MIN).T1;
+    const now = c.base + minute * MIN;
+    const queue = queueView(
+      c.queue,
+      {
+        batchSize: 1,
+        lines: [
+          {
+            id: "T1",
+            status: "running",
+            exclusive: false,
+            paused: false,
+            ...(sign ? { sign } : {}),
+          },
+        ],
+      },
+      now,
+    );
+    const row: SessionRow = {
+      id: c.task,
+      parent: "",
+      workflow: "batch-task",
+      state: "work",
+      tag: "T1",
+      since: c.base,
+      isWorking: true,
+      agent: DRIVER,
+      visit: 1,
+      recent: [],
+      next: [],
+    };
+    return nodeText(
+      paneTree({
+        snapshot: { at: now, sessions: [row], queue, lands: [], recent: 0, days: {}, error: "" },
+        tab: "plan",
+        expanded: "",
+        folded: [],
+        now,
+        columns: 100,
+        rows: 60,
+        poolCounts: null,
+        pool: null,
+      }),
+    );
+  };
+
+  it("shows the age of the agent's last sign beside the time in the state, marked past the ping limit", async () => {
+    const c = await campaign();
+    const worker = await c.link();
+    write(worker, use(c.base, "Bash"), result(c.base + 2 * MIN));
+    await c.pass(5);
+    const quiet = await paneOf(c, 5);
+    expect(quiet).toContain("work 5m · agent 3m");
+    expect(quiet).not.toContain("⚠");
+    await c.pass(27);
+    expect(await paneOf(c, 27)).toContain("work 27m · ⚠ agent quiet 25m");
+  });
+
+  it("gets the sign from the dashboard's queue answer", async () => {
+    const c = await campaign();
+    const sign = { silentMs: 1000, past: false };
+    const storage = Object.assign(c.storage, { queueFiles: () => [c.queue] });
+    const server = buildApp(
+      storage as unknown as Storage,
+      {} as Loader,
+      undefined,
+      new Pool(path.join(c.dir, "pool")),
+      undefined,
+      () => ({ T1: sign }),
+    ).listen(0, "127.0.0.1");
+    try {
+      await new Promise<void>(resolve => server.once("listening", resolve));
+      const port = (server.address() as AddressInfo).port;
+      const response = await fetch(
+        `http://127.0.0.1:${port}/api/queue?file=${encodeURIComponent(c.queue)}`,
+      );
+      expect(((await response.json()) as { lines: unknown }).lines).toMatchObject([
+        { id: "T1", sign },
+      ]);
+    } finally {
+      server.close();
+    }
   });
 });
