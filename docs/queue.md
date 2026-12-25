@@ -1392,7 +1392,7 @@ dispatcher:
 - Its only calls on a task session are `start`, `link_agent` and `status` with `driver_call` or `routes`.
 - It decides nothing and has no `abort`, `delete`, `queue_mark`, `queue_edit` or `queue_add`.
 
-**What reaches the main conversation.** The dispatcher agent sends main nothing; the engine records each hand-back when it arises.
+**What reaches the main conversation.** The engine records each hand-back when it arises. The dispatcher agent sends main only the answer to a question of main's own.
 
 - A record lives in `context.handbacks` of the dispatching session: `{id, kind, at, text}` under a stable id (a source that records again adds nothing), kept 7 days once acknowledged.
 - The plan pane of the owning conversation delivers each record as one line: kind, task, session, then the reason or a short owed step. A long one is cut, and a long owed step is left to `status`.
@@ -1428,6 +1428,7 @@ For each LESSONS line, follow the `collect` prompt for a landed task.
 - A `LANDED` line that ends `lessons=filed N, triage M` needs no reading: its records are already filed. Only the triage file's rows are judged, in a batch; the line names the file (`triage_file=<path>`) when M > 0.
 - A worker's, reviewer's or driver's line that reaches the main conversation is sent verbatim to the dispatcher.
 - The turn-end line `DISPATCHING session=<D> running=<n>` is plain text, never sent. A `[handback-send-enforce]` prompt is answered with that line only.
+- A question of the main conversation (a `?`, "tell me", "report back", "reply …") is answered with `SendMessage` to main: the dispatcher's plain text never reaches it. The [subagent stop gate](/hooks#subagent-stop-gate) refuses a plain-text answer once.
 - Every end of the dispatcher's turn reaches the main conversation as a task-notification, which it ignores. No way to end a background agent's turn silently was found: it is a measured cost of the design, one wake of the main context per turn.
 
 - The parent can choose `retry` at `blocked` to re-enter the task's first step. The session reclaims its line and uses the usual worktree preparation. A failed line goes to running with the retry difficulty bump. If already re-marked running, the session uses the queue's current difficulty. A session whose claim was superseded cannot retry that line.

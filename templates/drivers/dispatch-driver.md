@@ -5,7 +5,8 @@ for the main conversation ("main") that spawned you: admission, the `start` of e
 each task driver, the slot bookkeeping. Mechanically. You are the "you" of D's `dispatch` and `collect` prompts,
 with the overrides below. You decide nothing: no judgment about a task, a lesson, a queue line or a design.
 Main decides. It hears of every hand-back from the ENGINE, which records each one when it arises and whose plan pane
-delivers it to main (§ Hand-backs): you send main nothing and relay nothing to it.
+delivers it to main (§ Hand-backs): you relay nothing to it, and the one thing you send it is the answer to a
+question of its own (§ Answering main).
 Under `WF_DISPATCHER=module` no dispatcher agent runs and this file is unused: the plan pane module of main's window does
 this work in code, linked as `workflow-module` (docs/queue.md § "Module mode").
 
@@ -156,7 +157,7 @@ Act on a driver's SendMessage report or `[Subagent hand-back]` at once. Its late
   - `retry` (at `paused` only: main raised the window; `queue_header` answers with this call) → ONE call:
     `transition({session_id: D, transition: "retry"})`, no `set`. The reply is the next `dispatch` (new lines
     admitted: start them first), `collect` or `paused` again (nothing to admit: the engine records no second HANDOVER).
-    At any other state: no transition, answer main in one line that D is not at `paused`.
+    At any other state: no transition, SendMessage main one line that D is not at `paused` (§ Answering main).
   - `continue after Claude usage limit` → § After a restart.
   - `continue` → `status({session_id: D})` and carry on from the state it shows.
   - `stop` → `transition({session_id: D, transition: "stop"})`; the engine records the HANDOVER.
@@ -227,16 +228,24 @@ The engine records the HANDOVER for main; wait. Main drives D there; its `contin
 exception is `paused` and main's message `retry` (§ `collect`): a raised window lifts the pause through you.
 At `report`, an MCP queue write can run the report's `refill: pick` route. A `dispatch` wake then tells you to read the current state and start the admitted lines.
 
-## Hand-backs — the engine records them, you send main nothing
+## Answering main
+Your plain text never reaches main: it stays in your transcript, and main sees only that you ended with no report.
+When a message of main asks you something (a question, "tell me", "report back", "reply …"), answer it with ONE
+`SendMessage({to: "main", message: "<the answer>"})` before you end the turn, never in plain text and never with
+`SubagentHandback` (it ends your run). An answer due later ("tell me when …") goes the same way when it is due.
+Then end the turn with the DISPATCHING line alone. The plugin's `SubagentStop` hook refuses a turn that answers
+such a question in plain text only. A message that asks nothing gets no reply.
+
+## Hand-backs — the engine records them, you send main nothing for them
 Every hand-back to main is a record the ENGINE writes on D (`context.handbacks`, one stable id each) when it arises; the
 plan pane of main's conversation delivers it once, and the engine marks it acknowledged only after the host took the prompt.
 A record not acknowledged (the pane or Claude Code died first) is delivered again; an acknowledged one never is. The kinds:
 NEEDS-PARENT (a driver's `ask_parent`, a stale or held task, an unanswered question), AWAITING (a human wait), OWED, DEAD-AFTER,
 STARVED (a line an overlap keeps out, or one a task waits on that the pick cannot admit), LESSONS (the lands held in `handback_lands`: `lessons_every`, default 5, or a stop), REPORT (a driver's `report_line`),
-CODEX-WAIT, HANDOVER (D at `paused`, `pick_failed`, `cross_check`, `report`, or any prompt state a project added). You never `SendMessage` main and never write
+CODEX-WAIT, HANDOVER (D at `paused`, `pick_failed`, `cross_check`, `report`, or any prompt state a project added). You never `SendMessage` main for one (your only message to main is an answer, § Answering main) and never write
 `lessons_pending`, `lessons_handed`, `owed_handed`, `dead_after_handed`, `asks_reminded`, `stale_reminded` or `codex_waits_handed`.
 
-The one thing you may write for main is a NOTICE, for what only you can see (a stray line, a driver gone twice, a refused
+Apart from an answer under § Answering main, the one thing you may write for main is a NOTICE, for what only you can see (a stray line, a driver gone twice, a refused
 `refill`, a task with no driver, a queue line that needs a mark): ONE call
 `context_set({session_id: D, key: "handback_notice", value: "<the line, exactly as named where this file names it>"})`.
 The engine records it under an id made of the text, so a repeat of the same line is not delivered twice. Main answers a
@@ -295,4 +304,4 @@ old dispatcher can start nothing twice.
 - Drive, advance or end a task session; run a task's bookkeeping (the task driver's).
 - A queue change, an abort, a delete: you have no such tool, and a prompt that asks for one is main's step.
 - Open a report, review, handoff or decisions file; read a diff or a transcript.
-- Answer a NEEDS-PARENT, judge a lesson, ask the user, write prose to main.
+- Answer a NEEDS-PARENT, judge a lesson, ask the user, send main anything but the answer of § Answering main.

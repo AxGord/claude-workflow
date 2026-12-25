@@ -1,9 +1,12 @@
 import fs from "node:fs";
 import readline from "node:readline";
+import { replyRefusal } from "./dispatcher-reply.js";
 
 interface StopPayload {
   readonly hook_event_name?: unknown;
   readonly stop_hook_active?: unknown;
+  readonly agent_type?: unknown;
+  readonly last_assistant_message?: unknown;
   readonly agent_transcript_path?: unknown;
   readonly background_tasks?: readonly BackgroundTask[];
 }
@@ -82,13 +85,8 @@ async function ownedShells(
   return [...owned];
 }
 
-async function main(): Promise<void> {
-  const payload = JSON.parse(fs.readFileSync(0, "utf8")) as StopPayload | null;
-  if (payload?.hook_event_name !== "SubagentStop" || payload.stop_hook_active === true) return;
-  const transcript = payload.agent_transcript_path;
-  if (typeof transcript !== "string" || !transcript || !Array.isArray(payload.background_tasks))
-    return;
-
+async function shellRefusal(payload: StopPayload, transcript: string): Promise<string | undefined> {
+  if (!Array.isArray(payload.background_tasks)) return;
   const running = new Map<string, BackgroundTask>();
   for (const task of payload.background_tasks as readonly BackgroundTask[]) {
     if (task?.type === "shell" && task.status === "running" && typeof task.id === "string")
@@ -106,10 +104,24 @@ async function main(): Promise<void> {
       ? `${id} (${JSON.stringify(command.slice(0, 200))})`
       : id;
   });
-  process.stderr.write(
+  return (
     `Your background shell tasks are still running: ${tasks.join(", ")}. ` +
-      "Await them in a foreground call or stop them with TaskStop, then hand back.\n",
+    "Await them in a foreground call or stop them with TaskStop, then hand back."
   );
+}
+
+async function main(): Promise<void> {
+  const payload = JSON.parse(fs.readFileSync(0, "utf8")) as StopPayload | null;
+  if (payload?.hook_event_name !== "SubagentStop" || payload.stop_hook_active === true) return;
+  const transcript = payload.agent_transcript_path;
+  if (typeof transcript !== "string" || !transcript) return;
+  // One retry passes (`stop_hook_active`), so every refusal is said at once.
+  const refusals = [
+    await shellRefusal(payload, transcript),
+    await replyRefusal(payload.agent_type, payload.last_assistant_message, transcript),
+  ].filter(refusal => refusal !== undefined);
+  if (!refusals.length) return;
+  process.stderr.write(`${refusals.join("\n")}\n`);
   process.exitCode = 2;
 }
 

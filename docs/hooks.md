@@ -27,4 +27,11 @@ Claude Code includes every task in the session in `background_tasks`. The hook m
 
 For transcripts without the structured ID, the hook recognizes Bash results that begin with an explicit background start or timeout notice. Foreign tasks, stopped shells, and retries with `stop_hook_active: true` pass.
 
+The same hook holds a [dispatcher agent](/queue) to answering the main conversation by `SendMessage`, because its plain text never reaches it. It refuses a stop when all of these hold:
+
+- The agent is `workflow:dispatcher`, or its last text carries a `DISPATCHING session=` line.
+- Main asked something in this turn: a `?`, "question:", "tell me", "report back" or "reply in/with". Quoted words and workflow wakes do not count.
+- No `SendMessage` to main succeeded since.
+- The last text holds more than the `DISPATCHING` or `WAITING FOR LINK` line.
+
 A passing stop releases the slot under the optional [agent cap](/getting-started#agent-cap-opt-in). Use [`wf-orphans`](/getting-started) for detached worktree processes outside Claude Code's task tracking. Restart Claude Code to load the hook.
