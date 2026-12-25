@@ -14,14 +14,16 @@
 // order is admitted when its model is not `—` (parent-run), it is not `parked`, every `after:` id is
 // done, its `repo:` resolves, and it overlaps neither a running task nor one admitted earlier in the
 // same pick (`touches:` path prefixes on a `/` boundary, compared only between tasks of one repo,
-// where a task without `touches:` overlaps every task; `owner:` equal or a `.`-prefix, across repos;
+// where a task without `touches:` overlaps every task; two entries of one Markdown file that each name a section
+// (`a.md § Heading`, `touches.ts`) overlap only when one section is or holds the other; `owner:` equal or a `.`-prefix, across repos;
 // `exclusive: true` overlaps every task of its own repo; `breaking: true` is admitted only into an empty window and nothing is admitted while it runs).
 // A pending exclusive line that waits only for running lines (or lines admitted earlier in the same pass) of its repo HOLDS the repo: no later line (priority, then file order) of that repo is admitted
 // meanwhile, so the running ones drain and it starts; other repos are not held, and the header's `exclusive_hold: no` turns the hold off. The header's `overlap: files` narrows
 // `touches:` to its FILE entries (a regular file under the task's repo, or a path that does not
 // exist whose last segment holds a `.`): a directory or glob entry is a hint that conflicts with
 // nothing. A shared FILE entry the task's repo merges with `merge=union` (`git check-attr merge`, read once per pick per repo) never conflicts. A pick also counts as a running or
-// awaiting line's claim what its worktree's branch changed outside `touches:` (`measureOutside`, recorded in `outside_touches:`). A bad `overlap:` refuses the pick only; marks and edits still work. `workflow:` names the
+// awaiting line's claim what its worktree's branch changed outside `touches:` (`measureOutside`, recorded in `outside_touches:`;
+// for a Markdown file, the sections its changed lines fall in). A bad `overlap:` refuses the pick only; marks and edits still work. `workflow:` names the
 // task's own workflow, else the header's, else a research default or the dispatcher's default; `difficulty:` (1..10) is what a
 // task workflow's `model_table` maps to model/effort; `kind:` (`bug|feature|research`, absent = feature) is the
 // task's type, reported by the pick; `executor: codex` (the line's, else the header's) runs its table's Codex rows (else the engine's default Codex rows) as Codex. `backlog` tasks are never picked. A write that leaves a pending
@@ -60,6 +62,19 @@ import {
 } from "./queue-hygiene.js";
 import { waitTail } from "./queue-wait.js";
 import { formatSeconds } from "./stale.js";
+import {
+  changedSections,
+  isMarkdown,
+  markdownSections,
+  parseOutside,
+  parseTouch,
+  type Section,
+  sectionsMeet,
+  sectionsNamed,
+  stripParens,
+  type Touch,
+  touchLabel,
+} from "./touches.js";
 import { DIFFICULTY_MAX, TASK_PRIORITY_OFFSETS } from "./types.js";
 import { changeWakeClaim, type WakeAction, type WakeClaim } from "./wake-claim.js";
 
@@ -207,7 +222,9 @@ export interface QueueLine {
   readonly paused: boolean;
   readonly text: string;
   readonly notes: readonly QueueNote[];
-  /** `outside_touches:`: files the line's branch changed outside its `touches:` (`measureOutside`); kept as a list, a path may hold a space or a paren. */
+  /** `touches:` as the list the file holds (`meta.touches` joins it): a section's heading may hold a comma. Absent for a string value. */
+  readonly touchList?: readonly string[];
+  /** `outside_touches:`: files (of a Markdown file, the sections) the line's branch changed outside its `touches:` (`measureOutside`); kept as a list, a path may hold a space or a paren. */
   readonly outside?: readonly string[];
   /**Task keys this server does not know (written by newer code): kept on write, inert for the pick. */
   readonly unknownKeys: readonly string[];
@@ -329,15 +346,6 @@ export function unknownKeyNotice(id: string, keys: readonly string[]): string {
   return `unknown key${keys.length > 1 ? "s" : ""} ${keys.join(", ")} on ${id}: ignored by this server`;
 }
 
-function stripParens(s: string): string {
-  let prev: string;
-  do {
-    prev = s;
-    s = s.replace(/\([^()]*\)/g, " ");
-  } while (s !== prev);
-  return s;
-}
-
 /** A YAML value as text: a scalar as written, anything else as JSON. */
 const str = (v: unknown): string =>
   typeof v === "string" || typeof v === "number" || typeof v === "boolean" || v === null
@@ -428,6 +436,7 @@ function parseTask(raw: unknown, index: number, file: string): QueueLine {
     notes: parseNotes(o.notes, `${at} (${id})`),
     unknownKeys,
     ...(humanWait ? { humanWait } : {}),
+    ...(Array.isArray(o.touches) ? { touchList: o.touches.map(str) } : {}),
     ...(outside.length > 0 ? { outside } : {}),
   };
 }
@@ -567,15 +576,19 @@ export function parseQueue(
   };
 }
 
-function touchesOf(line: QueueLine): string[] | null {
+function touchesOf(line: QueueLine): Touch[] | null {
   const v = line.meta.touches;
   if (v === undefined) return null; // overlaps everything
-  return stripParens(v)
-    .split(",")
-    .map(p => p.trim().split(/\s+/)[0] ?? "")
-    .map(p => p.replace(/^\.\//, "").replace(/\/+$/, ""))
-    .filter(p => p !== "" && p !== "—" && p !== "-");
+  // a list item naming a section is one entry whatever its heading holds; any other text splits on its commas
+  const entries =
+    line.touchList?.flatMap(e => (e.includes("§") ? [e] : splitList(e))) ?? splitList(v);
+  return entries.flatMap(e => parseTouch(e) ?? []);
 }
+
+/** The paths of a line's `touches:` entries, each once. */
+const touchPaths = (line: QueueLine): string[] => [
+  ...new Set((touchesOf(line) ?? []).map(t => t.path)),
+];
 
 /** The line's `difficulty:`: undefined when absent or `-`/`—`; null when it is not 1..10. */
 function difficultyOf(line: QueueLine): number | undefined | null {
@@ -888,7 +901,7 @@ function ignoredByRepo(
     const repo = resolveRepo(queue, l);
     if (repo === null) continue;
     const set = want.get(repo) ?? new Set<string>();
-    for (const t of touchesOf(l) ?? []) if (!isGlob(t) && insideRepo(repo, t)) set.add(t);
+    for (const t of touchPaths(l)) if (!isGlob(t) && insideRepo(repo, t)) set.add(t);
     want.set(repo, set);
   }
   return new Map([...want].map(([repo, set]) => [repo, gitIgnoredSet(repo, [...set], stalled)]));
@@ -935,7 +948,7 @@ function unionMergedByRepo(queue: Queue, stalled?: Set<string>): Map<string, Rea
     const key = repoKey(resolveRepo(queue, l));
     if (key === null) continue;
     const seen = shared.get(key) ?? new Map<string, number>();
-    for (const t of new Set(touchesOf(l) ?? []))
+    for (const t of touchPaths(l))
       if (!isGlob(t) && insideRepo(key, t)) seen.set(t, (seen.get(t) ?? 0) + 1);
     shared.set(key, seen);
   }
@@ -950,7 +963,7 @@ function unionMergedByRepo(queue: Queue, stalled?: Set<string>): Map<string, Rea
 
 /** The first `touches:` entry of a line that its repo's ignored set holds, or null. */
 function ignoredTouch(line: QueueLine, ignored: ReadonlySet<string> | undefined): string | null {
-  return (touchesOf(line) ?? []).find(t => ignored?.has(t) === true) ?? null;
+  return touchPaths(line).find(t => ignored?.has(t) === true) ?? null;
 }
 
 /** Warnings for a line's `touches:` entries: git-ignored (the line runs in the parent), or a file whose directory is missing. */
@@ -967,13 +980,21 @@ function touchesWarnings(queue: Queue, line: QueueLine): string[] {
     out.push(
       `touches ${ign} is git-ignored in ${repo}: the picker treats ${line.id} as parent-run`,
     );
-  for (const t of touchesOf(line) ?? []) {
+  for (const t of touchPaths(line)) {
     if (queue.overlap === "files" && !/[*?[\]{}]/.test(t) && !isFileEntry(t, repo))
       out.push(
         `${t} is a directory: under overlap: files it conflicts with nothing — name the files`,
       );
   }
   for (const t of touchesOf(line) ?? []) {
+    if (t.sectionIgnored === true)
+      out.push(
+        `touches ${t.path}: only a Markdown file has sections, so the whole file is claimed`,
+      );
+    else if (headingSections(t, repo)?.length === 0)
+      out.push(`touches ${touchLabel(t)}: ${noHeading(t)}`);
+  }
+  for (const t of touchPaths(line)) {
     if (/[*?[\]{}]/.test(t) || !(t.split("/").pop() ?? "").includes(".")) continue;
     const dir = path.dirname(path.resolve(repo, t));
     let isDir = false;
@@ -1036,6 +1057,31 @@ function gitRead(
   return { out: ok ? (r.stdout ?? "").split("\0").filter(x => x !== "") : null, timedOut };
 }
 
+/** The sections of `file` as `repo`'s HEAD holds it (as the working tree does when HEAD has none); null when neither reads. */
+function baseSections(repo: string | null, file: string): Section[] | null {
+  if (repo === null) return null;
+  return once(`sections\0${repo}\0${file}`, () => {
+    const r = gitRead(repo, ["show", `HEAD:./${file}`]);
+    if (r.out !== null) return markdownSections(r.out.join(""));
+    if (r.timedOut) return null;
+    try {
+      return markdownSections(fs.readFileSync(path.resolve(repo, file), "utf8"));
+    } catch {
+      return null; // no such file (yet)
+    }
+  });
+}
+
+/** What an entry's heading names in its file: undefined for an entry with no section, empty when the heading is not found. */
+function headingSections(t: Touch, repo: string | null): Section[] | undefined {
+  if (t.heading === undefined) return undefined;
+  return sectionsNamed(baseSections(repo, t.path) ?? [], t.heading);
+}
+
+/** Why an entry whose heading is not found claims its whole file. */
+const noHeading = (t: Touch): string =>
+  `no heading "${t.heading}" in ${t.path}, so the entry counts as the whole file`;
+
 /** The `wt` / `worktree` a session's context names, or undefined. */
 function sessionTree(session: string | undefined): string | undefined {
   if (!session) return undefined;
@@ -1076,9 +1122,66 @@ interface OutsideTouches {
 }
 
 /**
+ * What `tree` changed of the Markdown file `file` since `base` outside the sections `declared` names, as
+ * `outside_touches:` entries: the section of each changed line, else the whole file (new, deleted, or a line
+ * under no heading). Nothing when a declared heading is not found on the repo's HEAD: that entry is the whole file.
+ */
+function outsideSections(
+  repo: string,
+  tree: string,
+  base: string,
+  file: string,
+  declared: readonly Touch[],
+): { entries: string[]; timedOut: boolean } {
+  const whole = { entries: [file], timedOut: false };
+  const sections = declared.map(t => headingSections(t, repo) ?? []);
+  if (sections.some(s => s.length === 0)) return { entries: [], timedOut: false };
+  if (!fs.existsSync(path.join(tree, file))) return whole;
+  const flags = ["-U0", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv"];
+  const diff = gitRead(tree, ["diff", base, ...flags, "--", `:(top,literal)${file}`]);
+  const was = gitRead(tree, ["show", `${base}:${file}`]);
+  if (diff.timedOut || was.timedOut) return { entries: [], timedOut: true };
+  if (diff.out === null || was.out === null) return whole;
+  const before = markdownSections(was.out.join(""));
+  const changed = changedSections(before, diff.out.join(""));
+  if (changed === null) return whole;
+  const own = declared.flatMap(t => sectionsNamed(before, t.heading ?? ""));
+  const outside = changed.filter(c => !own.some(o => o.start <= c.start && c.end <= o.end));
+  const entries = outside.map(c => touchLabel({ path: file, heading: c.title }));
+  return { entries: [...new Set(entries)], timedOut: false };
+}
+
+/** `changed` files of `tree` as `outside_touches:` entries, a Markdown file by its sections; null when git did not answer. */
+function sectioned(
+  repo: string,
+  tree: string,
+  head: string,
+  changed: readonly string[],
+  declared: readonly Touch[],
+): string[] | null {
+  if (!changed.some(isMarkdown)) return [...changed];
+  const merge = gitRead(tree, ["merge-base", head, "HEAD"]);
+  const base = merge.out?.join("").trim();
+  if (base === undefined) return merge.timedOut ? null : [...changed];
+  const out: string[] = [];
+  for (const f of changed) {
+    if (!isMarkdown(f)) {
+      out.push(f);
+      continue;
+    }
+    const own = declared.filter(t => t.path === f && t.heading !== undefined);
+    const found = outsideSections(repo, tree, base, f, own);
+    if (found.timedOut) return null;
+    out.push(...found.entries);
+  }
+  return out;
+}
+
+/**
  * Per claim-holding line with a worktree, the files changed since its merge base with the repo's HEAD (committed,
- * uncommitted, untracked and not ignored) that no `touches:` entry names or covers, less the `merge=union` ones.
- * Synchronous bounded git reads: call it OUTSIDE the queue lock.
+ * uncommitted, untracked and not ignored) that no `touches:` entry names or covers, less the `merge=union` ones;
+ * of a Markdown file, the changed sections (`outsideSections`). Synchronous bounded git reads: call it OUTSIDE
+ * the queue lock.
  */
 function measureOutside(queue: Queue): OutsideTouches {
   const files = new Map<string, readonly string[]>();
@@ -1107,13 +1210,23 @@ function measureOutside(queue: Queue): OutsideTouches {
       continue;
     }
     const outside = [...new Set([...diff.out, ...untracked.out])]
-      .filter(f => !declared.some(t => f === t || f.startsWith(`${t}/`)))
+      .filter(
+        f =>
+          !declared.some(
+            t => t.heading === undefined && (f === t.path || f.startsWith(`${t.path}/`)),
+          ),
+      )
       .sort();
     const union = gitUnionSet(repo, outside);
-    files.set(
-      l.id,
+    const entries = sectioned(
+      repo,
+      tree,
+      head,
       outside.filter(f => !union.has(f)),
+      declared,
     );
+    if (entries === null) stalled.push({ id: l.id, tree });
+    else files.set(l.id, entries);
   }
   return { files, stalled };
 }
@@ -1142,12 +1255,11 @@ function applyOutside(e: Editable, was: Queue, next: Queue): boolean {
     const node = taskNode(e, l);
     if (now.length === 0) node.delete("outside_touches");
     else setOrdered(e, node, "outside_touches", e.doc.createNode(now, { flow: true }));
-    const noted = new Set(
-      l.notes
-        .filter(n => n.from === "engine" && n.text.startsWith(OUTSIDE_NOTE))
-        .flatMap(n => n.text.slice(OUTSIDE_NOTE.length).split(", ")),
-    );
-    const fresh = now.filter(f => !noted.has(f));
+    const noted = l.notes
+      .filter(n => n.from === "engine" && n.text.startsWith(OUTSIDE_NOTE))
+      .map(n => `, ${n.text.slice(OUTSIDE_NOTE.length)}, `);
+    // matched whole between the separators: a heading may itself hold a comma
+    const fresh = now.filter(f => !noted.some(n => n.includes(`, ${f}, `)));
     if (fresh.length > 0) addNote(e, node, `${OUTSIDE_NOTE}${fresh.join(", ")}`, "engine");
   }
   return changed;
@@ -1175,9 +1287,9 @@ function conflict(
     const tb = touchesOf(b);
     if (ta === null || tb === null) return { reason: "no touches:" };
     // what a claim's branch changed outside its `touches:` is its claim too; those are files by construction
-    const claimed = (l: QueueLine, declared: string[], repo: string | null): string[] => [
-      ...(mode === "files" ? declared.filter(p => isFileEntry(p, repo)) : declared),
-      ...(holdsClaim(l) ? (l.outside ?? []) : []),
+    const claimed = (l: QueueLine, declared: Touch[], repo: string | null): Touch[] => [
+      ...(mode === "files" ? declared.filter(t => isFileEntry(t.path, repo)) : declared),
+      ...(holdsClaim(l) ? (l.outside ?? []).map(parseOutside) : []),
     ];
     const fa = claimed(a, ta, repoA);
     const fb = claimed(b, tb, repoB);
@@ -1185,10 +1297,24 @@ function conflict(
     const isMerged = (p: string): boolean => merged?.has(p) === true;
     for (const x of fa)
       for (const y of fb)
-        if (pathOverlap(x, y)) {
-          // two claims on the same file the repo merges with `merge=union` never conflict a land: skipped, and named in the pick's explain; a directory claim over it still conflicts
-          if (x === y && isMerged(x)) skipped.add(x);
-          else return { reason: `touches ${x} ~ ${y}`, touch: x };
+        if (pathOverlap(x.path, y.path)) {
+          const sx = headingSections(x, repoA);
+          const sy = headingSections(y, repoB);
+          if (x.path === y.path) {
+            // two sections of one file that neither is nor holds the other
+            if (sx?.length && sy?.length && !sectionsMeet(sx, sy)) continue;
+            // two claims on the same file the repo merges with `merge=union` never conflict a land: skipped, and named in the pick's explain; a directory claim over it still conflicts
+            if (isMerged(x.path)) {
+              skipped.add(x.path);
+              continue;
+            }
+          }
+          const unknown = [...(sx?.length === 0 ? [x] : []), ...(sy?.length === 0 ? [y] : [])];
+          const why = [...new Set(unknown.map(noHeading))].map(n => `; ${n}`).join("");
+          return {
+            reason: `touches ${touchLabel(x)} ~ ${touchLabel(y)}${why}`,
+            touch: touchLabel(x),
+          };
         }
   }
   const oa = ownerOf(a);
@@ -1681,6 +1807,10 @@ const isStarvable = (l: QueueLine): boolean => {
  * The window is not asked (a line that overlaps cannot use a free slot either); a paused queue starves nothing.
  */
 function overlapBlocked(queue: Queue, lines: readonly QueueLine[]): Map<string, string> {
+  return withPlanReads(() => blockedByClaims(queue, lines));
+}
+
+function blockedByClaims(queue: Queue, lines: readonly QueueLine[]): Map<string, string> {
   const out = new Map<string, string>();
   if (lines.length === 0 || (queue.batchSize === 0 && queue.reserveSlots === 0)) return out;
   const taken = queue.lines.filter(l => l.status === "running" || l.status === "awaiting");

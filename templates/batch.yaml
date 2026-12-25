@@ -107,7 +107,10 @@ states:
            `model: —` = a task the parent does itself (never admitted).
          - `touches:` — the paths (prefixes) the task edits. Two tasks of one
            repo whose paths overlap never run together; a task WITHOUT
-           `touches:` runs alone in its repo. With `overlap: files` in the
+           `touches:` runs alone in its repo. An entry may name one section of
+           a long Markdown file, `docs/testing.md § The slice gate` (heading
+           text): two sections of one file overlap only when one is or holds
+           the other. With `overlap: files` in the
            header only FILE entries (an existing file, or a new path like
            `src/x/Foo.hx`) conflict, on the same file; a directory or glob
            entry is a hint. `owner:` — one

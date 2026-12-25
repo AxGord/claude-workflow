@@ -113,6 +113,28 @@ A line that an overlap keeps out of every pick can wait for good, above all behi
 - Dispatcher mode: `collect` shows the lines, and the engine records one `STARVED task=…` hand-back per episode. The watchdog times the line even when no pick runs.
 - An undelivered record is retired when the line is admitted, unblocked or no longer waited on.
 
+**Sections of a Markdown file**
+
+A `touches:` entry may name a section of a `.md`, `.markdown` or `.mdx` file, so two lines that edit different parts of one long document run together:
+
+```yaml
+touches: ["docs/testing.md § The slice gate", src/engine]
+```
+
+- The text after `§` is a heading of any level. Backticks do not count.
+- A section runs from its heading to the next heading of the same or a higher level. Headings are ATX (`## T`) or setext; front matter, code fences and HTML comments hold none.
+- Two entries of one file overlap when either names the whole file, or their sections are the same or one holds the other. A title the file repeats names every such section.
+- Headings are read from the file at the repo's HEAD (from the working tree when HEAD has no such file).
+- A heading that is not found counts as the whole file. The refusal in `--explain` says so, and `queue_add` / `queue_edit` warn.
+- Give `queue_add` a list. A comma inside one string splits it, and in a hand-written flow list quote the entry.
+- A section of any other file is ignored with a warning: the whole file is claimed.
+
+A branch's changes outside `touches:` are claimed the same way:
+
+- Each changed line belongs to the deepest section that holds it in the merge base; added lines belong to the section of the line they follow. `outside_touches:` records `<file> § <heading>`.
+- A line with a declared section of the file records only the changed sections outside it. A declared heading that is not found covers the whole file.
+- The whole file is recorded when a changed line stands under no heading, or the file is new or deleted.
+
 **Keep the file out of git**
 
 Keep the queue file untracked and ignored (e.g. `.claude/batch/` in `.gitignore`): a tracked queue is dirtied by the first pick, and `batch-task`'s land refuses a dirty tree (exit 3).
@@ -172,6 +194,7 @@ A pick fills the window (`batch_size` minus the running tasks) in `priority:` or
 - have every `after:` id done (an id-like token that names no task, or prose beside the ids, is a condition for a human: never admitted);
 - overlap no running and no just-admitted task:
   - `touches:` paths overlap when one is a prefix of the other on a `/` boundary. They are compared only between tasks whose `repo:` resolves to the same repository, where a task WITHOUT `touches:` overlaps every task (it runs alone in its repo);
+  - two entries that each name a section of one Markdown file (`docs/testing.md § The slice gate`) overlap only when one section is or holds the other (§ Sections of a Markdown file);
   - `owner:` names overlap when equal or one is a `.`-prefix, across repos too;
   - `exclusive: true` overlaps every task of its own repo (a mass move, a rename, a tree reformat); another repo is unaffected;
   - the exclusive hold:
@@ -190,6 +213,7 @@ A pick fills the window (`batch_size` minus the running tasks) in `priority:` or
     - Any other value refuses the pick (exit 2) while marks, edits and `queue_header` still work;
   - edits outside `touches:`: a file that a running or awaiting line's branch changed, and no `touches:` entry names or covers as a directory, counts in the overlap as that line's own, under either `overlap:` mode:
     - changed means committed since the merge base with the repo's HEAD, uncommitted, or untracked and not ignored; each pick reads it;
+    - a Markdown file counts by the sections its changed lines fall in, not whole (§ Sections of a Markdown file);
     - the tree is the linked worktree the line's session names (`wt` / `worktree`), else `<repo>/../.wt/<repo-name>/<ID>`; a line working in the main checkout is not read;
     - `touches:` is never narrowed or rewritten and the running line is never stopped; `merge=union` files stay out;
     - the engine records the files in `outside_touches:` (refused as input) and notes `edits outside touches: <files>` once per file;

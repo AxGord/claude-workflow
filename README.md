@@ -206,6 +206,9 @@ An `urgent` or `high` line that a `touches:` overlap keeps out past `starved_aft
 default 60), and a line a running task waits on that the pick cannot admit, raise a `STARVED` line.
 A file a running line's branch changed outside its `touches:` counts in the overlap as that line's own
 (`outside_touches:`, one note per file, a warning in the pick's reply).
+A `touches:` entry may name a Markdown section (`docs/testing.md § The slice gate`): two sections of one file
+overlap only when one is or holds the other, and a branch's Markdown edits count by section
+([Sections of a Markdown file](docs/queue.md)).
 A blocked task can retry in the same session and follow the usual worktree preparation.
 While a newer session owns a running queue line, closing the earlier session leaves the line
 running and records which session owns it.
