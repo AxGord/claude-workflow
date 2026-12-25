@@ -21,7 +21,7 @@
 //     --defer-wake [--conversation ID] commits the window only; --window-wake processes its recorded dispatcher wake.
 //     --window-wake recover ID CONVERSATION assigns and claims an unowned dispatcher-start wake.
 //     --window-wake authorize ID TOKEN CONVERSATION prints start instructions at turn entry if still valid.
-//   wf-queue <q> --header-set archive_after_days=N | lessons_every=N | reserve_slots=N | exclusive_hold=yes|no | overlap=paths|files | base=/repo=sha[,/repo2=sha2] | review_base=/repo=sha[,/repo2=sha2] | land_test=CMD | record_file=FILE | land_branch=BRANCH | land_mode=linear|merge | merge_driver=NAME=CMD | sync_build=CMD [--reason TEXT]   queue_header (a header key: N ≥ 1 / yes|no / a mode / a list / one line, `key=` removes; any other key refused; --reason is echoed, not written)
+//   wf-queue <q> --header-set archive_after_days=N | lessons_every=N | reserve_slots=N | exclusive_hold=yes|no | overlap=paths|files | base=/repo=sha[,/repo2=sha2] | review_base=/repo=sha[,/repo2=sha2] | land_test=CMD | record_file=FILE | land_branch=BRANCH | land_mode=linear|merge | merge_driver=NAME=CMD | record_merge=NAME[,NAME2] | sync_build=CMD [--reason TEXT]   queue_header (a header key: N ≥ 1 / yes|no / a mode / a list / one line, `key=` removes; any other key refused; --reason is echoed, not written)
 //     A reserve_slots raise that makes an answered wait or an urgent line admissible wakes as a grown window does; it takes --defer-wake [--conversation ID] too.
 //   wf-queue <q> --archive --older-than <days> [--include-unended] [--dry-run]   the manual archive (done/failed/dropped lines → <q>.archive.yaml); a pick does it by the header's archive_after_days
 //   wf-queue <q> --restore <ID>   one archived line back into the queue (CLI only, no MCP tool)
@@ -83,7 +83,7 @@ import {
 
 const USAGE =
   "usage: wf-queue [<queue.yaml>|--queue NAME] [--dry-run] [--explain|--explain-all] | --done|--failed|--release|--running|--promote|--shelve|--drop <ID> [--retry] [--force REASON] [--if-running] [--note TEXT] [--from WHO] | --header <key> | --gate <ID> | --path" +
-  ' | --add <YAML-MAPPING> [--after ID|--before ID] | --add-batch <FILE|-> [--after ID|--before ID] [--split ID] | --edit <ID> [--set key=value]… [--append-note TEXT] [--from WHO] | --lessons <ID> --records FILE… [--triage FILE] [--repo DIR] [--workflow NAME] | --lessons-take [--triage FILE] | --batch-size <N> --reason TEXT [--until "<ID> done"] [--defer-wake [--conversation ID]] | --window-wake [claim|recover ID CONVERSATION | prepare|release|confirm ID TOKEN | authorize ID TOKEN CONVERSATION] | --header-set archive_after_days=N|lessons_every=N|reserve_slots=N|exclusive_hold=yes|no|overlap=paths|files|base=/repo=sha[,…]|review_base=/repo=sha[,…]|land_test=CMD|record_file=FILE|land_branch=B|land_mode=linear|merge|merge_driver=NAME=CMD|sync_build=CMD [--reason TEXT] [reserve_slots: --defer-wake [--conversation ID]] | --archive --older-than <days> [--include-unended] [--dry-run] | --restore <ID>' +
+  ' | --add <YAML-MAPPING> [--after ID|--before ID] | --add-batch <FILE|-> [--after ID|--before ID] [--split ID] | --edit <ID> [--set key=value]… [--append-note TEXT] [--from WHO] | --lessons <ID> --records FILE… [--triage FILE] [--repo DIR] [--workflow NAME] | --lessons-take [--triage FILE] | --batch-size <N> --reason TEXT [--until "<ID> done"] [--defer-wake [--conversation ID]] | --window-wake [claim|recover ID CONVERSATION | prepare|release|confirm ID TOKEN | authorize ID TOKEN CONVERSATION] | --header-set archive_after_days=N|lessons_every=N|reserve_slots=N|exclusive_hold=yes|no|overlap=paths|files|base=/repo=sha[,…]|review_base=/repo=sha[,…]|land_test=CMD|record_file=FILE|land_branch=B|land_mode=linear|merge|merge_driver=NAME=CMD|record_merge=NAME[,…]|sync_build=CMD [--reason TEXT] [reserve_slots: --defer-wake [--conversation ID]] | --archive --older-than <days> [--include-unended] [--dry-run] | --restore <ID>' +
   " | --convert <old.md|config.json> [--into FILE.yaml] [--status S] [--dry-run]";
 
 /** `--flag value` pairs after an op; a flag outside `allowed`, a missing value, or a repeat of a non-list flag is a usage error. */
@@ -523,9 +523,9 @@ async function main(args: string[]): Promise<number> {
       throw new QueueError(
         `--header-set ${key}: a whole number ${key === "reserve_slots" ? "≥ 0" : "≥ 1"}, or empty to remove`,
       );
-    // `base` and `review_base` are lists: their entries are comma separated.
+    // `base`, `review_base` and `record_merge` are lists: their entries are comma separated.
     const value =
-      key === "base" || key === "review_base"
+      key === "base" || key === "review_base" || key === "record_merge"
         ? raw.split(",")
         : numeric && (key === "lessons_every" ? /^[1-9]\d*$/.test(raw) : /^\d+$/.test(raw))
           ? Number(raw)

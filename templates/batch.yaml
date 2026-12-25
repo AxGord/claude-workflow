@@ -110,7 +110,11 @@ states:
            `touches:` runs alone in its repo. An entry may name one section of
            a long Markdown file, `docs/testing.md § The slice gate` (heading
            text): two sections of one file overlap only when one is or holds
-           the other. With `overlap: files` in the
+           the other. In a repo whose JSON merges by record (header
+           `record_merge:`), an entry may name one record,
+           `apq.json § lint.rules.max-parameters` or `arms.json § arms[name=X]`:
+           name it when the task edits only that record, since a bare entry
+           claims the whole file. With `overlap: files` in the
            header only FILE entries (an existing file, or a new path like
            `src/x/Foo.hx`) conflict, on the same file; a directory or glob
            entry is a hint. `owner:` — one

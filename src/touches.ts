@@ -1,14 +1,22 @@
-// A queue line's `touches:` entry, and the Markdown section it may name: `docs/testing.md § The slice gate`.
-// Pure: the queue reads the files and git, this module reads entries, headings and diff hunks.
+// A queue line's `touches:` entry, and the part of a file it may name: a Markdown section
+// (`docs/testing.md § The slice gate`) or a JSON record (`apq.json § lint.rules.max-parameters`).
+// Pure: the queue reads the files and git, this module reads entries, headings, diff hunks and parsed documents.
 //
 // The section split: a heading is an ATX (`## T`) or setext (`T` over `===` / `---`) one outside front matter,
 // code fences and HTML comments, and its section runs to the next heading of the same or a higher level.
+//
+// The record split: a key path of object members (`a.b`, `\.` a dot in a key) and array elements, an element named
+// by its first member (`arms[name=M-X]`), as a record merge keys them. An array with an element that cannot be
+// named so, or two named alike, is one record.
+import { isDeepStrictEqual } from "node:util";
 
 export interface Touch {
   readonly path: string;
   /** The Markdown heading the entry claims; absent = the whole file or directory. */
   readonly heading?: string;
-  /** The entry named a section of a file that is no Markdown one: the whole file is claimed. */
+  /** The JSON record the entry claims; counts only where the repo merges the file record by record, else the whole file. */
+  readonly record?: string;
+  /** The entry named a section of a file that is no Markdown or JSON one: the whole file is claimed. */
   readonly sectionIgnored?: true;
 }
 
@@ -22,6 +30,7 @@ export interface Section {
 
 const MARKDOWN_RE = /\.(?:md|markdown|mdx)$/i;
 export const isMarkdown = (file: string): boolean => MARKDOWN_RE.test(file);
+export const isJson = (file: string): boolean => /\.json$/i.test(file);
 
 export function stripParens(s: string): string {
   let prev: string;
@@ -53,20 +62,183 @@ export function parseTouch(entry: string): Touch | null {
   if (file === "" || file === "—" || file === "-") return null;
   const heading = at < 0 ? "" : entry.slice(at + 1).trim();
   if (heading === "") return { path: file };
-  return isMarkdown(file) ? { path: file, heading } : { path: file, sectionIgnored: true };
+  if (isMarkdown(file)) return { path: file, heading };
+  if (!isJson(file)) return { path: file, sectionIgnored: true };
+  // a trailing `(…)` note and backticks around the path are prose
+  const record = heading.replace(/\s+\([^()]*\)$/, "").replace(/^`(.*)`$/, "$1");
+  return { path: file, record };
 }
 
-/** An `outside_touches:` entry, as the engine wrote it: a path, which may hold spaces, or `<file>.md § <heading>`. */
+/** An `outside_touches:` entry, as the engine wrote it: a path, which may hold spaces, or `<file> § <heading or record>`. */
 export function parseOutside(entry: string): Touch {
   const at = entry.indexOf(" § ");
   const file = entry.slice(0, at);
-  return at > 0 && isMarkdown(file)
-    ? { path: file, heading: entry.slice(at + 3) }
-    : { path: entry };
+  if (at > 0 && isMarkdown(file)) return { path: file, heading: entry.slice(at + 3) };
+  if (at > 0 && isJson(file)) return { path: file, record: entry.slice(at + 3) };
+  return { path: entry };
 }
 
-export const touchLabel = (t: Touch): string =>
-  t.heading === undefined ? t.path : `${t.path} § ${t.heading}`;
+export const touchLabel = (t: Touch): string => {
+  const part = t.heading ?? t.record;
+  return part === undefined ? t.path : `${t.path} § ${part}`;
+};
+
+/** One step down a JSON document: an object's member, or an array's element named by its first member. */
+export type Step = { readonly key: string } | { readonly field: string; readonly value: string };
+export type RecordPath = readonly Step[];
+
+const ELEMENT_RE = /^\[([^=[\]]+)=("(?:[^"\\]|\\.)*"|[^\]]*)\]/;
+
+/** `a.b[name=x].c` as steps; null when the text is no key path. */
+export function parseRecord(text: string): RecordPath | null {
+  const steps: Step[] = [];
+  let i = 0;
+  while (i < text.length) {
+    if (text[i] === "[") {
+      const m = ELEMENT_RE.exec(text.slice(i));
+      if (m === null) return null;
+      let value = m[2] ?? "";
+      if (value.startsWith('"')) {
+        try {
+          value = String(JSON.parse(value));
+        } catch {
+          return null;
+        }
+      }
+      steps.push({ field: m[1] ?? "", value });
+      i += m[0].length;
+    } else {
+      let key = "";
+      for (; i < text.length && text[i] !== "." && text[i] !== "["; i++)
+        key += text[i] === "\\" && i + 1 < text.length ? text[++i] : text[i];
+      if (key === "") return null;
+      steps.push({ key });
+    }
+    if (text[i] === ".") {
+      i++;
+      if (i >= text.length) return null;
+    } else if (i < text.length && text[i] !== "[") return null;
+  }
+  return steps.length === 0 ? null : steps;
+}
+
+/** The text `parseRecord` reads back as `record`. */
+export function formatRecord(record: RecordPath): string {
+  return record
+    .map((s, i) => {
+      if ("key" in s) return `${i === 0 ? "" : "."}${s.key.replace(/[\\.[]/g, "\\$&")}`;
+      const quoted = s.value !== s.value.trim() || /[\]"]/.test(s.value);
+      return `[${s.field}=${quoted ? JSON.stringify(s.value) : s.value}]`;
+    })
+    .join("");
+}
+
+const sameStep = (a: Step, b: Step): boolean =>
+  "key" in a
+    ? "key" in b && a.key === b.key
+    : "field" in b && a.field === b.field && a.value === b.value;
+
+/** Whether `a` is `b` or holds it. */
+export const recordHolds = (a: RecordPath, b: RecordPath): boolean =>
+  a.length <= b.length && a.every((s, i) => sameStep(s, b[i]));
+
+/** Whether two records are one, or one lies in the other. */
+export const recordsMeet = (a: RecordPath, b: RecordPath): boolean =>
+  recordHolds(a, b) || recordHolds(b, a);
+
+const isObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** An element's name: its first member, when that holds a string, number or boolean. */
+function elementStep(element: unknown): Step | null {
+  const first = isObject(element) ? Object.entries(element)[0] : undefined;
+  if (first === undefined) return null;
+  const [field, value] = first;
+  const scalar = ["string", "number", "boolean"].includes(typeof value);
+  return scalar ? { field, value: String(value) } : null;
+}
+
+/** An array's elements by name; null when one has none, or two share one. */
+function namedElements(list: readonly unknown[]): Map<string, [Step, unknown]> | null {
+  const out = new Map<string, [Step, unknown]>();
+  for (const element of list) {
+    const step = elementStep(element);
+    if (step === null) return null;
+    const name = formatRecord([step]);
+    if (out.has(name)) return null;
+    out.set(name, [step, element]);
+  }
+  return out;
+}
+
+/**
+ * Where `record` stands in `doc`: `there`, `new` (its parent is there and takes it), or null (no parent to add to,
+ * so the path names nothing).
+ */
+export function recordState(doc: unknown, record: RecordPath): "there" | "new" | null {
+  let at = doc;
+  for (const [i, step] of record.entries()) {
+    let next: { found: unknown } | undefined;
+    if ("key" in step) {
+      if (!isObject(at)) return null;
+      if (Object.hasOwn(at, step.key)) next = { found: at[step.key] };
+    } else {
+      if (!Array.isArray(at)) return null;
+      const list: readonly unknown[] = at;
+      const hit = list.find(e => {
+        const s = elementStep(e);
+        return s !== null && sameStep(s, step);
+      });
+      if (hit !== undefined) next = { found: hit };
+    }
+    if (next === undefined) return i === record.length - 1 ? "new" : null;
+    at = next.found;
+  }
+  return "there";
+}
+
+function diffRecords(a: unknown, b: unknown, at: RecordPath, out: RecordPath[]): void {
+  if (isDeepStrictEqual(a, b)) return;
+  if (isObject(a) && isObject(b)) {
+    for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) {
+      const down = [...at, { key }];
+      if (Object.hasOwn(a, key) && Object.hasOwn(b, key)) diffRecords(a[key], b[key], down, out);
+      else out.push(down);
+    }
+    return;
+  }
+  if (Array.isArray(a) && Array.isArray(b)) {
+    const was = namedElements(a);
+    const now = namedElements(b);
+    if (was !== null && now !== null) {
+      // elements both hold that changed places are a change of the list itself
+      const kept = (names: Map<string, unknown>, other: Map<string, unknown>): string[] =>
+        [...names.keys()].filter(n => other.has(n));
+      if (!isDeepStrictEqual(kept(was, now), kept(now, was))) out.push(at);
+      else
+        for (const name of new Set([...was.keys(), ...now.keys()])) {
+          const old = was.get(name);
+          const fresh = now.get(name);
+          const step = (old ?? fresh)?.[0] as Step;
+          if (old !== undefined && fresh !== undefined)
+            diffRecords(old[1], fresh[1], [...at, step], out);
+          else out.push([...at, step]);
+        }
+      return;
+    }
+  }
+  out.push(at);
+}
+
+/**
+ * The deepest records in which two parsed documents differ (none when only layout or key order does); null when the
+ * difference is the document itself.
+ */
+export function changedRecords(before: unknown, after: unknown): RecordPath[] | null {
+  const out: RecordPath[] = [];
+  diffRecords(before, after, [], out);
+  return out.some(r => r.length === 0) ? null : out;
+}
 
 const ATX_RE = /^ {0,3}(#{1,6})(?=[ \t]|$)(.*)$/;
 const SETEXT_RE = /^ {0,3}(=+|-+)[ \t]*$/;

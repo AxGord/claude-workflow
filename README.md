@@ -209,6 +209,9 @@ A file a running line's branch changed outside its `touches:` counts in the over
 A `touches:` entry may name a Markdown section (`docs/testing.md § The slice gate`): two sections of one file
 overlap only when one is or holds the other, and a branch's Markdown edits count by section
 ([Sections of a Markdown file](docs/queue.md)).
+Where a repo's merge driver merges JSON record by record (header `record_merge:`), an entry may name a record
+(`apq.json § lint.rules.max-parameters`), and a branch's edits count by record
+([Records of a JSON file](docs/queue.md)).
 A blocked task can retry in the same session and follow the usual worktree preparation.
 While a newer session owns a running queue line, closing the earlier session leaves the line
 running and records which session owns it.

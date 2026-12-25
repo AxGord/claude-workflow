@@ -15,7 +15,8 @@
 // done, its `repo:` resolves, and it overlaps neither a running task nor one admitted earlier in the
 // same pick (`touches:` path prefixes on a `/` boundary, compared only between tasks of one repo,
 // where a task without `touches:` overlaps every task; two entries of one Markdown file that each name a section
-// (`a.md § Heading`, `touches.ts`) overlap only when one section is or holds the other; `owner:` equal or a `.`-prefix, across repos;
+// (`a.md § Heading`, `touches.ts`) overlap only when one section is or holds the other, and two entries of one JSON file that the
+// repo merges with a driver the header's `record_merge:` names (`a.json § a.b`) only when one record is or holds the other; `owner:` equal or a `.`-prefix, across repos;
 // `exclusive: true` overlaps every task of its own repo; `breaking: true` is admitted only into an empty window and nothing is admitted while it runs).
 // A pending exclusive line that waits only for running lines (or lines admitted earlier in the same pass) of its repo HOLDS the repo: no later line (priority, then file order) of that repo is admitted
 // meanwhile, so the running ones drain and it starts; other repos are not held, and the header's `exclusive_hold: no` turns the hold off. The header's `overlap: files` narrows
@@ -23,7 +24,7 @@
 // exist whose last segment holds a `.`): a directory or glob entry is a hint that conflicts with
 // nothing. A shared FILE entry the task's repo merges with `merge=union` (`git check-attr merge`, read once per pick per repo) never conflicts. A pick also counts as a running or
 // awaiting line's claim what its worktree's branch changed outside `touches:` (`measureOutside`, recorded in `outside_touches:`;
-// for a Markdown file, the sections its changed lines fall in). A bad `overlap:` refuses the pick only; marks and edits still work. `workflow:` names the
+// for a Markdown file, the sections its changed lines fall in; for a record-merged JSON file, the records changed). A bad `overlap:` refuses the pick only; marks and edits still work. `workflow:` names the
 // task's own workflow, else the header's, else a research default or the dispatcher's default; `difficulty:` (1..10) is what a
 // task workflow's `model_table` maps to model/effort; `kind:` (`bug|feature|research`, absent = feature) is the
 // task's type, reported by the pick; `executor: codex` (the line's, else the header's) runs its table's Codex rows (else the engine's default Codex rows) as Codex. `backlog` tasks are never picked. A write that leaves a pending
@@ -63,11 +64,19 @@ import {
 import { waitTail } from "./queue-wait.js";
 import { formatSeconds } from "./stale.js";
 import {
+  changedRecords,
   changedSections,
+  formatRecord,
+  isJson,
   isMarkdown,
   markdownSections,
   parseOutside,
+  parseRecord,
   parseTouch,
+  type RecordPath,
+  recordHolds,
+  recordState,
+  recordsMeet,
   type Section,
   sectionsMeet,
   sectionsNamed,
@@ -224,7 +233,7 @@ export interface QueueLine {
   readonly notes: readonly QueueNote[];
   /** `touches:` as the list the file holds (`meta.touches` joins it): a section's heading may hold a comma. Absent for a string value. */
   readonly touchList?: readonly string[];
-  /** `outside_touches:`: files (of a Markdown file, the sections) the line's branch changed outside its `touches:` (`measureOutside`); kept as a list, a path may hold a space or a paren. */
+  /** `outside_touches:`: files (of a Markdown file, the sections; of a record-merged JSON file, the records) the line's branch changed outside its `touches:` (`measureOutside`); kept as a list, a path may hold a space or a paren. */
   readonly outside?: readonly string[];
   /**Task keys this server does not know (written by newer code): kept on write, inert for the pick. */
   readonly unknownKeys: readonly string[];
@@ -333,7 +342,7 @@ export interface PickResult {
   readonly starved?: readonly string[];
   /** Shared `touches:` files the overlap check skipped because their repo merges them with `merge=union`, sorted. */
   readonly unionIgnored?: readonly string[];
-  /** Repos whose git probe of `touches:` timed out this pick: their entries counted as not ignored and not merge=union. */
+  /** Repos whose git probe of `touches:` timed out this pick: their entries counted as not ignored, not merge=union and not merged by record. */
   readonly probeStalls?: readonly string[];
   /** Claim-holding lines whose branch changed files outside their `touches:`, which the overlap check counts as theirs. */
   readonly outsideTouches?: readonly { readonly id: string; readonly files: readonly string[] }[];
@@ -822,7 +831,7 @@ export const probeGit: { command: string; prefix: readonly string[] } = {
 
 /** The reply's note for a repo whose git probe timed out: said once per repo per plan. */
 export const probeStallWarning = (repo: string): string =>
-  `git probe of touches timed out in ${repo} (after ${Math.round(probeLimits.timeoutMs / 1000)} s): its entries are treated as not ignored and not merge=union`;
+  `git probe of touches timed out in ${repo} (after ${Math.round(probeLimits.timeoutMs / 1000)} s): its entries are treated as not ignored, not merge=union and not merged by record`;
 
 /** Whether a `spawnSync` error is its `timeout` killing the child. */
 const probeTimedOut = (error: Error | undefined): boolean =>
@@ -907,16 +916,16 @@ function ignoredByRepo(
   return new Map([...want].map(([repo, set]) => [repo, gitIgnoredSet(repo, [...set], stalled)]));
 }
 
-/** Count of `git check-attr` processes spawned for the `merge=union` read (a test seam: one per repo per plan). */
+/** Count of `git check-attr` processes spawned for the `merge` attribute (a test seam: one per repo per plan). */
 export const unionProbes = { count: 0 };
 
-/** The entries of `rels` whose `merge` attribute is `union` in `repo`: ONE `git check-attr -z --stdin`; empty when it fails or times out (`repo` goes into `stalled`). */
-function gitUnionSet(
+/** The `merge` attribute of each of `rels` in `repo`: ONE `git check-attr -z --stdin`; empty when it fails or times out (`repo` goes into `stalled`). */
+function gitMergeAttrs(
   repo: string,
   rels: readonly string[],
   stalled?: Set<string>,
-): ReadonlySet<string> {
-  const out = new Set<string>();
+): ReadonlyMap<string, string> {
+  const out = new Map<string, string>();
   if (rels.length === 0 || stalled?.has(repo) === true) return out;
   unionProbes.count++;
   const r = spawnSync(
@@ -932,33 +941,58 @@ function gitUnionSet(
   if (probeTimedOut(r.error)) stalled?.add(repo);
   if (r.status !== 0) return out;
   const f = (r.stdout ?? "").split("\0");
-  for (let i = 0; i + 2 < f.length; i += 3) if (f[i + 2] === "union") out.add(f[i] ?? "");
+  for (let i = 0; i + 2 < f.length; i += 3) out.set(f[i] ?? "", f[i + 2] ?? "");
   return out;
 }
 
+/** The header's `record_merge:`: the `merge` attribute values whose driver merges a JSON file record by record. */
+const recordDrivers = (queue: Queue): ReadonlySet<string> =>
+  new Set(splitList(queue.header.record_merge ?? ""));
+
+/** Whether a land merges `file` record by record: JSON whose `merge` attribute names a driver of `drivers`. */
+const mergesByRecord = (
+  file: string,
+  attrs: ReadonlyMap<string, string>,
+  drivers: ReadonlySet<string>,
+): boolean => isJson(file) && drivers.has(attrs.get(file) ?? "");
+
+/** Per repo key: the files a land never conflicts on (`merge=union`), and those it conflicts on only record by record. */
+interface Merges {
+  readonly union: ReadonlyMap<string, ReadonlySet<string>>;
+  readonly records: ReadonlyMap<string, ReadonlySet<string>>;
+}
+
+const NO_MERGES: Merges = { union: new Map(), records: new Map() };
+
 /**
- * repo key -> its `touches:` FILE entries that the repo merges with `merge=union` (a land never conflicts on them),
- * over the lines that hold or want a claim. Only an entry two lines of one repo share is asked about: one git
- * process per repo, read for this plan only.
+ * How the repos of the lines that hold or want a claim merge their `touches:` files. Asked about an entry two
+ * lines of one repo share (union), and under `record_merge:` about each JSON file a line claims: one git process
+ * per repo, read for this plan only.
  */
-function unionMergedByRepo(queue: Queue, stalled?: Set<string>): Map<string, ReadonlySet<string>> {
-  const shared = new Map<string, Map<string, number>>();
+function mergesByRepo(queue: Queue, stalled?: Set<string>): Merges {
+  const drivers = recordDrivers(queue);
+  const claims = new Map<string, { shared: Map<string, number>; json: Set<string> }>();
   for (const l of queue.lines) {
     if (l.status !== "pending" && l.status !== "running" && l.status !== "awaiting") continue;
     const key = repoKey(resolveRepo(queue, l));
     if (key === null) continue;
-    const seen = shared.get(key) ?? new Map<string, number>();
-    for (const t of touchPaths(l))
-      if (!isGlob(t) && insideRepo(key, t)) seen.set(t, (seen.get(t) ?? 0) + 1);
-    shared.set(key, seen);
+    const seen = claims.get(key) ?? { shared: new Map(), json: new Set() };
+    const paths = touchPaths(l).filter(t => !isGlob(t) && insideRepo(key, t));
+    for (const t of paths) seen.shared.set(t, (seen.shared.get(t) ?? 0) + 1);
+    if (drivers.size > 0)
+      for (const t of [...paths, ...(l.outside ?? []).map(e => parseOutside(e).path)])
+        if (isJson(t) && insideRepo(key, t)) seen.json.add(t);
+    claims.set(key, seen);
   }
-  const out = new Map<string, ReadonlySet<string>>();
-  for (const [key, seen] of shared) {
-    const both = [...seen].filter(([, n]) => n > 1).map(([t]) => t);
-    const set = gitUnionSet(key, both, stalled);
-    if (set.size > 0) out.set(key, set);
+  const union = new Map<string, ReadonlySet<string>>();
+  const records = new Map<string, ReadonlySet<string>>();
+  for (const [key, { shared, json }] of claims) {
+    const both = [...shared].filter(([, n]) => n > 1).map(([t]) => t);
+    const attrs = gitMergeAttrs(key, [...new Set([...both, ...json])], stalled);
+    union.set(key, new Set(both.filter(t => attrs.get(t) === "union")));
+    records.set(key, new Set([...json].filter(t => mergesByRecord(t, attrs, drivers))));
   }
-  return out;
+  return { union, records };
 }
 
 /** The first `touches:` entry of a line that its repo's ignored set holds, or null. */
@@ -975,6 +1009,14 @@ function touchesWarnings(queue: Queue, line: QueueLine): string[] {
   const bound = !!v && v !== "-" && v !== "—";
   const stalled = new Set<string>();
   const ign = bound ? ignoredTouch(line, ignoredByRepo(queue, [line], stalled).get(repo)) : null;
+  const touches = touchesOf(line) ?? [];
+  const drivers = recordDrivers(queue);
+  const named = drivers.size > 0 ? touches.filter(t => t.record !== undefined) : [];
+  const attrs = gitMergeAttrs(
+    repo,
+    named.map(t => t.path),
+    stalled,
+  );
   for (const s of stalled) out.push(probeStallWarning(s));
   if (ign !== null)
     out.push(
@@ -986,12 +1028,21 @@ function touchesWarnings(queue: Queue, line: QueueLine): string[] {
         `${t} is a directory: under overlap: files it conflicts with nothing — name the files`,
       );
   }
-  for (const t of touchesOf(line) ?? []) {
+  for (const t of touches) {
     if (t.sectionIgnored === true)
       out.push(
         `touches ${t.path}: only a Markdown file has sections, so the whole file is claimed`,
       );
-    else if (headingSections(t, repo)?.length === 0)
+    else if (t.record !== undefined) {
+      if (!mergesByRecord(t.path, attrs, drivers))
+        out.push(`touches ${touchLabel(t)}: ${notByRecord(t)}`);
+      else {
+        const claim = claimedRecord(t, repo);
+        if ("why" in claim) out.push(`touches ${touchLabel(t)}: ${claim.why}`);
+        else if (claim.isNew)
+          out.push(`touches ${touchLabel(t)}: no such record yet, so it is claimed as a new one`);
+      }
+    } else if (headingSections(t, repo)?.length === 0)
       out.push(`touches ${touchLabel(t)}: ${noHeading(t)}`);
   }
   for (const t of touchPaths(line)) {
@@ -1057,19 +1108,89 @@ function gitRead(
   return { out: ok ? (r.stdout ?? "").split("\0").filter(x => x !== "") : null, timedOut };
 }
 
-/** The sections of `file` as `repo`'s HEAD holds it (as the working tree does when HEAD has none); null when neither reads. */
-function baseSections(repo: string | null, file: string): Section[] | null {
+/** `file` as `repo`'s HEAD holds it (as the working tree does when HEAD has none); null when neither reads. */
+function baseText(repo: string | null, file: string): string | null {
   if (repo === null) return null;
-  return once(`sections\0${repo}\0${file}`, () => {
+  return once(`base\0${repo}\0${file}`, () => {
     const r = gitRead(repo, ["show", `HEAD:./${file}`]);
-    if (r.out !== null) return markdownSections(r.out.join(""));
+    if (r.out !== null) return r.out.join("");
     if (r.timedOut) return null;
     try {
-      return markdownSections(fs.readFileSync(path.resolve(repo, file), "utf8"));
+      return fs.readFileSync(path.resolve(repo, file), "utf8");
     } catch {
       return null; // no such file (yet)
     }
   });
+}
+
+/** The sections of `baseText`. */
+function baseSections(repo: string | null, file: string): Section[] | null {
+  const text = baseText(repo, file);
+  return text === null ? null : markdownSections(text);
+}
+
+/** A JSON text parsed, or null when it does not parse. */
+function jsonDocument(text: string): { value: unknown } | null {
+  try {
+    return { value: JSON.parse(text.replace(/^\uFEFF/, "")) };
+  } catch {
+    return null;
+  }
+}
+
+/** `baseText` parsed, once per plan; null when it does not read or parse. */
+function baseDocument(repo: string | null, file: string): { value: unknown } | null {
+  return once(`json\0${repo}\0${file}`, () => {
+    const text = baseText(repo, file);
+    return text === null ? null : jsonDocument(text);
+  });
+}
+
+/** Why a record entry of a file no land merges by record claims the whole file. */
+const notByRecord = (t: Touch): string =>
+  `${t.path} is not merged record by record (header record_merge: and its git merge attribute), so "${t.record}" counts as the whole file`;
+
+/** The record an entry names in its file's `baseDocument`, or why the entry counts as the whole file. */
+function claimedRecord(
+  t: Touch,
+  repo: string | null,
+): { at: RecordPath; isNew: boolean } | { why: string } {
+  const whole = (why: string): { why: string } => ({
+    why: `${why}, so the entry counts as the whole file`,
+  });
+  const at = parseRecord(t.record ?? "");
+  if (at === null) return whole(`"${t.record}" is no key path of ${t.path}`);
+  const doc = baseDocument(repo, t.path);
+  if (doc === null) return whole(`${t.path} does not parse or is not there`);
+  const state = recordState(doc.value, at);
+  if (state === null)
+    return whole(`${t.path} has no record "${t.record}", nor a parent to add it to`);
+  return { at, isNew: state === "new" };
+}
+
+/**
+ * What the record rule says of two claims on one file, `byRecord` when a land merges it so: null when they are
+ * two records apart, else what the refusal adds.
+ */
+function recordClash(
+  x: Touch,
+  y: Touch,
+  byRecord: boolean,
+  repoX: string | null,
+  repoY: string | null,
+): string | null {
+  const said = (why: readonly string[]): string => [...new Set(why)].map(w => `; ${w}`).join("");
+  if (!byRecord) return said([x, y].filter(t => t.record !== undefined).map(notByRecord));
+  const cx = x.record === undefined ? undefined : claimedRecord(x, repoX);
+  const cy = y.record === undefined ? undefined : claimedRecord(y, repoY);
+  const whole = [cx, cy].flatMap(c => (c !== undefined && "why" in c ? [c.why] : []));
+  if (whole.length > 0) return said(whole);
+  if (cx === undefined || cy === undefined || "why" in cx || "why" in cy)
+    return said([
+      `${x.path} is merged record by record, but a bare entry claims the whole file: name the records it edits (\`${x.path} § <key path>\`)`,
+    ]);
+  if (!recordsMeet(cx.at, cy.at)) return null;
+  return said([cx.at.length === cy.at.length ? "the same record" : "a record and its parent"]);
 }
 
 /** What an entry's heading names in its file: undefined for an entry with no section, empty when the heading is not found. */
@@ -1151,26 +1272,83 @@ function outsideSections(
   return { entries: [...new Set(entries)], timedOut: false };
 }
 
-/** `changed` files of `tree` as `outside_touches:` entries, a Markdown file by its sections; null when git did not answer. */
+/**
+ * What `tree` changed of the record-merged JSON file `file` since `base` outside the records `declared` names, as
+ * `outside_touches:` entries: each changed record of the two parsed documents, else the whole file (new, deleted,
+ * unparsed, or changed at its root). Nothing when a declared record names nothing on the repo's HEAD: that entry
+ * is the whole file.
+ */
+function outsideRecords(
+  repo: string,
+  tree: string,
+  base: string,
+  file: string,
+  declared: readonly Touch[],
+): { entries: string[]; timedOut: boolean } {
+  const whole = { entries: [file], timedOut: false };
+  const claims = declared.map(t => claimedRecord(t, repo));
+  const own = claims.flatMap(c => ("at" in c ? [c.at] : []));
+  if (own.length < claims.length) return { entries: [], timedOut: false };
+  const was = gitRead(tree, ["show", `${base}:${file}`]);
+  if (was.timedOut) return { entries: [], timedOut: true };
+  let now: string;
+  try {
+    now = fs.readFileSync(path.join(tree, file), "utf8");
+  } catch {
+    return whole; // deleted
+  }
+  const before = was.out === null ? null : jsonDocument(was.out.join(""));
+  const after = jsonDocument(now);
+  if (before === null || after === null) return whole;
+  const changed = changedRecords(before.value, after.value);
+  if (changed === null) return whole;
+  const outside = changed.filter(c => !own.some(o => recordHolds(o, c)));
+  return {
+    entries: outside.map(c => touchLabel({ path: file, record: formatRecord(c) })),
+    timedOut: false,
+  };
+}
+
+/**
+ * `changed` files of `tree` as `outside_touches:` entries, a Markdown file by its sections and one of `byRecord`
+ * by its records; null when git did not answer.
+ */
 function sectioned(
   repo: string,
   tree: string,
   head: string,
   changed: readonly string[],
   declared: readonly Touch[],
+  byRecord: ReadonlySet<string>,
 ): string[] | null {
-  if (!changed.some(isMarkdown)) return [...changed];
+  if (!changed.some(f => isMarkdown(f) || byRecord.has(f))) return [...changed];
   const merge = gitRead(tree, ["merge-base", head, "HEAD"]);
   const base = merge.out?.join("").trim();
   if (base === undefined) return merge.timedOut ? null : [...changed];
   const out: string[] = [];
   for (const f of changed) {
-    if (!isMarkdown(f)) {
+    const own = declared.filter(t => t.path === f);
+    let found: { entries: string[]; timedOut: boolean };
+    if (isMarkdown(f))
+      found = outsideSections(
+        repo,
+        tree,
+        base,
+        f,
+        own.filter(t => t.heading !== undefined),
+      );
+    else if (byRecord.has(f))
+      found = outsideRecords(
+        repo,
+        tree,
+        base,
+        f,
+        own.filter(t => t.record !== undefined),
+      );
+    else {
       out.push(f);
       continue;
     }
-    const own = declared.filter(t => t.path === f && t.heading !== undefined);
-    const found = outsideSections(repo, tree, base, f, own);
     if (found.timedOut) return null;
     out.push(...found.entries);
   }
@@ -1180,8 +1358,8 @@ function sectioned(
 /**
  * Per claim-holding line with a worktree, the files changed since its merge base with the repo's HEAD (committed,
  * uncommitted, untracked and not ignored) that no `touches:` entry names or covers, less the `merge=union` ones;
- * of a Markdown file, the changed sections (`outsideSections`). Synchronous bounded git reads: call it OUTSIDE
- * the queue lock.
+ * of a Markdown file, the changed sections (`outsideSections`), of a record-merged JSON file, the changed records
+ * (`outsideRecords`). Synchronous bounded git reads: call it OUTSIDE the queue lock.
  */
 function measureOutside(queue: Queue): OutsideTouches {
   const files = new Map<string, readonly string[]>();
@@ -1209,22 +1387,19 @@ function measureOutside(queue: Queue): OutsideTouches {
       if (diff.timedOut || untracked.timedOut) stalled.push({ id: l.id, tree });
       continue;
     }
-    const outside = [...new Set([...diff.out, ...untracked.out])]
-      .filter(
-        f =>
-          !declared.some(
-            t => t.heading === undefined && (f === t.path || f.startsWith(`${t.path}/`)),
-          ),
-      )
+    const covers = (t: Touch, f: string): boolean =>
+      t.heading === undefined && (f === t.path || f.startsWith(`${t.path}/`));
+    const changed = [...new Set([...diff.out, ...untracked.out])]
+      .filter(f => !declared.some(t => t.record === undefined && covers(t, f)))
       .sort();
-    const union = gitUnionSet(repo, outside);
-    const entries = sectioned(
-      repo,
-      tree,
-      head,
-      outside.filter(f => !union.has(f)),
-      declared,
+    const attrs = gitMergeAttrs(repo, changed);
+    const drivers = recordDrivers(queue);
+    const byRecord = new Set(changed.filter(f => mergesByRecord(f, attrs, drivers)));
+    // a record entry of a file no land merges by record is the whole file
+    const outside = changed.filter(
+      f => attrs.get(f) !== "union" && (byRecord.has(f) || !declared.some(t => covers(t, f))),
     );
+    const entries = sectioned(repo, tree, head, outside, declared, byRecord);
     if (entries === null) stalled.push({ id: l.id, tree });
     else files.set(l.id, entries);
   }
@@ -1276,7 +1451,7 @@ function conflict(
   mode: OverlapMode,
   repoA: string | null,
   repoB: string | null,
-  union: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
+  merges: Merges = NO_MERGES,
   skipped: Set<string> = new Set(),
 ): { reason: string; touch?: string } | null {
   const sameRepo = sameRepoKey(repoA, repoB);
@@ -1293,16 +1468,22 @@ function conflict(
     ];
     const fa = claimed(a, ta, repoA);
     const fb = claimed(b, tb, repoB);
-    const merged = union.get(repoA ?? repoB ?? "");
+    const merged = merges.union.get(repoA ?? repoB ?? "");
     const isMerged = (p: string): boolean => merged?.has(p) === true;
+    const records = merges.records.get(repoA ?? repoB ?? "");
     for (const x of fa)
       for (const y of fb)
         if (pathOverlap(x.path, y.path)) {
           const sx = headingSections(x, repoA);
           const sy = headingSections(y, repoB);
+          let rule = "";
           if (x.path === y.path) {
             // two sections of one file that neither is nor holds the other
             if (sx?.length && sy?.length && !sectionsMeet(sx, sy)) continue;
+            const clash = recordClash(x, y, records?.has(x.path) === true, repoA, repoB);
+            // two records of one file, neither in the other
+            if (clash === null) continue;
+            rule = clash;
             // two claims on the same file the repo merges with `merge=union` never conflict a land: skipped, and named in the pick's explain; a directory claim over it still conflicts
             if (isMerged(x.path)) {
               skipped.add(x.path);
@@ -1310,7 +1491,7 @@ function conflict(
             }
           }
           const unknown = [...(sx?.length === 0 ? [x] : []), ...(sy?.length === 0 ? [y] : [])];
-          const why = [...new Set(unknown.map(noHeading))].map(n => `; ${n}`).join("");
+          const why = [...new Set(unknown.map(noHeading))].map(n => `; ${n}`).join("") + rule;
           return {
             reason: `touches ${touchLabel(x)} ~ ${touchLabel(y)}${why}`,
             touch: touchLabel(x),
@@ -1601,7 +1782,7 @@ function admissionPass(queue: Queue, opts: PickOpts): Omit<PickResult, "dryRun">
     opts.only === undefined ? queue.lines.filter(l => l.status === "pending") : [],
     stalled,
   );
-  const unionMerged = unionMergedByRepo(queue, stalled);
+  const merges = mergesByRepo(queue, stalled);
   const unionSkipped = new Set<string>();
   const order = [...queue.lines].sort(admissionOrder);
   for (const l of order) {
@@ -1680,7 +1861,7 @@ function admissionPass(queue: Queue, opts: PickOpts): Omit<PickResult, "dryRun">
             queue.overlap,
             key,
             repoKeys.get(t) ?? null,
-            unionMerged,
+            merges,
             unionSkipped,
           );
           if (c !== null) {
@@ -1820,7 +2001,7 @@ function blockedByClaims(queue: Queue, lines: readonly QueueLine[]): Map<string,
   if (claims.length === 0) return out;
   const byId = new Map(queue.lines.map(l => [l.id, l]));
   const ignored = ignoredByRepo(queue, lines);
-  const union = unionMergedByRepo(queue);
+  const merges = mergesByRepo(queue);
   for (const l of lines) {
     // any other refusal stands on its own: such a line is not skipped for overlap
     if (l.paused || (l.meta.model ?? "").startsWith("—") || breakingOf(l)) continue;
@@ -1831,7 +2012,7 @@ function blockedByClaims(queue: Queue, lines: readonly QueueLine[]): Map<string,
     if (repo === null || ignoredTouch(l, ignored.get(repo)) !== null) continue;
     const key = repoKey(repo);
     const hits = claims.flatMap(c => {
-      const hit = conflict(l, c.t, queue.overlap, key, c.key, union);
+      const hit = conflict(l, c.t, queue.overlap, key, c.key, merges);
       return hit === null ? [] : [blockerText(c.t, hit.reason)];
     });
     if (hits.length > 0) out.set(l.id, `overlaps ${hits.join(" and ")}`);
@@ -4196,8 +4377,8 @@ export function formatWindow(r: HeaderResult): string {
  * The header keys a tool may set besides the window (`batch_size` / `reason`): `archive_after_days`
  * a whole number ≥ 1, `reserve_slots` a whole number ≥ 0, `exclusive_hold` `yes` or `no`, `overlap` a mode, `base` and `review_base` a list of
  * `<abs repo>=<sha>`, `land_mode` `linear` or `merge`, `executor` `claude` or `codex` (the default of a line without one),
- * `merge_driver` `<name>=<command>`, `land_test` / `record_file` /
- * `land_branch` / `sync_build` one non-empty line; each removed with `null`.
+ * `merge_driver` `<name>=<command>`, `record_merge` driver names (the `merge` attribute values that merge JSON record
+ * by record), `land_test` / `record_file` / `land_branch` / `sync_build` one non-empty line; each removed with `null`.
  */
 export const SETTABLE_HEADER_KEYS: readonly string[] = [
   "archive_after_days",
@@ -4211,6 +4392,7 @@ export const SETTABLE_HEADER_KEYS: readonly string[] = [
   "land_branch",
   "land_mode",
   "merge_driver",
+  "record_merge",
   "sync_build",
   "reserve_slots",
   "executor",
@@ -4257,6 +4439,16 @@ function checkHeaderValue(key: string, value: HeaderValue): void {
     if (typeof value !== "string" || !/^[A-Za-z0-9_.-]+=[^\r\n]*\S[^\r\n]*$/.test(value))
       throw new QueueError(
         `${key} is <name>=<command> on one line, the git merge driver the rebase runs (null removes it), not ${String(value)}`,
+      );
+  } else if (key === "record_merge") {
+    const names = typeof value === "string" ? splitList(value) : value;
+    if (
+      typeof names === "number" ||
+      names.length === 0 ||
+      !names.every(n => /^[A-Za-z0-9_.-]+$/.test(n))
+    )
+      throw new QueueError(
+        `${key} is a list of merge driver names, as \`.gitattributes\` writes them in merge=<name> (null removes it), not ${String(value)}`,
       );
   } else if (key === "executor") {
     if (typeof value !== "string" || executorValue(value) === null)

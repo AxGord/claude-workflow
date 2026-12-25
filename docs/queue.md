@@ -28,6 +28,7 @@ land_test: npm test           # run after each land (batch-task's default land)
 land_mode: linear             # optional: linear (default: one fast-forwarded commit) | merge (--no-ff)
 merge_driver: mine=node bin/merge.js %O %A %B   # optional: the git merge driver batch-task's rebase runs
 sync_build: npm run build     # optional: run in the task's worktree after its branch is rebased
+record_merge: [mine]           # optional: merge drivers that merge JSON record by record (§ Records of a JSON file)
 record_file: records.md
 overlap: files                # optional: only FILE entries of `touches:` conflict (default `paths`)
 land_branch: integration      # optional: the branch the plan pane's Done tree reads (default: the repo's checked-out branch, else main)
@@ -127,13 +128,36 @@ touches: ["docs/testing.md § The slice gate", src/engine]
 - Headings are read from the file at the repo's HEAD (from the working tree when HEAD has no such file).
 - A heading that is not found counts as the whole file. The refusal in `--explain` says so, and `queue_add` / `queue_edit` warn.
 - Give `queue_add` a list. A comma inside one string splits it, and in a hand-written flow list quote the entry.
-- A section of any other file is ignored with a warning: the whole file is claimed.
+- A section of a file that is neither Markdown nor JSON (below) is ignored with a warning: the whole file is claimed.
 
 A branch's changes outside `touches:` are claimed the same way:
 
 - Each changed line belongs to the deepest section that holds it in the merge base; added lines belong to the section of the line they follow. `outside_touches:` records `<file> § <heading>`.
 - A line with a declared section of the file records only the changed sections outside it. A declared heading that is not found covers the whole file.
 - The whole file is recorded when a changed line stands under no heading, or the file is new or deleted.
+
+**Records of a JSON file**
+
+A repo whose merge driver merges JSON record by record lets two lines edit different records of one file. Name the drivers in the queue header, and the files in `.gitattributes`:
+
+```yaml
+record_merge: [mine]          # queue_header; .gitattributes holds `*.json merge=mine`
+touches: ["apq.json § lint.rules.max-parameters", "test/arms.json § arms[name=M-X]"]
+```
+
+- Only a `.json` file whose `merge` attribute (`git check-attr merge`) is a `record_merge:` name counts by record. Any other JSON file is one whole, `§` or not.
+- The land must run that driver (header `merge_driver:`, or the repo's git config).
+- A key path is object members joined by `.` (`\.` is a dot in a key). An array element is named by its first member, `[name=M-X]`; quote a value with `]`: `[name="a]b"]`.
+- Two claims conflict on one record, or a record and one that holds it. A record that is not there yet is a new one under its parent.
+- A bare entry claims the whole file, even beside a record: the pick cannot know which records the line edits. The refusal asks to name them.
+- The whole file is claimed when the file does not parse, or the path names no record and no parent to add it to. `queue_add` / `queue_edit` warn, and `--explain` says which rule applied.
+- Quote such an entry in a hand-written flow list.
+
+A branch's changes outside `touches:` are claimed by record too:
+
+- The parsed documents of the merge base and the branch are compared. `outside_touches:` records the deepest changed records, `<file> § <key path>`; a change of layout or key order claims nothing.
+- An array whose elements cannot all be named apart, or whose named elements changed places, is one record.
+- The whole file is recorded when either side does not parse, the file is new or deleted, or the document itself changed kind.
 
 **Keep the file out of git**
 
@@ -148,7 +172,7 @@ The plugin's PreToolUse hook (`hooks/queue-write-gate.mjs`) denies an agent's `W
 - A queue file is a `.yaml` / `.yml` file directly in a `.claude/batch/` directory (the queue, a named queue, `<queue>.archive.yaml`), or any other existing `.yaml` / `.yml` file with a top-level `batch_size:` and `tasks:` (a queue of another repo, named by a full path).
 - Bash: a redirect onto it, `cp` / `mv` / `rm` / `touch` / `tee` / `sed -i`, `sh -c` bodies and heredocs fed to a shell. A read (`cat`, `grep`, `wf-queue <file> --header …`) passes, so do the MCP tools and `wf-queue`: they are no Edit or Write call and carry the file only as an argument.
 - A speed bump, not a sandbox. An interpreter's inline code (`node -e`, `python -c`) is not examined, because a script that reads the queue is as common as one that writes it; a path built at run time is not seen.
-- The header keys a flow needs (`base`, `review_base`, `land_test`, `record_file`, `land_branch`, `land_mode`, `merge_driver`, `sync_build`, `overlap`) are set through `queue_header` / `wf-queue --header-set`; the bundled `batch` and `entry` flows do so, and a pin refuses a bundled template that tells an agent to edit a queue by hand.
+- The header keys a flow needs (`base`, `review_base`, `land_test`, `record_file`, `land_branch`, `land_mode`, `merge_driver`, `record_merge`, `sync_build`, `overlap`) are set through `queue_header` / `wf-queue --header-set`; the bundled `batch` and `entry` flows do so, and a pin refuses a bundled template that tells an agent to edit a queue by hand.
 - A queue file the tools cannot read is repaired by the user in a terminal.
 - The hook needs a Claude Code restart.
 
@@ -195,6 +219,7 @@ A pick fills the window (`batch_size` minus the running tasks) in `priority:` or
 - overlap no running and no just-admitted task:
   - `touches:` paths overlap when one is a prefix of the other on a `/` boundary. They are compared only between tasks whose `repo:` resolves to the same repository, where a task WITHOUT `touches:` overlaps every task (it runs alone in its repo);
   - two entries that each name a section of one Markdown file (`docs/testing.md § The slice gate`) overlap only when one section is or holds the other (§ Sections of a Markdown file);
+  - two entries that each name a record of one JSON file the repo merges by record (`apq.json § lint.rules.max-parameters`) overlap only when one record is or holds the other (§ Records of a JSON file);
   - `owner:` names overlap when equal or one is a `.`-prefix, across repos too;
   - `exclusive: true` overlaps every task of its own repo (a mass move, a rename, a tree reformat); another repo is unaffected;
   - the exclusive hold:
@@ -214,6 +239,7 @@ A pick fills the window (`batch_size` minus the running tasks) in `priority:` or
   - edits outside `touches:`: a file that a running or awaiting line's branch changed, and no `touches:` entry names or covers as a directory, counts in the overlap as that line's own, under either `overlap:` mode:
     - changed means committed since the merge base with the repo's HEAD, uncommitted, or untracked and not ignored; each pick reads it;
     - a Markdown file counts by the sections its changed lines fall in, not whole (§ Sections of a Markdown file);
+    - a JSON file the repo merges by record counts by the records changed (§ Records of a JSON file);
     - the tree is the linked worktree the line's session names (`wt` / `worktree`), else `<repo>/../.wt/<repo-name>/<ID>`; a line working in the main checkout is not read;
     - `touches:` is never narrowed or rewritten and the running line is never stopped; `merge=union` files stay out;
     - the engine records the files in `outside_touches:` (refused as input) and notes `edits outside touches: <files>` once per file;
@@ -281,7 +307,7 @@ Each admitted task is set `running` under the queue's lock (`<file>.lock`, an at
   - An edit of `text`, `touches`, `owner` or `sweep` that changes the brief, or of `repo` to another value, rewrites `base` (at the HEAD of the line's repo then) and `text_hash`; any other edit leaves them.
 - `queue_header` sets header keys under the lock. It takes `queue`, `file`, `batch_size`, `reason`, `until`,
   `archive_after_days`, `lessons_every`, `reserve_slots`, `exclusive_hold`, `overlap`, `base`, `review_base`,
-  `land_test`, `record_file`, `land_branch`, `land_mode`, `merge_driver` and `sync_build` (all optional):
+  `land_test`, `record_file`, `land_branch`, `land_mode`, `merge_driver`, `record_merge` and `sync_build` (all optional):
   - the window: `batch_size: N` with `reason:` (`0` pauses ordinary lines; the two go together);
   - with `until: "<TASK-ID> done"` the window is temporary:
     - the header keeps the window and reason it replaced as `window_until:`;
@@ -292,7 +318,7 @@ Each admitted task is set `running` under the queue's lock (`<file>.lock`, an at
   - and/or `archive_after_days: N` (a whole number ≥ 1; `null` removes the key);
   - and/or `reserve_slots: N` (a whole number ≥ 0; `0` or `null` = none, § Reserve slots);
   - and/or `exclusive_hold: yes|no` (`no` turns off the hold of a waiting exclusive line, see the pick rules; `null` removes the key = on);
-  - and/or the run's own keys, each `null` removes: `base: ["<abs repo>=<sha>"]`, `review_base: ["<abs repo>=<sha>"]`, `land_test: <command>`, `record_file: <file>`, `land_branch: <branch>`, `land_mode: linear|merge`, `merge_driver: <name>=<command>`, `sync_build: <command>`, `overlap: paths|files`. A bad value (a relative `base` or `review_base` path, a multi-line command, a `merge_driver` with no `<name>=`) is refused with nothing written. With the hand edit refused, this is how a flow sets them.
+  - and/or the run's own keys, each `null` removes: `base: ["<abs repo>=<sha>"]`, `review_base: ["<abs repo>=<sha>"]`, `land_test: <command>`, `record_file: <file>`, `land_branch: <branch>`, `land_mode: linear|merge`, `merge_driver: <name>=<command>`, `record_merge: ["<name>"]`, `sync_build: <command>`, `overlap: paths|files`. A bad value (a relative `base` or `review_base` path, a multi-line command, a `merge_driver` with no `<name>=`) is refused with nothing written. With the hand edit refused, this is how a flow sets them.
     - `review_base` has the shape of `base`: the sha the cross-check reviewed up to, so its next visit diffs only the refill's delta.
     - A set replaces the whole list: give one entry per repo in ONE call.
   - A window that GROWS (`wf-queue --batch-size` too) nudges sessions outside `report`: a dispatcher at `collect` moves only on a land's `slot_free` or main's `refill`, one at `paused` only on `retry`.
@@ -377,7 +403,7 @@ An MCP queue write or human-wait answer that opens admission runs or queues a pi
     A wake recorded without a conversation ID still prints a start instruction for the CLI caller when applicable.
   - `--header-set KEY=VALUE [--reason T]` sets `archive_after_days`, `lessons_every`, `reserve_slots`,
     `exclusive_hold`, `overlap`, `base`, `review_base`, `land_test`, `record_file`, `land_branch`, `land_mode`,
-    `merge_driver` or `sync_build`. `key=` removes the key; another key is refused. The reason is echoed,
+    `merge_driver`, `record_merge` or `sync_build`. `key=` removes the key; another key is refused. The reason is echoed,
     not written.
   - `--archive --older-than <days> [--include-unended] [--dry-run]`;
   - `--restore <ID>` (an archived line back into the queue);

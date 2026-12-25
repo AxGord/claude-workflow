@@ -168,7 +168,7 @@ states:
       1. **Read** the plan's `## Tasks` table and the steps under each task, and check EVERY task
          before the first `queue_add` (a pass is all-or-nothing; see 4):
          - every `touches` path exists (`git ls-files`, `ls`) or is a new file under an existing
-           directory (`file.md § Heading` claims one section: check the path before `§`). If ANY path of a task fails, remove that task's WHOLE `touches` list: a list
+           directory (`file.md § Heading` claims one section, `file.json § a.b` one record of a record-merged file: check the path before `§`). If ANY path of a task fails, remove that task's WHOLE `touches` list: a list
            with a path missing claims less than the task edits and lets it run beside a task on that
            path, while no `touches` makes it run alone in its repo (slower, never wrong). Then check
            overlap on what remains: two tasks without an `after` between them whose paths overlap

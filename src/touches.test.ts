@@ -1,11 +1,17 @@
 import { describe, expect, it } from "vitest";
 import {
+  changedRecords,
   changedSections,
+  formatRecord,
   markdownSections,
   parseOutside,
+  parseRecord,
   parseTouch,
+  recordState,
+  recordsMeet,
   sectionsMeet,
   sectionsNamed,
+  touchLabel,
 } from "./touches.js";
 
 const spans = (text: string): [string, number, number, number][] =>
@@ -98,5 +104,68 @@ describe("the sections an entry and a diff name", () => {
     expect(titles("@@ -1 +1 @@\n")).toBeNull();
     expect(titles("@@ -0,0 +1 @@\n")).toBeNull();
     expect(titles("Binary files differ\n")).toBeNull();
+  });
+});
+
+describe("a touches entry that names a JSON record", () => {
+  it("reads the path and the record, dropping a note and backticks", () => {
+    expect(parseTouch("apq.json § lint.rules.max-parameters (the new rule)")).toEqual({
+      path: "apq.json",
+      record: "lint.rules.max-parameters",
+    });
+    expect(parseTouch("a.json § `x.y`")).toEqual({ path: "a.json", record: "x.y" });
+    const written = parseOutside("a.json § arms[name=M-X].note");
+    expect(written).toEqual({ path: "a.json", record: "arms[name=M-X].note" });
+    expect(touchLabel(written)).toBe("a.json § arms[name=M-X].note");
+  });
+
+  it("reads members, dots in a key and array elements, and writes them back", () => {
+    const read = parseRecord('merge\\.driver.arms[name="a]b"].note');
+    expect(read).toEqual([
+      { key: "merge.driver" },
+      { key: "arms" },
+      { field: "name", value: "a]b" },
+      { key: "note" },
+    ]);
+    expect(formatRecord(read ?? [])).toBe('merge\\.driver.arms[name="a]b"].note');
+    for (const bad of ["", "a.", "a..b", ".a", "a[name]", "a[name=x]b"])
+      expect(parseRecord(bad)).toBeNull();
+  });
+
+  const at = (text: string) => parseRecord(text) ?? [];
+
+  it("meets a record with itself and with what holds it", () => {
+    expect(recordsMeet(at("a.b"), at("a.b"))).toBe(true);
+    expect(recordsMeet(at("a"), at("a.b"))).toBe(true);
+    expect(recordsMeet(at("a.b"), at("a.bc"))).toBe(false);
+    expect(recordsMeet(at("a[name=x]"), at("a[name=y]"))).toBe(false);
+  });
+
+  it("finds a record, a new one under a parent that takes it, or nothing", () => {
+    const doc = { a: { b: 1 }, arms: [{ name: "x" }] };
+    expect(recordState(doc, at("a.b"))).toBe("there");
+    expect(recordState(doc, at("arms[name=x]"))).toBe("there");
+    expect(recordState(doc, at("a.c"))).toBe("new");
+    expect(recordState(doc, at("arms[name=y]"))).toBe("new");
+    expect(recordState(doc, at("c.d"))).toBeNull();
+    expect(recordState(doc, at("a.b.c"))).toBeNull();
+    expect(recordState(doc, at("arms.x"))).toBeNull();
+  });
+
+  const changed = (a: unknown, b: unknown) => changedRecords(a, b)?.map(formatRecord) ?? null;
+
+  it("names the deepest records two documents differ in", () => {
+    expect(changed({ a: 1, b: { c: 2 } }, { b: { c: 3 }, a: 1, d: 4 })).toEqual(["b.c", "d"]);
+    expect(changed({ a: 1, b: 2 }, { b: 2, a: 1 })).toEqual([]);
+    expect(changed([1], [2])).toBeNull();
+  });
+
+  it("takes an array without names, or with its elements reordered, as one record", () => {
+    expect(changed({ a: ["x"] }, { a: ["x", "y"] })).toEqual(["a"]);
+    const x = { name: "x" };
+    const y = { name: "y" };
+    expect(changed({ a: [x, y] }, { a: [y, x] })).toEqual(["a"]);
+    expect(changed({ a: [x, x] }, { a: [x] })).toEqual(["a"]);
+    expect(changed({ a: [x] }, { a: [x, y] })).toEqual(["a[name=y]"]);
   });
 });
