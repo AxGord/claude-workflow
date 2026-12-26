@@ -149,6 +149,7 @@ import {
   type HoldVerdict,
   type ParentHold,
 } from "./parent-hold.js";
+import { KEPT_ANSWERS_KEY, withAnswerKept, withParentAnswers } from "./parent-answers.js";
 import {
   DISPATCHER_AFTER_KEY,
   DISPATCHER_AGENT_KEY,
@@ -1338,7 +1339,7 @@ export class Engine {
       // an answered wait is finished first: its gate runs at the urgent task offset, not behind ordinary tasks
       session = {
         ...session,
-        context: { ...session.context, [leaving.key]: leaving.text },
+        context: withAnswerKept(session.context, leaving.key, leaving.text),
         human_wait: undefined,
         ...(typeof session.context.queue_file === "string" &&
         typeof session.context.task === "string"
@@ -4587,7 +4588,7 @@ export class Engine {
       throw new Error(`${difficultyError(value)} (the workflow's model_table maps it)`);
 
     const now = new Date().toISOString();
-    const context = { ...session.context, [key]: value };
+    const context = withAnswerKept(session.context, key, value);
     const reports = context[LANDED_REPORTS_KEY];
     if (key === "lessons_handed" && typeof value === "string" && typeof reports === "string") {
       const handed = new Set(value.split("\n"));
@@ -5651,6 +5652,12 @@ export class Engine {
     const changed = actionContextSet(state, vars, result);
     const setKeys = new Set(Object.keys(changed));
     const ctx = setKeys.size ? { ...current.context, ...changed } : current.context;
+    if (changed.codex_brief !== undefined)
+      ctx.codex_brief = withParentAnswers(
+        changed.codex_brief,
+        ctx.codex_stage,
+        ctx[KEPT_ANSWERS_KEY],
+      );
 
     let entered: EnteredTarget;
     try {

@@ -249,6 +249,7 @@ An MCP queue add, batch add, edit, or mark that opens admission runs or queues a
 for a linked dispatcher. Pick rows carry the task columns, including workflow from the line,
 then the queue header, then the research default when available. A recorded human-wait answer uses the same pick, and a
 `parent_answer` queues a wake so the dispatcher can relay the decision.
+A task's later Codex worker briefs end with its `parent_answer`s; review briefs do not.
 The owning Claude Code workflow module delivers the wake even with the plan pane closed.
 A task’s nonempty `ask_parent` also queues a main-conversation wake, including when a
 dispatcher is linked: the link alone cannot establish that its agent is still running.

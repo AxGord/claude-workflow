@@ -1359,6 +1359,9 @@ dispatcher:
   - A `transition` or `status` reply of the dispatching session carries each held `PARENT-ANSWER:` line its body does not already show (a revisit's short reply).
   - The dispatcher sends the driver `MAIN DECISION (quoted, the main conversation's own word): task=<ID>: <text>` and clears the key.
   - The driver then reports to the dispatcher, which frees the slot: no driver notification reaches the main conversation.
+- A Codex run has no driver that can message it, so the task session keeps each `parent_answer` (not a `hold`).
+  - Every later worker brief (`codex_brief`) ends with them verbatim under `Parent's answer`.
+  - A review brief gets none: a ruling for a reviewer goes through the parent's rulings.
 - A blocked task that waits for something is HELD, with a condition the engine checks: `parent_answer` of `hold until_done: <queue id>` (that line reached `done`) or `hold until_cmd: <command>` (run in the task's repo, exit 0 = met).
   - `hold deadline=<N>m|h until_…` sets how long the stale and `UNANSWERED` reminders stay silent: default 1 hour, at most 4 hours.
   - A hold with no condition, or on a task not standing at `blocked`, is refused. Any other answer ends the hold; the empty clear after a relay leaves it.
