@@ -541,7 +541,7 @@ describe("Engine", () => {
       expect(result.stack).toHaveLength(0);
     });
 
-    it("errors on action chain depth > 20", async () => {
+    it("errors no more on an action chain longer than 20", async () => {
       // Build a chain of 25 exec states
       const states: Record<string, object> = {};
       for (let i = 0; i < 25; i++) {
@@ -556,7 +556,14 @@ describe("Engine", () => {
 
       setup({ deep: { initial: "step0", states } });
 
-      await expect(engine.start("deep")).rejects.toThrow("max depth");
+      const paused = await engine.start("deep");
+      expect(paused.currentStateName).toBe("step20");
+      expect(paused.prompt).toContain('action chain paused before state "step20"');
+      expect(engine.getStatus(paused.sessionId).prompt).toBe(paused.prompt);
+      expect(engine.orphanedStep(paused.sessionId)).toBe("chain");
+
+      const done = await engine.adoptOrphanedExec(paused.sessionId);
+      expect(done?.stack).toHaveLength(0);
     });
   });
 

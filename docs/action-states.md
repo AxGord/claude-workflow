@@ -559,7 +559,14 @@ They come from the session's last action result (`last_action_result` in the ses
 
 `context_set` a value to keep it past the next action.
 
-Action states can be chained — `exec` → `exec` → `fetch` → `prompt` — up to 20 steps without agent involvement.
+Action states can be chained — `exec` → `exec` → `fetch` → `prompt` — without agent involvement, up to 20 steps a call.
+
+A longer chain is not an error: the call answers at the state it reached, which has not run yet.
+
+- The transition that started the chain is taken and its `set` keys are written: nothing is sent again.
+- The next `status`, `transition` or `resume` of the session continues the chain. A `transition` that continues it is not taken itself.
+- A chain of skill gates that reaches the limit stops at a gate, and that gate's transition continues it.
+- `max_transitions` still bounds a chain that loops.
 
 ### `signal_vars` — a safety signal on a revisit
 

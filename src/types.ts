@@ -953,6 +953,8 @@ export interface PendingAction {
   readonly run_at?: string;
   /** The server that runs the step: while that server lives, no other server of the same owner runs it again. */
   readonly server?: ServerRef;
+  /** The automatic chain reached its per-call limit before this step: nothing runs it until the next call continues it. */
+  readonly chain_paused?: true;
 }
 
 export interface WorkflowOverrides {

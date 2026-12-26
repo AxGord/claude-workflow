@@ -466,7 +466,15 @@ export function signalNoticeLines(
   return lines.length > 0 ? lines : undefined;
 }
 
+/** Automatic steps one call takes; a longer chain pauses at the state it reached and the next call continues it. */
 const MAX_ACTION_CHAIN = 20;
+
+function chainPausedNote(state: string): string {
+  return (
+    `[action chain paused before state "${state}": ${MAX_ACTION_CHAIN} automatic steps ran in one call, the limit. ` +
+    `Nothing failed and nothing is to be sent again: status(), transition() or resume() of this session continues the chain]`
+  );
+}
 const TERMINAL_PROMPT_DIVIDER = "\n\n---\n\n";
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -3952,11 +3960,13 @@ export class Engine {
   /**
    * What `adoptOrphanedExec` will do: `exec` — take over the exec a previous
    * server left running or its recorded result; `rerun` — run the step again,
-   * its exec never started, is gone without a result, or was left unrouted.
+   * its exec never started, is gone without a result, or was left unrouted;
+   * `chain` — run the step an automatic chain paused before.
    */
-  public orphanedStep(sessionId: string): "exec" | "rerun" | undefined {
+  public orphanedStep(sessionId: string): "exec" | "rerun" | "chain" | undefined {
     const found = this._orphanedExec(this._storage.read(sessionId));
     if (!found) return undefined;
+    if (found.paused) return "chain";
     return found.run && Executor.fate(found.run) !== "lost" ? "exec" : "rerun";
   }
 
@@ -3973,18 +3983,20 @@ export class Engine {
     let session = this._storage.read(sessionId);
     const found = this._orphanedExec(session);
     if (!session || !found) return null;
-    if (found.markerless) {
+    // nobody holds such a step, so it is claimed first: two servers of one owner must not both run it
+    if (found.markerless || found.paused) {
       const frame = session.active_frame;
       const { workflow, current_state: state } = session.stack[frame];
       const pending = { frame, state, at: new Date().toISOString(), server: thisServer() };
       // Check and publish the claim under the session file's lock before starting the exec.
       session = await this._storage.update(sessionId, cur => {
+        const still = this._orphanedExec(cur);
         if (
           !cur ||
           cur.active_frame !== frame ||
           cur.stack[frame]?.workflow !== workflow ||
           cur.stack[frame].current_state !== state ||
-          !this._orphanedExec(cur)?.markerless
+          !(still?.markerless || still?.paused)
         )
           return null;
         return { ...cur, pending_action: pending };
@@ -4004,7 +4016,9 @@ export class Engine {
 
   private _orphanedExec(
     session: SessionState | null,
-  ): { state: StateDefinition; run?: RunningExec; markerless: boolean } | undefined {
+  ):
+    | { state: StateDefinition; run?: RunningExec; markerless: boolean; paused: boolean }
+    | undefined {
     if (!session || session.stack.length === 0 || session.suspended_at) return undefined;
     if (session.pending_pop || this._inFlight.has(session.session_id)) return undefined;
     if (session.context.claude_code_pid !== ownerPid()) return undefined;
@@ -4023,8 +4037,10 @@ export class Engine {
     )
       return undefined;
     const state = this._resolveState(session, frame.workflow, frame.current_state);
+    const paused =
+      !run && here(session.pending_action) && session.pending_action?.chain_paused === true;
     return state && this._isActionState(state) && (!markerless || state.type === "exec")
-      ? { state, run, markerless }
+      ? { state, run, markerless, paused }
       : undefined;
   }
 
@@ -4990,10 +5006,6 @@ export class Engine {
     depth: number = 0,
     actionPrompt?: string,
   ): Promise<StatusResult> {
-    if (depth >= MAX_ACTION_CHAIN) {
-      throw new Error(`Auto-transition chain exceeded max depth (${MAX_ACTION_CHAIN})`);
-    }
-
     const epoch = session.skill_epoch ?? 0;
     const loaded = session.loaded_skills ?? {};
     const missing = state.skills!.filter(s => (loaded[stripOptionalPrefix(s)] ?? -1) < epoch);
@@ -5036,6 +5048,15 @@ export class Engine {
     }
 
     const transitionName = transitionNames[0];
+
+    // the states up to here are taken: stop at this gate, whose own transition continues the chain
+    if (depth >= MAX_ACTION_CHAIN) {
+      const note =
+        `[auto-transition chain paused here: ${MAX_ACTION_CHAIN} automatic steps ran in one call, the limit. ` +
+        `Nothing failed: the skills of this state are loaded, take "${transitionName}" to continue]`;
+      const parts = [actionPrompt, state.prompt, note].filter(Boolean);
+      return { ...this._buildStatus(session, taskOps, parts.join("\n\n")), forcePrompt: true };
+    }
 
     const frame = session.stack[session.active_frame];
     const wf = this._getWorkflow(session.session_id, frame.workflow);
@@ -5323,6 +5344,28 @@ export class Engine {
     }
   }
 
+  /**
+   * The chain took its limit of steps in one call: leave the session at the action state it reached, not run yet,
+   * and answer with it. The states before are taken, so this is a status, never an error; the next `status`,
+   * `transition` or `resume` continues from here (`_orphanedExec`).
+   */
+  private async _pauseActionChain(session: SessionState, taskOps: TaskOp[]): Promise<StatusResult> {
+    const frame = session.active_frame;
+    const state = session.stack[frame].current_state;
+    const pending: PendingAction = {
+      frame,
+      state,
+      at: new Date().toISOString(),
+      chain_paused: true,
+    };
+    const paused = await this._storage.update(session.session_id, cur =>
+      cur && cur.stack.length > 0 ? { ...cur, pending_action: pending } : null,
+    );
+    const status = this._buildStatus(paused ?? session, taskOps, chainPausedNote(state));
+    // `taskOps` as they stand: the paused step is not presented as a task of the agent's
+    return { ...status, taskOps, forcePrompt: true };
+  }
+
   private async _runActionState(
     session: SessionState,
     state: StateDefinition,
@@ -5330,9 +5373,7 @@ export class Engine {
     depth: number,
     adopt: RunningExec | undefined,
   ): Promise<StatusResult> {
-    if (depth >= MAX_ACTION_CHAIN) {
-      throw new Error(`Action chain exceeded max depth (${MAX_ACTION_CHAIN})`);
-    }
+    if (depth >= MAX_ACTION_CHAIN) return this._pauseActionChain(session, taskOps);
 
     const vars = this._buildTemplateVars(session);
     const frameIndex = session.active_frame;
@@ -6561,6 +6602,8 @@ export class Engine {
     const here = (at?: { frame: number; state: string }): boolean =>
       at?.frame === session.active_frame && at.state === frame.current_state;
     const owner = session.context.claude_code_pid;
+    if (here(session.pending_action) && session.pending_action?.chain_paused)
+      return chainPausedNote(frame.current_state);
     if (here(session.running_exec) || here(session.pending_action)) {
       const server = here(session.running_exec)
         ? session.running_exec?.server

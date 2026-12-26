@@ -218,8 +218,10 @@ export function staleness(
   if (after <= 0) return undefined;
   const run = here(session.running_exec)?.started_at ?? here(session.pending_action)?.run_at;
   const leased = state?.resource !== undefined || state?.fanout !== undefined;
+  // a paused chain waits for no lease: a call is owed to it
+  const pending = here(session.pending_action);
   const waits =
-    (run === undefined && here(session.pending_action) !== undefined) || !!session.pool_starved;
+    (run === undefined && pending !== undefined && !pending.chain_paused) || !!session.pool_starved;
   if (leased && waits && ownerAlive) return undefined;
   let since = session.updated_at;
   for (const later of [run, childEnded])

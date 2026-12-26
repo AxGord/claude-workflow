@@ -634,7 +634,8 @@ bug class a single flag eliminates.
 **Build-and-verify**: `exec(make, bg)` → `fetch(health, retry)` → ready
 
 **Multi-step pipeline**: chain action states — exec → exec → fetch → prompt
-(max chain depth: 20, no agent involvement between action states)
+(no agent involvement between action states, up to 20 steps a call: a longer chain
+answers at the state it reached, and the next `status` / `transition` continues it)
 
 **Loop re-entry needs its own state, not a jump into assess**: when a
 fix/retry transition routes back into a general decision state, audit that

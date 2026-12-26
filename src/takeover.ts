@@ -272,7 +272,9 @@ export function stepNote(s: SessionState): StepNote | undefined {
   if (s.pending_action && here(s.pending_action))
     return {
       fate: "unstarted",
-      text: `step interrupted before its exec started: ${s.pending_action.state} — the session's next call runs it again`,
+      text: s.pending_action.chain_paused
+        ? `action chain paused at its limit before ${s.pending_action.state} — the session's next call continues it`
+        : `step interrupted before its exec started: ${s.pending_action.state} — the session's next call runs it again`,
     };
   return undefined;
 }

@@ -134,6 +134,7 @@ states:
 
 Ask the agent to run it. It calls `start` with `workflow: "ship"` and gets the prompt of `plan`; each `transition`
 call returns the next prompt. The `test` state runs by itself and routes on the exit code: a failure goes back to `do`.
+Such states chain up to 20 a call; a longer chain answers where it stopped, and the next call continues it.
 Open `http://localhost:3100` to watch the session and its graph.
 
 Run `wf-validate --routes .claude/workflows` to catch failure routes that read keys an exec

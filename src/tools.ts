@@ -537,12 +537,18 @@ export function formatResume(result: ResumeResult): string {
   return parts.join("\n");
 }
 
-/** A step a previous server began and never routed, finished on this process's first call to its session. */
-function formatAdopted(status: StatusResult, how: "exec" | "rerun" | undefined): string {
+const ADOPTED_HEADS = {
+  exec: "EXEC IN FLIGHT TAKEN OVER — the step a previous server left running is finished and routed:",
+  rerun:
+    "INTERRUPTED STEP RUN AGAIN — this action was left without a routable result; it ran now and is routed:",
+  chain:
+    "ACTION CHAIN CONTINUED — it had paused at its limit of automatic steps; it ran on and is routed:",
+} as const;
+
+/** A step no call was running (a previous server's, or a paused chain's), finished on this call to its session. */
+function formatAdopted(status: StatusResult, how: keyof typeof ADOPTED_HEADS | undefined): string {
   return [
-    how === "rerun"
-      ? "INTERRUPTED STEP RUN AGAIN — this action was left without a routable result; it ran now and is routed:"
-      : "EXEC IN FLIGHT TAKEN OVER — the step a previous server left running is finished and routed:",
+    ADOPTED_HEADS[how ?? "exec"],
     formatStatus(status, { showSessionId: true, forceFullPrompt: true }),
   ].join("\n");
 }
@@ -858,7 +864,7 @@ export function registerTools(
     "status",
     {
       description:
-        "Get current state, full stack, available transitions, and history for a session; an unrouted exec is taken over or run again, including any active Codex limit wait during recovery. Shows the active Codex account lease and why it was chosen, or which account locks the run is waiting for. Lists configured Codex service tiers by stage and account. An unlinked opted-in dispatcher at report, collect or dispatch shows its DRIVER handoff. With `key`: only that context value, in full. On a task session, `dispatcher_agent` reads the parent campaign’s current link, including after the task ends. A repeat status of a session in the same context names the context keys that did not change and lists only the history entries since the last one; `full: true` gives everything.",
+        "Get current state, full stack, available transitions, and history for a session; an unrouted exec is taken over or run again, including any active Codex limit wait during recovery, and an automatic chain paused at its limit of 20 steps a call is continued. Shows the active Codex account lease and why it was chosen, or which account locks the run is waiting for. Lists configured Codex service tiers by stage and account. An unlinked opted-in dispatcher at report, collect or dispatch shows its DRIVER handoff. With `key`: only that context value, in full. On a task session, `dispatcher_agent` reads the parent campaign’s current link, including after the task ends. A repeat status of a session in the same context names the context keys that did not change and lists only the history entries since the last one; `full: true` gives everything.",
       annotations: ENGINE_STATE_ONLY,
       inputSchema: z
         .object({
@@ -872,10 +878,10 @@ export function registerTools(
       try {
         const sid = engine.resolveSessionId(args.session_id);
         // checked outside the queue first: status must not wait behind this server's own exec
-        const how =
-          args.key === undefined && !engine.atTransitionCap(sid)
-            ? engine.orphanedStep(sid)
-            : undefined;
+        // a read does not run a step again at the transition cap; a step a chain paused before has not run yet
+        const capped =
+          engine.atTransitionCap(sid) && !storage.read(sid)?.pending_action?.chain_paused;
+        const how = args.key === undefined && !capped ? engine.orphanedStep(sid) : undefined;
         let status = engine.getStatus(sid);
         if (how && codexWaitLine(status.currentStateName, status.context)) {
           // A recovered wait can outlast the status call. Keep routing serialized
@@ -1017,7 +1023,7 @@ export function registerTools(
     "transition",
     {
       description:
-        "Transition to the next state in the active workflow. If the new state has a sub_workflow, it auto-pushes. If terminal, it auto-pops to parent. A state whose referenced model stages all have difficulty gaps follows its on_skip route. An unlinked opted-in dispatcher reaching report, collect or dispatch shows its DRIVER handoff. `set` = {key: value, ...} written to the context FIRST, in order, then the transition is taken, in one call (a key this transition or the state it leads to reads: pass it here, not in a context_set sent in the same parallel batch, which has no ordering guarantee). All or nothing: a refused key or a refused transition writes none of them. A context_set that is not in `set` must have RETURNED first.",
+        "Transition to the next state in the active workflow. If the new state has a sub_workflow, it auto-pushes. If terminal, it auto-pops to parent. A state whose referenced model stages all have difficulty gaps follows its on_skip route. An automatic chain takes at most 20 steps a call: a longer one is answered at the state it reached (never an error, the transition and its `set` are done), and the next status or transition continues it (that transition is not taken). An unlinked opted-in dispatcher reaching report, collect or dispatch shows its DRIVER handoff. `set` = {key: value, ...} written to the context FIRST, in order, then the transition is taken, in one call (a key this transition or the state it leads to reads: pass it here, not in a context_set sent in the same parallel batch, which has no ordering guarantee). All or nothing: a refused key or a refused transition writes none of them. A context_set that is not in `set` must have RETURNED first.",
       annotations: ENGINE_STATE_ONLY,
       inputSchema: z
         .object({
