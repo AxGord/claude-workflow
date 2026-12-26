@@ -7,6 +7,7 @@ import { Executor } from "./executor.js";
 import { Modifier } from "./modifier.js";
 import { registerTools, setContextEpochFile } from "./tools.js";
 import { createDashboard } from "./dashboard.js";
+import { thisEngine } from "./engine-build.js";
 import { stateDir, workflowLoader } from "./workflow-dirs.js";
 import { delegatedOwnerPid, ownerPid } from "./owner-pid.js";
 
@@ -30,6 +31,7 @@ process.on("uncaughtException", err => {
 
 // Initialize components
 const storage = new Storage(STATE_DIR);
+storage.engineBuild = thisEngine();
 const loader = workflowLoader();
 
 // Validate cross-references

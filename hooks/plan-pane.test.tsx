@@ -10,7 +10,9 @@ import { START_REPLY, TRANSITION_REPLY } from './fixtures/engine-replies'
 
 // Synthetic queues edit lines directly and exercise compatibility with older engine replies.
 const { next: _recordedNext, ...recordedWithoutNext } = RECORDED_QUEUE
-const API_QUEUE = { ...recordedWithoutNext, lines: recordedWithoutNext.lines.filter(l => !['NEXT-3', 'NEXT-4', 'NEXT-5'].includes(l.id)) }
+// the build of the server that answered: an answer naming none is an old engine's, which the pane says
+const SERVED_BY = { version: '1.0.0', built: 1000, pid: 4242, started: '2026-11-07T09:00:00Z' }
+const API_QUEUE = { ...recordedWithoutNext, engine: SERVED_BY, lines: recordedWithoutNext.lines.filter(l => !['NEXT-3', 'NEXT-4', 'NEXT-5'].includes(l.id)) }
 
 const STATE_DIR = '/state'
 const QUEUE = '/proj/.claude/batch/queue.yaml'
@@ -40,6 +42,8 @@ const fetched: string[] = []
 /** What GET /api/pool answers: a status, or undefined for a refused connection. */
 let queueDown = false
 let queueReply: { status: number; text: string } | undefined
+// whether lsof and ps name a listener of the dashboard's port
+let portListener = false
 /** `ui.open` fails (the pane cannot be seated). */
 let openFails = false
 let poolReply: { status: number; text: string } | undefined = { status: 200, text: JSON.stringify(API_POOL) }
@@ -128,6 +132,7 @@ function engine(on: any, withQueue: boolean | 'recorded', landed?: { git: string
   sessionCli = undefined
   wfRun = undefined
   wfQueueGate = undefined
+  portListener = false
   queueReply = undefined
   sessionText = SESSION
   childText = undefined
@@ -201,6 +206,8 @@ function engine(on: any, withQueue: boolean | 'recorded', landed?: { git: string
   on('process.run', async (_: unknown, e: unknown) => {
     ran.push(JSON.stringify(e))
     const argv = (e as { argv?: string[] }).argv ?? []
+    if (portListener && argv[0] === 'lsof') return { value: { exitCode: 0, stderr: '', stdout: '58844\n' } }
+    if (portListener && argv.includes('lstart=')) return { value: { exitCode: 0, stderr: '', stdout: 'Thu Nov  5 20:12:00 2026\n' } }
     if (argv[0]?.endsWith('/scripts/wf-queue') && wfQueue) {
       await wfQueueGate
       return { value: wfQueue(argv) }
@@ -242,7 +249,7 @@ function engine(on: any, withQueue: boolean | 'recorded', landed?: { git: string
     }
     if (e.url.includes('/api/queue?file=') && queueReply) return { value: { ...queueReply, ok: queueReply.status === 200, headers: {} } }
     return e.url.includes('/api/queue?file=')
-      ? { value: { status: 200, ok: true, headers: {}, text: JSON.stringify(withQueue === 'recorded' ? RECORDED_QUEUE : API_QUEUE) } }
+      ? { value: { status: 200, ok: true, headers: {}, text: JSON.stringify(withQueue === 'recorded' ? { ...RECORDED_QUEUE, engine: SERVED_BY } : API_QUEUE) } }
       : { value: { status: 404, ok: false, headers: {}, text: '{}' } }
   })
   if (!ticking) on('clock.every', () => ({ value: undefined }))
@@ -3488,4 +3495,29 @@ test('module mode: a driver of a session the workflow module drives reports to t
   const other = await $.agent.report({ agentId: 'a9999999999999999', subagentType: 'general-purpose', provider, status: 'completed', text: 'done' })
   expect(other).toMatchObject({ text: 'done' })
   await clock.settle()
+})
+
+// the dashboard's port may be held by an older server than the one this conversation's sessions are written by
+const oldEngineNotices = async ($: any) => (await paneTexts($, 140)).filter(t => /old engine process/.test(t))
+
+test('an answer of an older build than this conversation\'s engine is said to be one, with that process\'s pid and start', async ($, on) => {
+  engine(on, true)
+  sessionText = JSON.stringify({ ...JSON.parse(SESSION), engine_build: { version: '1.0.0', built: 2000, pid: 1, started: '2026-11-07T09:30:00Z' } })
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  expect(await oldEngineNotices($)).toEqual([expect.stringMatching(/^Queue from an old engine process \(pid 4242, since 07\.11 \d\d:00\)/)])
+})
+
+test('an answer of the same or a newer build draws no old engine line', async ($, on) => {
+  engine(on, true)
+  sessionText = JSON.stringify({ ...JSON.parse(SESSION), engine_build: { version: '1.0.0', built: 1000, pid: 1, started: '2026-11-07T09:30:00Z' } })
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  expect(await oldEngineNotices($)).toEqual([])
+})
+
+test('an answer naming no build is said to come from an old engine, the port\'s listener named by lsof and ps', async ($, on) => {
+  engine(on, true)
+  queueReply = { status: 200, text: JSON.stringify({ ...API_QUEUE, engine: undefined }) }
+  portListener = true
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  expect(await oldEngineNotices($)).toEqual([expect.stringMatching(/pid 58844, since 05\.11 20:12\)/)])
 })

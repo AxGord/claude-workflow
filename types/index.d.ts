@@ -176,6 +176,8 @@ export type Snapshot = {
   windowWakeRecovery?: true
   /** Agents the host refuses to resume until the user asks: no main handoff can wake them. */
   wakeWaiting?: readonly string[]
+  /** the queue was judged by a server running older code than this conversation's engine: the line saying so, with that process's pid and start */
+  oldEngine?: string
   lands: Land[]
   /** the branch `lands` was read from (the queue header's `land_branch:`, else the queue repo's checked-out branch, else `main`) */
   landBranch?: string

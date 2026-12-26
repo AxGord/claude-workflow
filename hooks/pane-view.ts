@@ -767,7 +767,7 @@ export function paneTree(input: PaneInput): PaneNode {
   // the `+N more` row that follows a capped list's first lines: a click lists the rest below it (▾) or caps the list again (▸), the fold kept across refreshes
   const moreRow = (key: string, label: string, indent = '') =>
     button('fold-' + key, { kind: 'fold', key }, [text({ dimColor: true }, fitCells(`${indent}${isOpen(key) ? '▾' : '▸'} ${label}`, columns))])
-  const room = Math.max(4, input.rows - 6 - (s.windowWakeRecovery ? 1 : 0) - (s.wakeWaiting ? 1 : 0))
+  const room = Math.max(4, input.rows - 6 - (s.windowWakeRecovery ? 1 : 0) - (s.wakeWaiting ? 1 : 0) - (s.oldEngine ? 1 : 0))
   const byId = new Map(s.sessions.map(r => [r.id, r]))
   const childrenOf = (id: string): SessionRow[] => s.sessions.filter(r => r.parent === id)
   const leafOf = (id: string): SessionRow | undefined => {
@@ -1131,6 +1131,7 @@ export function paneTree(input: PaneInput): PaneNode {
   return col(
     s.queue ? tabRow : null,
     box({ flexDirection: 'row', gap: 2, key: 'header-links' }, link(`${DASHBOARD}${own.path}`, own.label), link(`${DASHBOARD}/map`, 'map ↗')),
+    s.oldEngine ? text({ color: TONE.warn }, fitCells(s.oldEngine, columns)) : null,
     s.windowWakeRecovery ? text({ color: TONE.warn }, fitCells('Dispatcher start pending · /wf-window recover', columns)) : null,
     s.wakeWaiting ? text({ color: TONE.warn }, fitCells(`Stopped, waits for you to ask: ${s.wakeWaiting.join(', ')}`, columns)) : null,
     body,

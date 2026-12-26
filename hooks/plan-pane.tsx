@@ -34,7 +34,48 @@ const expanded = atom({ plugin: 'workflow', key: 'expanded' } as const, '', { sh
 const GRAPH_TTL_MS = 5 * 60 * 1000
 const RECENT = 6
 
-type Parsed = { limitDueAt?: number; mtime: number; row: SessionRow | null; claude: string; queueFile: string; execRc: string; step: { workflow: string; state: string } | null }
+/** A server's build, as its session files and its /api/queue answers name it; `pid` and `started` say which process. */
+type EngineStamp = { version: string; built: number; pid?: number; started?: string }
+type Parsed = { limitDueAt?: number; mtime: number; row: SessionRow | null; claude: string; queueFile: string; execRc: string; step: { workflow: string; state: string } | null; engine?: EngineStamp }
+
+function stampOfEngine(v: unknown): EngineStamp | undefined {
+  const s = v as Partial<EngineStamp> | null | undefined
+  return typeof s?.version === 'string' && typeof s.built === 'number' ? (s as EngineStamp) : undefined
+}
+
+/** Whether `a` runs older code than `b`: by version, then by build time (`isOlderBuild` of the engine). */
+export function isOlderEngine(a: EngineStamp, b: EngineStamp): boolean {
+  const byVersion = a.version.localeCompare(b.version, 'en', { numeric: true })
+  return byVersion !== 0 ? byVersion < 0 : a.built < b.built
+}
+
+/** The pane's line for a queue an old engine process judged. `started` is an ISO time or `ps -o lstart=` text. */
+export function oldEngineLine(pid: number | undefined, started: string | undefined): string {
+  const d = new Date(started ?? '')
+  const since = Number.isNaN(d.getTime()) ? started : `${two(d.getDate())}.${two(d.getMonth() + 1)} ${two(d.getHours())}:${two(d.getMinutes())}`
+  const who = pid === undefined ? 'pid unknown' : `pid ${pid}${since ? `, since ${since}` : ''}`
+  return `Queue from an old engine process (${who}) · restart its session`
+}
+
+/** The process listening on the dashboard's port, for a server too old to name itself; nothing where `lsof` is not. */
+async function holderOfPort($: any): Promise<{ pid?: number; started?: string }> {
+  const out = async (argv: string[]): Promise<string> => {
+    const res = await $.process.run(argv, { timeoutMs: 5000 }).catch(() => undefined)
+    return res?.exitCode === 0 ? String(res.stdout).trim() : ''
+  }
+  const port = DASHBOARD.slice(DASHBOARD.lastIndexOf(':') + 1)
+  const pid = Number((await out(['lsof', '-t', '-nP', `-iTCP:${port}`, '-sTCP:LISTEN'])).split('\n')[0])
+  if (!Number.isInteger(pid) || pid <= 0) return {}
+  const started = await out(['env', 'LC_ALL=C', 'ps', '-o', 'lstart=', '-p', String(pid)])
+  return { pid, ...(started !== '' ? { started } : {}) }
+}
+
+/** The notice for an /api/queue answer built by `served`: one that names no build, or an older one than `own`. */
+async function oldEngineNotice($: any, served: EngineStamp | undefined, own: EngineStamp | undefined): Promise<string | undefined> {
+  if (served && !(own && isOlderEngine(served, own))) return undefined
+  const who = served ?? (await holderOfPort($))
+  return oldEngineLine(who.pid, who.started)
+}
 /** Parsed state files by name, re-read only when the file's mtime moved. */
 const cache = new Map<string, Parsed>()
 /** What the dashboard's workflow definitions give one state: where it goes, and for an exec the command and the timeout in ms (the engine's default when the definition names none), and the stages whose model its text reads. */
@@ -123,6 +164,7 @@ export function parseSession(text: string): Parsed | null {
   const limitDueAt = !j.suspended_at && typeof due === 'number' && typeof dispatcher === 'string' && dispatcher === limit?.dispatcher &&
     limit?.claim !== `limit:${due}` ? due : undefined
   const queueFile = !j.parent_session_id && typeof ctx.queue_file === 'string' ? ctx.queue_file : ''
+  const engine = stampOfEngine(j.engine_build)
   if (stack.length === 0) return { mtime: 0, row: null, claude, queueFile: '', execRc: '', step: null }
   const agent = dispatcher ?? (frame?.dispatcher ? frame.dispatcher.agent_id : j.agent_id)
   // the queue line a task session runs: slice-pipeline names it `slice`, engine-task and the generic task workflows `task`
@@ -156,6 +198,7 @@ export function parseSession(text: string): Parsed | null {
     claude,
     queueFile,
     execRc: typeof run?.rc === 'string' ? run.rc : '',
+    ...(engine ? { engine } : {}),
     step: typeof at?.workflow === 'string' && typeof at.state === 'string' ? { workflow: at.workflow, state: at.state } : null,
     row: {
       id: String(j.session_id ?? ''),
@@ -331,14 +374,14 @@ export function awaitingOf(lines: ApiLine[]): AwaitingLine[] {
     .sort((a, b) => a.since - b.since)
 }
 
-async function loadQueue($: any, file: string, now: number): Promise<{ queue: QueueView | null; error: string; landBranch?: string; taskIds?: string[]; openIds?: string[]; shas?: Map<string, string> }> {
+async function loadQueue($: any, file: string, now: number): Promise<{ queue: QueueView | null; error: string; engine?: EngineStamp; landBranch?: string; taskIds?: string[]; openIds?: string[]; shas?: Map<string, string> }> {
   const res = await $.http.fetch(`${DASHBOARD}/api/queue?file=${encodeURIComponent(file)}`).catch((e: unknown) => String(e))
   if (typeof res === 'string') return { queue: null, error: 'queue: ' + res }
   try {
     let body: any
     try { body = JSON.parse(res.text) } catch { return { queue: null, error: 'queue: engine answered ' + res.status + ': ' + res.text } }
     if (!res.ok) return { queue: null, error: 'queue: ' + String(body?.error ?? res.status) }
-    return { queue: queueView(file, body, now), error: '', ...(typeof body?.landBranch === 'string' ? { landBranch: body.landBranch } : {}), taskIds: [...(Array.isArray(body?.lines) ? body.lines.map((l: any) => String(l?.id)) : []), ...(Array.isArray(body?.archivedIds) ? body.archivedIds.map(String) : [])], openIds: Array.isArray(body?.lines) ? body.lines.filter((l: any) => l?.status !== 'done').map((l: any) => String(l?.id)) : [], shas: landShasOf(body) }
+    return { queue: queueView(file, body, now), error: '', engine: stampOfEngine(body?.engine),...(typeof body?.landBranch === 'string' ? { landBranch: body.landBranch } : {}), taskIds: [...(Array.isArray(body?.lines) ? body.lines.map((l: any) => String(l?.id)) : []), ...(Array.isArray(body?.archivedIds) ? body.archivedIds.map(String) : [])], openIds: Array.isArray(body?.lines) ? body.lines.filter((l: any) => l?.status !== 'done').map((l: any) => String(l?.id)) : [], shas: landShasOf(body) }
   } catch (e) {
     return { queue: null, error: 'queue: ' + String(e) }
   }
@@ -913,7 +956,10 @@ async function build($: any, source?: Awaited<ReturnType<typeof ownedSessions>>)
   await loadGraph($, now)
   const sessions: SessionRow[] = []
   let queueFile = ''
+  // this conversation's engine: the newest build its own sessions were written by
+  let own: EngineStamp | undefined
   for (const p of owned) {
+    if (p.engine && (!own || isOlderEngine(own, p.engine))) own = p.engine
     const wf = graph.get(p.row.workflow)
     const exec = p.row.exec
     const info = exec ? wf?.states.get(exec.state) : undefined
@@ -953,10 +999,12 @@ async function build($: any, source?: Awaited<ReturnType<typeof ownedSessions>>)
   const recent = landed.filter(l => landMs(l.at, now) > now - 24 * 3600 * 1000).length
   const landedSum = landedUsd(landed)
   const parentSum = parentUsd(ledger.parent, now, projectDirOf(repoOf(queueFile)))
+  const oldEngine = loaded.queue ? await oldEngineNotice($, loaded.engine, own) : undefined
   return {
     at: now,
     sessions,
     queue,
+    ...(oldEngine !== undefined ? { oldEngine } : {}),
     ...(pickupWake ? { pickupWake: true as const } : {}),
     lands: landed,
     landBranch: read.branch,

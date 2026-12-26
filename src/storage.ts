@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import lockfile from "proper-lockfile";
 import type { SessionState } from "./types.js";
+import type { EngineBuild } from "./engine-build.js";
 import { CLAUDE_LIMIT_WAKE_KEY, LOCK_STALE_MS } from "./types.js";
 import { EventLog } from "./event-log.js";
 import { ENTRY_WORKFLOW, LEGACY_ENTRY_WORKFLOW, canonicalWorkflowName } from "./entry-alias.js";
@@ -58,6 +59,8 @@ export class Storage {
   private _heads = new Map<string, { stamp: string; head: SessionHead }>();
   /** What sessions did in this server run: derived from every session write. */
   public readonly events: EventLog;
+  /** Set by a server process only: stamped on every session it writes. */
+  public engineBuild: EngineBuild | undefined;
 
   /** `eventLog: false` = a short-lived reader (session-cli): memory-only log, no files, no pruning. */
   constructor(stateDir: string, options: { readonly eventLog?: boolean } = {}) {
@@ -180,7 +183,8 @@ export class Storage {
       if (state) {
         const write = () => {
           const tmp = fp + ".tmp";
-          fs.writeFileSync(tmp, JSON.stringify(state, null, 2));
+          const stamped = this.engineBuild ? { ...state, engine_build: this.engineBuild } : state;
+          fs.writeFileSync(tmp, JSON.stringify(stamped, null, 2));
           fs.renameSync(tmp, fp);
         };
         const from = prev?.claude_session_id;

@@ -1,5 +1,6 @@
 import { codexWaitLine } from "./codex-wait.js";
 import express from "express";
+import type { Server } from "node:http";
 import path from "node:path";
 import { createRequire } from "node:module";
 import fs from "node:fs";
@@ -17,6 +18,15 @@ import { buildTimeline, localDay } from "./timeline.js";
 import { describeQueue, readQueue, QueueError } from "./queue.js";
 import { recordHumanAnswer, type RecordedAnswer } from "./human-wait.js";
 import type { AgentSign } from "./engine.js";
+import { isOlderBuild, parseEngineBuild, thisEngine, type EngineBuild } from "./engine-build.js";
+
+/** How long a server waits before it tries a taken port again. */
+const PORT_RETRY_MS = 20_000;
+/** The wait after the holder of the port agreed to give it up. */
+const HANDOVER_RETRY_MS = 250;
+/** How long the holder of the port has to say which build it is. */
+const HOLDER_ANSWER_MS = 5_000;
+const LOOPBACK = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
 
 /** An operator file in the state directory: state name -> stage group, over the timeline's defaults. */
 const TIMELINE_GROUPS_FILE = "timeline-groups.conf";
@@ -56,6 +66,28 @@ export function buildApp(
 ): express.Express {
   const app = express();
   app.use(express.json());
+  const engine = storage.engineBuild ?? thisEngine();
+
+  app.get("/api/engine", (_req, res) => {
+    res.json(engine);
+  });
+
+  // A server of newer code asks for the port: this one closes its listener, its MCP side goes on. Loopback
+  // and a JSON body only, so no web page can send it.
+  app.post("/api/handover", (req, res) => {
+    const release = app.locals["release"] as (() => void) | undefined;
+    const asker = parseEngineBuild((req.body as { engine?: unknown } | undefined)?.engine);
+    if (!LOOPBACK.has(req.socket.remoteAddress ?? "") || !req.is("application/json") || !asker) {
+      res.status(400).json({ error: "a loopback JSON body {engine} is required" });
+      return;
+    }
+    if (!release || !isOlderBuild(engine, asker)) {
+      res.status(409).json({ error: "this server is not older than the asker" });
+      return;
+    }
+    res.on("finish", release);
+    res.json({ released: true });
+  });
 
   const withCodexWait = (s: SessionState) => ({
     ...s,
@@ -140,6 +172,7 @@ export function buildApp(
       const silent = signs(file);
       res.json({
         ...view,
+        engine,
         lines: view.lines.map(l => (silent[l.id] ? { ...l, sign: silent[l.id] } : l)),
       });
     } catch (err) {
@@ -335,20 +368,71 @@ export function buildApp(
   return app;
 }
 
-function tryListen(app: express.Express, port: number): void {
+/**
+ * Asks the server holding the port to give it up when it runs older code; true when it agreed. A holder that
+ * names no build (older than the hand-over) keeps the port, and the plan pane says whose answers it draws.
+ */
+async function askForPort(host: string, port: number, engine: EngineBuild): Promise<boolean> {
+  const address = host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host;
+  const base = `http://${address.includes(":") ? `[${address}]` : address}:${port}`;
+  try {
+    const signal = AbortSignal.timeout(HOLDER_ANSWER_MS);
+    const holder = parseEngineBuild(await (await fetch(`${base}/api/engine`, { signal })).json());
+    if (!holder || !isOlderBuild(holder, engine)) return false;
+    const res = await fetch(`${base}/api/handover`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ engine }),
+      signal,
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+/** Serves `app` on the port as soon as it can, and again after giving it up to newer code; returns the stop. */
+export function serveOnPort(app: express.Express, port: number, engine: EngineBuild): () => void {
   const host = process.env.DASHBOARD_HOST || "127.0.0.1";
-  const server = app.listen(port, host);
-  server.on("listening", () => {
-    console.error(`Dashboard running at http://localhost:${port}`);
-  });
-  server.on("error", (err: NodeJS.ErrnoException) => {
-    if (err.code === "EADDRINUSE") {
-      console.error(`Dashboard port ${port} in use — retrying in 20s`);
-      setTimeout(() => tryListen(app, port), 20_000);
-    } else {
-      console.error(`Dashboard error: ${err.message}`);
-    }
-  });
+  let server: Server | undefined;
+  let timer: NodeJS.Timeout | undefined;
+  let stopped = false;
+  const close = (): void => {
+    delete app.locals["release"];
+    server?.close();
+    server?.closeAllConnections();
+  };
+  const later = (ms: number): void => {
+    if (!stopped) timer = setTimeout(listen, ms);
+  };
+  const listen = (): void => {
+    const current = app.listen(port, host);
+    server = current;
+    current.on("listening", () => {
+      console.error(`Dashboard running at http://localhost:${port}`);
+      app.locals["release"] = () => {
+        console.error(`Dashboard port ${port} handed over to a newer engine`);
+        close();
+        later(PORT_RETRY_MS);
+      };
+    });
+    current.on("error", (err: NodeJS.ErrnoException) => {
+      if (err.code === "EADDRINUSE") {
+        console.error(`Dashboard port ${port} in use — retrying in 20s`);
+        void askForPort(host, port, engine)
+          .then(released => later(released ? HANDOVER_RETRY_MS : PORT_RETRY_MS))
+          .catch(err => console.error("Dashboard error:", err));
+      } else {
+        console.error(`Dashboard error: ${err.message}`);
+      }
+    });
+  };
+  listen();
+  return () => {
+    stopped = true;
+    clearTimeout(timer);
+    close();
+  };
 }
 
 export function createDashboard(
@@ -357,7 +441,7 @@ export function createDashboard(
   port: number,
   answer: NonNullable<Parameters<typeof buildApp>[4]>,
   signs?: Parameters<typeof buildApp>[5],
-): void {
+): () => void {
   const app = buildApp(storage, loader, undefined, undefined, answer, signs);
-  tryListen(app, port);
+  return serveOnPort(app, port, storage.engineBuild ?? thisEngine());
 }

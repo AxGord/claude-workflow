@@ -164,6 +164,14 @@ session moves, gains a driver, or is suspended.
   - When the whole dashboard is down the queue read fails too: the pane has no queue, so it shows the single-task view without the tab row and with the red `queue: …` line, and the pool is not called.
   - The tab shows with a work queue, like the other tabs.
 
+**An old engine's queue.** The pane says in one line above the tab's rows when the queue was judged by older code than this conversation's engine:
+
+`Queue from an old engine process (pid 58844, since 26.12 14:22) · restart its session`
+
+- Older: the answer's `engine` build is below the `engine_build` this conversation's sessions were written by.
+- An answer naming no build comes from a server too old to say. The pane names the port's listener with `lsof` and `ps`; without them it says `pid unknown`.
+- The pane never stops that process.
+
 **The header.** The pane's header has two rows:
 
 - the tab row alone (the links never take its width);
@@ -207,6 +215,8 @@ With no work queue the pane is the single-task view and links `sessions ↗`. `/
 ## Dashboard
 
 The web dashboard runs on `localhost:3100` and provides real-time monitoring.
+
+One server of the machine holds the port; the others retry every 20 s. A server of newer code (by version, then build time) asks an older holder for the port, and the holder gives it up while its MCP side goes on. A holder too old to know this keeps the port until its session ends.
 
 Its tab is titled `Claude Workflow · Dashboard` and carries the site's icon, so a logo or name change reaches both:
 
@@ -464,13 +474,15 @@ One style for every view (sessions, session detail, workflow graphs, plan).
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | `GET` | `/api/sessions` | List all sessions |
+| `GET` | `/api/engine` | The build of the server that holds the port: `{version, built, pid, started}` |
+| `POST` | `/api/handover` | A newer server's request for the port, `{engine}` as above; loopback and a JSON body only, 409 when the asker is not newer |
 | `GET` | `/api/events?since=<run>:<seq>` | Event log of the dashboard-holding server process's run after that position: `{run, events: [{seq, run, ts, kind, session, data}]}` (kinds below) |
 | `GET` | `/api/events/stream` | Server-sent events of the same log; resumes from `?since=N` or `Last-Event-ID`, then streams live |
 | `GET` | `/api/session/:id` | Get session detail |
 | `POST` | `/api/session/:id/abandon` | Abandon a session |
 | `GET` | `/api/workflows` | List all workflow definitions, each with its `stations` (the live map's columns), `map: false` where set and, for a task workflow, its `driver` model and effort |
 | `GET` | `/api/queues` | Queue files named by sessions' `context.queue_file` |
-| `GET` | `/api/queue?file=<path>` | Every line of that queue with the picker's reason per pending line, its `kind`, the kind's glyph `mark` and the workflow a pick starts for it (`workflow`, absent = the dispatcher's default) |
+| `GET` | `/api/queue?file=<path>` | Every line of that queue with the picker's reason per pending line, its `kind`, the kind's glyph `mark` and the workflow a pick starts for it (`workflow`, absent = the dispatcher's default), and `engine`, the build that judged them |
 | `GET` | `/api/ledger-rows?tasks=<id,id>` | The whole ledger's cost rows (JSON lines: `task`, `session_id`, `parent_session_id`, `spend.usd` with its `usd_partial` mark, `parent_spend.usd`) of those queue lines; the plan pane's Failed header sums them, since the plugin API cannot read a ledger over 4 MiB |
 
 A poll of `/api/queue` parses the queue file again only when it or its archive changed, and reads a session file again only when that file changed or the poll is about its session. The picker's reasons are worked out on every poll.

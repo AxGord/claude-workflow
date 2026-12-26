@@ -123,11 +123,13 @@ describe("the plan pane's recorded /api/queue answer", () => {
     );
     const base = await setup(file);
     const res = await fetch(`${base}/api/queue?file=${encodeURIComponent(file)}`);
-    const body = JSON.parse(
+    // the answering build is this process's own, so it is not part of the recording
+    const { engine, ...body } = JSON.parse(
       JSON.stringify(await res.json())
         .split(file)
         .join("/proj/.claude/batch/queue.yaml"),
-    ) as unknown;
+    ) as Record<string, unknown>;
+    expect(engine).toMatchObject({ pid: process.pid });
     const rec = path.join(
       path.dirname(fileURLToPath(import.meta.url)),
       "..",

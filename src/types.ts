@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { AgentWatchRecord } from "./stale.js";
+import type { EngineBuild } from "./engine-build.js";
 
 // --- Workflow Definition (parsed from YAML) ---
 
@@ -828,6 +829,8 @@ export interface RunningExec extends DetachedRun {
 export const CLAUDE_LIMIT_WAKE_KEY = "claude_limit_wake";
 
 export interface SessionState {
+  /** The build of the server that last wrote the session: what the plan pane compares the dashboard's answers with. */
+  readonly engine_build?: EngineBuild;
   /** Most recent exhausted Claude statusline window for this owning conversation. */
   readonly claude_statusline_reset?: { readonly owner: string; readonly resetAt: number };
   readonly session_id: string;

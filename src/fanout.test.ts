@@ -256,9 +256,14 @@ describe("Executor fanout:", () => {
     const { executor, dir } = executorWith(10, 10);
     const clock = manualClock();
     onTestFinished(clock.restore);
-    // the deadline passes only once the quick shards are over and the `slow` ones run
-    const run = async (quick: string, slow: number) => {
+    // the deadline passes only once the quick shards are over and the slow ones run; `codes` are the
+    // quick shards' exit codes, the other shards of the three are slow
+    const run = async (codes: readonly number[]) => {
       const work = tmp("wf-fanout-work-");
+      const slow = 3 - codes.length;
+      const quick = codes
+        .map((code, i) => `${i + 1}/3) : > "${work}/quick.$$"; exit ${code};;`)
+        .join(" ");
       const slowShard = `{ touch "${work}/slow.$$"; sleep 60; }`;
       const done = executor.execute(
         {
@@ -270,19 +275,27 @@ describe("Executor fanout:", () => {
         {},
         { sessionId: "fx", rootSessionId: "fx" },
       );
+      // every shard has started, and only the slow ones still hold a lease
       await until(() => {
-        if (fs.readdirSync(work).length < slow) return false;
+        if (fs.readdirSync(work).length < 3) return false;
         const pool = readPool(dir);
         return pool.leases.length === slow && pool.waiting.length === 0;
       });
       clock.advance(5_000);
-      return done;
+      // a group that outlives its SIGTERM (a `sleep` forked as the signal arrived) is killed after a
+      // grace counted on the same clock: held still, the run would last as long as that `sleep`
+      const grace = setInterval(() => clock.advance(5_000), 100);
+      try {
+        return await done;
+      } finally {
+        clearInterval(grace);
+      }
     };
-    const allSlow = await run("1/3) exit 0;;", 2);
+    const allSlow = await run([0]);
     expect(allSlow.shards!.map(s => s.exit_code)).toEqual([0, 124, 124]);
     expect(allSlow.exit_code).toBe(124);
     expect(allSlow.stdout).toMatch(/--- shard 2\/3: exit 124 \(timed out\) ---/);
-    const mixed = await run("1/3) exit 0;; 2/3) exit 2;;", 1);
+    const mixed = await run([0, 2]);
     expect(mixed.shards!.map(s => s.exit_code)).toEqual([0, 2, 124]);
     expect(mixed.exit_code).toBe(1);
   });
