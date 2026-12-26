@@ -242,8 +242,8 @@ describe("Executor fanout:", () => {
     const allSlow = await executor.execute(
       {
         type: "exec",
-        command: '[ "$WF_SHARD" = 1/3 ] || sleep 5',
-        timeout: 300,
+        command: '[ "$WF_SHARD" = 1/3 ] || sleep 60',
+        timeout: 5_000,
         fanout: { count: 3, threads_each: 1 },
       },
       {},
@@ -254,15 +254,15 @@ describe("Executor fanout:", () => {
     const mixed = await executor.execute(
       {
         type: "exec",
-        command: 'case "$WF_SHARD" in 1/3) exit 0;; 2/3) exit 2;; *) sleep 5;; esac',
-        timeout: 300,
+        command: 'case "$WF_SHARD" in 1/3) exit 0;; 2/3) exit 2;; *) sleep 60;; esac',
+        timeout: 5_000,
         fanout: { count: 3, threads_each: 1 },
       },
       {},
     );
     expect(mixed.shards!.map(s => s.exit_code)).toEqual([0, 2, 124]);
     expect(mixed.exit_code).toBe(1);
-  });
+  }, 60_000);
 
   it("abort kills the running shards, withdraws the waiting ones and starts no more", async () => {
     const { executor, dir } = executorWith(2);
