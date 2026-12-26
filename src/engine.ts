@@ -2035,7 +2035,10 @@ export class Engine {
     const alive = ownerAlive(session.context);
     // the ended children and the queue are read only for a session its own clock would mark
     if (!staleness(session, state, parents, now, alive)) return undefined;
-    const ended = childEndedAt(this._storage.readAll(), session.session_id);
+    const ended = childEndedAt(
+      this._storage.readWhere(h => h.parent === session.session_id),
+      session.session_id,
+    );
     const st = staleness(session, state, parents, now, alive, ended);
     return st && !this._lineAwaiting(session) ? st : undefined;
   }
@@ -2166,7 +2169,7 @@ export class Engine {
     const waitsForAnswer = s.human_wait !== undefined && !s.human_wait.answer;
     if (state?.human !== undefined || waitsForAnswer || this._lineAwaiting(s)) return undefined;
     if (openAsk(s) || (step.state === HOLD_STATE && holdOf(s.context))) return undefined;
-    const children = this._storage.readAll().filter(c => c.parent_session_id === s.session_id);
+    const children = this._storage.readWhere(h => h.parent === s.session_id);
     const agents = watchedAgents(s, children);
     if (!agents.length) return undefined;
     const driver = this._taskDriverId(s.parent_session_id, s.session_id);
@@ -2249,7 +2252,7 @@ export class Engine {
    */
   public agentSigns(queueFile: string, now: number = Date.now()): Record<string, AgentSign> {
     const out: Record<string, AgentSign> = {};
-    for (const s of this._storage.readAll()) {
+    for (const s of this._storage.readWhere(h => h.live && h.parent !== undefined)) {
       const task = s.context.task;
       if (typeof task !== "string" || !s.stack.length || !s.parent_session_id) continue;
       const boss = this._storage.read(s.parent_session_id);
@@ -2797,16 +2800,12 @@ export class Engine {
    */
   public async watchdogPass(now: number = Date.now()): Promise<string[]> {
     const woken: string[] = [];
-    try {
-      this._storage.writeWatchClock(tickClock(this._storage.readWatchClock(), now));
-    } catch {
-      // an unwritable state directory: silence is counted by the wall clock
-    }
+    this._stampWatchClock(now);
     // a `detach:` job whose own server is gone: its result is written by this one
-    await this._detached.recover(this._storage.readAll()).catch(() => undefined);
+    await this._detached.recover(this._storage.readWhere(h => h.detached)).catch(() => undefined);
     // every hand-back that has come due is recorded for main, whatever state the dispatching session stands at
     const pinging = new Set<string>();
-    for (const d of this._storage.readAll())
+    for (const d of this._storage.readWhere(h => h.live))
       if (d.stack.length > 0 && !d.suspended_at && typeof d.context.task_workflow === "string") {
         if (
           d.stack[d.active_frame].current_state === "collect" &&
@@ -2815,7 +2814,7 @@ export class Engine {
           pinging.add(d.session_id);
         await this.recordDueHandbacks(d.session_id, true, now).catch(() => 0);
       }
-    for (const d of this._storage.readAll()) {
+    for (const d of this._storage.readWhere(h => h.live)) {
       if (
         d.stack.length === 0 ||
         d.suspended_at !== undefined ||
@@ -3256,13 +3255,30 @@ export class Engine {
     this._detached.close();
   }
 
-  /** Starts the task watchdog's timer once (an unref'd interval that never keeps the process alive). */
+  /** Says the machine was awake at `now`: a gap between stamps is what the watches leave out of an agent's silence. */
+  private _stampWatchClock(now: number): void {
+    try {
+      this._storage.writeWatchClock(tickClock(this._storage.readWatchClock(), now));
+    } catch {
+      // an unwritable state directory: silence is counted by the wall clock
+    }
+  }
+
+  /**
+   * Starts the task watchdog's timer once (an unref'd interval that never keeps the process alive). One pass at a
+   * time: a pass can outlast the period, and a second one on top of it only adds to the load that slowed it.
+   */
   public armWatchdog(): void {
     if (this._watchdog) return;
-    this._watchdog = setInterval(
-      () => void this.watchdogPass().catch(() => undefined),
-      WATCHDOG_PASS_MS,
-    );
+    let passing = false;
+    this._watchdog = setInterval(() => {
+      // a skipped tick still stamps the clock, or a long pass would read as the machine's sleep
+      if (passing) return this._stampWatchClock(Date.now());
+      passing = true;
+      void this.watchdogPass()
+        .catch(() => undefined)
+        .finally(() => (passing = false));
+    }, WATCHDOG_PASS_MS);
     this._watchdog.unref?.();
   }
 

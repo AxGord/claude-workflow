@@ -1,7 +1,7 @@
 import type { SessionState, WorkflowDefinition } from "./types.js";
 import type { LedgerEntry } from "./ledger.js";
-import type { Storage } from "./storage.js";
-import { prunePolicy } from "./storage.js";
+import type { SessionHead, Storage } from "./storage.js";
+import { prunePolicy, sessionHead } from "./storage.js";
 import type { WatchClock } from "./stale.js";
 import { EventLog } from "./event-log.js";
 import { Loader } from "./loader.js";
@@ -64,6 +64,10 @@ export class InMemoryStorage implements Storage {
 
   readAll(): SessionState[] {
     return Array.from(this._data.values());
+  }
+
+  readWhere(wanted: (head: SessionHead) => boolean): SessionState[] {
+    return this.readAll().filter(s => wanted(sessionHead(s)));
   }
 
   pickupSnapshot(resumedConversation: string) {

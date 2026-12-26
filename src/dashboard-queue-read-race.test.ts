@@ -68,7 +68,8 @@ it("reports a persistently corrupt session by name as a JSON error", async () =>
     );
     expect(response.status).toBe(500);
     expect(response.headers.get("content-type")).toContain("application/json");
-    expect((JSON.parse(body) as { error: string }).error).toContain("broken");
+    const { error } = JSON.parse(body) as { error: string };
+    expect(error).toMatch(/^Cannot read session broken: (?!Cannot read)/);
   } finally {
     server.close();
     fs.rmSync(dir, { recursive: true, force: true });

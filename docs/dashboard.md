@@ -473,6 +473,8 @@ One style for every view (sessions, session detail, workflow graphs, plan).
 | `GET` | `/api/queue?file=<path>` | Every line of that queue with the picker's reason per pending line, its `kind`, the kind's glyph `mark` and the workflow a pick starts for it (`workflow`, absent = the dispatcher's default) |
 | `GET` | `/api/ledger-rows?tasks=<id,id>` | The whole ledger's cost rows (JSON lines: `task`, `session_id`, `parent_session_id`, `spend.usd` with its `usd_partial` mark, `parent_spend.usd`) of those queue lines; the plan pane's Failed header sums them, since the plugin API cannot read a ledger over 4 MiB |
 
+A poll of `/api/queue` parses the queue file again only when it or its archive changed, and reads a session file again only when that file changed or the poll is about its session. The picker's reasons are worked out on every poll.
+
 Notes on the event log:
 
 - In `/api/events?since=<run>:<seq>`, a bare seq = this run; another run's = from 0.

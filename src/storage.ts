@@ -33,10 +33,29 @@ const HANDOVER_RETENTION_MS = 30 * 86_400_000;
 type ConversationHandover = readonly [from: string, to: string, lastUsed: number];
 type StoredHandover = readonly [from: string, to: string, lastUsed?: number];
 
+/** What a scan over every session asks first, so that it parses only the files it needs. */
+export interface SessionHead {
+  readonly queueFile: unknown;
+  /** The stack is not empty: the session has not ended. */
+  readonly live: boolean;
+  readonly parent: string | undefined;
+  /** A `detach:` job's result is not written yet. */
+  readonly detached: boolean;
+}
+
+export function sessionHead(state: SessionState): SessionHead {
+  return {
+    queueFile: state.context?.queue_file,
+    live: (state.stack?.length ?? 0) > 0,
+    parent: state.parent_session_id,
+    detached: hasLiveDetached(state),
+  };
+}
+
 export class Storage {
   private readonly _stateDir: string;
   private _taskRows: { stamp: string; rows: Map<string, string[]> } | undefined;
-  private _queueNames = new Map<string, { stamp: string; file: unknown }>();
+  private _heads = new Map<string, { stamp: string; head: SessionHead }>();
   /** What sessions did in this server run: derived from every session write. */
   public readonly events: EventLog;
 
@@ -355,29 +374,58 @@ export class Storage {
     return tasks.flatMap(t => this._taskRows?.rows.get(t) ?? []);
   }
 
-  /** The queue files sessions name through `context.queue_file`, sorted. A session file is parsed only when it changed: the dashboard asks on every queue poll. */
+  /** The queue files sessions name through `context.queue_file`, sorted: the dashboard asks on every queue poll. */
   public queueFiles(): string[] {
-    const next = new Map<string, { stamp: string; file: unknown }>();
+    const files = [...this._scanHeads().values()].map(h => h.head.queueFile);
+    return [...new Set(files.filter((f): f is string => typeof f === "string" && f !== ""))].sort();
+  }
+
+  /**
+   * The sessions whose head is `wanted`, read now. For a repeated scan (a queue poll, the watchdog): a file is parsed
+   * only when it changed or its session is wanted, not for every finished session of the directory.
+   */
+  public readWhere(wanted: (head: SessionHead) => boolean): SessionState[] {
+    return [...this._scanHeads()]
+      .filter(([, h]) => wanted(h.head))
+      .map(([id]) => this._readListed(id))
+      .filter((s): s is SessionState => s !== null);
+  }
+
+  /** Every session's head by id; a session file is parsed for it only when its stamp moved. */
+  private _scanHeads(): ReadonlyMap<string, { stamp: string; head: SessionHead }> {
+    const next = new Map<string, { stamp: string; head: SessionHead }>();
     for (const id of this.list()) {
       try {
         const st = fs.statSync(this._filePath(id));
         const stamp = `${st.ino}:${st.size}:${st.mtimeMs}`;
-        const hit = this._queueNames.get(id);
+        const hit = this._heads.get(id);
         if (hit?.stamp === stamp) next.set(id, hit);
         else {
           const state = this.read(id);
-          if (state !== null) next.set(id, { stamp, file: state.context.queue_file });
+          if (state !== null) next.set(id, { stamp, head: sessionHead(state) });
         }
       } catch (err) {
-        if ((err as NodeJS.ErrnoException).code === "ENOENT") continue;
-        const message = `Cannot read session ${id}: ${err instanceof Error ? err.message : String(err)}`;
-        console.error(message);
-        throw new Error(message, { cause: err });
+        if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw this._unreadable(id, err);
       }
     }
-    this._queueNames = next;
-    const files = [...next.values()].map(v => v.file);
-    return [...new Set(files.filter((f): f is string => typeof f === "string" && f !== ""))].sort();
+    this._heads = next;
+    return next;
+  }
+
+  /** A listed session; null when it was deleted since. */
+  private _readListed(id: string): SessionState | null {
+    try {
+      return this.read(id);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw this._unreadable(id, err);
+    }
+  }
+
+  private _unreadable(id: string, err: unknown): Error {
+    const message = `Cannot read session ${id}: ${err instanceof Error ? err.message : String(err)}`;
+    console.error(message);
+    return new Error(message, { cause: err });
   }
 
   /** A JSON file of the state directory (an operator's setting), or null when absent or damaged. */
@@ -422,16 +470,7 @@ export class Storage {
 
   public readAll(): SessionState[] {
     return this.list()
-      .map(id => {
-        try {
-          return this.read(id);
-        } catch (err) {
-          if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
-          const message = `Cannot read session ${id}: ${err instanceof Error ? err.message : String(err)}`;
-          console.error(message);
-          throw new Error(message, { cause: err });
-        }
-      })
+      .map(id => this._readListed(id))
       .filter((s): s is SessionState => s !== null);
   }
 

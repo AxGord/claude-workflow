@@ -25,11 +25,11 @@ export function where(s: SessionState): string {
 /** The session and its active descendants, parents first. */
 export function activeSubtree(storage: Storage, sessionId: string): string[] {
   const children = new Map<string, string[]>();
-  for (const s of storage.readAll()) {
-    if (!s.parent_session_id || !(s.stack?.length > 0)) continue;
-    const list = children.get(s.parent_session_id) ?? [];
+  for (const s of storage.readWhere(h => h.live && h.parent !== undefined)) {
+    const parent = s.parent_session_id as string;
+    const list = children.get(parent) ?? [];
     list.push(s.session_id);
-    children.set(s.parent_session_id, list);
+    children.set(parent, list);
   }
   const ids = [sessionId];
   for (let i = 0; i < ids.length; i++) ids.push(...(children.get(ids[i]) ?? []));

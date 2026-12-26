@@ -591,7 +591,19 @@ export function parseQueue(
   };
 }
 
+const parsedTouches = new WeakMap<QueueLine, Touch[] | null>();
+
+/** The line's parsed `touches:` (null when it has none), parsed once per line: a pick asks for it for every pair of lines. */
 function touchesOf(line: QueueLine): Touch[] | null {
+  let touches = parsedTouches.get(line);
+  if (touches === undefined) {
+    touches = parseTouches(line);
+    parsedTouches.set(line, touches);
+  }
+  return touches;
+}
+
+function parseTouches(line: QueueLine): Touch[] | null {
   const v = line.meta.touches;
   if (v === undefined) return null; // overlaps everything
   // a list item naming a section is one entry whatever its heading holds; any other text splits on its commas
@@ -669,10 +681,10 @@ function workflowOf(line: QueueLine): string | undefined | null {
 }
 
 /** The filesystem answers of one synchronous `planPick` / `describeQueue`, which its lines share; undefined outside one. */
-let planReads: Map<string, unknown> | undefined;
+let planReads: Map<string | QueueLine, unknown> | undefined;
 
 /** `read()`, asked at most once per `key` inside a plan; asked each time outside one. */
-function once<T>(key: string, read: () => T): T {
+function once<T>(key: string | QueueLine, read: () => T): T {
   if (planReads === undefined) return read();
   if (!planReads.has(key)) planReads.set(key, read());
   return planReads.get(key) as T;
@@ -1447,6 +1459,29 @@ function applyOutside(e: Editable, was: Queue, next: Queue): boolean {
 }
 
 /**
+ * What `line` claims in `repo`, worked out once per plan: every pair of lines asks for it. The declared `touches:`
+ * (in `files` mode only those that name a file), and what a claim's branch changed outside them.
+ */
+function claimsOf(
+  line: QueueLine,
+  declared: readonly Touch[],
+  mode: OverlapMode,
+  repo: string | null,
+): readonly Touch[] {
+  const byRepo = once(line, () => new Map<string | null, Touch[]>());
+  let claims = byRepo.get(repo);
+  if (claims === undefined) {
+    claims = [
+      ...(mode === "files" ? declared.filter(t => isFileEntry(t.path, repo)) : declared),
+      // outside entries are files by construction
+      ...(holdsClaim(line) ? (line.outside ?? []).map(parseOutside) : []),
+    ];
+    byRepo.set(repo, claims);
+  }
+  return claims;
+}
+
+/**
  * Why `a` and `b` may not run together, or null. `repoA`/`repoB` are their repo keys: `touches:`
  * (and its absence) compares only within one repo (a null key, a repo that resolves nowhere, counts
  * as the same) and so does `exclusive:` (it excludes its own repo only); `owner:` compares across repos.
@@ -1467,13 +1502,8 @@ function conflict(
     const ta = touchesOf(a);
     const tb = touchesOf(b);
     if (ta === null || tb === null) return { reason: "no touches:" };
-    // what a claim's branch changed outside its `touches:` is its claim too; those are files by construction
-    const claimed = (l: QueueLine, declared: Touch[], repo: string | null): Touch[] => [
-      ...(mode === "files" ? declared.filter(t => isFileEntry(t.path, repo)) : declared),
-      ...(holdsClaim(l) ? (l.outside ?? []).map(parseOutside) : []),
-    ];
-    const fa = claimed(a, ta, repoA);
-    const fb = claimed(b, tb, repoB);
+    const fa = claimsOf(a, ta, mode, repoA);
+    const fb = claimsOf(b, tb, mode, repoB);
     const merged = merges.union.get(repoA ?? repoB ?? "");
     const isMerged = (p: string): boolean => merged?.has(p) === true;
     const records = merges.records.get(repoA ?? repoB ?? "");
@@ -2379,9 +2409,22 @@ function readText(file: string): { abs: string; text: string } {
   }
 }
 
+/** The last parse of each queue file `readQueue` read. */
+const lastParse = new Map<string, Queue>();
+
+/**
+ * The queue of `file`, read now; parsed only when its text or its archive changed since the last read. A large queue
+ * takes long to parse and a server asks for it on every pane poll and watchdog step. Callers share the `Queue`: it is
+ * read-only.
+ */
 export function readQueue(file: string): Queue {
   const { abs, text } = readText(file);
-  return parseQueue(text, abs, archivedStatuses(abs));
+  const archived = archivedStatuses(abs);
+  const last = lastParse.get(abs);
+  if (last?.source === text && last.archived === archived) return last;
+  const queue = parseQueue(text, abs, archived);
+  lastParse.set(abs, queue);
+  return queue;
 }
 
 /** The archive beside a queue: `queue.yaml` → `queue.archive.yaml`. */
@@ -2392,17 +2435,20 @@ export function archivePath(file: string): string {
 
 const archiveCache = new Map<
   string,
-  { readonly stamp: string; readonly ids: Map<string, Status> }
+  { readonly stamp: string; readonly ids: ReadonlyMap<string, Status> }
 >();
 
+/** One object, so that two reads of a queue with no archive compare equal. */
+const NO_ARCHIVE: ReadonlyMap<string, Status> = new Map();
+
 /** id → status of every line in the queue's archive (empty when there is none); re-read only when the file changed. */
-function archivedStatuses(file: string): Map<string, Status> {
+function archivedStatuses(file: string): ReadonlyMap<string, Status> {
   const arch = archivePath(file);
   let st: fs.Stats;
   try {
     st = fs.statSync(arch);
   } catch {
-    return new Map();
+    return NO_ARCHIVE;
   }
   const stamp = `${st.mtimeMs}:${st.size}`;
   const hit = archiveCache.get(arch);
