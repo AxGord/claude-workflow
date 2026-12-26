@@ -39,6 +39,11 @@ Load coding skills for the languages/domains THIS TASK will touch.
    - .py → `Skill("lang-python")`
    - .hx → `Skill("lang-haxe")`, plus `Skill("apq")` per the tool-bound rule
      above (`hx … (apq OK)`, or `command -v apq` succeeds)
+     - plus `Skill("apq-write")`, after `apq` and under the same condition, on
+       a route that edits or creates .hx (coding, bug-fix, testing,
+       file-code). A read-only route (review, exploration, debugging,
+       investigate, planning, file-review) loads `apq` alone; a write there
+       tops up `apq-write` (rule 4).
    - .as → `Skill("lang-as3")`
    <!-- Add your own language mappings, e.g.: -->
    <!-- - .cs → `Skill("preferences-csharp")` -->
@@ -49,7 +54,10 @@ Load coding skills for the languages/domains THIS TASK will touch.
 4. **Top-up rule**: if mid-task you touch a file of a language whose skills
    are not loaded (task turned out wider than it looked) — load that
    language's skills per rule 3, including its tool conditions, BEFORE
-   editing the file.
+   editing the file. The same goes for a write skill: when a route that
+   loaded `apq` alone comes to its first write to a .hx (a debugging fix, an
+   investigate quick fix, a review's fix), load `Skill("apq-write")` BEFORE
+   that write.
 
 5. By domain (detect from imports, paths, or task description):
    - Pony (`-lib pony`, `pony.xml`, `pony.*` imports, `@:listen`/`@:auto`/`@:own` metas) → `Skill("domain-pony")`

@@ -120,7 +120,7 @@ Both directories are the plugin's skill directories (`skills` in `.claude-plugin
 | `lang-python` | Python language gotchas |
 | `lang-as3` | AS3 / AIR 51 language gotchas |
 | `apq` | When and how to use apq for structural Haxe navigation |
-| `apq-write` | The write side of apq: mutation ops, patch, new, fmt, lint --fix |
+| `apq-write` | The write side of apq: mutation ops, patch, new, fmt, lint --fix; loaded before an agent writes `.hx` |
 | `domain-yolo` | YOLO object detection model selection |
 | `domain-pixi` | Pixi.js v8 masking and graphics gotchas |
 | `domain-reid` | Person re-identification ML gotchas |

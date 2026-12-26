@@ -9,6 +9,11 @@ apq WRITE side — mutation ops, patch/replace-node, new/fmt, lint --fix (author
 
 Read-side rules (selectors, gate, which query answers what) live in `apq`; this skill is only for agents that WRITE.
 
+**`wrote <file>` with exit 0 IS the confirmation: never re-read the node, `git diff` or `apq show` an edit you just made.**
+You know the text, you wrote it; a refused op changes nothing, says why on stderr and exits non-zero. Read again only what
+you do not know: a place you have not seen, or lines `--fix` / `fmt` reported as changed by themselves. Chain ops with `&&`,
+so one refusal stops the rest and shows in the exit code.
+
 **READING a foreign repo is unconditional; WRITING to one is not.** Every writer-emit op is gated on `writeRoundTrip(s) == s` — canonical *by apq's writer*. A foreign repo may declare a DIFFERENT formatter (check its CLAUDE.md / README / CI before the first edit), and then `the old fragment does not occur` / `file is not in canonical form` is not an obstacle to route around: it is the tool reporting that it does not own this file's layout. **Do not `apq fmt --write` to satisfy the gate** — that rewrites the file into a style the repo's own formatter partially reverts on its next pass, so you have started a tool war inside someone else's repo. Edit with ordinary tools, then run THAT repo's formatter, and check the result is idempotent.
 
 Before blaming a writer for a diff against another formatter: compare INSIDE the repo (both walk up for `hxformat.json`; a scratch copy gets defaults) and treat a disagreement as an unset config knob until proven otherwise — detail: ../apq/references/ops.md § foreign repos (moved there).
@@ -95,15 +100,15 @@ Six SILENT hazards that must never wait for the reference read:
   both — omit the doc and it is dropped.)
 - **`replace-node --select 'FnMember:x'` also silently DROPS the member's leading `@:meta`s**
   (`@:pin`, `@:killer`, …; an open bug): spell them verbatim in
-  `<newSource>` like the modifiers, or prefer `patch`; read the node back after the op.
+  `<newSource>` like the modifiers, or prefer `patch`.
 - **`set-doc` replaces EVERY doc block above the target, not just the adjacent one.**
   Two `/** */` blocks can sit back-to-back before a declaration — the usual cause is an
   earlier type's doc left ORPHANED above the next declaration, which is exactly the shape
   a doc-placement lint reports and nobody has fixed yet. `set-doc` collapses the run into
   the single block you wrote, deleting the other with no diagnostic: the op reports
   `wrote <file>`, the build stays green, the suite stays green, and documentation for an
-  unrelated type is simply gone. Read the region back (`apq show --range`) or check
-  `git diff` after ANY `set-doc` on a declaration you have not just created. When the
+  unrelated type is simply gone. So look BEFORE the edit, in the region you read anyway: two blocks
+  in a row above the target → `comment-rewrite` the one you mean. No read after it. When the
   orphan turns out to belong to a different declaration, re-attach it there rather than
   restoring the pile. **And you can CREATE that orphan yourself**: inserting a new
   declaration with `patch` anchored on `<decl-keyword> <Name>` lands the insertion AFTER
@@ -120,8 +125,8 @@ Six SILENT hazards that must never wait for the reference read:
   file is untouched, the follow-up build is green, and you go on to reason about
   a fixture or a fix that was never applied. Same for a `for`-loop of ops where
   only the last exit code survives. If output volume is the problem, keep stderr
-  and drop stdout (`1>/dev/null`), and confirm the edit landed by reading the
-  node back (`apq show --select`) rather than by the command "not erroring".
+  and drop stdout (`1>/dev/null`); in a chain use `&&` (in a loop `|| exit 1`), and the exit
+  code is the confirmation, not a read of the node.
 - Every mutation op is PRINT-ONLY without `--write` — a forgotten --write
   looks like success (stdout echoes the result) but changes nothing.
   EXCEPTION: `lint --fix` is NOT a node mutation op — `--fix` itself WRITES

@@ -31,6 +31,8 @@ The bundled `apq` and `apq-write` skills (formerly `hxq` and `hxq-write`, after 
 the Haxe query CLI) use test runner output or the shard aggregate for suite counts and omit removed
 commands. The bundled templates, scripts and skill menu call `apq`; the language menu reports a Haxe
 project as `(apq OK)`.
+For `.hx`, `coding-skill-selector` loads `apq`, and `apq-write` after it on a route that edits or
+creates files. A read-only route loads `apq-write` only when it comes to write.
 
 The language menu discovers [tool read gates][tool-read-gate] such as `apq gate-hook`.
 On Windows the gate starts a tool's npm `.cmd` shim, and names a tool it cannot launch.
