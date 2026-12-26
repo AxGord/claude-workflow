@@ -444,6 +444,7 @@ no window qualifies. A refusal after a weekly reset
 asks the parent about a possible billing stop, even if an earlier five-hour reset failed.
 The wait notice includes the next probe or retry time.
 The parent can retry early by setting the task session's `parent_answer` to `retry`.
+Off a limit wait, `retry` is a plain answer for a state with a `retry` transition and is refused elsewhere.
 After an upgrade, stages waiting on old account limits retry with their configured chain.
 If recovery stops before a replacement wait starts, the next restart still retries the stage.
 After a restart, `status` shows any current Codex wait immediately while recovery runs.

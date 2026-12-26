@@ -893,7 +893,7 @@ Set `codex.on_failure` to `claude` (default) or `wait` in the project settings. 
 - `engine-task` carries the earliest reported reset in `codex_retry_at`. If every account reports a reset, it sleeps until that time. If any account omits its reset, it probes the chain every 30 minutes. `wf-codex --probe-until ISO` caps the probe at a reported reset, so that reset or a successful probe retries the stage with the full chain.
 - The active wait appears in the plan pane, dashboard, `sessions` and `status` as `codex limit wait: <stage> — <accounts and resets>; retry <time>`. The line says when an account omitted its reset and disappears when the stage runs again.
 - When a reported reset is more than an hour away, the engine records a `CODEX-WAIT` hand-back for the parent once per wait. The task keeps running and needs no answer.
-- To retry immediately, set `parent_answer` to `retry` on the waiting task session with `context_set`. The engine stops that session's sleeper and retries the configured chain through the wait's success route, without spending a fix round. The answer is refused outside a Codex limit wait. Ending the session also stops its sleeper.
+- To retry immediately, set `parent_answer` to `retry` on the waiting task session with `context_set`. The engine stops that session's sleeper and retries the configured chain through the wait's success route, without spending a fix round. Outside a limit wait, `retry` is a plain answer where the state has a `retry` transition, and is refused elsewhere. Ending the session also stops its sleeper.
 - On upgrade, the engine retires legacy sleepers and preserves the pending action during replacement.
   Recovery can retry the stage if the server stops during that handoff.
 
@@ -1350,6 +1350,7 @@ dispatcher:
 - A parent's answer to a `NEEDS-PARENT` is `context_set({session_id: <session=>, key: "parent_answer", value: "<route or decision>"})` on the task session; the owning conversation's workflow module wakes the linked dispatcher at `collect` or `dispatch`.
   - `collect` renders each held answer as `PARENT-ANSWER: task=<ID> session=<P> driver=<id>: <text>` (`{{parent_answers}}`) and refuses `slot_free` and `stalled` (`unrelayed`) while one stands.
   - The question is no longer repeated as `UNANSWERED`.
+  - The route `retry` is held and relayed like any other. It interrupts instead only on a task at a Codex limit wait. A state with no `retry` transition refuses it and names its routes.
 - A driver that got the answer writes `context_set({session_id: <P>, key: "parent_answer_ack", value: "<first words of the answer>"})` first, before it relays the answer to the worker and before it clears `ask_parent`.
   - The question is then no longer repeated as `UNANSWERED`, and the engine does not repeat it as `reason=unanswered`: the answer reached the driver.
   - `status` of the task session shows `PARENT ASK: asked <time>, answered, acked <time>: "<answer>"`. Without an ack it shows `unanswered <age>`, or `answered, not relayed to the driver yet` while the engine holds the parent's answer; `sessions` shows the same as `[asks the parent: …]`.

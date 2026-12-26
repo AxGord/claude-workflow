@@ -4243,6 +4243,8 @@ export class Engine {
     delivery?: Delivery;
     note?: string;
     settingsWarning?: string;
+    /** The write was not stored: it ended a Codex limit wait. */
+    interrupted?: true;
   }> {
     const written = await this._setContextDelivering(sessionId, key, value, actor);
     const settingsWarning = this.takeSettingsWarning(sessionId);
@@ -4254,10 +4256,15 @@ export class Engine {
     key: string,
     value: unknown,
     actor?: string,
-  ): Promise<{ derived: string | undefined; delivery?: Delivery; note?: string }> {
-    if (isCodexRetryAnswer(key, value)) {
+  ): Promise<{
+    derived: string | undefined;
+    delivery?: Delivery;
+    note?: string;
+    interrupted?: true;
+  }> {
+    if (isCodexRetryAnswer(key, value) && !this.offersRetryRoute(sessionId)) {
       await this._retryCodexWait(sessionId);
-      return { derived: undefined, note: "Codex limit wait retry requested." };
+      return { derived: undefined, note: "Codex limit wait retry requested.", interrupted: true };
     }
     const session = this._storage.read(sessionId);
     if (!session) throw new Error(`Session "${sessionId}" not found`);
@@ -4424,6 +4431,29 @@ export class Engine {
     };
   }
 
+  /**
+   * Whether a `parent_answer` of `retry` on `sessionId` is a plain answer: `retry` is a transition of its state
+   * and it stands at no Codex limit wait, which the same value would interrupt instead.
+   */
+  public offersRetryRoute(sessionId: string): boolean {
+    const session = this._storage.read(sessionId);
+    const frame = session?.stack[session.active_frame];
+    if (!session || !frame || codexWaitLine(frame.current_state, session.context)) return false;
+    return this._transitionNames(session).includes("retry");
+  }
+
+  /** The transitions of the state `session` stands at; none when its stack or workflow is gone. */
+  private _transitionNames(session: SessionState): string[] {
+    const frame = session.stack[session.active_frame];
+    if (!frame) return [];
+    try {
+      const state = this._resolveState(session, frame.workflow, frame.current_state);
+      return Object.keys(state?.transitions ?? {});
+    } catch {
+      return [];
+    }
+  }
+
   /** Interrupt the recorded wait without queueing behind the transition that is waiting. */
   private async _retryCodexWait(sessionId: string): Promise<void> {
     const waiting = await this._storage.update(sessionId, cur => {
@@ -4437,8 +4467,14 @@ export class Engine {
         return null;
       return { ...cur, codex_retry_requested: true };
     });
-    if (!waiting)
-      throw new Error("retry refused: the session must be at an active Codex limit wait");
+    if (!waiting) {
+      const current = this._storage.read(sessionId);
+      const state = current?.stack[current.active_frame]?.current_state ?? "(none)";
+      const routes = (current && this._transitionNames(current).join("|")) || "(none)";
+      throw new Error(
+        `retry refused: the session must be at an active Codex limit wait, or at a state with a \`retry\` transition; it is at "${state}", routes=${routes}`,
+      );
+    }
     Engine._stopCodexWait(waiting);
     if (this._orphanedExec(waiting))
       void this.serializeSession(sessionId, () => this.adoptOrphanedExec(sessionId)).catch(err =>

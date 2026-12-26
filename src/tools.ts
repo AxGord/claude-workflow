@@ -1112,7 +1112,7 @@ export function registerTools(
     "context_set",
     {
       description:
-        "Save key-value data in the session context for later use. A nonempty task `ask_parent` queues a wake to the owning main conversation, even with a linked dispatcher, so the question is visible if its agent has stopped. Repeated writes of the same question while its wake is pending share that wake. A nonempty `parent_answer` or `parent_answer_ack` removes that task question from the wake, leaving other questions. A task session's `parent_answer` of `retry` interrupts its active Codex limit wait and retries the configured account chain. It is refused off a Codex limit wait. A dispatcher's `tasks` entry (`ID=P driver=<id>`) whose id is not the agent linked with role `driver` to task session P is refused, naming the right id. A task driver writes `parent_answer_ack` (the first words of the answer) first thing when the parent's answer to its NEEDS-PARENT reached it: the question's `unanswered` mark and its UNANSWERED reminder end there, and status and `sessions` show `answered, acked <time>` for it. Other nonempty `parent_answer` values queue a wake for the linked dispatcher to relay them. Clearing the last held answer retires its wake. The owning module asks main to resume the linked agent if its workflow stays idle after the send. If delivery is unavailable or unconfirmed, the reply gives the manual wake at collect or dispatch. A task session's `parent_answer` of `hold until_done: <queue id>` or `hold until_cmd: <command>` (optionally `hold deadline=<N>m|h …`, default 1h, at most 4h) holds a task standing at `blocked` until the engine sees the condition met; a `hold` with no condition, or off `blocked`, is refused, and any other answer ends the hold. When a following transition reads the key, put it in that transition's `set` (one call), or wait for this call to return before calling transition (separate message, not the same parallel batch). The key a state's `delivers:` names, written while the session stands at that state, is a DELIVERY: the answer says so, and warns when the session still owns a live pool waiter or lease (stop or await it before your last message).",
+        "Save key-value data in the session context for later use. A nonempty task `ask_parent` queues a wake to the owning main conversation, even with a linked dispatcher, so the question is visible if its agent has stopped. Repeated writes of the same question while its wake is pending share that wake. A nonempty `parent_answer` or `parent_answer_ack` removes that task question from the wake, leaving other questions. A task session's `parent_answer` of `retry` interrupts its active Codex limit wait and retries the configured account chain. Off a limit wait it is a plain answer, recorded and relayed like any other, when `retry` is a transition of the current state; otherwise it is refused, naming the state's routes. A dispatcher's `tasks` entry (`ID=P driver=<id>`) whose id is not the agent linked with role `driver` to task session P is refused, naming the right id. A task driver writes `parent_answer_ack` (the first words of the answer) first thing when the parent's answer to its NEEDS-PARENT reached it: the question's `unanswered` mark and its UNANSWERED reminder end there, and status and `sessions` show `answered, acked <time>` for it. Other nonempty `parent_answer` values queue a wake for the linked dispatcher to relay them. Clearing the last held answer retires its wake. The owning module asks main to resume the linked agent if its workflow stays idle after the send. If delivery is unavailable or unconfirmed, the reply gives the manual wake at collect or dispatch. A task session's `parent_answer` of `hold until_done: <queue id>` or `hold until_cmd: <command>` (optionally `hold deadline=<N>m|h …`, default 1h, at most 4h) holds a task standing at `blocked` until the engine sees the condition met; a `hold` with no condition, or off `blocked`, is refused, and any other answer ends the hold. When a following transition reads the key, put it in that transition's `set` (one call), or wait for this call to return before calling transition (separate message, not the same parallel batch). The key a state's `delivers:` names, written while the session stands at that state, is a DELIVERY: the answer says so, and warns when the session still owns a live pool waiter or lease (stop or await it before your last message).",
       annotations: ENGINE_STATE_ONLY,
       inputSchema: z
         .object({
@@ -1128,7 +1128,10 @@ export function registerTools(
         .strict(),
     },
     args => {
-      const retry = isCodexRetryAnswer(args.key, args.value);
+      // an interrupt must not queue behind the transition that is waiting; a plain answer queues as any write does
+      const interrupt =
+        isCodexRetryAnswer(args.key, args.value) &&
+        !engine.offersRetryRoute(sessionKey(args.session_id));
       const write = async (): Promise<CallToolResult> => {
         try {
           const sid = engine.resolveSessionId(args.session_id);
@@ -1138,8 +1141,9 @@ export function registerTools(
             derived,
             note: deliveryNote,
             settingsWarning,
+            interrupted,
           } = await engine.setContextDelivering(sid, args.key, args.value, args.actor);
-          if (retry)
+          if (interrupted)
             return {
               content: [
                 {
@@ -1173,7 +1177,7 @@ export function registerTools(
           };
         }
       };
-      return retry ? write() : engine.serializeSession(sessionKey(args.session_id), write);
+      return interrupt ? write() : engine.serializeSession(sessionKey(args.session_id), write);
     },
   );
 
