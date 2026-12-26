@@ -463,6 +463,8 @@ The project language menu adds a gate command when a language tool on PATH suppo
 
 A tool listed in `scripts/language-tools.sh` advertises the capability by returning exit 0 from `gate-hook --probe`. The probe should finish quickly and work in any directory. The hook then runs the tool's `gate-hook` command with the original hook JSON on stdin. The tool uses the payload's `cwd` to decide whether its rules apply.
 
+On Windows a tool is found by its `PATHEXT` extensions first, so npm's `.cmd` runs, not the sh shim beside it. A tool on `PATH` whose probe cannot be launched is named in one stderr line, with the error. A tool that runs and has no gate stays silent.
+
 The command exits 0 and prints its hook answer JSON. For a refusal, use `hookSpecificOutput` with `hookEventName: "PreToolUse"`, `permissionDecision: "deny"` and a `permissionDecisionReason` that tells the agent what to do. For a note, use `additionalContext`. The engine discards an answer with `updatedInput`. If several tools answer, a denial takes precedence and their context notes are combined.
 
 An empty answer or `{}` passes. An invalid answer, a nonzero exit, or an exit 0 with empty stdout and a stderr message leaves the call open for the other gates and produces one diagnostic. For a stderr-only failure the diagnostic includes the first stderr line.

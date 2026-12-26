@@ -33,6 +33,7 @@ commands. The bundled templates, scripts and skill menu call `apq`; the language
 project as `(apq OK)`.
 
 The language menu discovers [tool read gates][tool-read-gate] such as `apq gate-hook`.
+On Windows the gate starts a tool's npm `.cmd` shim, and names a tool it cannot launch.
 Delegates can decide permissions or add context. The engine discards any answer that
 rewrites a call and reports delegate failures, including stderr-only errors on exit zero.
 A missing registered hook script passes quietly; refresh the installed plugin and restart

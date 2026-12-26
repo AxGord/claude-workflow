@@ -196,23 +196,31 @@ export function exists(p) {
   }
 }
 
-/** A program's path on PATH (with PATHEXT on Windows), or undefined: the hook's `command -v`. */
+/**
+ * A program's path on PATH, or undefined: the hook's `command -v`. Windows starts a file by its extension, and npm
+ * leaves an extensionless sh shim beside each `.cmd`: there the PATHEXT extensions are tried first, in every
+ * directory, and the bare name is the last resort. A name that already carries one of them is taken as is.
+ */
 export function findOnPath(name, env = process.env) {
   const win = process.platform === "win32";
-  const exts = win ? ["", ...(env.PATHEXT || ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean)] : [""];
-  if (name.includes("/") || (win && name.includes("\\"))) return isFile(name) ? name : undefined;
-  const pathVar = env.PATH ?? env.Path ?? "";
-  for (const dir of pathVar.split(path.delimiter)) {
-    if (!dir) continue;
-    for (const ext of exts) {
-      const p = path.join(dir, name + ext);
-      if (!isFile(p)) continue;
-      if (win) return p;
-      try {
-        fs.accessSync(p, fs.constants.X_OK);
-        return p;
-      } catch {
-        /* not executable: look further */
+  const pathExt = win ? (env.PATHEXT || ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean) : [];
+  const complete = pathExt.some(ext => name.toLowerCase().endsWith(ext.toLowerCase()));
+  // one pass is over every directory before the next starts
+  const passes = win && !complete ? [pathExt, [""]] : [[""]];
+  const byPath = name.includes("/") || (win && name.includes("\\"));
+  const dirs = byPath ? [""] : (env.PATH ?? env.Path ?? "").split(path.delimiter).filter(Boolean);
+  for (const exts of passes) {
+    for (const dir of dirs) {
+      for (const ext of exts) {
+        const p = byPath ? name + ext : path.join(dir, name + ext);
+        if (!isFile(p)) continue;
+        if (win || byPath) return p;
+        try {
+          fs.accessSync(p, fs.constants.X_OK);
+          return p;
+        } catch {
+          /* not executable: look further */
+        }
       }
     }
   }

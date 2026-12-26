@@ -28,9 +28,15 @@ function matches(payload, rows) {
   return GREP_WORD.test(" " + payload + " ");
 }
 
-/** A capability probe is cheap, independent of the working directory, and reads no payload. */
+/**
+ * A capability probe is cheap, independent of the working directory, and reads no payload. A tool on PATH that
+ * cannot be launched is named on stderr: its gate is off, which a tool that answers "no gate" is not.
+ */
 function hasGate(tool) {
-  return spawnProgram(tool, ["gate-hook", "--probe"], { stdio: "ignore" }).status === 0;
+  const r = spawnProgram(tool, ["gate-hook", "--probe"], { stdio: "ignore" });
+  if (r.error)
+    warn(`tool-gate: cannot launch ${findOnPath(tool)} (${r.error.code ?? r.error.message}) — its gate is off`);
+  return r.status === 0;
 }
 
 function main() {

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The shell entry discovers capable tools. Each sees the same payload and answers independently.
-import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import { spawnProgram } from "../hooks/hook-lib.mjs";
 
 interface GateOutput {
   permissionDecision?: "allow" | "ask" | "deny";
@@ -62,7 +62,8 @@ const payload = fs.readFileSync(0, "utf8");
 let answer: GateAnswer | undefined;
 for (const tool of process.argv.slice(2)) {
   try {
-    const result = spawnSync(tool, ["gate-hook"], {
+    // launched as the probe was: npm's `.cmd` shim needs a shell
+    const result = spawnProgram(tool, ["gate-hook"], {
       input: payload,
       encoding: "utf8",
       timeout: 4000,
