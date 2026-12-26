@@ -52,7 +52,8 @@ Follow the prompt's steps for each admitted line. The pick's workflow column res
 - A row with an eighth column `resume=<P>` is an answered human wait: its session P goes on at the state it stopped at. Start
   nothing: SendMessage the linked driver named by `driver=<id>` to call status on P and continue. Only if SendMessage fails,
   spawn from `status({session_id: P, key: "driver_call"})` and link the new driver. If no driver is named, check P status:
-  spawn from `driver_call` if declared, otherwise main drives P. Put P and its driver in `tasks`.
+  spawn from `driver_call` if declared, otherwise main drives P. Put P and its driver in `tasks`. The workflow module may
+  have sent the same driver its wake too: a driver that answers twice is nothing to act on.
 - A `CURATOR-…` line (workflow column `curator`) is admitted by the engine when the project's curator jobs are due:
   start it and spawn its driver like any line. Its last line is a `REPORT` (§ `collect`): the slot is freed by you.
 - A `start` answer WITHOUT a DRIVER block (a task workflow with no `driver:`) → you never drive a task
@@ -186,6 +187,12 @@ Act on a driver's SendMessage report or `[Subagent hand-back]` at once. Its late
   with the spawner suffix above, `link_agent` it (`role: "driver"`), `context_set({session_id: D, key: "tasks", value: …})`. Before it, read the context key `drivers_respawned` (a space-separated list of
   task ids; absent = empty): the task is in it → write the notice `NEEDS-PARENT task=<ID> session=<P> reason=driver gone twice
   see=state collect` (§ Hand-backs) and spawn nothing; otherwise spawn, then add the task id to the key (`context_set`, the old value plus ` <ID>`).
+- **A STALE line saying `driver gone: re-spawn from driver_call`**: an answered human wait whose driver the host no
+  longer delivers to, or that took no step on the answer past the stale window. Do not wait on it and do not message it
+  first: spawn from `status({session_id: P, key: "driver_call"})` with the spawner suffix above, `link_agent` it
+  (`role: "driver"`), and put its id in `tasks`. Once per session: a P whose linked driver already differs from the line's
+  `agent` has its new one. A line saying the user stopped that driver is main's: write the notice `NEEDS-PARENT
+  task=<ID> session=<P> reason=driver stopped by the user see=state collect` (§ Hand-backs) and spawn nothing.
 - **A `DELIVERY:` line** (`status` / `transition` of D, or a STALE line that says the agent already delivered): the
   agent of that task session has written its deliverable, and its driver, asleep in a wait, never hears of it. SendMessage
   that driver (`tasks`: its `driver=`) ONCE "Delivery is in: call status on your session <P> and continue." Never the agent.

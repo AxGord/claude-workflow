@@ -4,9 +4,11 @@
 // every pending one, and a fresh driver takes the answer's route. A driver that takes the route before the pick does
 // gets a slot only where the pick would give one. Shared by the engine, the tool and the dashboard.
 import { spawnSync } from "node:child_process";
+import { MODULE_DISPATCHER_ID } from "./driver.js";
 import { retireHandbacks } from "./handback.js";
 import { shellCommand } from "./posix-shell.js";
 import { markAnswered, QueueError } from "./queue.js";
+import { isAgentId } from "./spend.js";
 import type { Storage } from "./storage.js";
 import { dispatcherHandoffOf } from "./takeover.js";
 import type { HumanAnswer, HumanHold, HumanWait, SessionState } from "./types.js";
@@ -120,6 +122,12 @@ export async function recordHumanAnswer(
     );
   const at = new Date().toISOString();
   const answer: HumanAnswer = { route, text, at, by };
+  // only a dispatched task has a driver the module must wake; a module-mode dispatcher wakes its own
+  const parentId = storage.read(sessionId)?.parent_session_id;
+  const parent = parentId ? storage.read(parentId) : null;
+  const wakesDriver =
+    typeof parent?.context.task_workflow === "string" &&
+    dispatcherHandoffOf(parent)?.agent_id !== MODULE_DISPATCHER_ID;
   let refusal: string | undefined;
   const stored = await storage.update(sessionId, cur => {
     refusal = undefined;
@@ -136,9 +144,16 @@ export async function recordHumanAnswer(
       refusal = `"${route}" is not an answer of ${wait.state}: one of ${wait.routes.join(", ")}`;
       return null;
     }
+    const agent = cur.agent_id;
+    const queued =
+      typeof cur.context.queue_file === "string" && typeof cur.context.task === "string";
+    const recorded =
+      wakesDriver && queued && agent && isAgentId(agent)
+        ? { ...answer, driver: { agent } }
+        : answer;
     return {
       ...cur,
-      human_wait: { ...wait, answer },
+      human_wait: { ...wait, answer: recorded },
       updated_at: at,
       history: [
         ...cur.history,
@@ -169,7 +184,10 @@ export async function recordHumanAnswer(
       note: `Answer ${route} recorded on ${sessionId}, but its queue line was not marked answered (${why}): take it with transition \`${route}\` on that session.`,
     };
   }
-  const wake = answerNudge(storage.readAll(), file);
+  const wake = [
+    ...answerNudge(storage.readAll(), file),
+    ...(wakesDriver ? [driverWakeNote(sessionId, stored.human_wait?.answer)] : []),
+  ];
   return {
     session: stored,
     queueFile: file,
@@ -177,6 +195,14 @@ export async function recordHumanAnswer(
       `Answer ${route} recorded on ${sessionId} (task ${task}): the line resumes on the next free slot, before any pending line.` +
       (wake.length > 0 ? `\n${wake.join("\n")}` : ""),
   };
+}
+
+/** What happens to the task's driver on an answer: who sends it the wake, and what a gone one gets. */
+function driverWakeNote(sessionId: string, answer: HumanAnswer | undefined): string {
+  const agent = answer?.driver?.agent;
+  return agent === undefined
+    ? `note: no driver is linked on ${sessionId}: the dispatcher spawns one from status key driver_call on the resume row.`
+    : `note: driver ${agent}: the workflow module of its conversation sends it the wake once the line runs; a driver the host no longer delivers to is told to the dispatcher at once as \`driver gone: re-spawn from driver_call\`.`;
 }
 
 /** For each live dispatcher of the queue: the one call that makes it pick now, so a free slot takes the answered line. */

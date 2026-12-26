@@ -61,7 +61,7 @@ The window is not the agent cap. A project's `agents.max_live` ([Agent cap](/get
 **Task keys**
 
 `id, status, difficulty, kind, priority, model, effort, repo, workflow, after, touches, owner, sweep, on_end_tell_parent, owed_handed, dead_after_handed,
-human_gate, human_passed, human_wait, overlap_since, outside_touches, exclusive, breaking, parked, ended, restored, added, base, text_hash, text, notes`, and `split_from`, `split_into` after `touches`.
+human_gate, human_passed, human_wait, resumed, overlap_since, outside_touches, exclusive, breaking, parked, ended, restored, added, base, text_hash, text, notes`, and `split_from`, `split_into` after `touches`.
 
 - `human_gate: <kind>` (one lower-case word, e.g. `look`): the line lands only after its task passed a human wait (§ Human waits). `human_passed` and `human_wait` are the engine's.
 
@@ -437,6 +437,14 @@ A task that needs its owner's look (a preview to compare, a decision only the us
 - A driver that takes the route before any pick is held to the same rule: while the window and the reserve are full the move is refused, nothing is written and the line stays `awaiting`. It succeeds once a slot frees.
 - A session that leaves its wait takes the urgent task offset (+20) of its pool priority, so its gate does not queue behind ordinary tasks.
 - The dispatcher starts nothing for that row (`queue_next` prints it `RESUMED (running)`): it SendMessages the linked driver named on the row. Only if that message fails does it spawn from `driver_call`. If no driver is linked, it checks status and spawns a declared driver or drives the session itself. The driver stands at the wait, sees `HUMAN-ANSWER route=<r>`, and takes `<r>`.
+- A pick that resumes a line writes `resumed: <time>` on it (engine-written, refused as input).
+
+**A driver that does not take the answer**
+
+- The workflow module also sends the linked driver its wake once the line runs, and records what the host said of the send. It sends nothing while the line waits for a slot, and nothing under module mode, which wakes and re-spawns its drivers itself.
+- A refused send means the driver is gone. The dispatcher (or the main conversation) is woken at once, and `status` shows `STALE: … driver gone: re-spawn from driver_call`. For an agent the user stopped the line says to ask them first.
+- The backstop is the wait state's `stale_after` (default 30 minutes). A driver that took no step and wrote no transcript line in it, counted from the answer, the delivery or the resume, gets the same verdict.
+- Linking a new driver ends the verdict.
 
 **The gate**
 
@@ -1384,6 +1392,10 @@ dispatcher:
   - The dispatcher waits while `status` shows a STALE line or a linked worker, wakes only the driver, and spawns a fresh one from `driver_call` only after a `SendMessage` to the driver fails with an error.
   - A STALE line that says `SendMessage the driver: wake your agent` (the worker was linked before the stale window, as after an API usage limit killed it) is the exception: the dispatcher tells the driver to `SendMessage` its worker "Continue from your transcript and files".
   - An `AGENT-PING` or `AGENT-LINE` line of the agent watch carries the message for one driver: the dispatcher sends it once.
+  - A STALE line that says `driver gone: re-spawn from driver_call` (§ Human waits) is not waited on: the dispatcher spawns and links a new driver.
+- A worker's writes keep a task from a stale escalation only while they say something of its driver.
+  - Writes older than the owner's answer to the task's wait do not count.
+  - Writes of a task whose linked workers have all ended their turns do not count; the STALE line says the worker handed back.
 - When a task session ends `stopped` or `closed`, the terminal `queue_mark:` fails a running line it still owns.
   - Its driver's last line after a stop is `CLOSED … reason=stopped: … see=state stopped`; the dispatcher frees the slot like any `CLOSED` line.
   - The engine records `LESSONS` at once, with the reason and the repo state in the line, so the main conversation sees the stop.

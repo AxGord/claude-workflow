@@ -108,8 +108,9 @@ export function staleNotice(engine: Engine, sessionId: string): string[] {
   try {
     const lines = engine.staleLines(sessionId, true);
     if (lines.length === 0) return [];
-    // a hold's lines (`NEEDS-PARENT … reason=hold`) are not a stalled agent: the advice below is for STALE ones
-    if (!lines.some(l => l.startsWith("STALE:"))) return lines;
+    // a hold's lines (`NEEDS-PARENT … reason=hold`) are not a stalled agent, and a `driver gone` line says its own
+    // remedy: the advice below is for the other STALE ones
+    if (!lines.some(l => l.startsWith("STALE:") && !l.includes(") — driver gone: "))) return lines;
     return [
       ...lines,
       "A STALE session's agent may be dead or stuck: SendMessage it; only a SendMessage that fails with an error means it is gone (no answer, or an ended-without-report notice, is not) → abort its session, or have a new agent continue it from status (the session holds the step).",
@@ -1595,7 +1596,7 @@ export function registerTools(
         "Record the owner's answer to a session that stands at a human wait state (`human:`; a task driver's `AWAITING task=<ID> session=<P>` line, " +
         "the dashboard's `Awaiting you` section): `route` is one of the state's answers, `text` the owner's words verbatim (the engine writes them " +
         "into the state's answer key when the task moves on). The task's queue line is marked answered: the next pick resumes it before any " +
-        "pending line (priority, then the longest wait). The engine runs or queues that pick for a linked dispatcher and the owning Claude Code workflow module delivers the wake. At collect the pick can use `refill: pick` when `slot_free` is absent. The owning module asks main to resume the linked agent if its workflow stays idle after the send. If delivery is unavailable or unconfirmed, the reply gives the manual wake. Call it only with the user's own answer.",
+        "pending line (priority, then the longest wait). The engine runs or queues that pick for a linked dispatcher and the owning Claude Code workflow module delivers the wake. The module also sends the task's linked driver its wake once the line runs; a driver the host no longer delivers to, or one that takes no step past the state's stale window, is reported as `driver gone: re-spawn from driver_call` (a STALE line). At collect the pick can use `refill: pick` when `slot_free` is absent. The owning module asks main to resume the linked agent if its workflow stays idle after the send. If delivery is unavailable or unconfirmed, the reply gives the manual wake. Call it only with the user's own answer.",
       inputSchema: z
         .object({
           session_id: z.string().describe("The waiting session (the AWAITING line's session=)"),

@@ -8,7 +8,7 @@
 // `reserve_slots: N` (extra slots above the window for an answered or `urgent` line, `0` / absent = none),
 // `executor: claude|codex` (the default of a line without its own) and any other `key: value` a workflow reads (`--header`) — and `tasks:`, a list of
 // `{id, status, difficulty, kind, priority, model, effort, executor, repo, workflow, after, touches, owner, sweep, on_end_tell_parent, exclusive,
-// breaking, parked, split_from, split_into, ended, restored, added, base, text_hash, text, notes}`. The file is the only truth: every write (pick, mark, add, edit, header) re-reads it
+// breaking, parked, split_from, split_into, resumed, ended, restored, added, base, text_hash, text, notes}`. The file is the only truth: every write (pick, mark, add, edit, header) re-reads it
 // under a lock beside it, edits the parsed document in place (key order and comments kept) and
 // writes it only while the file still reads as it did.
 //
@@ -158,6 +158,7 @@ export const TASK_KEYS = [
   "human_gate",
   "human_passed",
   "human_wait",
+  "resumed",
   "claim_session",
   "overlap_since",
   "outside_touches",
@@ -179,6 +180,7 @@ const STATE_KEYS: ReadonlySet<string> = new Set([
   "dead_after_handed",
   "human_passed",
   "human_wait",
+  "resumed",
   "claim_session",
   "overlap_since",
   "outside_touches",
@@ -413,6 +415,7 @@ function parseTask(raw: unknown, index: number, file: string): QueueLine {
     "dead_after_handed",
     "human_gate",
     "human_passed",
+    "resumed",
     "claim_session",
     "overlap_since",
     "after",
@@ -2677,10 +2680,11 @@ export async function pickQueue(
           if (!ids.has(l.id)) continue;
           if (l.status === "pending") taskNode(e, l).set("status", "running");
           if (l.status === "awaiting") {
-            // resumed: the answer is on its session now, the wait record goes
+            // resumed: the answer is on its session now, the wait record goes; `resumed:` starts the driver's stall clock
             const node = taskNode(e, l);
             node.set("status", "running");
             node.delete("human_wait");
+            setOrdered(e, node, "resumed", new Date().toISOString());
           }
         }
         if (!writeText(e.queue, e.doc.toString(YAML_OUT))) return false;
@@ -3679,7 +3683,7 @@ function refuseNewTask(task: NewTask): { readonly id: string; readonly status: s
   for (const k of ["added", "base", "text_hash", "owed_handed", "dead_after_handed"])
     if (task[k] !== undefined)
       throw new QueueError(`${id}: ${k} is written by queue_add / queue_edit, not set`);
-  for (const k of ["human_wait", "human_passed"])
+  for (const k of ["human_wait", "human_passed", "resumed"])
     if (task[k] !== undefined)
       throw new QueueError(`${id}: ${k} is written by the engine's human wait, not set`);
   for (const k of ["claim_session", "overlap_since", "outside_touches"])
@@ -4075,7 +4079,7 @@ export async function editQueueLine(
       k === "dead_after_handed"
     )
       throw new QueueError(`${id}: ${k} is written by queue_add / queue_edit, not set`);
-    else if (k === "human_wait" || k === "human_passed")
+    else if (k === "human_wait" || k === "human_passed" || k === "resumed")
       throw new QueueError(`${id}: ${k} is written by the engine's human wait, not set`);
     else if (k === "claim_session" || k === "overlap_since" || k === "outside_touches")
       throw new QueueError(`${id}: ${k} is written by the engine, not set`);

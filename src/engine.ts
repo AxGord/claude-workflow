@@ -509,7 +509,12 @@ const sameStep = (rec: ResumeChoice, found: ResumeFound): boolean =>
  * the dispatcher: the session's linked non-driver agent is the only trace. Names it, so a quiet driver is
  * not pinged or re-spawned before the worker is looked at.
  */
-function driverWaitNote(s: SessionState, st: Staleness | undefined, at: number): string {
+function driverWaitNote(
+  s: SessionState,
+  st: Staleness | undefined,
+  at: number,
+  handedBack: boolean,
+): string {
   const driver = s.agent_id;
   if (!driver) return "";
   const now = currentStep(s);
@@ -530,6 +535,8 @@ function driverWaitNote(s: SessionState, st: Staleness | undefined, at: number):
     ? `; the agent already delivered \`${delivered.key}\` at ${delivered.at} (its turn has not ended): SendMessage the driver once to take the state's transition from status, no notification needed`
     : "";
   if (!last) return deliveredNote === "" ? "" : ` —${deliveredNote.slice(1)}`;
+  if (handedBack)
+    return ` — its ${last.role} ${last.agent_id} handed back and the driver took no step: SendMessage the driver once; re-spawn it from status key driver_call when the send fails${deliveredNote}`;
   // A link older than the stale window means the agent has been silent that long: a worker killed by the API
   // usage limit is never heard from again, and a driver woken after the reset must message it, not wait on it.
   const linkedAt = Date.parse(last.at);
@@ -1791,6 +1798,59 @@ export class Engine {
     }
   }
 
+  /** When a pick resumed the session's queue line from a human wait; undefined without one, and on any read error. */
+  private _lineResumed(session: SessionState): string | undefined {
+    const file = session.context.queue_file;
+    const task = session.context.task;
+    if (typeof file !== "string" || typeof task !== "string") return undefined;
+    try {
+      return readQueue(file).lines.find(l => l.id === task)?.meta.resumed;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * The verdict of a session whose human wait is answered and whose driver did not take the route: refused by the
+   * host, or silent past the state's stale window since the answer reached it. Never while the line waits for a slot.
+   */
+  private _answeredDriverGone(
+    s: SessionState,
+    st: Staleness | undefined,
+    now: number,
+  ): string | undefined {
+    const answer = liveHumanWait(s)?.answer;
+    const agent = s.agent_id;
+    if (!answer || !agent || !isAgentId(agent) || s.suspended_at || this._lineAwaiting(s))
+      return undefined;
+    const head = `driver gone: re-spawn from driver_call (answered ${answer.at}; `;
+    const sent = answer.driver?.agent === agent ? answer.driver : undefined;
+    if (sent?.refused) {
+      const reason = sent.refused.reason;
+      // only the user may bring back an agent they stopped
+      const verdict = reason.startsWith("stopped by the user")
+        ? `driver gone: ${agent} was stopped by the user: ask them before a re-spawn (answered ${answer.at}; `
+        : head;
+      return `${verdict}the wake to ${agent} was refused: ${reason})`;
+    }
+    if (!st) return undefined;
+    // the driver was due to act once the pick resumed the line: a slot waited for is no silence of its own
+    const resumed = this._lineResumed(s);
+    const since = Math.max(Date.parse(st.since), resumed === undefined ? 0 : Date.parse(resumed));
+    const heard = Math.max(since, agentActivityAt(agent, s.claude_session_id) ?? 0);
+    if (now - heard <= st.after_s * 1000) return undefined;
+    return `${head}${agent} took no step on it in ${formatSeconds(Math.floor((now - since) / 1000))}${sent?.delivered_at ? " after its wake was delivered" : ""})`;
+  }
+
+  /** Every linked worker of `s` has ended its turn: what still writes under the task is not their work. */
+  private _workersHandedBack(s: SessionState): boolean {
+    const workers = (s.agent_links ?? []).filter(l => l.role === "worker");
+    return (
+      workers.length > 0 &&
+      workers.every(l => this._agentTurn(l.agent_id, s.claude_session_id)?.ended !== undefined)
+    );
+  }
+
   /** Whether the session's queue line is `awaiting` its human wait (answered or not, no pick resumed it); false on any read error. */
   private _lineAwaiting(session: SessionState): boolean {
     const file = session.context.queue_file;
@@ -2016,20 +2076,31 @@ export class Engine {
       const agent = s.agent_id ? `, agent ${s.agent_id}` : "";
       const watch = descendantsOnly ? this._agentWatch(s, now) : undefined;
       const watched = watch?.open === true;
+      const gone = this._answeredDriverGone(s, st, now);
       const activity = st && !watched ? workerActivity(s) : { linked: false, at: undefined };
-      // a worker heard within the state's own silence limit is as good as the session heard
+      const answered = liveHumanWait(s)?.answer;
+      const handedBack = st !== undefined && !watched && this._workersHandedBack(s);
+      // a worker heard within the state's own silence limit is as good as the session heard, until it handed back
+      // or for what it did before the owner answered: neither says anything of the driver
       const active =
         st !== undefined &&
+        gone === undefined &&
+        !handedBack &&
         activity.at !== undefined &&
+        (answered === undefined || activity.at > Date.parse(answered.at)) &&
         now - activity.at < Math.max(limit * 60, st.after_s) * 1000;
-      const wait = !st
-        ? ""
-        : watch?.open
-          ? `driver idle ${formatSeconds(st.idle_s)}; the agent watch decides here (ping after ${formatSeconds(watch.limits.ping)} of an agent's silence, the parent ${formatSeconds(watch.limits.parent)} after it): wait${ackedNote(s, now)}`
-          : active
-            ? `driver idle ${formatSeconds(st.idle_s)}, worker active ${formatSeconds(Math.max(0, (now - activity.at!) / 1000))} ago: wait`
-            : staleNote(st) + driverWaitNote(s, st, now) + ackedNote(s, now);
-      if (st) lines.push(`STALE: session ${s.session_id} (${where(s)}${of}${agent}) — ${wait}`);
+      const wait =
+        gone !== undefined
+          ? gone
+          : !st
+            ? ""
+            : watch?.open
+              ? `driver idle ${formatSeconds(st.idle_s)}; the agent watch decides here (ping after ${formatSeconds(watch.limits.ping)} of an agent's silence, the parent ${formatSeconds(watch.limits.parent)} after it): wait${ackedNote(s, now)}`
+              : active
+                ? `driver idle ${formatSeconds(st.idle_s)}, worker active ${formatSeconds(Math.max(0, (now - activity.at!) / 1000))} ago: wait`
+                : staleNote(st) + driverWaitNote(s, st, now, handedBack) + ackedNote(s, now);
+      if (wait !== "")
+        lines.push(`STALE: session ${s.session_id} (${where(s)}${of}${agent}) — ${wait}`);
       for (const n of watch?.notices ?? []) lines.push(n.line);
       if (hold) lines.push(hold.line);
       else if (
@@ -2747,6 +2818,12 @@ export class Engine {
       const episodes = this.staleLines(d.session_id, true, now).flatMap(line => {
         const wait = /^CODEX-WAIT task=\S+ session=\S+ notice=([^:]+): /.exec(line);
         if (wait) return [`${d.session_id}|codex|${wait[1]}`];
+        // a refused wake woke the dispatcher when the host refused it; a silent driver is found only here
+        const gone =
+          /^STALE: session (\w+) .* — driver gone: .*\(answered ([^;]+); \S+ took no step/.exec(
+            line,
+          );
+        if (gone) return [`${d.session_id}|${gone[1]}|gone|${gone[2]}`];
         const m =
           /^NEEDS-PARENT task=\S+ session=(\w+) reason=stale .*no engine call since (\S+) /.exec(
             line,

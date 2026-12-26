@@ -4,7 +4,7 @@ import type { Register } from 'claude-code'
 import type { AgentSeen, AwaitingLine, BlockedLine, DaySpend, FailedLine, FailedSpend, Land, PoolCounts, PoolLine, PoolState, PoolView, QueueLine, QueueView, SessionRow, Snapshot, View } from '../types'
 import { age, awaitedOf, awaitRowToggled, dayOf, DASHBOARD, endLine, FAILED_DAYS, foldFlipped, handBackLine, LAND_DAYS, landDayToggled, movesLine, PANE_TITLE, paneTree, roleOfRow, spawnLine, stagesOfState, statusBandTree, stepped, TONE, two } from './pane-view'
 import type { Move, PaneAction, PaneEl, PaneNode } from './pane-view'
-import { MODULE_DISPATCHER_ID, driverEnded, moduleMemory, modulePass, wakeDrivers } from './module-dispatch'
+import { MODULE_DISPATCHER_ID, continueText, driverEnded, moduleMemory, modulePass, stoppedByUser, wakeDrivers } from './module-dispatch'
 import type { DriverSpawn, ModuleIO } from './module-dispatch'
 
 const PANE = 'workflow-plan'
@@ -130,6 +130,8 @@ export function parseSession(text: string): Parsed | null {
   const state = String(frame?.current_state ?? '?')
   const wait = j.human_wait
   const answerRoute = !j.suspended_at && !agent && wait?.frame === (j.active_frame ?? 0) && wait?.state === state && typeof wait?.answer?.route === 'string' ? wait.answer.route : ''
+  const owed = !j.suspended_at && wait?.frame === (j.active_frame ?? 0) && wait?.state === state ? wait?.answer?.driver : undefined
+  const driverWake = owed && owed.agent === agent && !owed.delivered_at && !owed.refused ? { agent: String(owed.agent), key: `driver:${wait.answer.at}` } : undefined
   const codexWait = state === 'codex_wait' && typeof ctx.codex_limit_wait === 'string' ? ctx.codex_limit_wait : ''
   const done = moves(j.history)
   const run = j.running_exec as { state?: unknown; started_at?: unknown; rc?: unknown } | undefined
@@ -166,6 +168,7 @@ export function parseSession(text: string): Parsed | null {
       agent: typeof agent === 'string' ? agent : '',
       visit: Number(frame?.state_visits?.[state] ?? 0),
       ...(answerRoute ? { answerRoute } : {}),
+      ...(driverWake ? { driverWake } : {}),
       ...(codexWait ? { codexWait } : {}),
       ...(held !== '' ? { held } : {}),
       ...(handbacks.length > 0 ? { handbacks } : {}),
@@ -1087,6 +1090,7 @@ async function refresh($: any, recoverWindow = true): Promise<Snapshot> {
   }
   await sendMainWakes($, s.sessions)
   await sendHandbacks($, s.sessions)
+  await sendDriverWakes($, s.sessions)
   await runModulePasses($, owned.owned.map(p => p.row))
   // clear Claude Code's own status line text; the pane holds the detail
   $.ui.status(undefined)
@@ -1486,6 +1490,46 @@ async function sendOwedWakes($: any, sessions: readonly SessionRow[]): Promise<b
     }
   }
   return pending
+}
+
+/** The driver wakes this module sends right now, by `session:key`: one send in flight each. */
+const driverWakesSending = new Set<string>()
+
+/**
+ * The wake of each answered wait's linked driver, sent once its line runs (`prepare` answers nothing while it
+ * awaits a slot): the host's result says whether the driver got it; one it delivers nothing to is gone, and the
+ * CLI records that and wakes whoever spawns drivers. A module-mode dispatcher wakes its drivers in its own pass.
+ */
+async function sendDriverWakes($: any, rows: readonly SessionRow[]): Promise<void> {
+  for (const row of rows) {
+    const wake = row.driverWake
+    if (!wake || rows.find(r => r.id === row.parent)?.agent === MODULE_DISPATCHER_ID) continue
+    const sending = `${row.id}:${wake.key}`
+    if (driverWakesSending.has(sending)) continue
+    driverWakesSending.add(sending)
+    try {
+      const root = (await $.process.hookEnv())?.CLAUDE_PLUGIN_ROOT
+      if (!root) return
+      const [dir, owner] = await Promise.all([paneStateDir($), $.session.id()])
+      const argv = (action: string, ...rest: string[]) => ['node', `${root}/build/session-cli.js`, `${action}-driver-wake`, dir, owner, row.id, wake.key, ...rest]
+      const command: WakeCommand = (action, token) => argv(action, ...(token ? [token] : []))
+      const token = await runWakeCommand($, command('claim'))
+      if (!token) continue
+      const prepared = await runWakeCommand($, command('prepare', token))
+      if (!prepared?.startsWith('ok\n')) {
+        await finishWake($, command, token, false)
+        continue
+      }
+      const result = await sendDispatcherWake($, prepared.slice(3), continueText(row.id, 'its owner answered its human wait'))
+      if (!result || result.isDelivered) await finishWake($, command, token, result?.isDelivered === true)
+      else {
+        const reason = result.reason ?? 'no reason given'
+        await runWakeCommand($, argv('refuse', token, stoppedByUser(reason) ? `stopped by the user: ${reason}` : reason))
+      }
+    } finally {
+      driverWakesSending.delete(sending)
+    }
+  }
 }
 
 /** The workflow MCP server as the host's MCP calls name it. */

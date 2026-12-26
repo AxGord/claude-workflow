@@ -189,6 +189,9 @@ human wait, with no agent in the path; a refresh, a restart or a second window d
 A notification call that fails with an error is logged once for the wait and not tried again.
 After an answer, the dispatcher wakes the same linked driver; only a failed SendMessage
 causes a replacement. This keeps the worker’s hand-back with its spawning driver.
+The workflow module sends that driver its wake too and records the result. A driver the host no
+longer delivers to, or one that takes no step past the wait state's `stale_after`, shows as
+`driver gone: re-spawn from driver_call`, never as a wait on its worker.
 For an answered human wait with no linked driver, the plan pane shows “main: transition”
 and the route to take, including in the default queue-backed Plan tab and narrow single-task view.
 Conversation handovers are retained for 30 days after they were last written or followed.

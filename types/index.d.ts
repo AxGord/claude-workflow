@@ -14,6 +14,8 @@ export type SessionRow = {
   visit: number
   /** Recorded route at a human wait with no linked driver; main must take it. */
   answerRoute?: string
+  /** The linked driver of an answered wait not yet sent its wake (`answer.driver`): its id and the claim key. */
+  driverWake?: { agent: string; key: string }
   /** the condition of the parent's hold on this blocked task (`context.parent_hold`); absent: no hold */
   held?: string
   codexWait?: string

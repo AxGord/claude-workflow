@@ -5,9 +5,10 @@
 //   node build/session-cli.js record-turn <state-dir> ended|running   (hook payload on stdin)
 //   node build/session-cli.js claim-owner-notice|release-owner-notice <state-dir> <line-id> <session> <since>   (the pane)
 //   node build/session-cli.js claim|prepare|release|confirm-handback <state-dir> <conversation> <session> <hand-back id> [token]   (the pane)
+//   node build/session-cli.js claim|prepare|release|confirm|refuse-driver-wake <state-dir> <conversation> <session> <key> [token] [reason]   (the pane)
 // and prints what it prints. No server is involved: the hook runs before the
 // new process's server answers, and writes go through Storage's file locks.
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import lockfile from "proper-lockfile";
@@ -25,6 +26,8 @@ import {
 } from "./claude-limit-wake.js";
 import { Executor } from "./executor.js";
 import { handbackWake, type HandbackAction } from "./handback.js";
+import { liveHumanWait } from "./human-wait.js";
+import { readQueue } from "./queue.js";
 import { changeWakeClaim, type WakeAction, type WakeClaim } from "./wake-claim.js";
 import {
   PickupFailure,
@@ -314,6 +317,96 @@ async function ownerWake(
   return reply;
 }
 
+/** Whether the session's queue line still awaits a slot: a driver woken then could not take its route. */
+function lineStillAwaits(session: SessionState): boolean {
+  const { queue_file: file, task } = session.context;
+  if (typeof file !== "string" || typeof task !== "string") return false;
+  try {
+    return readQueue(file).lines.some(l => l.id === task && l.status === "awaiting");
+  } catch {
+    return true; // an unreadable queue admits nothing: try again at the next refresh
+  }
+}
+
+/**
+ * The wake of the linked driver of an answered human wait (`answer.driver`), sent by the pane once the line runs:
+ * `prepare` answers `ok` and the agent, `confirm` records the delivery, `refuse` records that the host delivered
+ * nothing (the driver is gone) and wakes whoever spawns drivers at once. `key` is `driver:<answer time>`.
+ */
+async function driverWake(
+  storage: Storage,
+  action: WakeAction | "refuse",
+  owner: string,
+  id: string,
+  key: string,
+  token?: string,
+  reason?: string,
+): Promise<string> {
+  let reply = "";
+  let gone: SessionState | undefined;
+  await storage.update(id, current => {
+    reply = "";
+    gone = undefined;
+    if (!current?.stack.length || current.claude_session_id !== owner || current.suspended_at)
+      return null;
+    const wait = liveHumanWait(current);
+    const answer = wait?.answer;
+    const driver = answer?.driver;
+    if (!wait || !answer || !driver || key !== `driver:${answer.at}`) return null;
+    if (driver.agent !== current.agent_id || driver.delivered_at || driver.refused) return null;
+    if ((action === "claim" || action === "prepare") && lineStillAwaits(current)) return null;
+    const change = changeWakeClaim(
+      driver.claim,
+      action === "refuse" ? "release" : action,
+      key,
+      token,
+    );
+    if (!change) return null;
+    reply = action === "prepare" ? `ok\n${driver.agent}` : change.reply;
+    const now = new Date().toISOString();
+    const next =
+      action === "confirm"
+        ? { agent: driver.agent, delivered_at: now }
+        : action === "refuse"
+          ? { agent: driver.agent, refused: { at: now, reason: reason ?? "no reason given" } }
+          : { agent: driver.agent, claim: change.claim };
+    const updated: SessionState = {
+      ...current,
+      human_wait: { ...wait, answer: { ...answer, driver: next } },
+      // the driver got the wake now: its silence is counted from here
+      ...(action === "confirm" ? { updated_at: now } : {}),
+    };
+    if (action === "refuse") gone = updated;
+    return updated;
+  });
+  if (gone) await wakeSpawner(storage, gone);
+  return reply;
+}
+
+/** A wake owed to whoever spawns the drivers of `session`: its dispatcher agent, else the main conversation. */
+async function wakeSpawner(storage: Storage, session: SessionState): Promise<void> {
+  if (!session.parent_session_id) return;
+  await storage.update(session.parent_session_id, parent => {
+    if (!parent?.stack.length || parent.suspended_at) return null;
+    if (dispatcherHandoffOf(parent)?.agent_id)
+      return {
+        ...parent,
+        context: { ...parent.context, [WAKE_OWED_KEY]: `answer:${randomUUID()}` },
+      };
+    if (parent.context[MAIN_WAKE_OWED_KEY]) return null;
+    return {
+      ...parent,
+      context: {
+        ...parent.context,
+        [MAIN_WAKE_OWED_KEY]: {
+          id: randomUUID(),
+          message: `The driver of task session ${session.session_id} is gone. Run status({ session_id: "${parent.session_id}" }) and follow its STALE line.`,
+        },
+      },
+    };
+  });
+}
+
 type TurnState = "ended" | "running";
 
 const CONVERSATION_ID = /^[a-zA-Z0-9_-]+$/;
@@ -589,6 +682,24 @@ export async function cliReport(argv: readonly string[]): Promise<string> {
       rest[1],
       rest[2],
       rest[3],
+    );
+  }
+  const driver = /^(claim|prepare|release|confirm|refuse)-driver-wake$/.exec(command);
+  if (driver) {
+    const action = driver[1] as WakeAction | "refuse";
+    const args = action === "claim" ? 3 : action === "refuse" ? 5 : 4;
+    if (!stateDir || rest.length !== args || !rest.slice(0, 3).every(Boolean))
+      throw new Error(
+        `usage: session-cli.js ${command} <state-dir> <conversation> <session> <key>${action === "claim" ? "" : " <token>"}${action === "refuse" ? " <reason>" : ""}`,
+      );
+    return driverWake(
+      new Storage(stateDir, { eventLog: false }),
+      action,
+      rest[0],
+      rest[1],
+      rest[2],
+      rest[3],
+      rest[4],
     );
   }
   const [, action, kind] =

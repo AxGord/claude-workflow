@@ -299,7 +299,9 @@ states:
       Stale sessions of this run — no engine call past their state's `stale_after` (`status({session_id:
       "{{session_id}}"})` lists them anew):
       {{stale_sessions}}
-      A stale session with an agent → SendMessage that agent asking where it stands; no answer, or the
+      A STALE line saying `driver gone: re-spawn from driver_call` (an answered human wait) is never waited on:
+      spawn from that session's `driver_call`, link it as driver and update `tasks`; one saying the user stopped
+      the driver is asked of them first. A stale session with an agent → SendMessage that agent asking where it stands; no answer, or the
       agent is gone → spawn a fresh agent on the SAME session with the first one's prompt (it continues
       from `status`: the session holds the step) and `link_agent` it (a driver: `role: "driver"`) — for a driver that prompt is
       `status({session_id: P, key: "driver_call"})`. A stale task session P without an

@@ -923,6 +923,18 @@ export interface HumanAnswer {
   readonly at: string;
   /** Who recorded it: `main` (the `answer` tool), `dashboard`. */
   readonly by: string;
+  /** The wake of the session's linked driver that the workflow module owes; absent for a module-mode dispatcher, which wakes it itself. */
+  readonly driver?: AnsweredDriver;
+}
+
+/** The driver an answer's wake goes to, and what the host said of it. */
+export interface AnsweredDriver {
+  readonly agent: string;
+  readonly delivered_at?: string;
+  /** The host delivered nothing: the driver is gone, so the verdict is to re-spawn it. */
+  readonly refused?: { readonly at: string; readonly reason: string };
+  /** The module's claim on the send (`changeWakeClaim`). */
+  readonly claim?: unknown;
 }
 
 /** What a human wait holds while the slot is free (a preview server): its `stop` command, run once when the session ends. */
