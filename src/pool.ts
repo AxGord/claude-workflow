@@ -1029,6 +1029,12 @@ export interface LeaseRequest {
   readonly express?: boolean;
 }
 
+/**
+ * What ended one wait of a queued `acquire`: a rewrite of pool.json (a release or grant wakes), or
+ * the timer of its poll, its flexible window or its wait timeout.
+ */
+export type WakeReason = "rewrite" | "poll" | "window" | "timeout";
+
 export interface AcquireOptions {
   /** Give up after this long; undefined waits until granted or aborted. */
   readonly waitTimeoutMs?: number;
@@ -1037,6 +1043,8 @@ export interface AcquireOptions {
   readonly signal?: AbortSignal;
   /** Called when the wait begins and then once per `progressMs`. */
   readonly onProgress?: (self: PoolEntry, view: PoolView) => void;
+  /** Called with what ended each wait: tells a missed wake from a slow host. */
+  readonly onWake?: (reason: WakeReason) => void;
 }
 
 export interface Lease {
@@ -1368,7 +1376,10 @@ export class Pool {
         const left =
           opts.waitTimeoutMs === undefined ? Infinity : arrived + opts.waitTimeoutMs - now;
         if (left <= 0) return await this._giveUp(self, "timeout", arrived);
-        if (this._stamp() !== stamp) continue;
+        if (this._stamp() !== stamp) {
+          opts.onWake?.("rewrite");
+          continue;
+        }
         // A flexible waiter's window ending changes what it accepts: pass again right then.
         const until = view.waiting.find(e => e.id === self.id)?.full_until;
         // A window that ended after the pass began may have been judged still open: pass again at once (the next
@@ -1378,13 +1389,21 @@ export class Pool {
         const watch = setInterval(() => {
           if (this._stamp() !== stamp) wake?.();
         }, STAMP_POLL_MS);
+        const ms = Math.min(opts.pollMs ?? DEFAULT_POLL_MS, left, window);
+        let reason: WakeReason = ms === window ? "window" : ms === left ? "timeout" : "poll";
         try {
-          await sleep(Math.min(opts.pollMs ?? DEFAULT_POLL_MS, left, window), opts.signal, w => {
-            wake = w;
+          await sleep(ms, opts.signal, w => {
+            wake =
+              w &&
+              (() => {
+                reason = "rewrite";
+                w();
+              });
           });
         } finally {
           clearInterval(watch);
         }
+        if (!opts.signal?.aborted) opts.onWake?.(reason);
       }
     } finally {
       watcher?.close();

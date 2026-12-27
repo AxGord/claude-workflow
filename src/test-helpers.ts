@@ -14,6 +14,7 @@ import path from "node:path";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
+import { vi } from "vitest";
 
 export class InMemoryStorage implements Storage {
   private _data = new Map<string, SessionState>();
@@ -429,6 +430,42 @@ export function withCodexRoutes(
     ...workflow.states,
     [initial]: { ...start, ...edge },
     ...Object.fromEntries(routes),
+  };
+}
+
+/**
+ * Wait for `cond`. The ceiling is a hang guard under the test timeout, never a speed bound: a test
+ * asserts the event, at whatever time a loaded host delivers it.
+ */
+export async function until(cond: () => boolean): Promise<void> {
+  // process.uptime, not the clocks a test may hold still (manualClock)
+  const end = process.uptime() + 50;
+  while (!cond()) {
+    if (process.uptime() > end) throw new Error(`never happened: ${String(cond)}`);
+    await new Promise(r => setTimeout(r, 20));
+  }
+}
+
+/**
+ * `Date.now` and `performance.now` that only the test moves, timers left real: a deadline then
+ * counts what the test advanced and nothing of the host's speed.
+ */
+export function manualClock() {
+  let now = Date.now();
+  const spies = [
+    vi.spyOn(Date, "now").mockImplementation(() => now),
+    vi.spyOn(performance, "now").mockImplementation(() => now),
+  ];
+  return {
+    advance: (ms: number): void => {
+      now += ms;
+    },
+    set: (at: number): void => {
+      now = at;
+    },
+    restore: (): void => {
+      for (const s of spies) s.mockRestore();
+    },
   };
 }
 

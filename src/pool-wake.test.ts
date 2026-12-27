@@ -2,7 +2,7 @@ import { describe, it, expect, afterAll, afterEach, vi } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { Pool, type PoolProbes, type PoolState } from "./pool.js";
+import { Pool, type PoolEntry, type PoolProbes, type PoolView, type WakeReason } from "./pool.js";
 import { isGroupAlive, isPidAlive } from "./process.js";
 import { cleanupDir } from "./test-helpers.js";
 
@@ -29,62 +29,70 @@ const poolDir = (): string => {
   return dir;
 };
 
-const waitingCount = (dir: string): number => {
-  try {
-    const s = JSON.parse(
-      fs.readFileSync(path.join(dir, "pool.json"), "utf8"),
-    ) as Partial<PoolState>;
-    return s.waiting?.length ?? 0;
-  } catch {
-    return 0;
-  }
+// A wake lost to this poll is reported as "poll"; it is long so that no slow host reaches it first.
+const LOST_WAKE_MS = 20_000;
+
+/** A watch that reports nothing, as one armed a moment ago may. */
+const deafWatch = () =>
+  vi.spyOn(fs, "watch").mockImplementation((() => ({
+    close: () => undefined,
+  })) as unknown as typeof fs.watch);
+
+/** Run `then` once, as soon as the waiter's `nth` admission pass is over. */
+const afterPass = (pool: Pool, nth: number, then: () => Promise<void> | void) => {
+  const inner = pool as unknown as { _pass(self?: PoolEntry): Promise<PoolView> };
+  const pass = inner._pass.bind(pool);
+  let passes = 0;
+  vi.spyOn(inner, "_pass").mockImplementation(async self => {
+    const view = await pass(self);
+    if (self && ++passes === nth) await then();
+    return view;
+  });
 };
 
 afterEach(() => vi.restoreAllMocks());
 
 describe("pool release wake", () => {
-  // A waiter queues (its first pass writes pool.json), then the holder releases the instant the queue entry is
-  // visible: the waiter's watch is armed only after that pass, so the release must still wake it (re-check after
-  // arming), not leave it asleep until its 5 s poll.
-  it("a release right after the waiter queued wakes it within 1 s, not at its next poll", async () => {
-    const lateMs: number[] = [];
-    for (let i = 0; i < 40; i++) {
-      const dir = poolDir();
-      const pool = new Pool(dir, probes());
-      const a = await pool.acquire({ threads: 10 });
-      const b = pool.acquire({ threads: 1 }, { pollMs: 5000 });
-      while (waitingCount(dir) === 0) await new Promise(r => setImmediate(r));
-      const released = Date.now();
+  // The release lands after the waiter's first pass and before it sleeps, where no watch event can
+  // wake it: only the stamp read before the pass tells it that pool.json moved.
+  it("a release right after the waiter queued wakes it, not its next poll", async () => {
+    deafWatch();
+    const pool = new Pool(poolDir(), probes());
+    const a = await pool.acquire({ threads: 10 });
+    afterPass(pool, 1, async () => {
       if (a.status === "granted") await a.lease.release();
-      const got = await b;
-      lateMs.push(Date.now() - released);
-      expect(got.status).toBe("granted");
-      if (got.status === "granted") await got.lease.release();
-    }
-    // A wake lost to the 5 s poll reads 5000+; the rest is the host's load (a pass behind a lock, a busy cpu), so
-    // the bound sits between the two.
-    expect(Math.max(...lateMs), `wake latencies ms: ${lateMs.join(",")}`).toBeLessThan(3000);
-  }, 300_000);
+    });
+    const wakes: WakeReason[] = [];
+    const got = await pool.acquire(
+      { threads: 1 },
+      { pollMs: LOST_WAKE_MS, onWake: w => wakes.push(w) },
+    );
+    expect(got.status).toBe("granted");
+    expect(wakes).not.toContain("poll");
+    if (got.status === "granted") await got.lease.release();
+  });
 
   // fs.watch reports nothing for a rewrite in the first moments after it is armed; here it never reports at all.
-  // The waiter's own stamp check must still wake it long before its poll.
+  // The waiter's own stamp check must still wake it from its sleep.
   it("a release wakes the waiter although fs.watch never fires", async () => {
-    vi.spyOn(fs, "watch").mockImplementation((() => ({
-      close: () => undefined,
-    })) as unknown as typeof fs.watch);
-    const dir = poolDir();
-    const pool = new Pool(dir, probes());
+    deafWatch();
+    const pool = new Pool(poolDir(), probes());
     const a = await pool.acquire({ threads: 10 });
-    const b = pool.acquire({ threads: 1 }, { pollMs: 20_000 });
-    while (waitingCount(dir) === 0) await new Promise(r => setImmediate(r));
-    await new Promise(r => setTimeout(r, 300));
-    const released = Date.now();
-    if (a.status === "granted") await a.lease.release();
-    const got = await b;
-    expect(got.status).toBe("granted");
-    expect(Date.now() - released, "woken by the stamp check, not by the 20 s poll").toBeLessThan(
-      3000,
+    // The second pass follows the waiter's own queue write; it sleeps after it, before a macrotask runs.
+    let released: Promise<void> | undefined;
+    afterPass(pool, 2, () => {
+      setImmediate(() => {
+        if (a.status === "granted") released = a.lease.release();
+      });
+    });
+    const wakes: WakeReason[] = [];
+    const got = await pool.acquire(
+      { threads: 1 },
+      { pollMs: LOST_WAKE_MS, onWake: w => wakes.push(w) },
     );
+    await released;
+    expect(got.status).toBe("granted");
+    expect(wakes).not.toContain("poll");
     if (got.status === "granted") await got.lease.release();
-  }, 60_000);
+  });
 });

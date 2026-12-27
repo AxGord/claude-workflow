@@ -7,7 +7,7 @@ import { publishCodexLaunch } from "./codex-processes.js";
 import { accountLock } from "./codex.js";
 import { runCommand } from "./pool-command.js";
 import { Pool, describeHeld, poolSnapshot } from "./pool.js";
-import { cleanupDir } from "./test-helpers.js";
+import { cleanupDir, manualClock, until } from "./test-helpers.js";
 
 vi.mock("./pool-command.js", { spy: true });
 
@@ -108,18 +108,19 @@ it.each([
       ],
       root,
     );
+    // a wait window ends when the test says so, never because a loaded host was slow to release
+    const clock = manualClock();
+    let over = false;
     running = runCodex(options);
+    void running.finally(() => (over = true));
     if (held.length === 2 || retryWait) {
-      await vi.waitFor(() => {
-        expect(pool.waitingSince(sessionId)).toBeDefined();
-        expect(launches).toEqual([]);
-      });
+      await until(() => over || pool.waitingSince(sessionId) !== undefined);
+      expect(launches).toEqual([]);
       if (retryWait) {
         const firstWait = pool.waitingSince(sessionId)!;
-        await vi.waitFor(
-          () => expect(pool.waitingSince(sessionId) ?? 0).toBeGreaterThan(firstWait),
-          { timeout: 2500, interval: 20 },
-        );
+        clock.advance(options.waitTimeoutSec! * 1000);
+        await until(() => over || (pool.waitingSince(sessionId) ?? 0) > firstWait);
+        expect(pool.waitingSince(sessionId), "no second wait window").toBeGreaterThan(firstWait);
       }
       const released = holders[retryWait ? 0 : 1];
       if (released.status === "granted") await released.lease.release();

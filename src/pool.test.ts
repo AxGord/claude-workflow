@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, afterEach, onTestFinished, vi } from "vitest";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -24,12 +24,19 @@ import {
   type PoolEntry,
   type PoolProbes,
   type PoolState,
+  type WakeReason,
 } from "./pool.js";
 import { registerTools } from "./tools.js";
 import { bootTimeMs, isGroupAlive, isPidAlive, processStart, readBootId } from "./process.js";
 import { Executor } from "./executor.js";
 import { Engine } from "./engine.js";
-import { InMemoryStorage, createTestLoader, cleanupDir } from "./test-helpers.js";
+import {
+  InMemoryStorage,
+  createTestLoader,
+  cleanupDir,
+  manualClock,
+  until,
+} from "./test-helpers.js";
 import { Storage } from "./storage.js";
 import type { StateDefinition } from "./types.js";
 
@@ -43,6 +50,9 @@ const tmp = (prefix: string): string => {
 afterAll(() => {
   for (const d of tmpDirs) cleanupDir(d);
 });
+
+// A wake lost to this poll is reported as "poll"; it is long so that no slow host reaches it first.
+const LOST_WAKE_MS = 20_000;
 
 let seq = 0;
 const entry = (threads: number, extra: Partial<PoolEntry> = {}): PoolEntry => ({
@@ -751,13 +761,13 @@ describe("Pool", () => {
     const dir = poolDir();
     const pool = new Pool(dir, fakeProbes());
     const a = await pool.acquire({ threads: 10 });
-    const b = pool.acquire({ threads: 1 }, { pollMs: 5000 });
-    await new Promise(r => setTimeout(r, 100));
-    const released = Date.now();
+    const wakes: WakeReason[] = [];
+    const b = pool.acquire({ threads: 1 }, { pollMs: LOST_WAKE_MS, onWake: w => wakes.push(w) });
+    await until(() => readPool(dir).waiting.length === 1);
     if (a.status === "granted") await a.lease.release();
     const got = await b;
     expect(got.status).toBe("granted");
-    expect(Date.now() - released).toBeLessThan(1000);
+    expect(wakes).not.toContain("poll");
     if (got.status === "granted") await got.lease.release();
   });
 
@@ -804,6 +814,9 @@ describe("Pool", () => {
       },
     };
     const pool = new Pool(dir, probes);
+    // the throttle is by the clock: held still, however long the passes take
+    const clock = manualClock();
+    onTestFinished(clock.restore);
     const holder = await pool.acquire({ threads: 4, label: "arms check-apply" });
     if (holder.status !== "granted") throw new Error("not granted");
     await holder.lease.attach(pgid);
@@ -820,7 +833,7 @@ describe("Pool", () => {
     expect(log).toHaveLength(1);
     expect(log[0]).toMatch(/overrun: pid \d+ holds 4 threads, runs ~12 — arms check-apply$/);
     // the table is sampled at most once a second, not on every pass
-    expect(sampled).toBeLessThanOrEqual(2);
+    expect(sampled).toBe(1);
     if (waiter.status === "granted") await waiter.lease.release();
     await holder.lease.release();
   });
@@ -845,12 +858,14 @@ describe("Pool", () => {
         throw new Error("ps hung");
       },
     });
+    const clock = manualClock();
+    onTestFinished(clock.restore);
     const holder = await pool.acquire({ threads: 2 });
     if (holder.status !== "granted") throw new Error("not granted");
     await holder.lease.attach(2_000_000_001);
     for (let i = 0; i < 3; i++) {
       expect((await pool.status()).runs).toEqual({});
-      await new Promise(r => setTimeout(r, 400));
+      clock.advance(400);
     }
     expect(calls).toBe(1);
     expect(lockedDuringSample).toEqual([false]);
@@ -1015,32 +1030,31 @@ describe("Executor resource:", () => {
     const executor = new Executor(pool, undefined, 50);
     const a = await pool.acquire({ threads: 1, label: "a" });
     const b = await pool.acquire({ threads: 1, label: "b" });
-    const t0 = Date.now();
-    const events: Array<[string | undefined, number]> = [];
-    // past the first poll (1 s): both shards have seen themselves starved
-    setTimeout(() => {
-      if (a.status === "granted") void a.lease.release();
-    }, 1500);
-    setTimeout(() => {
-      if (b.status === "granted") void b.lease.release();
-    }, 2500);
-    const r = await executor.execute(
+    const events: Array<string | undefined> = [];
+    const flag = path.join(dir, "flag");
+    const started = () => fs.readdirSync(dir).filter(f => f.startsWith("started.")).length;
+    const running = executor.execute(
       {
         type: "exec",
-        command: "sleep 1.5",
+        // ends with the flag, or with the directory: a failed test leaves no loop behind
+        command: `touch '${dir}'/started.$$; while [ -d '${dir}' ] && [ ! -e '${flag}' ]; do sleep 0.05; done`,
         fanout: { count: 2, threads_each: 1, max_parallel: 2 },
       },
       {},
-      {
-        sessionId: "s1",
-        rootSessionId: "s1",
-        onStarved: n => events.push([n, Date.now() - t0]),
-      },
+      { sessionId: "s1", rootSessionId: "s1", onStarved: n => events.push(n) },
     );
+    // both shards have seen themselves starved
+    await until(() => events.length === 2);
+    if (a.status === "granted") await a.lease.release();
+    // a shard that runs has ended its wait, and the other still waits: the mark stays
+    await until(() => started() === 1);
+    expect(events).toHaveLength(2);
+    if (b.status === "granted") await b.lease.release();
+    await until(() => started() === 2);
+    fs.writeFileSync(flag, "done");
+    const r = await running;
     expect(r.exit_code).toBe(0);
-    expect(events.map(e => e[0] === undefined)).toEqual([false, false, true]);
-    // the first grant (a released at 1.5 s) did not clear it: the second shard still waited
-    expect(events[2][1]).toBeGreaterThanOrEqual(2450);
+    expect(events.map(e => e === undefined)).toEqual([false, false, true]);
   });
 
   it("a lock name renders session values: the rendered name is the lock held", async () => {
@@ -1270,24 +1284,24 @@ describe("Pool: flexible leases and re-ranking", () => {
     expect(now.status === "granted" && now.lease.threads).toBe(4);
     if (now.status === "granted") await now.lease.release();
     // the window ends with no release: what is free, woken by the window's end, not by the next poll
+    const wakes: WakeReason[] = [];
     const late = await pool.acquire(
       { threads: 8, minThreads: 2, waitFullMs: 300 },
-      { pollMs: 5_000 },
+      { pollMs: LOST_WAKE_MS, onWake: w => wakes.push(w) },
     );
     expect(late.status === "granted" && late.lease.threads).toBe(4);
     expect(late.waitMs).toBeGreaterThanOrEqual(290);
-    expect(late.waitMs).toBeLessThan(2_000);
+    expect(wakes).not.toContain("poll");
     if (late.status === "granted") await late.lease.release();
-    // freed inside the window: the full max
+    // freed inside the window: the full max, so the release granted it and not the window's end
     setTimeout(() => {
       if (holder.status === "granted") void holder.lease.release();
     }, 100);
     const full = await pool.acquire(
-      { threads: 8, minThreads: 2, waitFullMs: 5_000 },
+      { threads: 8, minThreads: 2, waitFullMs: 600_000 },
       { pollMs: 20 },
     );
     expect(full.status === "granted" && full.lease.threads).toBe(8);
-    expect(full.waitMs).toBeLessThan(2_000);
     if (full.status === "granted") await full.lease.release();
     await expect(pool.acquire({ threads: 2, minThreads: 3 })).rejects.toThrow(
       /min threads must be an integer in 1\.\.2/,
@@ -1305,16 +1319,17 @@ describe("Pool: flexible leases and re-ranking", () => {
       await new Promise(r => setTimeout(r, 400));
       if (lock.status === "granted") await lock.lease.release();
     })();
+    const wakes: WakeReason[] = [];
     const late = await pool.acquire(
       { threads: 8, minThreads: 2, waitFullMs: 300, locks: ["L"] },
-      // a short poll: the pool.json watch can lose an event under a loaded machine, and the wait must still end near the window
-      { pollMs: 500 },
+      // the release and then the window's end must wake it, never the poll
+      { pollMs: LOST_WAKE_MS, onWake: w => wakes.push(w) },
     );
     await released;
     expect(late.status === "granted" && late.lease.threads).toBe(4);
     // the lock was held 400 ms and the window outlasts it: min is not taken at the release
     expect(late.waitMs).toBeGreaterThanOrEqual(690);
-    expect(late.waitMs).toBeLessThan(3_000);
+    expect(wakes).not.toContain("poll");
     if (late.status === "granted") await late.lease.release();
     if (busy.status === "granted") await busy.lease.release();
   });
@@ -1324,10 +1339,9 @@ describe("Pool: flexible leases and re-ranking", () => {
     fs.writeFileSync(path.join(dir, "config.yaml"), "budget: 4\n");
     const pool = new Pool(dir, fakeProbes());
     const a = await pool.acquire({ threads: 4 });
-    const b = pool.acquire({ threads: 1 }, { pollMs: 60_000 });
-    await new Promise(r => setTimeout(r, 100));
-    expect(readPool(dir).waiting).toHaveLength(1);
-    const at = Date.now();
+    const wakes: WakeReason[] = [];
+    const b = pool.acquire({ threads: 1 }, { pollMs: LOST_WAKE_MS, onWake: w => wakes.push(w) });
+    await until(() => readPool(dir).waiting.length === 1);
     const step = await pool.stepBudget(1);
     expect([step.from, step.to]).toEqual([4, 5]);
     // the pass of the step itself granted it
@@ -1335,7 +1349,7 @@ describe("Pool: flexible leases and re-ranking", () => {
     expect(step.view.waiting).toEqual([]);
     const got = await b;
     expect(got.status).toBe("granted");
-    expect(Date.now() - at).toBeLessThan(2000);
+    expect(wakes).not.toContain("poll");
     expect(new Pool(dir, fakeProbes()).config().budget).toBe(5);
     if (got.status === "granted") await got.lease.release();
     if (a.status === "granted") await a.lease.release();
@@ -1427,11 +1441,6 @@ describe("Pool: flexible leases and re-ranking", () => {
 });
 
 describe("session priority levels", () => {
-  const until = async (cond: () => boolean): Promise<void> => {
-    for (let i = 0; i < 300 && !cond(); i++) await new Promise(r => setTimeout(r, 20));
-    expect(cond()).toBe(true);
-  };
-
   it("a lease's priority = the session level + the step's; children inherit the level; execs get WF_PRIORITY and WF_PRIORITY_LEVEL", async () => {
     const dir = poolDir();
     const seen = tmp("wf-seen-");
@@ -1975,8 +1984,7 @@ describe("wf-run CLI (real processes)", () => {
       `const fs=require("fs");process.on("SIGTERM",()=>{fs.writeFileSync(${JSON.stringify(got)},"x");process.exit(7)});` +
         `fs.writeFileSync(${JSON.stringify(ready)},"x");setInterval(()=>{},1000)`,
     ]);
-    for (let i = 0; i < 200 && !fs.existsSync(ready); i++)
-      await new Promise(r => setTimeout(r, 25));
+    await until(() => fs.existsSync(ready));
     expect(readPool(dir).leases.map(l => l.threads)).toEqual([3]);
     child.kill("SIGTERM");
     const r = await done;
@@ -1997,11 +2005,9 @@ describe("wf-run CLI (real processes)", () => {
       "-e",
       `process.on("SIGTERM",()=>{});require("fs").writeFileSync(${JSON.stringify(ready)},String(process.pid));setInterval(()=>{},1000)`,
     ]);
-    for (let i = 0; i < 200 && !fs.existsSync(ready); i++)
-      await new Promise(r => setTimeout(r, 25));
+    await until(() => fs.existsSync(ready));
     const grandchild = Number(fs.readFileSync(ready, "utf8"));
-    for (let i = 0; i < 100 && readPool(dir).leases[0]?.pgid === undefined; i++)
-      await new Promise(r => setTimeout(r, 20));
+    await until(() => readPool(dir).leases[0]?.pgid !== undefined);
     // the command runs under the measuring shell, which leads the group: the recorded group holds the command
     const group = readPool(dir).leases[0].pgid!;
     groups.push(group);
@@ -2034,8 +2040,7 @@ describe("wf-run CLI (real processes)", () => {
       }),
     );
     await pool.status();
-    for (let i = 0; i < 100 && isGroupAlive(group); i++) await new Promise(r => setTimeout(r, 20));
-    expect(isGroupAlive(group)).toBe(false);
+    await until(() => !isGroupAlive(group));
     expect((await pool.status()).leases).toEqual([]);
     expect(readPool(dir)).toEqual({ leases: [], waiting: [] });
     expect(fs.readFileSync(path.join(dir, "pool.log"), "utf8")).toMatch(
@@ -2080,9 +2085,7 @@ describe("wf-run CLI (real processes)", () => {
       }),
     );
     expect((await pool.status()).leases).toHaveLength(1);
-    for (let i = 0; i < 100 && isGroupAlive(unrelated.pid!); i++)
-      await new Promise(r => setTimeout(r, 20));
-    expect(isGroupAlive(unrelated.pid!)).toBe(false);
+    await until(() => !isGroupAlive(unrelated.pid!));
   });
 
   it("an exec lease (not owning its group) keeps the lease while the group runs after its server died", async () => {
@@ -2114,7 +2117,7 @@ describe("wf-run CLI (real processes)", () => {
     setTimeout(() => {
       if (holder.status === "granted") void holder.lease.release();
     }, 300);
-    const full = await wfRun(dir, ["--threads", "2-budget", "--wait-full", "10", ...threads]).done;
+    const full = await wfRun(dir, ["--threads", "2-budget", "--wait-full", "600", ...threads]).done;
     expect([full.code, full.stdout]).toEqual([0, "7"]);
     // a min above the budget clamps with the max: it runs on an empty pool instead of waiting forever
     const clamped = await wfRun(dir, ["--threads", "11-20", "--wait-timeout", "2", ...threads])
@@ -2134,11 +2137,12 @@ describe("wf-run CLI (real processes)", () => {
     const dir = poolDir(quiet);
     const threads = ["--", "sh", "-c", 'printf "%s" "$WF_THREADS"'];
     const curve = ["--threads", "2-8", "--est-by-threads", "2:540,8:180"];
-    // 6 held for an estimated 2 s: 8 threads then end at 2 + 180 s, 4 now at 300 s
+    // 6 held for an estimated 60 s: 8 threads then end at 60 + 180 s, 4 now at 300 s. The holder
+    // releases long before its estimate ends, so a slow host never makes it overdue.
     const soon = await new Pool(dir, fakeProbes()).acquire({
       threads: 6,
       label: "soon",
-      estMs: 2000,
+      estMs: 60_000,
     });
     setTimeout(() => {
       if (soon.status === "granted") void soon.lease.release();
@@ -2185,8 +2189,7 @@ describe("wf-run CLI (real processes)", () => {
       WF_PRIORITY_LEVEL: "high",
       WF_SESSION_ID: "sess2",
     });
-    for (let i = 0; i < 200 && readPool(dir).waiting.length === 0; i++)
-      await new Promise(r => setTimeout(r, 25));
+    await until(() => readPool(dir).waiting.length > 0);
     expect(readPool(dir).waiting.map(e => [e.priority, e.level, e.session_id])).toEqual([
       [103, "high", "sess2"],
     ]);

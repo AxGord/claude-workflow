@@ -1,4 +1,4 @@
-import { describe, it, expect, afterAll } from "vitest";
+import { describe, it, expect, afterAll, onTestFinished } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -6,7 +6,13 @@ import { Pool, type PoolProbes, type PoolState } from "./pool.js";
 import { isGroupAlive, isPidAlive } from "./process.js";
 import { Executor } from "./executor.js";
 import { Engine } from "./engine.js";
-import { InMemoryStorage, createTestLoader, cleanupDir } from "./test-helpers.js";
+import {
+  InMemoryStorage,
+  createTestLoader,
+  cleanupDir,
+  manualClock,
+  until,
+} from "./test-helpers.js";
 
 const tmpDirs: string[] = [];
 const tmp = (prefix: string): string => {
@@ -27,10 +33,14 @@ const probes: PoolProbes = {
 };
 
 /** An executor over a private pool of `budget` threads (never the machine's real pool). */
-function executorWith(budget: number): { executor: Executor; dir: string } {
+function executorWith(
+  budget: number,
+  poolWaitPollMs?: number,
+): { executor: Executor; dir: string } {
   const dir = tmp("wf-fanout-pool-");
   fs.writeFileSync(path.join(dir, "config.yaml"), JSON.stringify({ budget, load_threshold: 1000 }));
-  return { executor: new Executor(new Pool(dir, probes)), dir };
+  const pool = new Pool(dir, probes);
+  return { executor: new Executor(pool, undefined, undefined, poolWaitPollMs), dir };
 }
 
 // The queue and the leases; the run `history` and `work` the pool keeps beside them are pinned in pool-history.test.ts and pool-eta.test.ts.
@@ -46,11 +56,16 @@ const readPool = (dir: string): PoolState => {
 /**
  * A shard command that records how many shards run at once: it adds itself
  * to `running/` while it holds its lease, logs the count it sees, then leaves.
+ * With `meet` the first shards wait until that many run side by side, so their
+ * overlap does not depend on how fast the server spawns them; one that waited
+ * in vain gives up and lets the rest run.
  */
-function probeCommand(work: string, sleep = 0.3): string {
+function probeCommand(work: string, sleep = 0.3, meet = 1): string {
   return (
-    `mkdir -p "${work}/running" && touch "${work}/running/$$" && ` +
-    `echo "$(ls "${work}/running" | wc -l | tr -d ' ') \${WF_SHARD:-$WF_ITEM} $WF_THREADS" >> "${work}/log" && ` +
+    `mkdir -p "${work}/running" && touch "${work}/running/$$" && i=0 && ` +
+    `while n=$(ls "${work}/running" | wc -l | tr -d ' '); [ "$n" -lt ${meet} ] && [ ! -e "${work}/met" ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); done && ` +
+    `touch "${work}/met" && ` +
+    `echo "$n \${WF_SHARD:-$WF_ITEM} $WF_THREADS" >> "${work}/log" && ` +
     `sleep ${sleep}; rm "${work}/running/$$"`
   );
 }
@@ -70,8 +85,8 @@ describe("Executor fanout:", () => {
       // max_parallel above what the budget runs: the pool, not the worker count, holds the peak
       {
         type: "exec",
-        command: probeCommand(work),
-        timeout: 10_000,
+        command: probeCommand(work, 0.3, 2),
+        timeout: 60_000,
         fanout: { count: 6, threads_each: 2, max_parallel: 6 },
       },
       {},
@@ -102,7 +117,7 @@ describe("Executor fanout:", () => {
       {
         type: "exec",
         command: probeCommand(work, 0.1),
-        timeout: 10_000,
+        timeout: 60_000,
         fanout: { count: 4, threads_each: 1, max_parallel: 1 },
       },
       {},
@@ -141,7 +156,7 @@ describe("Executor fanout:", () => {
       {
         type: "exec",
         command: "sleep 0.05",
-        timeout: 10_000,
+        timeout: 60_000,
         fanout: { count: 6, threads_each: 2 },
       },
       {},
@@ -186,7 +201,7 @@ describe("Executor fanout:", () => {
         type: "exec",
         command:
           'echo "item $WF_ITEM"; [ "$WF_ITEM" != "b c" ] || { echo "broken $WF_ITEM" >&2; exit 3; }',
-        timeout: 10_000,
+        timeout: 60_000,
         fanout: { items_command: "printf 'a\\nb c\\n\\nd\\n'", threads_each: 1 },
       },
       {},
@@ -238,50 +253,57 @@ describe("Executor fanout:", () => {
   });
 
   it("exit code: every failing shard timed out → 124; differing failures → 1", async () => {
-    const { executor } = executorWith(10);
-    const allSlow = await executor.execute(
-      {
-        type: "exec",
-        command: '[ "$WF_SHARD" = 1/3 ] || sleep 60',
-        timeout: 5_000,
-        fanout: { count: 3, threads_each: 1 },
-      },
-      {},
-    );
+    const { executor, dir } = executorWith(10, 10);
+    const clock = manualClock();
+    onTestFinished(clock.restore);
+    // the deadline passes only once the quick shards are over and the `slow` ones run
+    const run = async (quick: string, slow: number) => {
+      const work = tmp("wf-fanout-work-");
+      const slowShard = `{ touch "${work}/slow.$$"; sleep 60; }`;
+      const done = executor.execute(
+        {
+          type: "exec",
+          command: `case "$WF_SHARD" in ${quick} *) ${slowShard};; esac`,
+          timeout: 5_000,
+          fanout: { count: 3, threads_each: 1 },
+        },
+        {},
+        { sessionId: "fx", rootSessionId: "fx" },
+      );
+      await until(() => {
+        if (fs.readdirSync(work).length < slow) return false;
+        const pool = readPool(dir);
+        return pool.leases.length === slow && pool.waiting.length === 0;
+      });
+      clock.advance(5_000);
+      return done;
+    };
+    const allSlow = await run("1/3) exit 0;;", 2);
     expect(allSlow.shards!.map(s => s.exit_code)).toEqual([0, 124, 124]);
     expect(allSlow.exit_code).toBe(124);
     expect(allSlow.stdout).toMatch(/--- shard 2\/3: exit 124 \(timed out\) ---/);
-    const mixed = await executor.execute(
-      {
-        type: "exec",
-        command: 'case "$WF_SHARD" in 1/3) exit 0;; 2/3) exit 2;; *) sleep 60;; esac',
-        timeout: 5_000,
-        fanout: { count: 3, threads_each: 1 },
-      },
-      {},
-    );
+    const mixed = await run("1/3) exit 0;; 2/3) exit 2;;", 1);
     expect(mixed.shards!.map(s => s.exit_code)).toEqual([0, 2, 124]);
     expect(mixed.exit_code).toBe(1);
-  }, 60_000);
+  });
 
   it("abort kills the running shards, withdraws the waiting ones and starts no more", async () => {
     const { executor, dir } = executorWith(2);
     const work = tmp("wf-fanout-work-");
+    // the shards end neither on their own nor by their timeout: a result proves the abort ended them
     const pending = executor.execute(
       {
         type: "exec",
-        command: `sleep 5; touch "${work}/finished.$WF_SHARD"`,
-        timeout: 10_000,
+        command: `touch "${work}/started.$$"; sleep 600; touch "${work}/finished.$WF_SHARD"`,
+        timeout: 600_000,
         fanout: { count: 5, threads_each: 1, max_parallel: 3 },
       },
       {},
       { sessionId: "fa", rootSessionId: "fa" },
     );
-    await new Promise(r => setTimeout(r, 400));
-    const t0 = performance.now();
+    await until(() => fs.readdirSync(work).length === 2 && readPool(dir).waiting.length === 1);
     executor.killSession("fa");
     const r = await pending;
-    expect(performance.now() - t0).toBeLessThan(3_000);
     expect(r.exit_code).not.toBe(0);
     expect(r.shards).toHaveLength(5);
     expect(r.shards!.every(s => s.exit_code !== 0)).toBe(true);
@@ -289,8 +311,7 @@ describe("Executor fanout:", () => {
     expect(
       r.shards!.filter(s => s.exit_code === 130 && s.duration_ms === 0 && s.wait_ms === 0).length,
     ).toBeGreaterThanOrEqual(2);
-    await new Promise(r => setTimeout(r, 300));
-    expect(fs.readdirSync(work)).toEqual([]);
+    expect(fs.readdirSync(work).filter(f => f.startsWith("finished."))).toEqual([]);
     expect(readPool(dir)).toEqual({ leases: [], waiting: [] });
   });
 });
@@ -335,14 +356,23 @@ describe("Engine: fanout history and on_timeout", () => {
     expect(line.execs[0].shards).toEqual(action.shards);
   });
 
+  /** A command that runs until the test writes `flag`: the step is still running when looked at. */
+  const held = () => {
+    const dir = tmp("wf-fanout-flag-");
+    const flag = path.join(dir, "go");
+    // the directory's removal ends it too: a failed test leaves no loop behind
+    return { flag, command: `while [ -d '${dir}' ] && [ ! -e '${flag}' ]; do sleep 0.05; done` };
+  };
+
   it("the first granted shard lease records run_at on pending_action: a running fanout's stall clock", async () => {
+    const { flag, command } = held();
     const { engine, storage } = engineWith({
       f: {
         initial: "run",
         states: {
           run: {
             type: "exec",
-            command: "sleep 0.6",
+            command,
             fanout: { count: 2, threads_each: 1 },
             on_success: "ok",
             on_error: "ok",
@@ -353,23 +383,20 @@ describe("Engine: fanout history and on_timeout", () => {
     });
     const started = engine.start("f");
     let runAt: string | undefined;
-    for (let i = 0; i < 100 && runAt === undefined; i++) {
-      await new Promise(r => setTimeout(r, 20));
-      const s = storage.readAll()[0];
-      runAt = s?.pending_action?.run_at;
-    }
-    expect(runAt).toBeDefined();
+    await until(() => (runAt = storage.readAll()[0]?.pending_action?.run_at) !== undefined);
     const s = storage.readAll()[0];
     expect(engine.staleness(s, new Set(), Date.parse(runAt!) + 1000)).toBeUndefined();
     const late = Date.parse(runAt!) + (14400 + 1) * 1000;
     expect(engine.staleness({ ...s, updated_at: s.started_at }, new Set(), late)?.since).toBe(
       runAt,
     );
+    fs.writeFileSync(flag, "go");
     await started;
     expect(storage.readAll()[0].pending_action).toBeUndefined();
   });
 
   it("a step run again drops the old run_at: its own first lease stamps a new one", async () => {
+    const { flag, command } = held();
     const { engine, storage } = engineWith({
       f: {
         initial: "p",
@@ -377,7 +404,7 @@ describe("Engine: fanout history and on_timeout", () => {
           p: { prompt: "p", transitions: { go: "run" } },
           run: {
             type: "exec",
-            command: "sleep 0.6",
+            command,
             fanout: { count: 1, threads_each: 1 },
             on_success: "ok",
             on_error: "ok",
@@ -397,12 +424,12 @@ describe("Engine: fanout history and on_timeout", () => {
     expect(engine.orphanedStep(sessionId)).toBe("rerun");
     const rerun = engine.adoptOrphanedExec(sessionId);
     let runAt: string | undefined = old;
-    for (let i = 0; i < 100 && (runAt === old || runAt === undefined); i++) {
-      await new Promise(r => setTimeout(r, 20));
+    await until(() => {
       runAt = storage.read(sessionId)!.pending_action?.run_at;
-    }
-    expect(runAt).toBeDefined();
-    expect(Date.parse(runAt!)).toBeGreaterThan(Date.parse(old));
+      return runAt !== undefined && runAt !== old;
+    });
+    expect(Date.parse(runAt)).toBeGreaterThan(Date.parse(old));
+    fs.writeFileSync(flag, "go");
     await rerun;
     expect(storage.read(sessionId)!.pending_action).toBeUndefined();
   });
@@ -426,7 +453,7 @@ describe("Engine: fanout history and on_timeout", () => {
       },
     });
     const { engine, storage } = engineWith({
-      slowGate: flow("sleep 5", 200),
+      slowGate: flow("sleep 60", 200),
       badGate: flow("exit 1"),
       okGate: flow("true"),
     });
@@ -449,7 +476,7 @@ describe("Engine: fanout history and on_timeout", () => {
         states: {
           g: {
             type: "exec",
-            command: "sleep 5",
+            command: "sleep 60",
             timeout: 200,
             cases: { "0": "ok" },
             default: "fix",
@@ -463,7 +490,7 @@ describe("Engine: fanout history and on_timeout", () => {
       plain: {
         initial: "g",
         states: {
-          g: { type: "exec", command: "sleep 5", timeout: 200, on_success: "ok", on_error: "fix" },
+          g: { type: "exec", command: "sleep 60", timeout: 200, on_success: "ok", on_error: "fix" },
           ok: { terminal: true },
           fix: { terminal: true },
         },
