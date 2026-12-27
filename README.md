@@ -215,7 +215,8 @@ default 60), and a line a running task waits on that the pick cannot admit, rais
 The limits in the header (`starved_after`, `stale_task_after`, `agent_ping_after`, `agent_parent_after`,
 whole minutes) are set and removed with `queue_header` or `wf-queue --header-set`.
 A file a running line's branch changed outside its `touches:` counts in the overlap as that line's own
-(`outside_touches:`, one note per file, a warning in the pick's reply).
+(`outside_touches:`, one note per file, a warning in the pick's reply). A worktree git is at work in (a merge,
+a rebase, an unfinished checkout) is not measured: what was recorded stands, and the pick says so.
 A `touches:` entry may name a Markdown section (`docs/testing.md § The slice gate`): two sections of one file
 overlap only when one is or holds the other, and a branch's Markdown edits count by section
 ([Sections of a Markdown file](docs/queue.md)).

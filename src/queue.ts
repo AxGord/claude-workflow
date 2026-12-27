@@ -27,7 +27,8 @@
 // exist whose last segment holds a `.`): a directory or glob entry is a hint that conflicts with
 // nothing. A shared FILE entry the task's repo merges with `merge=union` (`git check-attr merge`, read once per pick per repo) never conflicts. A pick also counts as a running or
 // awaiting line's claim what its worktree's branch changed outside `touches:` (`measureOutside`, recorded in `outside_touches:`;
-// for a Markdown file, the sections its changed lines fall in; for a record-merged JSON file, the records changed). A bad `overlap:` refuses the pick only; marks and edits still work. `workflow:` names the
+// for a Markdown file, the sections its changed lines fall in; for a record-merged JSON file, the records changed; a worktree git is at work in,
+// or stopped half-way in, is not measured). A bad `overlap:` refuses the pick only; marks and edits still work. `workflow:` names the
 // task's own workflow, else the header's, else a research default or the dispatcher's default; `difficulty:` (1..10) is what a
 // task workflow's `model_table` maps to model/effort; `kind:` (`bug|feature|research`, absent = feature) is the
 // task's type, reported by the pick; `executor: codex` (the line's, else the header's) runs its table's Codex rows (else the engine's default Codex rows) as Codex. `backlog` tasks are never picked. A write that leaves a pending
@@ -353,6 +354,12 @@ export interface PickResult {
   readonly outsideTouches?: readonly { readonly id: string; readonly files: readonly string[] }[];
   /** Lines whose branch changes git did not answer in time this pick: what was recorded before stands. */
   readonly outsideStalls?: readonly { readonly id: string; readonly tree: string }[];
+  /** Lines not measured this pick because git was at work in their worktree (`why` says what showed it): what was recorded before stands. */
+  readonly outsideBusy?: readonly {
+    readonly id: string;
+    readonly tree: string;
+    readonly why: string;
+  }[];
 }
 
 /** `unknown key priority on X: ignored by this server` — one line per task with unknown keys. */
@@ -1254,10 +1261,34 @@ function lineTree(line: QueueLine, repo: string): string | null {
   return null;
 }
 
-/** What the claim-holding lines' branches changed outside their `touches:`: an id absent from `files` got no answer. */
+/** What the claim-holding lines' branches changed outside their `touches:`: an id absent from `files` was not measured. */
 interface OutsideTouches {
   readonly files: ReadonlyMap<string, readonly string[]>;
   readonly stalled: readonly { readonly id: string; readonly tree: string }[];
+  readonly busy: readonly { readonly id: string; readonly tree: string; readonly why: string }[];
+}
+
+/**
+ * What git keeps in a tree's git dir while it writes there (`index.lock`) or stands stopped half-way, when the
+ * tree holds files that are not the branch's and HEAD may lack commits that are. A stopped cherry-pick or revert
+ * moves no base, so it is measured.
+ */
+const GIT_AT_WORK = ["rebase-merge", "rebase-apply", "MERGE_HEAD", "index.lock"] as const;
+
+/** `tree`'s HEAD commit and what says git is at work there; null when git does not answer. */
+function treeState(tree: string): {
+  state: { head: string; busy: string | undefined } | null;
+  timedOut: boolean;
+} {
+  const r = gitRead(tree, ["rev-parse", "--absolute-git-dir", "HEAD"]);
+  if (r.out === null) return { state: null, timedOut: r.timedOut };
+  const out = r.out.join("").trim().split("\n");
+  const head = out.pop() ?? "";
+  const gitDir = out.join("\n");
+  const has = (file: string): boolean => fs.existsSync(path.join(gitDir, file));
+  // no index: `git worktree add` has not finished the checkout
+  const busy = GIT_AT_WORK.find(has) ?? (has("index") ? undefined : "no index yet");
+  return { state: { head, busy }, timedOut: false };
 }
 
 /**
@@ -1374,54 +1405,91 @@ function sectioned(
 }
 
 /**
- * Per claim-holding line with a worktree, the files changed since its merge base with the repo's HEAD (committed,
- * uncommitted, untracked and not ignored) that no `touches:` entry names or covers, less the `merge=union` ones;
- * of a Markdown file, the changed sections (`outsideSections`), of a record-merged JSON file, the changed records
- * (`outsideRecords`). Synchronous bounded git reads: call it OUTSIDE the queue lock.
+ * The `outside_touches:` entries of one line's `tree`: the files changed since its merge base with `head`
+ * (committed, uncommitted, untracked and not ignored) that no `touches:` entry names or covers, less the
+ * `merge=union` ones; of a Markdown file, the changed sections (`outsideSections`), of a record-merged JSON file,
+ * the changed records (`outsideRecords`). `entries` is null when git did not answer.
+ */
+function treeOutside(
+  queue: Queue,
+  repo: string,
+  tree: string,
+  head: string,
+  declared: readonly Touch[],
+): { entries: string[] | null; timedOut: boolean } {
+  const names = ["--name-only", "--no-renames", "-z"];
+  const since = gitRead(tree, ["diff", "--merge-base", head, ...names]);
+  // a tracked file the tree holds as `head` does is not the branch's change: a merge that has written main's
+  // files but not moved HEAD yet leaves the merge base behind them
+  const apart = since.out?.length ? gitRead(tree, ["diff", head, ...names]) : since;
+  const untracked =
+    apart.out === null
+      ? apart
+      : gitRead(tree, ["ls-files", "--others", "--exclude-standard", "-z"]);
+  if (since.out === null || apart.out === null || untracked.out === null)
+    return { entries: null, timedOut: since.timedOut || apart.timedOut || untracked.timedOut };
+  const differs = new Set(apart.out);
+  const covers = (t: Touch, f: string): boolean =>
+    t.heading === undefined && (f === t.path || f.startsWith(`${t.path}/`));
+  const changed = [...new Set([...since.out.filter(f => differs.has(f)), ...untracked.out])]
+    .filter(f => !declared.some(t => t.record === undefined && covers(t, f)))
+    .sort();
+  const attrs = gitMergeAttrs(repo, changed);
+  const drivers = recordDrivers(queue);
+  const byRecord = new Set(changed.filter(f => mergesByRecord(f, attrs, drivers)));
+  // a record entry of a file no land merges by record is the whole file
+  const outside = changed.filter(
+    f => attrs.get(f) !== "union" && (byRecord.has(f) || !declared.some(t => covers(t, f))),
+  );
+  const entries = sectioned(repo, tree, head, outside, declared, byRecord);
+  return { entries, timedOut: entries === null };
+}
+
+/**
+ * `treeOutside` of every claim-holding line with a worktree. A tree git is at work in, before the reads or after
+ * them, or whose HEAD moved between, is not measured. Synchronous bounded git reads: call it OUTSIDE the queue lock.
  */
 function measureOutside(queue: Queue): OutsideTouches {
   const files = new Map<string, readonly string[]>();
   const stalled: { id: string; tree: string }[] = [];
-  const heads = new Map<string, string | null>();
+  const busy: { id: string; tree: string; why: string }[] = [];
   for (const l of claimsAmong(queue.lines.filter(holdsClaim))) {
     const declared = touchesOf(l);
     const repo = declared === null ? null : resolveRepo(queue, l);
     const tree = repo === null ? null : lineTree(l, repo);
     if (declared === null || repo === null || tree === null) continue;
-    let head = heads.get(repo);
-    if (head === undefined) {
-      const r = gitRead(repo, ["rev-parse", "--verify", "-q", "HEAD"]);
-      if (r.timedOut) stalled.push({ id: l.id, tree: repo });
-      head = r.out?.[0]?.trim() ?? null;
-      heads.set(repo, head);
-    }
-    if (head === null) continue;
-    const diff = gitRead(tree, ["diff", "--merge-base", head, "--name-only", "--no-renames", "-z"]);
-    const untracked =
-      diff.out === null
-        ? diff
-        : gitRead(tree, ["ls-files", "--others", "--exclude-standard", "-z"]);
-    if (diff.out === null || untracked.out === null) {
-      if (diff.timedOut || untracked.timedOut) stalled.push({ id: l.id, tree });
+    const before = treeState(tree);
+    if (before.state === null) {
+      if (before.timedOut) stalled.push({ id: l.id, tree });
       continue;
     }
-    const covers = (t: Touch, f: string): boolean =>
-      t.heading === undefined && (f === t.path || f.startsWith(`${t.path}/`));
-    const changed = [...new Set([...diff.out, ...untracked.out])]
-      .filter(f => !declared.some(t => t.record === undefined && covers(t, f)))
-      .sort();
-    const attrs = gitMergeAttrs(repo, changed);
-    const drivers = recordDrivers(queue);
-    const byRecord = new Set(changed.filter(f => mergesByRecord(f, attrs, drivers)));
-    // a record entry of a file no land merges by record is the whole file
-    const outside = changed.filter(
-      f => attrs.get(f) !== "union" && (byRecord.has(f) || !declared.some(t => covers(t, f))),
-    );
-    const entries = sectioned(repo, tree, head, outside, declared, byRecord);
-    if (entries === null) stalled.push({ id: l.id, tree });
-    else files.set(l.id, entries);
+    if (before.state.busy !== undefined) {
+      busy.push({ id: l.id, tree, why: before.state.busy });
+      continue;
+    }
+    // read after the tree's state: a head read earlier could be behind what the tree has since taken in
+    const main = gitRead(repo, ["rev-parse", "--verify", "-q", "HEAD"]);
+    const head = main.out?.[0]?.trim();
+    if (head === undefined) {
+      if (main.timedOut) stalled.push({ id: l.id, tree: repo });
+      continue;
+    }
+    const found = treeOutside(queue, repo, tree, head, declared);
+    if (found.entries === null) {
+      if (found.timedOut) stalled.push({ id: l.id, tree });
+      continue;
+    }
+    const after = treeState(tree);
+    if (after.state === null) {
+      if (after.timedOut) stalled.push({ id: l.id, tree });
+      continue;
+    }
+    const moved = after.state.head === before.state.head ? undefined : "HEAD moved during the read";
+    const why = after.state.busy ?? moved;
+    if (why !== undefined) busy.push({ id: l.id, tree, why });
+    else files.set(l.id, found.entries);
   }
-  return { files, stalled };
+  return { files, stalled, busy };
 }
 
 /** `queue` as the pick reads it: a measured line carries what was measured, a line holding no claim carries nothing. */
@@ -2682,7 +2750,10 @@ export async function pickQueue(
     return starved.length > 0 ? { starved } : {};
   };
   const measured = measureOutside(readQueue(file));
-  const stalls = measured.stalled.length > 0 ? { outsideStalls: measured.stalled } : {};
+  const stalls = {
+    ...(measured.stalled.length > 0 ? { outsideStalls: measured.stalled } : {}),
+    ...(measured.busy.length > 0 ? { outsideBusy: measured.busy } : {}),
+  };
   if (opts.dryRun === true) {
     const queue = withOutside(readQueue(file), measured);
     return { ...planPick(queue), ...alerts(queue), ...stalls, dryRun: true };
@@ -4760,6 +4831,10 @@ export function formatPickSummary(r: PickResult, explain: boolean | "all"): stri
   for (const s of r.outsideStalls ?? [])
     out.push(
       `warning: git probe of ${s.id}'s branch changes timed out in ${s.tree} (after ${Math.round(probeLimits.timeoutMs / 1000)} s): its recorded outside_touches stand`,
+    );
+  for (const b of r.outsideBusy ?? [])
+    out.push(
+      `warning: ${b.id}'s branch changes are not measured, git is at work in ${b.tree} (${b.why}): its recorded outside_touches stand`,
     );
   if (r.curator !== undefined) out.push(r.curator);
   out.push(...explainLines(r.reasons, explain));

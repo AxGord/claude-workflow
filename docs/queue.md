@@ -247,6 +247,10 @@ A pick fills the window (`batch_size` minus the running tasks) in `priority:` or
     - the engine records the files in `outside_touches:` (refused as input) and notes `edits outside touches: <files>` once per file;
     - the pick's reply prints `warning: <ID> edits outside touches: …`;
     - the git reads are bounded to 10 s each: when one does not answer, the recorded list stands and the pick says so;
+    - a tree git is at work in is not measured, since it holds files that are not the branch's: the recorded list stands and the pick says `warning: <ID>'s branch changes are not measured, git is at work in <tree> (<why>) …`;
+    - `<why>` is `index.lock`, `MERGE_HEAD`, `rebase-merge` or `rebase-apply` in the worktree's git dir, `no index yet` (a `git worktree add` not finished) or `HEAD moved during the read`;
+    - a merge or rebase left stopped on a conflict is named on every pick until it is finished or aborted, as is an `index.lock` a killed git left behind;
+    - a tracked file the tree holds as the repo's HEAD does is never claimed: it is main's own, brought in before the branch's HEAD moved;
 - name a `repo:` that resolves (absolute path; a name = the `base:` repo of that basename, else the directory of that name beside the queue's project; none = the queue's project);
 - name, in `workflow:` if any, one word: the task's own task workflow (then the header's `workflow:`, then the dispatcher's `task_workflow`). It is started with the task's repo as `cwd`, so it may live in that repo's `.claude/workflows/` — one queue can mix tasks of several repos, each run by its repo's procedure;
   - a `kind: research` line with no line or header workflow runs the project's [research flow](#the-research-flow-research-task): `.claude/workflows/research-task.yaml` (or `.yml`), else the one workflow file there that `extends: research-task` (directly or through another), in its repo or else in the queue's project. With none, or with several heirs and no `research-task` file, it runs the default task workflow;
