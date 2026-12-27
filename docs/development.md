@@ -218,6 +218,7 @@ PLAYWRIGHT_BROWSERS_PATH=<worktree>-browsers npx playwright install <browser>
 - The last two start `claude -p` in each project against a loopback stand-in for the model (`ANTHROPIC_BASE_URL`, a fake key, no network beyond 127.0.0.1) that answers with one `Skill("wf-yaml-authoring")` call. The enabled project answers `Launching skill: wf-yaml-authoring` and sends the skill's text on; the other answers `Unknown skill`.
 - The checks: the plugin's server answering, a project `master.yaml` with `extends: entry`, the SessionStart hook, a session suspended by the SessionEnd hook and resumed by a new server, the docs' workflows, and an exec state with no `sh` on PATH.
 - The trust gate asks (`trust_gate: ask`) and denies (default) a write to `/c/Users/...`, `C:\...` and `C:/...`.
+- A run that reaches the steps records `PASS` or `FAIL` for the commit in `<git common dir>/release-smoke/<sha>` (`WF_SMOKE_RECORD_DIR` moves it); the release workflow shows that record in its question.
 - It holds the pool lock `windows-vm` like `test-windows.sh`; an unreachable VM is exit 69. `WF_WIN_SMOKE_PORT` sets the dashboard port on the VM.
 - The same node checks run on every host in `npm run smoke:fresh` (modes `entry-master`, `lifecycle`, `trust-gate`). `src/smoke-release-modes.test.ts` runs each mode against a release tree and again with the code it walks removed; `src/smoke-release-windows-script.test.ts` pins the script against a fake `ssh`.
 - Publishing is the user's: the push of `master` and of the `release` ref (`scripts/release-push.sh`) never runs from this script or from a worker.
@@ -647,6 +648,21 @@ The suite runs once per commit, in `.github/workflows/ci.yml`, on a node matrix 
 - the `test-windows` job (`windows-latest`, node 22) is outside the matrix and informational: `continue-on-error` keeps its red out of the verdict `ci-green.sh` reads (see "The Windows job and the test host").
 
 A push to `master` that changes `package.json` runs `.github/workflows/publish.yml`: the `ci-green` gate, version check, build (no tests), `npm publish`, then the git channel.
+
+**Cut a release with the workflow**
+
+The usual way is the tracked workflow [`release`](https://github.com/AxGord/claude-workflow/blob/master/.claude/workflows/release.yaml), run in the main checkout:
+
+- start it by hand with `start({workflow: "release", context: {version: "1.2.3"}})`, or queue a line whose id ends in `RELEASE-1-2-3` with `workflow: release`;
+- it refuses a version that is not new, a `master` that is dirty or not what `origin` has, an empty `## Unreleased`, and a red CI;
+- it makes the release commit on `prep-release/<version>` (the version files and CHANGELOG.md), one agent writes the summary, and `npm run check` runs on it;
+- then it asks: `release`, `text` with what to change, or `stop`. The question shows the release notes and the Windows smoke record of the commit;
+- `release` pushes that commit to `origin/master`, merges it into a `master` that landed more meanwhile, waits for `publish.yml` and checks its results;
+- a red run names the job and the step, and `rerun` runs the failed jobs again.
+
+The commit is on no pushed branch before the answer, so lands and pushes of `master` during the wait cannot publish it. `stop` deletes it. A push of `master` during the wait makes `release` refuse, and `retry` then asks again on the new base.
+
+Each step is also a command of `scripts/release.mjs`. `src/release-workflow.test.ts` runs the workflow against a throwaway clone with a fake `npm` and `gh`.
 
 The gate is `scripts/ci-green.sh <sha>`, so a release cannot be cut from a commit the matrix did not pass:
 

@@ -358,7 +358,9 @@ with `scripts/test-windows.sh <test files>` (your own task's files only, one job
 `WF_WIN_THREADS` pool threads, default 4, for the VM's load; exit 69 means the VM is down; the run sets
 `WF_TEST_TIMEOUT_FACTOR` 3, which scales the budgets of tests that start a nested vitest). An `engine-task` worker
 of a Windows-related line runs it on its new and changed test files before its first review handback and reports the
-result, or `VM not reachable`. Before a release,
+result, or `VM not reachable`.
+A release is cut by the repository's `release` workflow (`.claude/workflows/release.yaml`), which asks you once,
+before the push that publishes. Before a release,
 `scripts/smoke-release-windows.sh` builds the release tree locally, copies it to the VM and runs the fresh-install smoke
 there (plugin install, `entry` and a project `master.yaml`, the hooks, pause and resume, the trust gate on a `/c/...`
 write); it pushes nothing. The full Windows

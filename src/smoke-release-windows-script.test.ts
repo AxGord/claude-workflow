@@ -1,5 +1,13 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -47,6 +55,8 @@ function fixture(): { fake: string; env: NodeJS.ProcessEnv } {
       FAKE: fake,
       WF_WIN_SSH: ssh,
       WF_WIN_LOCKED: "1",
+      // the record of a fake run must never reach the checkout's own, which the release shows the user
+      WF_SMOKE_RECORD_DIR: join(fake, "records"),
     },
   };
 }
@@ -114,7 +124,9 @@ describe.skipIf(process.platform === "win32")("scripts/smoke-release-windows.sh"
   it(
     "passes the steps the driver printed through and exits 1 on a FAIL step, even when the driver itself exits 0",
     () => {
-      const { env } = fixture();
+      const { fake, env } = fixture();
+      const records = () =>
+        readdirSync(join(fake, "records")).map(f => readFileSync(join(fake, "records", f), "utf8"));
       const ok = run(
         { ...env, FAKE_STEPS: "STEP mcp-connect PASS ok\\r\\nSTEP pause-resume PASS ok\\r\\n" },
         "--rev",
@@ -122,6 +134,7 @@ describe.skipIf(process.platform === "win32")("scripts/smoke-release-windows.sh"
       );
       expect(ok.status, ok.stderr).toBe(0);
       expect(ok.stdout).toContain("pause-resume PASS ok");
+      expect(records()).toEqual([expect.stringMatching(/^PASS, 2 steps, 0 failed/u)]);
       const bad = run(
         {
           ...env,
@@ -134,6 +147,7 @@ describe.skipIf(process.platform === "win32")("scripts/smoke-release-windows.sh"
       expect(bad.status).toBe(1);
       expect(bad.stdout).toContain("trust-gate-path-forms FAIL a Write to /c/x was none");
       expect(bad.stderr).toContain("2 steps, 1 failed");
+      expect(records()).toEqual([expect.stringMatching(/^FAIL, 2 steps, 1 failed/u)]);
     },
     RELEASE_BUILD_MS,
   );

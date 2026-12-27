@@ -22,7 +22,8 @@
 #
 # Exit codes: 0 every step PASS; 1 a FAIL step; 64 usage; 69 VM unreachable (the VM is the user's: only the user starts
 # it); 70 the copy, the install or the lock failed.
-# Environment: WF_WIN_HOST, WF_WIN_BASE, WF_WIN_NODE, WF_WIN_SSH, WF_WIN_LOCK, WF_WIN_WAIT, WF_WIN_CONNECT_TIMEOUT as in
+# A run that reached the steps records `PASS` or `FAIL` for the commit in <git common dir>/release-smoke/<sha>.
+# Environment: WF_SMOKE_RECORD_DIR (that directory); WF_WIN_HOST, WF_WIN_BASE, WF_WIN_NODE, WF_WIN_SSH, WF_WIN_LOCK, WF_WIN_WAIT, WF_WIN_CONNECT_TIMEOUT as in
 # test-windows.sh; WF_WIN_SMOKE_PORT (the dashboard port on the VM, default 3190); WF_RUN (the wf-run to use).
 
 host=${WF_WIN_HOST:-build@192.168.175.128}
@@ -120,5 +121,11 @@ if [ "$rc" -eq 255 ]; then reachable || unreachable; fi
 steps=$(tr -d '\r' <"$work/steps.log" | grep -c '^STEP ')
 failed=$(tr -d '\r' <"$work/steps.log" | grep -c '^STEP [^ ]* FAIL')
 say "$steps steps, $failed failed, dependency install ${secs}s"
-if [ "$rc" -ne 0 ] || [ "$steps" -eq 0 ] || [ "$failed" -ne 0 ]; then exit 1; fi
-exit 0
+verdict=PASS status=0
+if [ "$rc" -ne 0 ] || [ "$steps" -eq 0 ] || [ "$failed" -ne 0 ]; then verdict=FAIL status=1; fi
+# The release workflow shows the user this record of the commit (scripts/release.mjs `ready`).
+records=${WF_SMOKE_RECORD_DIR:-$(git -C "$root" rev-parse --path-format=absolute --git-common-dir)/release-smoke}
+mkdir -p "$records" &&
+  echo "$verdict, $steps steps, $failed failed, $(date +%F)" >"$records/$(git -C "$root" rev-parse "$rev^{commit}")" ||
+  say "the result could not be recorded in $records"
+exit $status

@@ -64,9 +64,14 @@ describe("the GitHub release body", () => {
     const body = notes(json("package.json").version);
     expect(body.trim().length).toBeGreaterThan(200);
     expect(body.length).toBeLessThan(125_000);
+    expect(body).toContain("/blob/v" + json("package.json").version + "/CHANGELOG.md");
+  });
+
+  // These words belong to the release that introduced the dispatcher: a later summary need not repeat them.
+  it("of 0.2.0 introduced the dispatcher as experimental and keeps the entries out", () => {
+    const body = notes("0.2.0");
     expect(body).toContain("Dispatcher agent, experimental");
     expect(body).not.toContain("(ENG-RELEASE-0-2-0)");
-    expect(body).toContain("/blob/v" + json("package.json").version + "/CHANGELOG.md");
   });
 
   it("stops at the first sub-heading, skips a longer version number and falls back to a one-line body", () => {

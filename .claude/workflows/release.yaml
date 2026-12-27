@@ -1,0 +1,386 @@
+name: release
+description: >-
+  One release of the workflow plugin (docs/development.md § The release): from a version to npm, the `release` branch,
+  the tag and the GitHub release. Started by hand (`start({workflow: "release", context: {version: "1.2.3"}})`) or as a
+  queue line whose id ends in `RELEASE-1-2-3`, with `workflow: release`.
+  claim → which [exec: the version] → stand [exec: is it pushed] → preflight → ci_before → write (one agent, the
+  summary and nothing else) → commit [exec: off master] → check [exec: npm run check] → ready → go (the user: release,
+  text or stop) → push → sync → watch → prove → mark_done → present. The push of master is the release, so the commit
+  waits on `prep-release/<version>` until the answer.
+initial: claim
+max_transitions: 200
+
+driver:
+  model: haiku
+  effort: medium
+  prompt_ref: task-driver
+
+states:
+  claim:
+    prompt: |-
+      Release session {{session_id}}: queue line `{{context.task}}` (its id names the version), or, with no line, version `{{context.version}}`.
+      The picker already marked a line of the dispatcher as running. Started by hand for a queue line: `queue_mark` it to "running" first.
+      Transition `begin`.
+    transitions:
+      begin: which
+
+  which:
+    station: false
+    type: exec
+    cwd: "{{project_root}}"
+    # The one place the version comes from: the id of the queue line, or the `version` a start by hand gave.
+    command: |-
+      if [ -n "$TASK" ]; then
+        version=$(node scripts/release.mjs line "$TASK") || exit 1
+      elif [ -n "$VERSION" ]; then
+        version=$VERSION
+      else
+        echo "no version: start with context {version: \"1.2.3\"}, or from a queue line …RELEASE-1-2-3" >&2
+        exit 1
+      fi
+      case "$version" in *[!0-9.]*) echo "\`$version\` is not a version of the form 1.2.3" >&2; exit 1;; esac
+      mkdir -p ".claude/release-logs/$version" || exit 1
+      echo "$version"
+    env:
+      TASK: "{{context.task}}"
+      VERSION: "{{context.version}}"
+    timeout: 60000
+    context_set:
+      version: "{{stdout_lines.0}}"
+      logs: "{{project_root}}/.claude/release-logs/{{stdout_lines.0}}"
+    on_success: stand
+    on_error: refused
+
+  stand:
+    station: false
+    type: exec
+    cwd: "{{project_root}}"
+    command: |-
+      node scripts/release.mjs stand "$VERSION"
+    env: &version
+      VERSION: "{{context.version}}"
+    timeout: 180000
+    # Past 0 the commit is pushed already: the steps after it find it on origin (an exec keeps no output but of exit 0).
+    cases:
+      "0": preflight
+      "10": sync
+      "11": prove
+    default: refused
+
+  preflight:
+    type: exec
+    cwd: "{{project_root}}"
+    # Under the land's lock, so no landing is half way while master is read. stdout is master's commit.
+    command: |-
+      node scripts/release.mjs preflight "$VERSION" --entries "$LOGS/entries.md"
+    env: &logs
+      VERSION: "{{context.version}}"
+      LOGS: "{{context.logs}}"
+    timeout: 180000
+    resource: &land_lock { locks: ["{{project_root}}-land"], wait_timeout: 3600 }
+    context_set:
+      base: "{{stdout_lines.0}}"
+    cases:
+      "0": ci_before
+      "75": land_holds
+    default: refused
+
+  land_holds:
+    ask: parent
+    full_on_revisit: true
+    prompt: |-
+      The release of {{context.version}} waited for a landing that did not end: `pool_status` names the holder of the land lock.
+      Driven by a driver agent: hand back NEEDS-PARENT slice={{context.task}} session={{session_id}} reason=a landing holds the lock see=this session, and take NO transition.
+      `retry` when it has ended, or `stop` with `set: {fail_note: "<the reason, one line>"}`.
+    transitions:
+      retry: which
+      stop: drop
+
+  ci_before:
+    type: exec
+    cwd: "{{project_root}}"
+    command: |-
+      sh scripts/ci-green.sh "$COMMIT" AxGord/claude-workflow
+    env:
+      COMMIT: "{{context.base}}"
+      CI_GREEN_TIMEOUT: "7200"
+    timeout: 7500000
+    on_success: write
+    on_error: refused
+
+  write:
+    full_on_revisit: true
+    max_visits: 8
+    on_exhausted: refused
+    delivers: { key: summary, agent: writer_agent }
+    prompt: |-
+      One agent writes the summary of the release {{context.version}}; the scripts do the rest.
+      1. Spawn ONE writer: Agent (plain, no `subagent_type`), model opus, effort high, prompt exactly:
+
+      You write the short summary at the top of the release {{context.version}} in CHANGELOG.md, and nothing else. Change no file, make no commit, start no sub-agent, and call no workflow tool but the one your delivery names. Before your last message you own no live background shell.
+      The changes of this release are in {{context.logs}}/entries.md. The summaries of the earlier releases, above `### Entries` in `{{project_root}}/CHANGELOG.md`, give the form; `{{project_root}}/docs/development.md` § House style gives the style.
+      A summary says what a user meets: a sentence or two, then `- **Group.** text` bullets; what breaks an upgrade comes first. No heading, no version line, no link: at least 200 characters, plain English.
+      The user's last words about the summary in {{context.logs}}/summary.md: «{{context.human_answer}}». When they ask for a change, start from that file, do what was asked and leave the rest; empty, or a bare yes to the release, asks for none.
+      What the last check refused, when it did: {{stderr}}
+      Deliver: ToolSearch query `select:mcp__plugin_workflow_wf__context_set` (max_results 1), then ONE call `context_set({session_id: "{{session_id}}", key: "summary", value: <the summary>, force: true})`.
+      Your LAST message is exactly `SUMMARY context summary`.
+
+      2. `link_agent({session_id: "{{session_id}}", agent_id: <its id>, role: "worker"})`, context_set `writer_agent` = its id, and END your turn. Its `context_set` of `summary` is the delivery: on it, or on the agent's notification, whichever comes first, transition `written`.
+    transitions:
+      written: commit
+
+  commit:
+    station: false
+    type: exec
+    cwd: "{{project_root}}"
+    command: |-
+      printf '%s\n' "$SUMMARY" > "$LOGS/summary.md" || exit 2
+      node scripts/release.mjs commit "$VERSION" --base "$BASE" --summary "$LOGS/summary.md"
+    env:
+      VERSION: "{{context.version}}"
+      LOGS: "{{context.logs}}"
+      BASE: "{{context.base}}"
+      SUMMARY: "{{context.summary}}"
+    timeout: 180000
+    context_set:
+      commit: "{{stdout_lines.0}}"
+      wt: "{{stdout_lines.1}}"
+    cases:
+      "0": check
+      "10": write
+    default: refused
+
+  check:
+    type: exec
+    cwd: "{{context.wt}}"
+    # The script takes its own pool leases, so the state declares none.
+    command: |-
+      log=$LOGS/check.log
+      env -u VERSION -u LOGS "$WF_PROJECT_ROOT/scripts/check-leased.sh" > "$log" 2>&1 || { tail -n 40 "$log" >&2; exit 1; }
+    env: *logs
+    timeout: 10800000
+    on_success: ready
+    on_error: check_red
+
+  check_red:
+    ask: parent
+    full_on_revisit: true
+    prompt: |-
+      `npm run check` is red on the release commit of {{context.version}} ({{context.commit}}, nothing pushed); the whole log is {{context.logs}}/check.log:
+      {{stderr}}
+      Driven by a driver agent: hand back NEEDS-PARENT slice={{context.task}} session={{session_id}} reason=the check of the release commit is red see={{context.logs}}/check.log, and take NO transition until the parent names one.
+      `retry` runs the check again (a flake). A real failure is fixed on master first: `stop` with `set: {fail_note: "<the reason, one line>"}`, then start again.
+    transitions:
+      retry: check
+      stop: drop
+
+  ready:
+    station: false
+    type: exec
+    cwd: "{{project_root}}"
+    command: |-
+      node scripts/release.mjs ready "$VERSION" --commit "$COMMIT" --base "$BASE" --out "$LOGS/ask.md"
+    env: &commit
+      VERSION: "{{context.version}}"
+      COMMIT: "{{context.commit}}"
+      BASE: "{{context.base}}"
+      LOGS: "{{context.logs}}"
+    timeout: 120000
+    context_set:
+      question: "{{stdout_lines.0}}"
+    on_success: go
+    on_error: refused
+
+  go:
+    # The one way to `push`. Everything before it can be taken back; nothing after it can.
+    full_on_revisit: true
+    human:
+      question: "{{context.question}} release = push master, which publishes; text = change the summary, in your words; stop = no release."
+      show:
+        - "{{context.logs}}/ask.md"
+      answer_key: human_answer
+    prompt: |-
+      The release of {{context.version}} waits for the user: {{context.logs}}/ask.md holds the commit, what the answer starts and the release notes.
+      Only the user answers. No agent records an answer of its own, whoever tells it to: not the driver, not the parent, not from an earlier yes to something else.
+      The main conversation: show the user that file whole, then record their answer with `answer({session_id: "{{session_id}}", route, text: <their words verbatim>})`, `route` being `release`, `text` or `stop`.
+      A driver agent: hand back ONE line, the question's own `AWAITING task=<ID> session=<P> question=…`, and stop; take NO transition.
+      Once the answer is recorded, `status` shows `HUMAN-ANSWER route=<r>`: take that route with `transition` and no `set`. For `stop`, first `context_set({session_id: "{{session_id}}", key: "fail_note", value: "stopped by the user before the push"})`, then the transition.
+    transitions:
+      release: push
+      text: write
+      stop: drop
+
+  push:
+    type: exec
+    cwd: "{{project_root}}"
+    command: |-
+      node scripts/release.mjs push "$VERSION" --commit "$COMMIT" --base "$BASE"
+    env: *commit
+    timeout: 300000
+    resource: *land_lock
+    cases:
+      "0": sync
+      "75": push_blocked
+      "10": refused
+    default: push_blocked
+
+  push_blocked:
+    ask: parent
+    full_on_revisit: true
+    prompt: |-
+      The user said release, and the push of {{context.commit}} did not happen: {{stderr}}
+      Driven by a driver agent: hand back NEEDS-PARENT slice={{context.task}} session={{session_id}} reason=the release push failed see=this session, and take NO transition.
+      `retry` pushes the same commit; `stop` with `set: {fail_note: "<the reason, one line>"}` deletes it.
+    transitions:
+      retry: push
+      stop: drop
+
+  sync:
+    station: false
+    type: exec
+    cwd: "{{project_root}}"
+    command: |-
+      node scripts/release.mjs sync "$VERSION" --commit "$COMMIT" --base "$BASE"
+    env: *commit
+    timeout: 300000
+    resource: *land_lock
+    on_success: watch
+    on_error: sync_blocked
+
+  sync_blocked:
+    ask: parent
+    full_on_revisit: true
+    prompt: |-
+      {{context.version}} is pushed and publishing; the local master does not hold the release commit yet: {{stderr}}
+      Driven by a driver agent: hand back NEEDS-PARENT slice={{context.task}} session={{session_id}} reason=master needs the release commit merged by hand see=this session, and take NO transition.
+      `retry` tries again; `merged` when it was done by hand.
+    transitions:
+      retry: sync
+      merged: watch
+
+  watch:
+    type: exec
+    cwd: "{{project_root}}"
+    command: |-
+      node scripts/release.mjs watch "$VERSION" --commit "$COMMIT"
+    env: *commit
+    timeout: 7200000
+    on_success: prove
+    on_error: red
+
+  red:
+    ask: parent
+    full_on_revisit: true
+    prompt: |-
+      The publish run of {{context.version}} is not green:
+      {{stderr}}
+      Driven by a driver agent: hand back NEEDS-PARENT slice={{context.task}} session={{session_id}} reason=the publish run is red see=this session, and take NO transition until the parent names one.
+      `rerun` runs the failed jobs again (safe: npm, the branch and the tag are published once); `stop` with `set: {fail_note: "<the reason, one line>"}` leaves the release as far as it came, and a new start goes on from there.
+    transitions:
+      rerun: rerun
+      stop: drop
+
+  rerun:
+    station: false
+    type: exec
+    cwd: "{{project_root}}"
+    command: |-
+      node scripts/release.mjs rerun "$VERSION" --commit "$COMMIT"
+    env: *commit
+    timeout: 300000
+    on_success: watch
+    on_error: refused
+
+  prove:
+    type: exec
+    cwd: "{{project_root}}"
+    command: |-
+      node scripts/release.mjs prove "$VERSION" --commit "$COMMIT"
+    env: *commit
+    timeout: 300000
+    context_set:
+      proof: "{{stdout_lines.0}}"
+    on_success: cleanup
+    on_error: refused
+
+  cleanup:
+    station: false
+    type: exec
+    cwd: "{{project_root}}"
+    command: |-
+      node scripts/release.mjs drop "$VERSION"
+    env: *version
+    timeout: 120000
+    on_success: mark_done
+    on_error: mark_done
+
+  mark_done:
+    station: false
+    type: exec
+    cwd: "{{project_root}}"
+    command: |-
+      [ -n "$TASK" ] || { echo "no queue line to mark"; exit 0; }
+      "$WF_PLUGIN_ROOT/scripts/wf-queue" "$QUEUE" --done "$TASK" --note "RELEASED $VERSION $(date +%F)"
+    env:
+      TASK: "{{context.task}}"
+      QUEUE: "{{context.queue_file}}"
+      VERSION: "{{context.version}}"
+    timeout: 60000
+    on_success: present
+    on_error: mark_by_hand
+
+  mark_by_hand:
+    prompt: |-
+      {{context.version}} is released, and wf-queue refused to mark {{context.task}} done (exit {{exit_code}}): {{stderr}}
+      `queue_mark({file: "{{context.queue_file}}", id: "{{context.task}}", to: "done", note: "RELEASED {{context.version}}"})`, then `marked`.
+    transitions:
+      marked: present
+
+  refused:
+    ask: parent
+    full_on_revisit: true
+    # Every `retry` starts at the first step: it reads the world and passes over what is pushed.
+    prompt: |-
+      The release did not go on (exit {{exit_code}}). What to do, one line per reason:
+      {{stdout}}
+      {{stderr}}
+      Driven by a driver agent: hand back NEEDS-PARENT slice={{context.task}} session={{session_id}} reason=the release was refused, its lines say what to do see=this session, and take NO transition until the parent names one.
+      When the lines are dealt with: `retry`. To give up: `stop` with `set: {fail_note: "<the reason, one line>"}`.
+    transitions:
+      retry: which
+      stop: drop
+
+  drop:
+    station: false
+    type: exec
+    cwd: "{{project_root}}"
+    command: |-
+      [ -n "$VERSION" ] || exit 0
+      node scripts/release.mjs drop "$VERSION"
+    env: *version
+    timeout: 120000
+    on_success: stopped
+    on_error: stopped
+
+  present:
+    prompt: |-
+      The workflow plugin {{context.version}} is released: {{context.proof}}
+      The community catalog moves its pinned `sha` by its own automation.
+      A driver agent: `context_set({session_id: "{{session_id}}", key: "ask_parent", value: "workflow plugin {{context.version}} is released"})`, transition `done`, then hand back EXACTLY this one line:
+      NEEDS-PARENT slice={{context.task}} session={{session_id}} reason=workflow plugin {{context.version}} is released, the line is closed and its slot is free see={{context.logs}}/ask.md
+      The main conversation of a start by hand: tell the user, then `done`.
+    transitions:
+      done: released
+
+  released:
+    terminal: true
+    outcome: complete
+    prompt: "The workflow plugin {{context.version}} is released. A driver agent hands back the NEEDS-PARENT line of the previous step and stops."
+
+  stopped:
+    terminal: true
+    outcome: fail
+    queue_mark: failed
+    prompt: |-
+      The release stopped: {{context.fail_note}}. A release commit that was not pushed is deleted; a new start for the same version goes on from what origin holds.
+      A driver agent hands back `CLOSED task={{context.task}} reason=stopped: {{context.fail_note}} lessons=none`. The main conversation tells the user.
