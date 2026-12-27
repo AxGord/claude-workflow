@@ -86,35 +86,9 @@ source work on a `.json` path, format-preserving — NEVER python/sed/jq for
 these files. Vocabulary `Member:<key>` / `JArray` / `JString:<value>` →
 ../apq/references/ops.md § "JSON files".
 
-Six SILENT hazards that must never wait for the reference read:
-- **`replace-node`'s span covers the WHOLE declaration INCLUDING its leading modifiers**,
-  so `<newSource>` that omits them silently drops them. Replacing a member with
-  `function f(): T { … }` instead of `public function f(): T { … }` reports `wrote <file>`
-  and leaves the member private. The op does not complain; the next build does, with an
-  error that names a DIFFERENT problem — an interface-conformance failure at the type, or
-  an access error at some caller — so the modifier is the last place you look. Always spell
-  the modifiers verbatim (`private static function walk(…)`), and prefer `patch` when the
-  change is a few lines inside a bigger body. (Modifier FLIPS are `set-modifier`'s job. A
-  whole-type `replace-node --select 'ClassDecl:X'` works since 2026-10-17 (anyparse N5 +
-  `bf7c68763`): its span covers the type's leading doc AND `final`, so `<newSource>` spells
-  both — omit the doc and it is dropped.)
-- **`replace-node --select 'FnMember:x'` also silently DROPS the member's leading `@:meta`s**
-  (`@:pin`, `@:killer`, …; an open bug): spell them verbatim in
-  `<newSource>` like the modifiers, or prefer `patch`.
-- **`set-doc` replaces EVERY doc block above the target, not just the adjacent one.**
-  Two `/** */` blocks can sit back-to-back before a declaration — the usual cause is an
-  earlier type's doc left ORPHANED above the next declaration, which is exactly the shape
-  a doc-placement lint reports and nobody has fixed yet. `set-doc` collapses the run into
-  the single block you wrote, deleting the other with no diagnostic: the op reports
-  `wrote <file>`, the build stays green, the suite stays green, and documentation for an
-  unrelated type is simply gone. So look BEFORE the edit, in the region you read anyway: two blocks
-  in a row above the target → `comment-rewrite` the one you mean. No read after it. When the
-  orphan turns out to belong to a different declaration, re-attach it there rather than
-  restoring the pile. **And you can CREATE that orphan yourself**: inserting a new
-  declaration with `patch` anchored on `<decl-keyword> <Name>` lands the insertion AFTER
-  the existing doc block, so the old doc now documents your new declaration and the old
-  one has none. **`patch` REFUSES that.**
+Seven SILENT hazards that must never wait for the reference read:
 - `patch` reaches a TYPE's own leading doc; `comment-rewrite` / `set-doc` detail: ../apq/references/ops.md § Doc edits.
+  `set-doc`'s `(a further doc block stands above it, kept: "…")` means that block is probably another declaration's orphan: re-attach it there.
 - **`add-member` only reaches a TYPE BODY.** A new module-level sibling — a second typedef,
   an enum beside the class — goes in with `add-element --after --select '<Kind>:<name>'`
   addressing an existing top-level declaration; `add-member` has no address for that slot.
@@ -154,8 +128,10 @@ fragment VERBATIM inside the resolved node (byte-exact, then dedent-tolerant), s
 the replacement covers **more than about half the node, address the node and pass only the new
 text** — `replace-node --select '<Kind>:<name>'`. `patch` earns its keep on a few lines inside a
 bigger body. Two cases stay with `replace-node` whatever the size: a macro-time local (`rename`
-cannot see a bare `$name` reification splice), and any change to a leading modifier group — and
-there `replace-node`'s span INCLUDES the modifiers, so spell them verbatim.
+cannot see a bare `$name` reification splice), and any change to a leading modifier group. There
+the metas and the modifiers are two halves: one your new source spells nothing of stays, one it
+spells is taken as written, so spell that one in full. Leaving a whole half out takes nothing
+off: that is `set-modifier` (`patch` for a `final`). The `wrote` line names what was kept and dropped.
 
 **Write types, skip indentation.** Every writer-emit op re-emits the file through the writer, so
 the text you hand it is canonicalised by the project's own `hxformat.json` — measured on
