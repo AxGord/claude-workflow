@@ -1,8 +1,8 @@
-// Window-change nudges outside `report`: a dispatcher at `collect` moves on a land's
-// `slot_free` or main's `refill`, and one at `paused` only on `retry`. `queue_header`,
+// Window-change nudges for what the engine does not move itself: a dispatcher at `collect` moves on a land's
+// `slot_free` or main's `refill`, and one still at `paused` only on `retry`. `queue_header`,
 // `wf-queue --batch-size` and `--header-set reserve_slots` (on a raise that admits a line) therefore name the live
-// dispatcher session that holds the queue and the one call that makes it pick. All use Engine.pickOnQueueWrite for
-// report refills and wakes owed to main.
+// dispatcher session that holds the queue and the one call that makes it pick. All run Engine.pickOnQueueWrite first
+// (report refills, lifted pauses, picks owed, wakes owed to main) and read the sessions after it.
 import path from "node:path";
 import type { Raise } from "./queue.js";
 import { MODULE_DISPATCHER_ID } from "./driver.js";
@@ -82,7 +82,7 @@ export function windowNudge(
     const at = s.stack[s.active_frame].current_state;
     const id = s.session_id;
     const agent = dispatcherHandoffOf(s)?.agent_id;
-    // the module takes a refill at collect itself; a pause is lifted by main's own `retry`
+    // the module takes a refill at collect itself; a pause the engine could not lift is main's `retry`
     const send = (message: string, transition: string): string =>
       agent === MODULE_DISPATCHER_ID && transition !== "retry"
         ? "the workflow module takes `refill` at its next pass; send nothing"

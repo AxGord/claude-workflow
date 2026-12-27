@@ -262,6 +262,15 @@ const DISPATCHER_STATES: ReadonlySet<string> = new Set([
   "load_skills",
   "plan_queue",
 ]);
+/** The states no agent event brings a pick from, each with the route the engine takes one by. */
+const IDLE_PICK_ROUTES: ReadonlyMap<string, "refill" | "retry"> = new Map([
+  ["report", "refill"],
+  ["paused", "retry"],
+]);
+/** The dispatcher's context key: a queue change opened admission while main reviewed at `cross_check` (see `_settleReviewRefill`). */
+const REFILL_OWED_KEY = "refill_owed";
+/** The states an agentless dispatcher's main conversation is woken at for a queue change that opens admission. */
+const MAIN_WAKE_STATES: ReadonlySet<string> = new Set(["report", "collect", "dispatch", "paused"]);
 /** The terminals that end a task session without a land: each is one `CLOSED` line for the next LESSONS record. */
 const CLOSING_TERMINALS: ReadonlySet<string> = new Set(["closed", "released", "stopped"]);
 
@@ -300,7 +309,7 @@ export const OWNER_WAKE_CLAIM_KEY = "owner_wake_claimed";
 export interface QueueWriteOutcome {
   readonly session: string;
   readonly agent: string | undefined;
-  /** `owed` runs at collect after held answers are relayed. `unavailable` explains why no automatic pick can run. */
+  /** `owed` runs at collect after held answers are relayed, or, from `cross_check`, at report (its `message` says so). `unavailable` explains why no automatic pick can run. */
   readonly kind: "picked" | "owed" | "main" | "failed" | "unavailable";
   readonly message?: string;
   /** Whether the failed pick declares a retry route. */
@@ -1234,7 +1243,10 @@ export class Engine {
     const movesBefore = before?.history.length ?? 0;
     const moved = await this._transition(sessionId, transitionName, actor, set);
     await this._clearWakeOwed(sessionId, actor, before?.context[WAKE_OWED_KEY]);
-    const status = (await this.settleOwedSlot(sessionId)) ?? moved;
+    const status =
+      (await this.settleOwedSlot(sessionId)) ??
+      (await this._settleReviewRefill(sessionId)) ??
+      moved;
     const call = this._dispatcherCallLeaving(sessionId, movesBefore);
     const settingsWarning = this.takeSettingsWarning(sessionId);
     const warned = settingsWarning === undefined ? {} : { settingsWarning };
@@ -2521,9 +2533,10 @@ export class Engine {
    * holds the queue, one standing at `collect` with a free slot takes the pick now (`slot_free` or `refill: pick`);
    * one at `dispatch` or a running `pick` owes it until it next stands
    * at `collect`; an unrouted `pick` is recovered even when no line is admissible. New picks still require admission.
-   * At `report`, take the workflow's `refill: pick` for a linked dispatcher when work is admissible.
-   * For an agentless session at `report`, `collect` or `dispatch`, record the owner's wake instead.
-   * Header writes keep the existing agent nudges outside report.
+   * At `report` and `paused`, take the workflow's `refill: pick` / `retry: pick` for a linked dispatcher when work
+   * is admissible; at `cross_check` owe the pick until `report` (a window raise, or any write that is not a header's).
+   * For an agentless session at `report`, `collect`, `dispatch` or `paused`, record the owner's wake instead.
+   * Header writes keep the existing agent nudges at `collect` and `dispatch`.
    * The picker locks the queue and skips lines already running.
    */
   public async pickOnQueueWrite(
@@ -2559,28 +2572,34 @@ export class Engine {
           });
         continue;
       }
-      if (notifyMain && !agent && admitNow > 0 && ["report", "collect", "dispatch"].includes(at)) {
+      if (notifyMain && !agent && admitNow > 0 && MAIN_WAKE_STATES.has(at)) {
         const outcome = await this.serializeSession(id, () => this._oweMainWake(id, file));
         if (outcome) out.push(outcome);
         continue;
       }
-      if (at === "report" && agent) {
-        const outcome = await this.serializeSession(id, () =>
-          this._refillReportedDispatcher(id, file),
-        );
+      const idleRoute = IDLE_PICK_ROUTES.get(at);
+      if (idleRoute !== undefined && agent) {
+        const outcome = await this.serializeSession(id, () => this._refillIdleDispatcher(id, file));
         if (outcome) out.push(outcome);
         else if (!reportOnly && admitNow > 0) {
           const current = this._storage.read(id);
-          if (current?.stack[current.active_frame]?.current_state === "report")
+          if (current?.stack[current.active_frame]?.current_state === at)
             out.push({
               session: id,
               agent,
               kind: "unavailable",
               state: at,
-              message: "automatic refill requires a `refill: pick` route at report.",
+              message: `automatic refill requires a \`${idleRoute}: pick\` route at ${at}.`,
             });
         }
         continue;
+      }
+      if (at === "cross_check" && admitNow > 0 && (notifyMain || !reportOnly)) {
+        const outcome = await this.serializeSession(id, () => this._oweReviewRefill(id, file));
+        if (outcome) {
+          out.push(outcome);
+          continue;
+        }
       }
       // A pane window wake at `collect` is the module's own pick (below); only a session with no pick route there
       // still owes its agent the `window-refill` wake.
@@ -2689,14 +2708,19 @@ export class Engine {
         return null;
       const frame = current.stack[current.active_frame];
       const at = frame.current_state;
-      if (!["report", "collect", "dispatch"].includes(at)) return null;
+      if (!MAIN_WAKE_STATES.has(at)) return null;
       if (dispatcherHandoffOf(current)?.agent_id) return null;
       if (planPick(readQueue(file)).admitted.length === 0) return null;
 
       const definition = this._workflowsAt(Engine._cwdOf(current)).get(frame.workflow);
       const routes = definition && this._resolveState(current, frame.workflow, at)?.transitions;
+      const wanted = at === "paused" ? "retry" : "refill";
       const route =
-        routes?.refill || !definition ? "refill" : routes?.slot_free ? "slot_free" : undefined;
+        routes?.[wanted] || !definition
+          ? wanted
+          : at !== "paused" && routes?.slot_free
+            ? "slot_free"
+            : undefined;
       const call = this._activeDispatcher(current)?.call;
       const transition = route && `transition({ session_id: "${id}", transition: "${route}" })`;
       const drive =
@@ -2740,32 +2764,61 @@ export class Engine {
     return outcome;
   }
 
-  private async _refillReportedDispatcher(
+  /**
+   * Owes the pick of a dispatcher at `cross_check` (`_settleReviewRefill`); undefined when its `report` declares no
+   * `refill: pick` to take later.
+   */
+  private async _oweReviewRefill(id: string, file: string): Promise<QueueWriteOutcome | undefined> {
+    let outcome: QueueWriteOutcome | undefined;
+    await this._storage.update(id, current => {
+      outcome = undefined;
+      if (!current || current.pending_pop || !dispatcherSessionsOf([current], file).length)
+        return null;
+      const { current_state: at, workflow } = current.stack[current.active_frame];
+      if (at !== "cross_check") return null;
+      if (this._resolveState(current, workflow, "report")?.transitions?.refill !== "pick")
+        return null;
+      outcome = {
+        session: id,
+        agent: dispatcherHandoffOf(current)?.agent_id,
+        kind: "owed",
+        state: at,
+        message:
+          "the pick is owed: the review goes on, and the engine takes `refill` when the session reaches report (`refill` is open now too).",
+      };
+      return current.context[REFILL_OWED_KEY] === "1"
+        ? null
+        : this._withKey(current, REFILL_OWED_KEY, "1", "engine");
+    });
+    return outcome;
+  }
+
+  /** The pick of a linked dispatcher standing at a state of `IDLE_PICK_ROUTES`, taken by the engine. */
+  private async _refillIdleDispatcher(
     id: string,
     file: string,
   ): Promise<QueueWriteOutcome | undefined> {
     let move: ReturnType<Engine["_prepareTransition"]> | undefined;
     let agent: string | undefined;
+    let from = "";
     // Publish the move and its pending action together. Other servers can neither claim the same
     // report nor see a markerless pick and recover it while this server is about to start it.
     const claimed = await this._storage.update(id, current => {
       if (!current || current.pending_pop) return null;
       const [dispatcher] = dispatcherSessionsOf([current], file);
       if (!dispatcher) return null;
-      const { current_state: at, workflow } = dispatcher.stack[dispatcher.active_frame];
-      if (at !== "report") return null;
-      const report = this._resolveState(dispatcher, workflow, at);
-      if (report?.transitions?.refill !== "pick") return null;
-      if (planPick(readQueue(file)).admitted.length === 0) return null;
-
       agent = dispatcherHandoffOf(dispatcher)?.agent_id;
       if (!agent) return null;
-      if (report.human) return null;
-      move = this._prepareTransition(dispatcher, "refill", "engine", [], true);
+      const route = this._idlePickRoute(dispatcher, file);
+      if (!route) return null;
+      from = dispatcher.stack[dispatcher.active_frame].current_state;
+      move = this._prepareTransition(dispatcher, route, "engine", [], true);
       return this._claimAutomaticPick(move);
     });
     if (!claimed || !move) return;
     const result = await this._finishTransition({ ...move, updated: claimed });
+    // an undelivered "that state is yours" is moot once the engine has moved the session on
+    await retireHandbacks(this._storage, id, h => h.id.startsWith(`HANDOVER:${id}:${from}:`));
     const state = result.currentStateName;
     if (state === "dispatch") return { session: id, agent, kind: "picked", state };
     if (state === "pick_failed")
@@ -3348,6 +3401,53 @@ export class Engine {
       if (claimed && move) return await this._finishTransition({ ...move, updated: claimed });
     } catch {
       // A refused move leaves the flag as it was. An interrupted action can be recovered in place.
+    }
+  }
+
+  /** The route of `IDLE_PICK_ROUTES` the session can take now: its state declares it to `pick`, and a pick would admit. */
+  private _idlePickRoute(session: SessionState, file: string): "refill" | "retry" | undefined {
+    const { current_state: at, workflow } = session.stack[session.active_frame];
+    const route = IDLE_PICK_ROUTES.get(at);
+    if (!route) return;
+    const state = this._resolveState(session, workflow, at);
+    if (state?.human || state?.transitions?.[route] !== "pick") return;
+    return planPick(readQueue(file)).admitted.length > 0 ? route : undefined;
+  }
+
+  /**
+   * The pick owed by a queue change at `cross_check`, where main reads the run's diff and nothing cuts that short:
+   * taken once the session stands at `report`; dropped when a pick ran another way or would admit nothing.
+   */
+  private async _settleReviewRefill(dispatcherId: string): Promise<StatusResult | undefined> {
+    if (this._storage.read(dispatcherId)?.context[REFILL_OWED_KEY] !== "1") return;
+    let move: ReturnType<Engine["_prepareTransition"]> | undefined;
+    try {
+      const claimed = await this._storage.update(dispatcherId, current => {
+        move = undefined;
+        if (
+          !current?.stack.length ||
+          current.pending_pop ||
+          current.suspended_at ||
+          current.context[REFILL_OWED_KEY] !== "1"
+        )
+          return null;
+        const at = current.stack[current.active_frame].current_state;
+        // still reviewing, or at a heir's own state on the way to report
+        if (!IDLE_PICK_ROUTES.has(at) && !DISPATCHER_STATES.has(at)) return null;
+        const file = current.context.queue_file;
+        const route =
+          at === "report" && typeof file === "string"
+            ? this._idlePickRoute(current, file)
+            : undefined;
+        const cleared = this._withKey(current, REFILL_OWED_KEY, "", "engine");
+        if (!route) return cleared;
+        const linked = Boolean(dispatcherHandoffOf(current)?.agent_id);
+        move = this._prepareTransition(cleared, route, "engine", [], linked);
+        return this._claimAutomaticPick(move);
+      });
+      if (claimed && move) return await this._finishTransition({ ...move, updated: claimed });
+    } catch {
+      // A refused move or an unreadable queue leaves the flag as it was.
     }
   }
 

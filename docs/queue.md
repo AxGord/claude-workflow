@@ -206,6 +206,7 @@ The header key `reserve_slots: N` (`queue_header` / `wf-queue --header-set reser
   - a raise that makes nothing admissible wakes nobody, even with a line already waiting for a free slot.
 - No slot is labelled; the running count is what matters. When a line ends the count falls: ordinary lines get in again only once fewer than `batch_size` run.
 - `batch_size: 0` pauses ordinary lines; answered waits and urgent lines still use the reserve. Set both window and reserve to 0 for a full pause.
+- With nothing running, a queue whose lines only window 0 keeps out reads as paused (exit 12), with or without a reserve: it is not done, and raising the window goes on with it.
 - A row admitted into a reserve slot ends with the column `reserve` (`queue_next`: `| reserve`). A pending line that would fit only there says `not admitted: reserve is for answered/urgent lines` in `--explain`.
 - The summary reads `batch_size 3 (+1 reserve)`; the plan pane, its status band and the dashboard draw `3 / 3+1`: left of the slash every running line, right what is allowed (the window, plus the reserve). A left number above the right's sum (a window cut under running lines) is warning-coloured.
 
@@ -267,7 +268,7 @@ A pick fills the window (`batch_size` minus the running tasks) in `priority:` or
 
 A queue write that can admit work also recovers an unrouted dispatcher `pick` and wakes its agent when it reaches `dispatch`. If recovery fails, the reply names the error.
 
-Each admitted task is set `running` under the queue's lock (`<file>.lock`, an atomic mkdir), so two picks — two tools, two processes — never admit one task. With `batch_size: 0`, ordinary lines pause while answered waits and urgent lines can use the reserve. With both window and reserve at 0, nothing new is admitted, running tasks finish, and the pick answers `window 0 — paused: <the reason>`.
+Each admitted task is set `running` under the queue's lock (`<file>.lock`, an atomic mkdir), so two picks — two tools, two processes — never admit one task. With `batch_size: 0`, ordinary lines pause while answered waits and urgent lines can use the reserve. With both window and reserve at 0, nothing new is admitted, running tasks finish, and the pick says `window 0 — paused: <the reason>`.
 
 **The tools**
 
@@ -332,9 +333,9 @@ Each admitted task is set `running` under the queue's lock (`<file>.lock`, an at
   - and/or the run's own keys, each `null` removes: `base: ["<abs repo>=<sha>"]`, `review_base: ["<abs repo>=<sha>"]`, `land_test: <command>`, `record_file: <file>`, `land_branch: <branch>`, `land_mode: linear|merge`, `merge_driver: <name>=<command>`, `record_merge: ["<name>"]`, `sync_build: <command>`, `overlap: paths|files`. A bad value (a relative `base` or `review_base` path, a multi-line command, a `merge_driver` with no `<name>=`) is refused with nothing written. With the hand edit refused, this is how a flow sets them.
     - `review_base` has the shape of `base`: the sha the cross-check reviewed up to, so its next visit diffs only the refill's delta.
     - A set replaces the whole list: give one entry per repo in ONE call.
-  - A window that GROWS (`wf-queue --batch-size` too) nudges sessions outside `report`: a dispatcher at `collect` moves only on a land's `slot_free` or main's `refill`, one at `paused` only on `retry`.
+  - A window that GROWS (`wf-queue --batch-size` too) nudges what the engine does not move itself: a dispatcher at `collect` moves only on a land's `slot_free` or main's `refill`.
     - When a live dispatcher session holds the queue (a root, not suspended session whose context names that `queue_file` and a `task_workflow`), the answer adds one line per such session: its id, its state and the exact call.
-    - A dispatcher agent holds the session: `SendMessage({ to: "<agent id>", message: "lines added" })` at `collect` (only when a pick would admit lines now; with the plan pane the engine takes the `refill` itself, see § Queue write picks), `message: "retry"` at `paused` (always).
+    - A dispatcher agent holds the session: `SendMessage({ to: "<agent id>", message: "lines added" })` at `collect` (only when a pick would admit lines now; with the plan pane the engine takes the `refill` itself, see § Queue write picks), `message: "retry"` for one still at `paused` (§ Queue write picks: the engine takes `retry` itself).
     - The main conversation driving the session itself: `transition` `refill` / `retry`.
     - At `dispatch` or `pick` the line says to send it once the session stands at `collect`; at another state, or for a shrunk window, nothing is added.
     - No hook does it: a PostToolUse hook cannot `SendMessage` an agent, and a `transition` it made would hand the next prompt to the hook instead of the agent that drives the session. The caller of `queue_header` sends.
@@ -362,7 +363,7 @@ An MCP queue write or human-wait answer that opens admission runs or queues a pi
   - Automatic delivery requires a conversation ID and a workflow module that supports dispatcher wakes. If delivery is unavailable or unconfirmed, use the manual wake named in the reply from the conversation that spawned the dispatcher.
   - The watchdog uses the same wake for each new stale episode at `collect`, even without queue writes. The engine records the `NEEDS-PARENT … reason=stale` line for main; the dispatcher only reads `status` for the stale session itself.
 
-- For a dispatcher at `report`, `collect` or `dispatch` without a linked agent, the engine records `main_wake_owed` with the action for the main conversation that owns the session.
+- For a dispatcher at `report`, `collect`, `dispatch` or `paused` without a linked agent, the engine records `main_wake_owed` with the action for the main conversation that owns the session.
   - The pane claims the wake ID under the session lock and records the sender’s PID and process start time. It holds the claim until the prompt starts a turn. A refused or dropped prompt releases the claim. The pane logs and retries a failed release or confirmation on refresh.
   - Answering or acknowledging a task question removes it from the pending main wake. Other unanswered questions remain, and preparation reads their current text. A conversation process submits a wake ID at most once while it lives.
   - An answer recorded after the last preparation read can still reach main once because that read and prompt submission are separate host operations.
@@ -376,6 +377,12 @@ An MCP queue write or human-wait answer that opens admission runs or queues a pi
   - The report refill rechecks admission under the session lock. Both `report` and `collect` publish the pick's action claim with the move, so two automatic writes cannot claim the same pick.
   - If the picker reaches `pick_failed`, the reply names the session and state. When `retry` is available, the owning conversation gets the call and other writers are told who must take it.
   - A project override of `report` must add `refill: pick` under `transitions` to opt in.
+- At `paused` the same writes run `retry: pick` for a linked dispatcher when a pick can admit work: a raised window, or an urgent or answered line a reserve takes.
+  - The engine wakes it at `dispatch` and retires the undelivered `HANDOVER` of the pause.
+  - A raise that admits nothing leaves the session at `paused`, and the answer names `retry`.
+- At `cross_check` main reads the run's diff, so nothing cuts it short. A window raise or queue write that lets a pick admit a line is owed (`refill_owed`).
+  - `refill` is open at once. On `done` the session reaches `report` and the engine takes `refill`.
+  - A project override of `report` needs `refill: pick` for this too.
 
 - Archive (no MCP tool): keeps the queue file small.
   - The header key `archive_after_days: N` (set with `queue_header` / `wf-queue --header-set`; absent = no archiving) makes every pick (`queue_next`, `wf-queue`), under its lock and before admitting, move the `done`, `failed` and `dropped` lines whose `ended:` is more than N days ago to `<queue>.archive.yaml` beside the queue (`queue.yaml` → `queue.archive.yaml`), appending, under the queue's lock. The line is moved whole, its text and notes unchanged.
@@ -398,7 +405,7 @@ An MCP queue write or human-wait answer that opens admission runs or queues a pi
   - 0: admitted;
   - 10: none, but running tasks run;
   - 11: none and nothing runs (done);
-  - 12: none, nothing runs and both `batch_size` and `reserve_slots` are 0;
+  - 12: none, nothing runs and only window 0 keeps a line out (paused, whatever `reserve_slots` is): an open window would admit one;
   - 2: error.
 - Further forms:
   - `--done|--failed|--release|--running|--promote|--shelve <ID> [--note T] [--from W]`; `--drop <ID> --note REASON`: `queue_mark` `dropped` (the reason is required); `--failed|--release <ID> --if-running`: a line that is not `running` is left as it is (no refusal), which is how a pipeline's last step marks a line it may already have marked; `--running <ID> --retry`: failed→running, `difficulty:` +1; `--running <ID> --force REASON`: mark a line the picker would not admit;
@@ -1345,7 +1352,7 @@ dispatcher:
   - A project heir that overrides `dispatch` keeps the flag, or its own `revisit_prompt` carries the recipe.
 - The block also carries main's duties in this mode, once (the engine tells them at the moment they apply, so main need not remember them):
   - answer a task driver by recording `parent_answer` on its task session (`context_set`), a route only from the line's `routes=`; the engine holds it until the dispatcher has relayed it to the driver, then the driver reports to the dispatcher, not to main;
-  - `lines added` for the refill, `retry` at `paused` (both named by the answer of a `queue_header` that raises the window); a queue write needs no message (the engine picks it, § Queue write picks);
+  - `lines added` for the refill, `retry` at `paused` when the engine could not take it (both named by the answer of a `queue_header` that raises the window); a queue write needs no message (the engine picks it, § Queue write picks);
   - what a `CLOSED` line means: the slot is free; with a terminal `queue_mark:`, the engine fails or releases a running line that the ended session still owns. A newer claim stays with its session;
   - a window change as `queue_header` with `until`, and what a repeated `reason=unanswered` question is.
 - `status({ session_id, key: "routes" })` answers the session's transitions at its current state, `a|b|c` (`(none)` at a state with none; a context key named `routes` wins). The dispatcher reads it to put `routes=` on a `NEEDS-PARENT` line.
@@ -1387,7 +1394,7 @@ dispatcher:
   - At `dispatch`, or while a task holds an unrelayed `parent_answer`, the engine records the slot as owed (`slot_owed`) and runs the pick when the dispatcher next enters `collect` or the last answer is cleared.
 - The agent so reads `tasks` first and calls its own `slot_free` only for a task still listed.
 - `collect`: on a driver's `LANDED` or `CLOSED` line it first reads `tasks`: a task still listed gets `slot_free` with `tasks` in the `set`, a task the engine already freed (it ended completed) gets no `slot_free`. The engine holds the lines for the next LESSONS record and records it at once for a `stopped` task, with its reason and repo state.
-- `paused`, on main's message `retry` (`queue_header` names it when it raises the window) it takes `retry` with no `set`; every other message at a state it does not drive stays main's `continue`.
+- `paused`: the engine takes `retry` itself and wakes the dispatcher with `dispatch`. On main's message `retry` (the `queue_header` answer names it when the engine could not) the dispatcher takes `retry` with no `set`; every other message at a state it does not drive stays main's `continue`.
 - At `collect`, `lines added` (a window raise without the pane) requests `refill` with no `set`. Recording a human-wait answer runs or queues a pick in the engine.
 - `collect` or `dispatch`, on the message `dispatch` (the plan pane sends it after the engine picked a queue write, § Queue write picks) it reads `status` of D and starts the admitted lines first.
   - A project heir with its own `collect` must add `refill: pick` to its transitions (the state is replaced whole); without it the transition is refused and the dispatcher writes a `NEEDS-PARENT` notice for main.

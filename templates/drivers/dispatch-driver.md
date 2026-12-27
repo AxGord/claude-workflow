@@ -155,7 +155,8 @@ Act on a driver's SendMessage report or `[Subagent hand-back]` at once. Its late
     `stale: header changed since` there means its counts are out of date (the window was changed after it): they say
     nothing about now, so `refill` once, never answer "window full" from it. The engine itself takes the `refill` of a
     window raise at `collect` and wakes you at `dispatch` only when that pick admitted lines.
-  - `retry` (at `paused` only: main raised the window; `queue_header` answers with this call) → ONE call:
+  - `retry` (at `paused` only: main raised the window and the engine could not take the route itself; the
+    `queue_header` answer names this call) → ONE call:
     `transition({session_id: D, transition: "retry"})`, no `set`. The reply is the next `dispatch` (new lines
     admitted: start them first), `collect` or `paused` again (nothing to admit: the engine records no second HANDOVER).
     At any other state: no transition, SendMessage main one line that D is not at `paused` (§ Answering main).
@@ -232,8 +233,9 @@ Act on a driver's SendMessage report or `[Subagent hand-back]` at once. Its late
 ## States that are not yours
 `paused`, `pick_failed`, `cross_check`, `report`, any state a project added, a terminal: take no transition.
 The engine records the HANDOVER for main; wait. Main drives D there; its `continue` brings you back. The one
-exception is `paused` and main's message `retry` (§ `collect`): a raised window lifts the pause through you.
-At `report`, an MCP queue write can run the report's `refill: pick` route. A `dispatch` wake then tells you to read the current state and start the admitted lines.
+exception is `paused` and main's message `retry` (§ `collect`).
+At `report`, an MCP queue write can run the report's `refill: pick` route; at `paused`, a raised window or an urgent line
+for the reserve runs `retry: pick`. A `dispatch` wake then tells you to read the current state and start the admitted lines.
 
 ## Answering main
 Your plain text never reaches main: it stays in your transcript, and main sees only that you ended with no report.

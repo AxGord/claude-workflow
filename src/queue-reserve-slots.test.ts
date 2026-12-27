@@ -206,7 +206,8 @@ describe("reserve_slots: the count is what matters", () => {
     const head = "batch_size: 0\nreserve_slots: 1\n";
     for (const priority of ["high", "normal", "low"]) {
       const ordinary = pick(queueOf(head, [{ id: "P", priority }]));
-      expect(ordinary.code).toBe(QUEUE_EXIT.DONE);
+      // only the window keeps it out: a pause, though the reserve is open
+      expect(ordinary.code).toBe(QUEUE_EXIT.PAUSED);
       expect(explainLines(ordinary.reasons, true)).toEqual([`  P: ${RESERVE_WHY}`]);
     }
     const r = pick(queueOf(head, [{ id: "U", priority: "urgent" }]));

@@ -30,7 +30,8 @@
 //       writes it; --into an existing queue appends the old queue's open tasks with --status (default backlog;
 //       --status pending refuses, exit 2 and no file written or changed, a task with no difficulty:)
 // Exit: 0 admitted ≥1 · 10 nothing admitted, running tasks still run · 11 nothing admitted and nothing
-// runs (done; what stays pending is blocked) · 12 nothing runs and batch_size and reserve_slots are 0 (paused) · 2 error.
+// runs (done; what stays pending is blocked) · 12 nothing admitted, nothing runs and only batch_size 0 keeps a line out
+// (paused, whatever reserve_slots is) · 2 error.
 import fs from "node:fs";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
@@ -178,8 +179,9 @@ function canStartDispatcher(queue: Queue): boolean {
 }
 
 /**
- * Use the server's state directory for a window write. A report refill can run here, an agentless
- * session owes its owner a wake, and a queue with no dispatcher gets a start instruction.
+ * Use the server's state directory for a window write. A report refill or a lifted pause can run here, an
+ * agentless session owes its owner a wake, and a queue with no dispatcher gets a start instruction. The nudge
+ * lines are read after the engine's picks, so they name only what those left to the caller.
  */
 async function windowNudgeLines(
   file: string,
@@ -189,13 +191,16 @@ async function windowNudgeLines(
   const dir = stateDir();
   const admitted = planPick(readQueue(file)).admitted.length;
   const storage = windowStorage(dir);
-  const sessions = storage?.readAll() ?? [];
-  const lines = windowNudge(sessions, file, r, admitted).filter(
-    line => !pane || !line.includes('message: "lines added"'),
-  );
-  if (admitted > 0 && !dispatcherSessionsOf(sessions, file, true).length)
-    return { lines, start: startDispatcherMessage(file) };
-  if (!storage) return { lines };
+  const nudges = (): string[] =>
+    windowNudge(
+      storage?.readAll() ?? [],
+      file,
+      r,
+      planPick(readQueue(file)).admitted.length,
+    ).filter(line => !pane || !line.includes('message: "lines added"'));
+  if (admitted > 0 && !dispatcherSessionsOf(storage?.readAll() ?? [], file, true).length)
+    return { lines: nudges(), start: startDispatcherMessage(file) };
+  if (!storage) return { lines: nudges() };
 
   const engine = new Engine(
     storage,
@@ -203,24 +208,29 @@ async function windowNudgeLines(
     new Executor(undefined, path.join(dir, "exec")),
     { stateDir: dir },
   );
+  const notes: string[] = [];
   for (const outcome of await engine.pickOnQueueWrite(file, true, true, r.id, pane)) {
-    if (outcome.kind === "main") lines.push(`note: ${outcome.message}`);
-    if (
+    if (outcome.kind === "main") notes.push(`note: ${outcome.message}`);
+    if (outcome.kind === "owed" && outcome.message !== undefined)
+      notes.push(
+        `note: dispatcher session ${outcome.session} is at ${outcome.state}; ${outcome.message}`,
+      );
+    else if (
       outcome.kind === "picked" ||
       (outcome.kind === "owed" && (pane || outcome.state === "dispatch"))
     )
-      lines.push(
+      notes.push(
         `note: dispatcher session ${outcome.session} is at ${outcome.state}; the plan pane sends its owed wake.` +
           (pane || outcome.agent === MODULE_DISPATCHER_ID
             ? ""
             : ` Without the pane, send SendMessage({ to: "${outcome.agent}", message: "dispatch" }).`),
       );
     if (outcome.kind === "failed")
-      lines.push(
+      notes.push(
         `note: the automatic pick failed for dispatcher session ${outcome.session}; inspect its status${outcome.retry ? " and ask its owner to take `retry`" : ""}.`,
       );
   }
-  return { lines };
+  return { lines: [...nudges(), ...notes] };
 }
 
 async function finishWindowNudges(file: string, includeStartId = false): Promise<string[]> {

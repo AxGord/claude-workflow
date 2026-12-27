@@ -625,6 +625,7 @@ async function pickNote(
         case "failed":
           return `\nnote: the automatic pick failed for dispatcher session ${o.session} (now at ${o.state}); inspect status({ session_id: "${o.session}" })${o.retry ? ` and ${dispatcherRetry(storage, o.session)}` : ""}.`;
         case "owed":
+          if (o.message !== undefined) return `\nnote: ${state}; ${o.message}`;
           return o.state === "dispatch"
             ? `\nnote: ${state}; the next pick is owed. ${dispatcherWakeNote(storage.read(o.session))}`
             : `\nnote: ${state}: the pick is owed; if this session cannot move, call status({ session_id: "${o.session}" }) or resume({ session_id: "${o.session}" }).`;
@@ -1747,7 +1748,7 @@ export function registerTools(
         "one repo only, where no `touches:` = overlaps every task; `exclusive: true` = overlaps every task of its own repo (another repo is unaffected), and while it waits only for running lines of its repo, no later line of that repo is admitted (`held for exclusive <ID>`; header `exclusive_hold: no` turns that off); `breaking: true` = admitted only into an empty window, nothing else admitted while it runs; " +
         "header `overlap: files` = only file entries conflict, a directory or glob is a hint; two entries naming sections of one Markdown file (`docs/a.md § Heading`) conflict only when one section is or holds the other, a heading not found being the whole file; two entries naming records of one JSON file that the repo merges with a `record_merge:` driver (`apq.json § a.b`, `arms.json § arms[name=X]`) conflict only when one record is or holds the other, a bare entry being the whole file; files a running or awaiting line's worktree branch changed outside its `touches:` (a Markdown file by the sections changed, a record-merged JSON file by the records changed) count as that line's own, are recorded in `outside_touches:` with a note and printed as `warning: <ID> edits outside touches: …`; a worktree git is at work in — merge, rebase, unfinished checkout — is not measured, its record stands and a warning says so); sets each admitted task running under the queue's lock, so two calls never admit one task. `backlog` tasks are never admitted. Returns id, " +
         "model, effort, repo (absolute), workflow (the line's, else the header's, else `research-task` for a research line whose repo or queue project has it), difficulty (1..10, when set: " +
-        "the task workflow's model_table maps it to model/effort), kind (bug|feature|research; feature when the task has none), sweep (when set: the line's command, data for the project's workflow, no pick rule reads it), executor (when the line or the header names one: `codex` = the task's context `executor`, which runs its model_table Codex rows, else the engine's default Codex rows, as Codex) and text per admitted task. `batch_size: 0` pauses ordinary lines; answered waits and urgent lines may use reserve slots. Both window and reserve at 0 pause all admission. An answered wait names its linked driver to SendMessage first; only a failed SendMessage warrants a fresh driver. " +
+        "the task workflow's model_table maps it to model/effort), kind (bug|feature|research; feature when the task has none), sweep (when set: the line's command, data for the project's workflow, no pick rule reads it), executor (when the line or the header names one: `codex` = the task's context `executor`, which runs its model_table Codex rows, else the engine's default Codex rows, as Codex) and text per admitted task. `batch_size: 0` pauses ordinary lines; answered waits and urgent lines may use reserve slots. Both window and reserve at 0 pause all admission. With nothing running, a queue whose lines only window 0 keeps out is paused (not done), whatever the reserve.An answered wait names its linked driver to SendMessage first; only a failed SendMessage warrants a fresh driver. " +
         "With the header's `reserve_slots: N` an answered human wait or an `urgent` pending line is also admitted into up to N slots above a full window (marked `reserve`); every other line waits. " +
         "An `urgent` or `high` line skipped for overlap for the header's `starved_after:` minutes (default 60) is printed as a `STARVED: task=<ID> …` line naming its blockers and the colliding paths: tell the user. " +
         "When the project's curator config (`.claude/curator.yaml`, or the header's `curator:`) has a job due and a slot is free, the pick first adds a `CURATOR-<date>-<n>` line (workflow `curator`, priority high unless the config's `priority:` says otherwise, `touches: []`) and admits it like any line. " +
@@ -2033,7 +2034,7 @@ export function registerTools(
         "`agent_parent_after` (still silent that long after the ping, the parent is told; default 10). " +
         '`until: "<TASK-ID> done"` with the window makes it temporary: the engine restores the window and reason it replaced at the mark of that line that leaves running (done, failed, dropped or released), so a raised window is never left raised; a plain window set meanwhile drops the pending revert. ' +
         "One call sets the window, either key or all; the other header keys are untouched. " +
-        "When the window grows and a live dispatcher session holds the queue, the answer adds one line naming that session, its state and the call that makes it use the new window (`lines added` to its agent at `collect`, `retry` at `paused`; `transition` `refill` / `retry` when main drives it); a hand edit of the file is not noticed. At report, if a pick can admit work and the workflow declares `refill: pick`, the engine runs that route for a linked dispatcher agent. If it fails, the reply directs an available retry to the owning conversation. An admissible window raise records an owner wake for an agentless dispatcher at report, collect or dispatch. The plan pane claims it inside the delivery callback, confirms when the owner’s turn starts, and retries on refresh if reload canceled the callback. Delivery to main is at least once: after a sender exits, an unacknowledged wake can be resent with the same ID. If no dispatcher session holds the queue, the reply asks main to start one. For a raise made in the pane, the owner receives start instructions only if the request is still valid when the turn starts. A `reserve_slots` raise that makes an answered wait or an `urgent` line admissible does all of this as a window raise does; one that makes nothing admissible wakes nobody.",
+        "When the window grows and a live dispatcher session holds the queue, the answer adds one line naming that session, its state and the call that makes it use the new window (`lines added` to its agent at `collect`, `retry` at `paused`; `transition` `refill` / `retry` when main drives it); a hand edit of the file is not noticed. At report, if a pick can admit work and the workflow declares `refill: pick`, the engine runs that route for a linked dispatcher agent; at paused it takes `retry: pick` the same way, and an agentless dispatcher owes main the wake. At cross_check the pick is owed until the session reaches report.If it fails, the reply directs an available retry to the owning conversation. An admissible window raise records an owner wake for an agentless dispatcher at report, collect, dispatch or paused. The plan pane claims it inside the delivery callback, confirms when the owner’s turn starts, and retries on refresh if reload canceled the callback. Delivery to main is at least once: after a sender exits, an unacknowledged wake can be resent with the same ID. If no dispatcher session holds the queue, the reply asks main to start one. For a raise made in the pane, the owner receives start instructions only if the request is still valid when the turn starts. A `reserve_slots` raise that makes an answered wait or an `urgent` line admissible does all of this as a window raise does; one that makes nothing admissible wakes nobody.",
       inputSchema: z
         .object({
           ...QUEUE_SEL,
@@ -2199,6 +2200,12 @@ export function registerTools(
             : undefined,
           keys.map(k => [k, args[k] as HeaderValue | null] as const),
         );
+        const windowGrew = result.window !== undefined && result.window.to > result.window.from;
+        // first: the engine may lift a pause or refill a report itself, and the nudge names only what is left to the caller
+        const note = await pickNote(engine, storage, file, {
+          reportOnly: true,
+          notifyMain: windowGrew || result.reserveRaise !== undefined,
+        });
         const lines: string[] = [];
         if (result.window !== undefined)
           lines.push(
@@ -2208,11 +2215,6 @@ export function registerTools(
         lines.push(...result.keys.map(formatHeaderKey));
         if (result.reserveRaise !== undefined)
           lines.push(...windowNudgeLines(storage, file, result.reserveRaise));
-        const windowGrew = result.window !== undefined && result.window.to > result.window.from;
-        const note = await pickNote(engine, storage, file, {
-          reportOnly: true,
-          notifyMain: windowGrew || result.reserveRaise !== undefined,
-        });
         return { content: [{ type: "text", text: lines.join("\n") + note }] };
       } catch (err) {
         return queueError(err);

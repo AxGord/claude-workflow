@@ -198,10 +198,14 @@ states:
     # the pause reason (it changes between pauses) rides on the revisit's reply
     signal_vars: [stderr]
     prompt: |-
-      The queue is paused (`batch_size: 0`) and none of its tasks runs:
+      The queue is paused (`batch_size: 0`): none of its tasks runs, and the pending lines wait for the window
+      (with `reserve_slots`, an `urgent` line or an answered wait does not):
       {{stderr}}
       Tell the user the pause and its reason (the comment above). When they lift it (`queue_header({file:
-      "{{context.queue_file}}", batch_size: N, reason})`, or their own edit) → `retry` (the `queue_header` answer names this session and the call: a hand edit of the file is not noticed by anything); to end the run now → `report`.
+      "{{context.queue_file}}", batch_size: N, reason})`), or a queue write gives the reserve a line, the engine takes
+      `retry` for a linked dispatcher and wakes it, and owes main the wake with no agent linked. Take `retry` yourself
+      only when nothing did: after the user's own edit (a hand edit of the file is not noticed by anything), or when
+      the `queue_header` answer names this session and the call. To end the run now → `report`.
     transitions:
       retry: pick
       report: report
@@ -440,7 +444,8 @@ states:
          other line). On cycle visit 3 of 3 (shown above), skip `refill`.
          Fix inline or list what remains for the report as a human decision.
          A fourth attempt to enter this cycle goes directly to `report`.
-      5. No findings → `done`.
+      5. No findings → `done`. A queue change made while you stand here that lets a pick admit (a raised window) is
+         owed: the engine takes `refill` itself once `done` reaches `report`, and the answer is that pick's state.
     transitions:
       done: report
       refill: pick

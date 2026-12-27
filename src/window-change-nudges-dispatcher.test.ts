@@ -93,17 +93,16 @@ describe("queue_header names the dispatcher a raised window must wake", () => {
     expect(r.text).not.toContain("SendMessage");
   });
 
-  it("at paused: `retry`, and that message's route exists", async () => {
+  it("at paused the engine takes `retry` itself: the answer says so and asks for no `retry`", async () => {
     const { call, write, session, queue } = mount();
     write(0, task("A", "pending", "a.ts"));
     const id = await session(true);
     expect((await call("status", { session_id: id })).text).toContain("paused");
     const r = await call("queue_header", { file: queue, batch_size: 2, reason: "lifted" });
-    expect(r.text).toContain(`(batch @ paused)`);
-    expect(r.text).toContain(`SendMessage({ to: "${AGENT}", message: "retry" })`);
-    const moved = await call("transition", { session_id: id, transition: "retry" });
-    expect(moved.isError).toBeUndefined();
-    expect((await call("status", { session_id: id })).text).toContain("dispatch");
+    expect(r.text).toContain(
+      `the engine ran the pick for dispatcher session ${id} (now at dispatch)`,
+    );
+    expect(r.text).not.toContain('message: "retry"');
   });
 
   it("nothing for a window that shrinks or stays, or at collect when no line would be admitted", async () => {
@@ -180,6 +179,10 @@ describe("windowNudge picks only the live dispatcher sessions of that queue", ()
       "once it stands at collect (it is at dispatch now)",
     );
     expect(windowNudge([at("cross_check")], "/q/a.yaml", grew, 2)).toEqual([]);
+    // a session still at paused is one the engine could not move
+    expect(windowNudge([at("paused")], "/q/a.yaml", grew, 2)[0]).toContain(
+      'transition({ session_id: "d1d1d1d1", transition: "retry" })',
+    );
   });
 });
 

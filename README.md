@@ -293,6 +293,10 @@ and window, and `stale: header changed since` once the window changed.
 A `reserve_slots` raise that makes an answered wait or an `urgent` line admissible
 wakes the dispatcher the same way; a raise that admits nothing wakes nobody.
 
+Lines that only window 0 keeps out are a pause, not the end of a run, with or without
+a reserve. A raise, or an urgent line for the reserve, takes a linked dispatcher out of
+`paused` by itself; a raise during the cross-check is taken when the run reaches `report`.
+
 Set `lessons_every` through `queue_header` or `wf-queue`. It also covers task sync and linear landing,
 the model table, drivers, agent types, the curator (`wf-curator`; hygiene at `queue_add`), and the routing census
 (`wf-routing-census`).

@@ -13,7 +13,8 @@
 // writes it only while the file still reads as it did.
 //
 // Admission (`planPick`, pure): free = batch_size minus the running tasks (and, once the window is full, up to
-// `reserve_slots` more running lines are admitted, only an answered wait or an `urgent` pending line); a pending task in file
+// `reserve_slots` more running lines are admitted, only an answered wait or an `urgent` pending line). With nothing running,
+// lines that only window 0 keeps out are a pause (`heldByWindow`), not the end of the run; a pending task in file
 // order is admitted when its model is not `—` (parent-run), it is not `parked`, every `after:` id is
 // done, its `repo:` resolves, and it overlaps neither a running task nor one admitted earlier in the
 // same pick (`touches:` path prefixes on a `/` boundary, compared only between tasks of one repo,
@@ -2042,7 +2043,7 @@ function admissionPass(queue: Queue, opts: PickOpts): Omit<PickResult, "dryRun">
       ? QUEUE_EXIT.ADMITTED
       : running.length > 0 || awaiting.length > 0
         ? QUEUE_EXIT.WAIT
-        : queue.batchSize === 0 && reserve === 0
+        : heldByWindow(queue, opts)
           ? QUEUE_EXIT.PAUSED
           : QUEUE_EXIT.DONE;
   return {
@@ -2066,6 +2067,15 @@ function admissionPass(queue: Queue, opts: PickOpts): Omit<PickResult, "dryRun">
       .filter(l => l.unknownKeys.length > 0)
       .map(l => ({ id: l.id, keys: l.unknownKeys })),
   };
+}
+
+/**
+ * Window 0 keeps out a line an open window would admit: the run is paused, whatever the reserve is, not
+ * finished. Lines another rule keeps out too (parked, `after:`, parent-run) leave it finished.
+ */
+function heldByWindow(queue: Queue, opts: PickOpts): boolean {
+  if (queue.batchSize !== 0 || opts.only !== undefined || opts.ignoreWindow === true) return false;
+  return admissionPass(queue, { ignoreWindow: true }).admitted.length > 0;
 }
 
 /** Minutes an urgent or high line may be skipped for overlap before the pick alerts, unless the header says. */
@@ -4813,7 +4823,7 @@ export function formatPickSummary(r: PickResult, explain: boolean | "all"): stri
           ? "nothing admitted and nothing runs: wait for a human answer (`answer`), then refill"
           : "nothing admitted: wait for a running line to end"
         : r.code === QUEUE_EXIT.PAUSED
-          ? "nothing admitted and nothing runs: paused"
+          ? `nothing admitted and nothing runs: paused (${r.reserveSlots ? "ordinary lines wait for the window; urgent lines and answered waits still use the reserve" : "the pending lines wait for the window"})`
           : "nothing admitted and nothing runs: the queue is done (what stays pending is blocked)",
     );
   if (r.deadAfter !== undefined && r.deadAfter.length > 0)
