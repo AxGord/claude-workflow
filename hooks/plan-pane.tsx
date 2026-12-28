@@ -238,10 +238,10 @@ export function landShasOf(api: { lines?: { id: string; landedSha?: string }[] }
 }
 
 /** One task of the engine's /api/queue answer (describeQueue). */
-type ApiLine = { id: string; status: QueueLine['status']; difficulty?: string; mark?: string; model?: string; after?: string; exclusive: boolean; paused: boolean; reason?: string; wait?: string; pickOrder?: number; unblockOrder?: number; admitOrder?: number; sign?: { silentMs: number; past: boolean }; priority?: string; lastNote?: string; lastNoteDate?: string; landedSha?: string; ended?: string; humanWait?: { since: string; session: string; question?: string; show?: string[]; route?: string; answered?: string } }
+type ApiLine = { id: string; status: QueueLine['status']; window?: string;difficulty?: string; mark?: string; model?: string; after?: string; exclusive: boolean; paused: boolean; reason?: string; wait?: string; pickOrder?: number; unblockOrder?: number; admitOrder?: number; sign?: { silentMs: number; past: boolean }; priority?: string; lastNote?: string; lastNoteDate?: string; landedSha?: string; ended?: string; humanWait?: { since: string; session: string; question?: string; show?: string[]; route?: string; answered?: string } }
 
 /** The Plan tab's queue, from the engine's /api/queue answer: the picker's own reasons, no parsing of the file here. */
-export function queueView(file: string, api: { batchSize: number; windowWakePending?: true; reserveSlots?: number; next?: readonly { id: string; wait?: string }[]; lines: ApiLine[] }, now: number = Date.now()): QueueView {
+export function queueView(file: string, api: { batchSize: number; windowWakePending?: true; reserveSlots?: number; cloudSlots?: number; next?: readonly { id: string; wait?: string }[]; lines: ApiLine[] }, now: number = Date.now()): QueueView {
   const lines: (QueueLine & { reason: string })[] = api.lines.map(l => ({
     id: l.id,
     status: l.status,
@@ -276,6 +276,9 @@ export function queueView(file: string, api: { batchSize: number; windowWakePend
   const notesOf = new Map(api.lines.map(l => [l.id, l.lastNote ?? '']))
   const strip = ({ reason: _r, ...l }: QueueLine & { reason: string }): QueueLine => l
   const pending = lines.filter(l => l.status === 'pending')
+  // the running lines the cloud window holds are a group of their own; a queue without the window has neither the group nor any trace of it
+  const cloudIds = new Set(api.lines.flatMap(l => (l.status === 'running' && l.window === 'cloud' ? [l.id] : [])))
+  const hasCloud = typeof api.cloudSlots === 'number' || cloudIds.size > 0
   // the pending blockers the picker names for a line (`after: A (pending), B (pending)`), reduced transitively: a blocker another of them already waits on, directly or through a chain of `after:`, is implied and dropped. Any other reason (prose, an unknown id, a running line) is not a plain list of pending blockers and stays as the picker words it.
   const afterOf = new Map(lines.map(l => [l.id, l.after]))
   const waitsOn = (from: string, target: string): boolean => {
@@ -327,7 +330,8 @@ export function queueView(file: string, api: { batchSize: number; windowWakePend
     done: lines.filter(l => l.status === 'done').length,
     failed: failedLines.filter(l => l.recent).length,
     pending: pending.filter(l => !l.isParked).length,
-    running: lines.filter(l => l.status === 'running').map(strip),
+    running: lines.filter(l => l.status === 'running' && !cloudIds.has(l.id)).map(strip),
+    ...(hasCloud ? { cloud: { ...(typeof api.cloudSlots === 'number' ? { slots: api.cloudSlots } : {}), running: lines.filter(l => cloudIds.has(l.id)).map(strip) } } : {}),
     ...(api.lines.some(l => l.sign) ? { signs: Object.fromEntries(api.lines.flatMap(l => (l.sign ? [[l.id, l.sign]] : []))) } : {}),
     awaiting: awaitingOf(api.lines),
     ready: pending.filter(l => l.reason === 'ready').sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0)).map(strip),
@@ -994,7 +998,7 @@ async function build($: any, source?: Awaited<ReturnType<typeof ownedSessions>>)
     }),
     ...(ledger !== NO_LEDGER ? { failedSpend: failedSpend(failedRecent, failedTotals) } : {}),
   }
-  const read = queue ? await lands($, queueFile, ledger, loaded.landBranch, new Set(loaded.taskIds ?? []), new Set(queue.running.map(l => l.id)), new Set(loaded.openIds ?? []), loaded.shas ?? new Map(), now) : { lands: [], branch: 'main' }
+  const read = queue ? await lands($, queueFile, ledger, loaded.landBranch, new Set(loaded.taskIds ?? []), new Set([...queue.running, ...(queue.cloud?.running ?? [])].map(l => l.id)), new Set(loaded.openIds ?? []), loaded.shas ?? new Map(), now) : { lands: [], branch: 'main' }
   const landed = read.lands
   const recent = landed.filter(l => landMs(l.at, now) > now - 24 * 3600 * 1000).length
   const landedSum = landedUsd(landed)
@@ -1738,38 +1742,55 @@ function withReserve(q: QueueView, n: number): QueueView {
   return n > 0 ? { ...rest, reserve: n } : rest
 }
 
-/** What `/wf-window` and `/wf-reserve` print with no N: the header's two numbers as the last refresh read them. */
-function knobsText(q: QueueView): string {
-  return `batch_size ${q.window}, reserve_slots ${q.reserve ?? 0} (running ${q.running.length})`
+/** The queue with one of its numbers set to `n`. */
+function withKnob(q: QueueView, knob: Knob, n: number): QueueView {
+  if (knob === 'reserve') return withReserve(q, n)
+  if (knob === 'window') return { ...q, window: n }
+  return q.cloud === undefined ? q : { ...q, cloud: { ...q.cloud, slots: n } }
 }
 
+/** What `/wf-window` and `/wf-reserve` print with no N: the header's numbers as the last refresh read them. */
+function knobsText(q: QueueView): string {
+  const cloud = q.cloud === undefined ? '' : `, ${q.cloud.slots === undefined ? '' : `cloud_slots ${q.cloud.slots}, `}in the cloud ${q.cloud.running.length}`
+  return `batch_size ${q.window}, reserve_slots ${q.reserve ?? 0} (running ${q.running.length})${cloud}`
+}
+
+type Knob = 'window' | 'reserve' | 'cloud'
+
 /**
- * Sets the window (`batch_size`) or the reserve (`reserve_slots`) of the queue the pane shows through this engine's own
- * `wf-queue`. A grown window, or a reserve raise that makes a line admissible, can wake the dispatcher agent or message
+ * Sets the window (`batch_size`), the reserve (`reserve_slots`) or the cloud window (`cloud_slots`, only where the header
+ * has it: its write wakes nobody) of the queue the pane shows through this engine's own `wf-queue`. A grown window, or a reserve raise that makes a line admissible, can wake the dispatcher agent or message
  * the main conversation that owns the session. Returns the command's text and the toast of a button press: the toast is ONE short line, no newline, since
  * `$.ui.toast` shows a single clipped line and draws a `\n` as `�`; its reason stays in the queue header.
  */
-async function setKnob($: any, knob: 'window' | 'reserve', n: number, why: string): Promise<{ text: string; toast: string }> {
+async function setKnob($: any, knob: Knob, n: number, why: string): Promise<{ text: string; toast: string }> {
   const both = (line: string): { text: string; toast: string } => ({ text: line, toast: toastLine(line) })
   const q = await queueNow($)
   if (!q) return both('No work queue in this session.')
   const cli = await queueCli($)
   if (!cli) return both("This engine's wf-queue is not found (no plugin root): run wf-queue by hand.")
-  const was = knob === 'window' ? q.window : (q.reserve ?? 0)
+  const was = knob === 'window' ? q.window : knob === 'cloud' ? (q.cloud?.slots ?? 0) : (q.reserve ?? 0)
   const grew = n > was
-  const label = knob === 'window' ? 'window' : 'reserve'
+  const key = knob === 'window' ? 'batch_size' : knob === 'cloud' ? 'cloud_slots' : 'reserve_slots'
   const argv = [cli, q.file, ...(knob === 'window'
-    ? ['--batch-size', String(n), '--reason', why]
-    : ['--header-set', `reserve_slots=${n}`]), '--defer-wake', '--conversation', await $.session.id()]
+    ? ['--batch-size', String(n), '--reason', why, '--defer-wake', '--conversation', await $.session.id()]
+    : knob === 'cloud' ? ['--header-set', `${key}=${n}`]
+    : ['--header-set', `${key}=${n}`, '--defer-wake', '--conversation', await $.session.id()])]
   const res = await $.process.run(argv, { timeoutMs: 20000 }).catch((err: unknown) => ({ exitCode: -1, stdout: '', stderr: String(err) }))
   if (res.exitCode !== 0) {
     const why1 = String(res.stderr || res.stdout).trim().split('\n')[0] ?? 'wf-queue failed'
-    return { text: `${knob === 'window' ? 'batch_size' : 'reserve_slots'} not changed: ${why1}`, toast: toastLine(`not changed: ${why1}`) }
+    return { text: `${key} not changed: ${why1}`, toast: toastLine(`not changed: ${why1}`) }
   }
   // the number shows at once, so the next press (run after this one: see `windowChange`) steps from it
-  await update($, snap, cur => (cur?.queue ? { ...cur, queue: knob === 'window' ? { ...cur.queue, window: n } : withReserve(cur.queue, n) } : cur))
+  await update($, snap, cur => (cur?.queue ? { ...cur, queue: withKnob(cur.queue, knob, n) } : cur))
   const head = String(res.stdout).trim().split('\n')[0] ?? ''
-  const moved = `${label} ${was} → ${n}`
+  const moved = `${knob} ${was} → ${n}`
+  // the cloud window starts nothing here, so there is no dispatcher to wake: only a fill that failed is worth a line
+  if (knob === 'cloud') {
+    const note = String(res.stdout).split('\n').find(line => line.startsWith('note: the cloud window was not filled'))
+    return note ? { text: `${head}\n${note}`, toast: toastLine(`${moved} · not filled`) } : { text: head, toast: moved }
+  }
+  const label = knob
   const pending = String(res.stdout).includes('note: dispatcher wake pending.')
   if (!grew && !pending) return { text: head, toast: moved }
   let woken = 0
@@ -1826,7 +1847,11 @@ async function recoverWindowWake($: any): Promise<string> {
   return 'No unowned dispatcher-start request is pending.'
 }
 
-/** Sets or prints a window or reserve. `/wf-window recover` takes ownership of an older start request. */
+/**
+ * Sets or prints a window or reserve. `/wf-window recover` takes ownership of an older start request. `/wf-window cloud [N]`
+ * is the cloud window's, read only for a queue whose header has `cloud_slots`: anywhere else `cloud` is a bad N, and no
+ * hint or description names it.
+ */
 async function knobCommand($: any, knob: 'window' | 'reserve', args: string): Promise<{ text: string; isTextDisplayOnly: true }> {
   const name = knob === 'window' ? '/wf-window' : '/wf-reserve'
   if (knob === 'window' && args.trim() === 'recover') {
@@ -1835,6 +1860,15 @@ async function knobCommand($: any, knob: 'window' | 'reserve', args: string): Pr
   if (args.trim() === '') {
     const q = await queueNow($)
     return { text: q ? knobsText(q) : 'No work queue in this session.', isTextDisplayOnly: true }
+  }
+  const cloudArg = knob === 'window' ? /^cloud(?:\s+(.*))?$/.exec(args.trim()) : null
+  const cloud = cloudArg ? (await queueNow($))?.cloud : undefined
+  if (cloudArg && cloud?.slots !== undefined) {
+    const value = cloudArg[1] ?? ''
+    if (value === '') return { text: `cloud_slots ${cloud.slots} (in the cloud ${cloud.running.length})`, isTextDisplayOnly: true }
+    const slots = countOf(value)
+    if (slots === undefined) return { text: `${name} cloud N: N is a whole number ≥ 0, not "${value}".`, isTextDisplayOnly: true }
+    return { text: (await windowChange(() => setKnob($, 'cloud', slots, `owner, ${name}`))).text, isTextDisplayOnly: true }
   }
   const n = countOf(args)
   if (n === undefined) return { text: `${name} N: N is a whole number ≥ 0, not "${args.trim()}".`, isTextDisplayOnly: true }
@@ -1850,14 +1884,15 @@ function windowChange<T>(change: () => Promise<T>): Promise<T> {
   return next
 }
 
-/** A press on the Running row's `−` / `+`: one step off the window the last press or refresh left; a step below 0 does nothing. The answer is a toast. The reserve has no button. */
-function knobPress($: any, delta: number): Promise<void> {
+/** A press on the Running or Cloud row's `−` / `+`: one step off the number the last press or refresh left; a step below 0 does nothing. The answer is a toast. The reserve has no button. */
+function knobPress($: any, knob: 'window' | 'cloud', delta: number): Promise<void> {
   const step = async (): Promise<void> => {
     const q = await queueNow($)
-    if (!q) return
-    const n = stepped(q.window, delta)
+    const current = knob === 'window' ? q?.window : q?.cloud?.slots
+    if (current === undefined) return
+    const n = stepped(current, delta)
     if (n === undefined) return
-    $.ui.toast((await setKnob($, 'window', n, 'owner, plan pane')).toast)
+    $.ui.toast((await setKnob($, knob, n, 'owner, plan pane')).toast)
   }
   return windowChange(step)
 }
@@ -2181,6 +2216,7 @@ export const register: Register = on => {
     const seen = await read($, agentsSeen)
     const known =
       (s?.queue?.running.some(l => l.id === id) ?? false) ||
+      (s?.queue?.cloud?.running.some(l => l.id === id) ?? false) ||
       (s?.lands.some(l => l.slice === id) ?? false) ||
       Object.values(seen).some(a => a.label === id)
     if (!known) return next(e)
@@ -2273,7 +2309,8 @@ function act($: any, a: PaneAction): Promise<unknown> {
     case 'pane':
       return togglePane($)
     case 'window':
-      return knobPress($, a.delta)
+    case 'cloud':
+      return knobPress($, a.kind, a.delta)
     case 'budget':
       return budgetPress($, a.delta)
   }

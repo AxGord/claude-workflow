@@ -632,11 +632,17 @@ document.addEventListener('click', async ev => {
 function renderPlan(q) {
   const by = f => q.lines.filter(f);
   // `3 / 3+1`: left what runs (window and reserve together), right what is allowed (window+reserve); warning colour when more run than that
-  const runN = by(l => l.status === 'running').length;
+  // the opt-in cloud window: only a queue whose header has `cloud_slots`, or one the cloud still holds a line of, draws any of it
+  const inCloud = by(l => l.status === 'running' && l.window === 'cloud');
+  const here = by(l => l.status === 'running' && l.window !== 'cloud');
+  const hasCloud = q.cloudSlots !== undefined || inCloud.length > 0;
+  const cloudText = `Cloud ${inCloud.length}${q.cloudSlots === undefined ? '' : ' / ' + q.cloudSlots}`;
+  const cloudOver = q.cloudSlots !== undefined && inCloud.length > q.cloudSlots;
+  const runN = here.length;
   const resN = q.reserveSlots > 0 ? q.reserveSlots : 0;
   const runText = `▶ ${runN} / ${q.batchSize}${resN > 0 ? '+' + resN : ''}`;
   const runOver = runN > q.batchSize + resN;
-  let h = `<div class="id mono">${escapeHtml(q.file)} — batch_size ${q.batchSize} · <span${runOver ? ' class="run-over"' : ''}>${runText}</span></div>`;
+  let h = `<div class="id mono">${escapeHtml(q.file)} — batch_size ${q.batchSize} · <span${runOver ? ' class="run-over"' : ''}>${runText}</span>${hasCloud ? ` · <span${cloudOver ? ' class="run-over"' : ''}>${cloudText}</span>` : ''}</div>`;
   // A done task is "today" when its last note (the land's) is dated today.
   const d = new Date();
   const today = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
@@ -649,7 +655,7 @@ function renderPlan(q) {
     h += ui.label(`${title} (${lines.length})`, true);
     for (const l of lines) h += planRow(l, extra(l), stateCls);
   };
-  group('Running', by(l => l.status === 'running'), l => {
+  group('Running', here, l => {
     const s = planSession(l.id);
     if (!s) return 'no session';
     const f = s.stack[s.active_frame];
@@ -657,6 +663,11 @@ function renderPlan(q) {
     const at = entered.length ? entered[entered.length - 1].at : s.started_at;
     return `<a href="/session/${encodeURIComponent(s.session_id)}">${escapeHtml(f.workflow + ' @ ' + f.current_state)}</a> · ${timeIn(at)}${s.codexWait ? `<br>${escapeHtml(s.codexWait)}` : ''}`;
   }, 'st-run');
+  // no session of this machine runs a cloud line: `in the cloud` stands where the step inside its cloud task goes
+  if (hasCloud) {
+    h += ui.label(cloudText, true);
+    for (const l of inCloud) h += planRow(l, 'in the cloud', 'st-run');
+  }
   // the lines that wait for the owner, the oldest wait first: they hold no slot, and an answered one resumes before Next
   const awaiting = by(l => l.status === 'awaiting' && l.humanWait).sort((a, b) => a.humanWait.since.localeCompare(b.humanWait.since));
   if (awaiting.length > 0) {

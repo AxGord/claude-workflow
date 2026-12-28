@@ -217,6 +217,7 @@ Opt-in, per queue. The header key `cloud_slots: N` opens a second window for lin
 - Set it as any header key: `queue_header` with `cloud_slots`, or `wf-queue --header-set cloud_slots=N`. `0` pauses it: no new line goes to the cloud, the lines there stay. `null` / an empty value removes it.
 - The windows count apart. A cloud line takes no slot of `batch_size` or `reserve_slots`, and the other way round. `batch_size: 0` leaves the cloud window open.
 - The pick only marks a line: `running` with `window: cloud`. It starts no cloud session. Something else has to start one for each such line, so do not set the key before you have that.
+- With the key, the plan pane, its status band and the dashboard show a `Cloud 2 / 3` group beside Running ([Dashboard](dashboard.md), § Plan pane). The pane's `−` / `+` and `/wf-window cloud [N]` set the key.
 
 Which lines may go is declared, never guessed. The project's `.claude/workflows/settings.yaml` names the default:
 

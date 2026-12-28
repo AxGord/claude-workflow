@@ -97,6 +97,8 @@ let noticeAnswer: unknown = { isSent: true, channel: 'client' }
 const noticeRecords = new Set<string>()
 /** Command names `command.register` refuses (a built-in holds them). */
 const takenNames = new Set<string>()
+/** Every command the pane registered: name, description and argument hint, all the owner sees of it before running it. */
+const registered: string[] = []
 
 function mockWakeTurns($: any, on: any, conversation = () => SID): void {
   appendWakePrompt = (door, text) => $.session.append({
@@ -254,8 +256,10 @@ function engine(on: any, withQueue: boolean | 'recorded', landed?: { git: string
   })
   if (!ticking) on('clock.every', () => ({ value: undefined }))
   on('ui.status', () => ({ value: undefined }))
-  on('command.register', (_: unknown, e: { name: string }) => {
+  registered.splice(0)
+  on('command.register', (_: unknown, e: { name: string; description?: string; argumentHint?: string }) => {
     if (takenNames.has(e.name)) throw new Error(`"/${e.name}" refused: it is the built-in /${e.name}`)
+    registered.push(`${e.name} ${e.description ?? ''} ${e.argumentHint ?? ''}`)
     return { value: { command: e.name } }
   })
   on('ui.panes', () => ({ value: panes.map(id => ({ id })) }))
@@ -3520,4 +3524,94 @@ test('an answer naming no build is said to come from an old engine, the port\'s 
   portListener = true
   await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
   expect(await oldEngineNotices($)).toEqual([expect.stringMatching(/pid 58844, since 05\.11 20:12\)/)])
+})
+
+// ENG-CLOUD-WINDOW-PANE: the cloud window of `cloud_slots:` is a group of its own, and no trace of it exists without the key
+const runningRow = API_QUEUE.lines.find(l => l.id === 'RUN-1')!
+const inCloud = (id: string) => ({ ...runningRow, id, afterIds: [], window: 'cloud' })
+const cloudQueue = (cloudSlots: number | undefined, ids: string[]) => ({
+  ...API_QUEUE,
+  ...(cloudSlots === undefined ? {} : { cloudSlots }),
+  lines: [...API_QUEUE.lines, ...ids.map(inCloud)],
+})
+const snapshotOf = (api: Parameters<typeof queueView>[1]) =>
+  ({ at: 0, sessions: [{ id: 'S', parent: '', workflow: 'batch', state: 'dispatch', tag: '', since: 0 }], queue: queueView(API_QUEUE.file, api), lands: [], recent: 0, days: {}, error: '' }) as unknown as Snapshot
+const planOf = (snapshot: Snapshot) => paneTree({ snapshot, tab: 'plan', expanded: '', folded: [], now: 0, columns: 100, rows: 40, poolCounts: null, pool: null })
+const buttonKeys = (n: PaneNode) => elements(n).flatMap(e => (e.el === 'button' ? [e.key] : []))
+const wfRunsNow = () => ran.map(r => JSON.parse(r) as { argv: string[] }).filter(r => r.argv[0] === WF_QUEUE).map(r => r.argv.slice(1))
+
+test('a queue with no cloud_slots draws no cloud group, button or word in the pane and the band', () => {
+  const snapshot = snapshotOf(API_QUEUE)
+  expect(snapshot.queue!.cloud).toBeUndefined()
+  for (const tree of [planOf(snapshot), statusBandTree(snapshot)!]) {
+    expect(nodeText(tree)).not.toMatch(/cloud/i)
+    expect(buttonKeys(tree).filter(k => k.includes('cloud'))).toEqual([])
+  }
+})
+
+test('the Cloud group counts its own lines beside Running, which leaves them out; the band does the same', () => {
+  const snapshot = snapshotOf(cloudQueue(3, ['CLOUD-1', 'CLOUD-2']))
+  expect(snapshot.queue!.running.map(l => l.id)).toEqual(['RUN-1'])
+  expect(snapshot.queue!.cloud!.running.map(l => l.id)).toEqual(['CLOUD-1', 'CLOUD-2'])
+  const tree = planOf(snapshot)
+  const text = nodeText(tree)
+  expect(text).toContain('▶ Running 1 / 2')
+  expect(text).toContain('Cloud 2 / 3')
+  expect(text.indexOf('CLOUD-1')).toBeGreaterThan(text.indexOf('Cloud 2 / 3'))
+  expect(text).toMatch(/CLOUD-1 {2}in the cloud/)
+  expect(buttonKeys(tree)).toEqual(expect.arrayContaining(['fold-cloud', 'cloud-dec', 'cloud-inc']))
+  expect(nodeText(statusBandTree(snapshot)!)).toContain('▶ 1 / 2 · Cloud 2 / 3 · ')
+})
+
+test('a paused cloud window draws its zero; a line still held once the key is gone is counted with no limit and no button', () => {
+  expect(nodeText(planOf(snapshotOf(cloudQueue(0, []))))).toContain('Cloud 0 / 0')
+  const held = planOf(snapshotOf(cloudQueue(undefined, ['CLOUD-1'])))
+  expect(nodeText(held)).toContain('▶ Running 1 / 2')
+  expect(nodeText(held)).toContain('▾ Cloud 1')
+  expect(nodeText(held)).not.toContain('Cloud 1 /')
+  expect(buttonKeys(held)).not.toContain('cloud-inc')
+})
+
+test('with cloud_slots the Cloud buttons and /wf-window cloud set the key through wf-queue', async ($, on) => {
+  engine(on, true)
+  const answer = (slots: number) => ({ status: 200, text: JSON.stringify(cloudQueue(slots, ['CLOUD-1'])) })
+  queueReply = answer(3)
+  // the queue the pane re-reads holds what the write before it left
+  wfQueue = argv => {
+    const to = Number(argv.at(-1)!.split('=')[1])
+    queueReply = answer(to)
+    return { exitCode: 0, stdout: `cloud_slots → ${to}\n`, stderr: '' }
+  }
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  expect((await $.command.run({ command: 'wf-window', args: '' })).text).toBe('batch_size 2, reserve_slots 0 (running 1), cloud_slots 3, in the cloud 1')
+  expect((await $.command.run({ command: 'wf-window', args: 'cloud' })).text).toBe('cloud_slots 3 (in the cloud 1)')
+  expect((await $.command.run({ command: 'wf-window', args: 'cloud x' })).text).toContain('cloud N: N is a whole number ≥ 0')
+  expect(wfRunsNow()).toEqual([])
+  const set = await $.command.run({ command: 'wf-window', args: 'cloud 5' })
+  expect(set.text).toBe('cloud_slots → 5')
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'cloud-inc' })
+  await ui.press({ key: 'cloud-dec' })
+  await ui.unmount()
+  expect(wfRunsNow().map(a => a.slice(1))).toEqual([['--header-set', 'cloud_slots=5'], ['--header-set', 'cloud_slots=6'], ['--header-set', 'cloud_slots=5']])
+  expect(toasts).toEqual(['cloud 5 → 6', 'cloud 6 → 5'])
+  expect(sent).toEqual([])
+})
+
+test('a cloud_slots write whose fill failed says so', async ($, on) => {
+  engine(on, true)
+  queueReply = { status: 200, text: JSON.stringify(cloudQueue(1, [])) }
+  wfQueue = () => ({ exitCode: 0, stdout: 'cloud_slots 1 → 2\nnote: the cloud window was not filled: locked; the next pick fills it\n', stderr: '' })
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  expect((await $.command.run({ command: 'wf-window', args: 'cloud 2' })).text).toContain('the cloud window was not filled: locked')
+})
+
+test('without cloud_slots `/wf-window cloud N` is the ordinary bad N, runs nothing, and no hint or description names the cloud', async ($, on) => {
+  engine(on, true)
+  wfQueue = () => ({ exitCode: 0, stdout: 'ok\n', stderr: '' })
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  expect((await $.command.run({ command: 'wf-window', args: 'cloud 3' })).text).toBe('/wf-window N: N is a whole number ≥ 0, not "cloud 3".')
+  expect((await $.command.run({ command: 'wf-window', args: '' })).text).toBe('batch_size 2, reserve_slots 0 (running 1)')
+  expect(wfRunsNow()).toEqual([])
+  expect(registered.join(' ')).not.toMatch(/cloud/i)
 })

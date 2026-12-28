@@ -25,6 +25,10 @@ session moves, gains a driver, or is suspended.
   - `▶ Running 3 / 3+1`: each line's pipeline state and time in it.
     - With the [silent-agent watch](action-states.md#a-silent-agent-—-ping-first-then-the-parent) on, `· agent 3m` follows: the time since its agent's last sign of life, sleep left out. Past the ping limit it reads `⚠ agent quiet 25m`, warning-coloured.
     - Left of the slash every running line, right of it what is allowed: the window, plus the header's `reserve_slots` (`3 / 3` without one). A left number above the right's sum, after a window cut, is warning-coloured. The tab label, the status band and the dashboard's Plan header read the same.
+  - `▸ Cloud 2 / 3`, only for a queue whose header has `cloud_slots` ([Queue](queue.md), § Cloud window). Without the key the pane, the band and the dashboard have no row, zero or button for it.
+    - It lists the lines the cloud window holds, `in the cloud` each. Running and its count leave them out.
+    - Its `−` / `+` step `cloud_slots` through `wf-queue`; `/wf-window cloud [N]` prints or sets it. Nothing is woken.
+    - A count above `cloud_slots` is warning-coloured. Lines still held after the key is removed draw as `Cloud 1`, with no buttons.
   - `⏸ Awaiting you (n)`, only while lines wait for their owner (status `awaiting`, § Human waits of [Queue](queue.md#human-waits)), the oldest wait first. Per line: its id, how long it has waited, the question, and each link or file to show. A line the owner already answered (`answered`) is no longer awaited from them: it leaves this section and its count, and Next lists it. These lines hold no slot: they are not in Running.
     - Each row folds on its own: its header line carries `▾` / `▸`, and folded the row is that one line (bar, kind, id, state), with no question or link.
     - A row starts open. A row the person folded keeps that across refreshes; its fold key (`await-<id>`) leaves when the line stops waiting for them, the answer included.
@@ -510,7 +514,7 @@ With the plan pane closed, the Claude Code mod draws a band above the prompt (`h
 The picture is the band drawn from a recorded session by the code the mod uses, `statusBandTree` of `hooks/pane-view.ts`; drag the slider to another moment.
 
 - The root session of this Claude Code instance, as `workflow:state`: `◆` in bold once it has children, else `⚙` (bright while an agent or an engine step works in it, plain while it waits), and the other sessions' count in parentheses: `◆ slice-dispatch:collect (5)`.
-- The queue, when there is one: `▶` running / allowed (`3 / 3+1` with `reserve_slots`), `⏭` ready, `✓` rows of the Done tree, lands and reports, of the last 24 hours.
+- The queue, when there is one: `▶` running / allowed (`3 / 3+1` with `reserve_slots`), `Cloud 2 / 3` only with `cloud_slots`, `⏭` ready, `✓` rows of the Done tree, lands and reports, of the last 24 hours.
 - `[plan]` (key `p`) opens the pane.
 - With an agent's transcript in view, the band shows that agent's workflow session and the deepest state under it instead.
 

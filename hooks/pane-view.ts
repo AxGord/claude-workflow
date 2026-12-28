@@ -55,6 +55,7 @@ export type PaneAction =
   | { readonly kind: 'expand'; readonly id: string }
   | { readonly kind: 'pane' }
   | { readonly kind: 'window'; readonly delta: number }
+  | { readonly kind: 'cloud'; readonly delta: number }
   | { readonly kind: 'budget'; readonly delta: number }
 
 /** A text's look: a color (a `TONE` value, a theme key), dim, bold. */
@@ -106,6 +107,16 @@ export function runningOfWindow(q: { running: readonly unknown[]; window: number
 /** More lines run than the window and the reserve allow (a window cut under running lines): the count draws in the warning colour. */
 export function runningOverAllowed(q: { running: readonly unknown[]; window: number; reserve?: number }): boolean {
   return q.running.length > q.window + (q.reserve !== undefined && q.reserve > 0 ? q.reserve : 0)
+}
+
+/** `2 / 3`: the lines the cloud holds against `cloud_slots`; the count alone once the header lost the key. */
+export function runningOfCloud(c: { slots?: number; running: readonly unknown[] }): string {
+  return c.slots === undefined ? `${c.running.length}` : `${c.running.length} / ${c.slots}`
+}
+
+/** The cloud holds more lines than `cloud_slots` allows (the window cut under them). */
+export function cloudOverAllowed(c: { slots?: number; running: readonly unknown[] }): boolean {
+  return c.slots !== undefined && c.running.length > c.slots
 }
 
 /** A window (or reserve) one step off `current`; undefined for a step below 0 (a `−` at 0 does nothing). */
@@ -509,7 +520,7 @@ export function statusBandTree(s: Snapshot): PaneEl | null {
       `${main.workflow}:${main.state}`,
       others > 0 ? text({ color: TONE.info }, ` (${others})`) : null,
     ),
-    q ? text({}, text(runningOverAllowed(q) ? { color: TONE.warn } : { dimColor: true }, `▶ ${runningOfWindow(q)}`), text({ dimColor: true }, ` · ⏭ ${q.ready.length} · ✓ ${s.recent}`)) : null,
+    q ? text({}, text(runningOverAllowed(q) ? { color: TONE.warn } : { dimColor: true }, `▶ ${runningOfWindow(q)}`), q.cloud ? text(cloudOverAllowed(q.cloud) ? { color: TONE.warn } : { dimColor: true }, ` · Cloud ${runningOfCloud(q.cloud)}`) : null, text({ dimColor: true }, ` · ⏭ ${q.ready.length} · ✓ ${s.recent}`)) : null,
     button('band-plan', { kind: 'pane' }, [text({ color: TONE.info }, '[plan]')], 'p'),
   )
 }
@@ -764,6 +775,16 @@ export function paneTree(input: PaneInput): PaneNode {
       button('window-dec', { kind: 'window', delta: -1 }, [text({ dimColor: true }, '−')]),
       button('window-inc', { kind: 'window', delta: 1 }, [text({ dimColor: true }, '+')]),
     )
+  // the Cloud row, beside Running and only for a queue with the cloud window: its `−` / `+` step `cloud_slots`, which a header without the key has none of
+  const cloudHeader = (c: NonNullable<QueueView['cloud']>) =>
+    box(
+      { flexDirection: 'row', gap: 1 },
+      button('fold-cloud', { kind: 'fold', key: 'cloud' }, [text({ color: cloudOverAllowed(c) ? TONE.warn : TONE.ok, weight: 'bold' }, fitCells(`${isOpen('cloud') ? '▾' : '▸'} Cloud ${runningOfCloud(c)}`, columns - knobRoom))]),
+      c.slots === undefined ? null : button('cloud-dec', { kind: 'cloud', delta: -1 }, [text({ dimColor: true }, '−')]),
+      c.slots === undefined ? null : button('cloud-inc', { kind: 'cloud', delta: 1 }, [text({ dimColor: true }, '+')]),
+    )
+  // where a cloud line stands: no session of this machine runs it; the step inside its cloud task goes here once something reports it
+  const CLOUD_WHERE = 'in the cloud'
   // the `+N more` row that follows a capped list's first lines: a click lists the rest below it (▾) or caps the list again (▸), the fold kept across refreshes
   const moreRow = (key: string, label: string, indent = '') =>
     button('fold-' + key, { kind: 'fold', key }, [text({ dimColor: true }, fitCells(`${indent}${isOpen(key) ? '▾' : '▸'} ${label}`, columns))])
@@ -970,7 +991,10 @@ export function paneTree(input: PaneInput): PaneNode {
     const awaiting = awaitedOf(q.awaiting ?? [])
     const awaitRows = awaiting.length === 0 ? 0 : 1 + (isOpen('awaiting') ? awaiting.reduce((n, a) => n + (rowOpen(a) ? 2 + a.show.length : 1), 0) : 0)
     const waitRows = q.running.filter(l => codexWaitOf(l.id)).length
-    const spare = input.rows - 9 - q.running.length * (runTwo ? 2 : 1) - awaitRows - waitRows
+    const cloudLines = q.cloud?.running ?? []
+    const cloudTwo = !fitsOneLine(cloudLines.map(l => `  ${BAR_W} ${markOf(l.id)} ${l.id}  ${CLOUD_WHERE}`), columns)
+    const cloudRows = q.cloud === undefined ? 0 : 1 + (isOpen('cloud') ? Math.max(1, cloudLines.length * (cloudTwo ? 2 : 1)) : 0)
+    const spare = input.rows - 9 - q.running.length * (runTwo ? 2 : 1) - awaitRows - waitRows - cloudRows
     const showReady = Math.max(4, Math.min(10, Math.ceil(spare / (nextTwo ? 4 : 2))))
     // the groups drawn before `+N more`: at most `NEXT_PICKS`, whole groups while their rows (hung ones too) fit the cap, the first always
     let shownGroups = 0
@@ -1030,6 +1054,18 @@ export function paneTree(input: PaneInput): PaneNode {
             const codexWait = codexWaitOf(l.id)
             return codexWait ? col(row, text({ color: TONE.warn }, pad, codexWait)) : row
           })
+        : null,
+      q.cloud ? cloudHeader(q.cloud) : null,
+      q.cloud && isOpen('cloud') && cloudLines.length === 0 ? text({ dimColor: true }, '  nothing') : null,
+      q.cloud && isOpen('cloud')
+        ? cloudLines.map(l =>
+            !cloudTwo
+              ? text({}, '  ', level(l.difficulty), ' ', kindOf(l.id), ' ', l.id, '  ', text({ dimColor: true }, CLOUD_WHERE))
+              : col(
+                  text({}, '  ', level(l.difficulty), ' ', kindOf(l.id), ' ', fitCells(l.id, Math.max(1, columns - 10))),
+                  text({ dimColor: true }, '  ' + TAB, CLOUD_WHERE),
+                ),
+          )
         : null,
       awaiting.length > 0 ? header('awaiting', TONE.warn, `⏸ Awaiting you (${awaiting.length})`) : null,
       awaiting.length > 0 && isOpen('awaiting')

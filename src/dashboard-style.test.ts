@@ -1134,6 +1134,37 @@ describe("every view renders with the shared components", () => {
     expect(draw(3, undefined, 4)).toContain('<span class="run-over">▶ 4 / 3</span>');
   });
 
+  it("plan: the cloud window is a group of its own, and a queue without `cloud_slots` has no trace of it", () => {
+    const running = (id: string, window?: string) => ({
+      ...QUEUE.lines[0],
+      id,
+      status: "running",
+      ...(window === undefined ? {} : { window }),
+    });
+    const draw = (cloudSlots: number | undefined, lines: unknown[]) =>
+      loadPage().run(
+        `renderPlan(${JSON.stringify({
+          ...QUEUE,
+          batchSize: 2,
+          ...(cloudSlots === undefined ? {} : { cloudSlots }),
+          lines,
+        })})`,
+      ) as string;
+    const without = draw(undefined, [running("A")]);
+    expect(without).toContain("▶ 1 / 2");
+    expect(without).not.toMatch(/cloud/i);
+    const html = draw(3, [running("A"), running("C1", "cloud")]);
+    expect(html).toContain("▶ 1 / 2</span> · <span>Cloud 1 / 3</span>");
+    expect(html).toContain("Running (1)");
+    expect(html.slice(html.indexOf("Running (1)"), html.lastIndexOf("Cloud 1 / 3"))).not.toContain(
+      "C1",
+    );
+    expect(html.slice(html.lastIndexOf("Cloud 1 / 3"))).toContain("in the cloud");
+    expect(draw(0, [running("C1", "cloud")])).toContain(
+      '<span class="run-over">Cloud 1 / 0</span>',
+    );
+  });
+
   it("no view writes a colour literal or an inline colour", () => {
     for (const [view, html] of Object.entries(views)) {
       expect(literals(html), view).toEqual([]);

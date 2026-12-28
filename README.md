@@ -271,6 +271,10 @@ At `report`, a linked dispatcher uses its `refill: pick` route. One server claim
 refill. If the pick fails, the reply names the session, its new state and any retry.
 For an unlinked session, the reply names the session and next action for main.
 
+A queue with `cloud_slots:` (opt-in, [Queue](https://axgord.github.io/claude-workflow/queue)) has a
+second window for lines that run in cloud sessions: the plan pane, its band and the dashboard draw
+it as its own `Cloud` group, and `/wf-window cloud N` sets it. Without the key nothing shows.
+
 The plan pane commits a wider queue window before it runs a refill. Refresh recovers
 pending wakes. The pane checks for dispatcher progress after the host queues a wake.
 If the dispatcher stays idle for 30 seconds, the next refresh asks main to resume

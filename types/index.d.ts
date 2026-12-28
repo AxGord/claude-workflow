@@ -79,7 +79,10 @@ export type QueueView = {
   /** failed lines that ended within the last two days */
   failed: number
   pending: number
+  /** the running lines of this machine; those the cloud window holds are `cloud.running` */
   running: QueueLine[]
+  /** the opt-in cloud window: set only when the header has `cloud_slots:` (`slots`, 0 = paused) or the cloud still holds a line */
+  cloud?: { slots?: number; running: QueueLine[] }
   /** per running line the watch decides about: its agent's silence, and whether that is past the ping limit */
   signs?: Record<string, { silentMs: number; past: boolean }>
   /** the lines waiting for the owner's answer (`awaiting`), the oldest wait first */
