@@ -9,11 +9,12 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { delimiter, dirname, join, resolve } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Engine } from "./engine.js";
 import { Executor } from "./executor.js";
 import { Loader } from "./loader.js";
@@ -60,12 +61,51 @@ const FAKE_NPM = `#!/bin/sh
 if git -C "$FAKE/origin.git" rev-parse -q --verify refs/tags/v0.5.0 >/dev/null; then echo '["0.4.0","0.5.0"]'; else cat "$FAKE/npm.json"; fi
 `;
 
+// All a step may run besides the two fakes. No npm and no gh of the host: a step that misses a fake fails, it
+// does not reach the registry or GitHub.
+const TOOLS = [
+  "awk",
+  "cat",
+  "date",
+  "env",
+  "git",
+  "grep",
+  "mkdir",
+  "mv",
+  "ps",
+  "rm",
+  "sh",
+  "sleep",
+  "tail",
+  "tr",
+];
+
+function hostTool(name: string): string {
+  const found = (process.env["PATH"] ?? "")
+    .split(delimiter)
+    .map(dir => join(dir, name))
+    .find(path => existsSync(path));
+  if (!found) throw new Error(`no ${name} on PATH`);
+  return found;
+}
+
 let fake: string;
 let repo: string;
-let saved: NodeJS.ProcessEnv;
+let stderrs: string[];
 
+// Keeps every exec step's stderr: a step may go on past a tool the PATH above lacks.
+class RecordingExecutor extends Executor {
+  override async execute(...args: Parameters<Executor["execute"]>) {
+    const result = await super.execute(...args);
+    stderrs.push(result.stderr ?? "");
+    return result;
+  }
+}
+
+// `process.env` is changed key by key and every child gets it by name: replacing the object leaves node 24
+// giving a child without `env` the environment from before the replacement.
 function git(dir: string, ...args: string[]): string {
-  const r = spawnSync("git", ["-C", dir, ...args], { encoding: "utf8" });
+  const r = spawnSync("git", ["-C", dir, ...args], { env: process.env, encoding: "utf8" });
   if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`);
   return r.stdout.trim();
 }
@@ -84,12 +124,12 @@ const land = (line: string): void => {
 };
 
 beforeEach(() => {
-  saved = { ...process.env };
   // The fixture, the release commit and the merge all run `git commit`: a clean host (check:ci) has no identity.
   for (const who of ["AUTHOR", "COMMITTER"]) {
-    process.env[`GIT_${who}_NAME`] = "t";
-    process.env[`GIT_${who}_EMAIL`] = "t@example.com";
+    vi.stubEnv(`GIT_${who}_NAME`, "t");
+    vi.stubEnv(`GIT_${who}_EMAIL`, "t@example.com");
   }
+  stderrs = [];
   fake = mkdtempSync(join(tmpdir(), "wf-release-"));
   repo = join(fake, "work", "engine");
   const bin = join(fake, "bin");
@@ -101,6 +141,13 @@ beforeEach(() => {
     chmodSync(join(bin, name), 0o755);
   }
   writeFileSync(join(fake, "npm.json"), '["0.3.0","0.4.0"]');
+  const tools = join(fake, "tools");
+  mkdirSync(tools);
+  // Windows runs none of these tests, and makes no symlink without a privilege.
+  if (process.platform !== "win32") {
+    symlinkSync(process.execPath, join(tools, "node"));
+    for (const name of TOOLS) symlinkSync(hostTool(name), join(tools, name));
+  }
 
   const version = "0.4.0";
   const name = "claude-mcp-workflow";
@@ -134,17 +181,21 @@ beforeEach(() => {
   git(repo, "remote", "add", "origin", join(fake, "origin.git"));
   git(repo, "push", "-q", "origin", "master");
 
-  process.env["PATH"] = `${bin}:${process.env["PATH"] ?? ""}`;
-  process.env["FAKE"] = fake;
-  process.env["RELEASE_POLL"] = "0";
+  vi.stubEnv("PATH", `${bin}${delimiter}${tools}`);
+  vi.stubEnv("FAKE", fake);
+  vi.stubEnv("RELEASE_POLL", "0");
 });
 afterEach(() => {
-  process.env = saved;
+  vi.unstubAllEnvs();
   cleanupDir(fake);
 });
 
 const step = (...args: string[]) =>
-  spawnSync(process.execPath, ["scripts/release.mjs", ...args], { cwd: repo, encoding: "utf8" });
+  spawnSync(process.execPath, ["scripts/release.mjs", ...args], {
+    cwd: repo,
+    env: process.env,
+    encoding: "utf8",
+  });
 
 describe.skipIf(process.platform === "win32")("release.mjs preflight", () => {
   const refused = (version: string, saying: string): void => {
@@ -152,6 +203,16 @@ describe.skipIf(process.platform === "win32")("release.mjs preflight", () => {
     expect(r.status, r.stdout).toBe(1);
     expect(r.stderr).toContain(saying);
   };
+
+  it("leaves a step no npm and no gh once the fakes are gone", () => {
+    cleanupDir(join(fake, "bin"));
+    const r = spawnSync("sh", ["-c", "command -v npm; command -v gh"], {
+      env: process.env,
+      encoding: "utf8",
+    });
+    expect(r.error).toBeUndefined();
+    expect(r.stdout).toBe("");
+  });
 
   it("passes on a clean master equal to origin, printing its commit and the entries", () => {
     const entries = join(fake, "entries.md");
@@ -245,7 +306,7 @@ describe.skipIf(process.platform === "win32")("release.yaml", () => {
     const engine = new Engine(
       storage,
       loader,
-      new Executor(new Pool(join(fake, "pool")), join(fake, "exec")),
+      new RecordingExecutor(new Pool(join(fake, "pool")), join(fake, "exec")),
     );
     const { sessionId } = await engine.start("release", undefined, undefined, repo, undefined, {
       version: "0.5.0",
@@ -281,7 +342,7 @@ describe.skipIf(process.platform === "win32")("release.yaml", () => {
 
   it("waits for the user with nothing on master or origin, and `stop` takes the release commit back", async () => {
     const base = git(repo, "rev-parse", "HEAD");
-    process.env["WF_SMOKE_RECORD_DIR"] = join(fake, "records");
+    vi.stubEnv("WF_SMOKE_RECORD_DIR", join(fake, "records"));
     put(join(fake, "records", base), "PASS, 9 steps, 0 failed\n");
     const { at, answer } = await toTheWait();
     const commit = String(at().context["commit"]);
@@ -344,5 +405,8 @@ describe.skipIf(process.platform === "win32")("release.yaml", () => {
     const again = await begun();
     expect(again.at().state, JSON.stringify(again.at().context)).toBe("present");
     expect(git(repo, "rev-parse", "master")).toBe(onOrigin("master"));
+    // Every step ran by now; bash says `command not found`, dash `not found`.
+    expect(stderrs.length).toBeGreaterThan(10);
+    expect(stderrs.join("\n")).not.toMatch(/: (command )?not found$/mu);
   }, 120_000);
 });
