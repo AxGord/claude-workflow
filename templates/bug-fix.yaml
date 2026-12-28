@@ -1,7 +1,7 @@
 name: bug-fix
 description: "Standard bug fix workflow"
 initial: classify
-max_transitions: 50
+max_transitions: 60
 
 # `difficulty` (1..10; rubric: wf-yaml-authoring skill) is optional: set at start or at the plan state
 # (`think` / `diagnose`), the engine writes `model_<stage>` / `effort_<stage>` and the agent prompts
@@ -222,8 +222,8 @@ states:
 
   fix_single:
     sub_workflow: file-code
-    on_complete: review
-    on_fail: review
+    on_complete: lint_fix_probe
+    on_fail: lint_fix_probe
 
   load_skills_coupled:
     skills:
@@ -251,7 +251,7 @@ states:
 
       Then → transition `done`.
     transitions:
-      done: review
+      done: lint_fix_probe
 
   load_skills_delegate:
     skills:
@@ -321,7 +321,48 @@ states:
 
       Fix any issues found directly. Then → transition `done`.
     transitions:
-      done: review
+      done: lint_fix_probe
+
+  # As in `coding`: the linter's autofixes (.hx) land before the review reads and sizes the change.
+  lint_fix_probe:
+    type: exec
+    station: false
+    command: "sh \"$WF_PLUGIN_ROOT/scripts/lint-fix-changed.sh\" probe"
+    cwd: "{{context.cwd}}"
+    env:
+      REVIEW_BASE: "{{context.review_base}}"
+      ROOT_WORKFLOW: "{{root_workflow}}"
+    context_set:
+      lint_fix_note: "{{stdout}}"
+    cases:
+      "0": review
+      "10": lint_fix
+    default: review
+
+  lint_fix:
+    type: exec
+    command: "sh \"$WF_PLUGIN_ROOT/scripts/lint-fix-changed.sh\" run"
+    cwd: "{{context.cwd}}"
+    env:
+      REVIEW_BASE: "{{context.review_base}}"
+      ROOT_WORKFLOW: "{{root_workflow}}"
+    resource: { threads: 4, priority: 1 }
+    timeout: 1800000
+    context_set:
+      lint_fix_note: "{{stdout}}"
+    on_success: review
+    on_error: lint_fix_cut
+
+  lint_fix_cut:
+    type: exec
+    command: "sh \"$WF_PLUGIN_ROOT/scripts/lint-fix-changed.sh\" restore"
+    cwd: "{{context.cwd}}"
+    env:
+      ROOT_WORKFLOW: "{{root_workflow}}"
+    context_set:
+      lint_fix_note: "{{stdout}}"
+    on_success: review
+    on_error: review
 
   review:
     type: exec
@@ -426,6 +467,9 @@ states:
         (a new/untracked file: read it whole)
       - Review scope: `diff`
       - "Report one section per file + a batch-level cross-file section."
+      - The engine's autofix line, when non-empty: "{{context.lint_fix_note}}"
+        (its fixes are part of the diff; "did NOT run" = the linter's fixable
+        findings are still in the code)
 
       ALWAYS pass an explicit `model`: `sonnet` for linter-covered/routine
       batches, `opus` for macro-heavy / concurrency / engine-critical /
@@ -496,7 +540,7 @@ states:
 
       After fixing → transition `done` (returns to review for re-verification).
     transitions:
-      done: review
+      done: lint_fix_probe
 
   test:
     sub_workflow: testing

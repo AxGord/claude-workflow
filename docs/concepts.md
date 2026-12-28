@@ -69,6 +69,8 @@ Agent                       Engine                          Storage
 | `review-push` | Review uncommitted changes, then commit and push to GitHub |
 | `github-init` | Initialize git repo and create private GitHub repository |
 
+Before their review, `coding` and `bug-fix` apply the linter's autofixes (Haxe, `apq lint --fix --changed-since`) to the lines the change wrote. A run that fails or passes its 30 minute limit leaves the files as they were. Without `apq`, a lint config or a changed `.hx`, the step is skipped.
+
 Reflection loads the bundled `knowledge-placement` skill and routes each lesson by its one table, first row that fits: a tool or lint rule, a workflow, a skill, the project's instructions, a doc, a call of the user, and only then memory.
 
 Every end of the `entry` workflow but `init` passes through reflection (research, explore, a quick commit and a failed review-push included), and a `chat` turn where the user corrects you, makes a call or says "remember" takes its `lesson` transition into it. The start block says nothing of this.

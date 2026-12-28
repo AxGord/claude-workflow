@@ -54,6 +54,7 @@ states:
       ---
       {{context.lint_report}}
       ---
+      Autofix step before this review (empty = none ran): {{context.lint_fix_note}}
       1. Fix every error/warning finding now (respect `// noqa` and the findings
          the lint tool itself records as designed, in its baseline or
          suppression in the project's lint config — do not silence those);

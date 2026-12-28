@@ -1,7 +1,7 @@
 name: coding
 description: "Code writing workflow — from thinking to verified implementation"
 initial: load_skills
-max_transitions: 40
+max_transitions: 50
 
 # `difficulty` (1..10; rubric: wf-yaml-authoring skill) is optional: set at start or at the plan state
 # (`think` / `diagnose`), the engine writes `model_<stage>` / `effort_<stage>` and the agent prompts
@@ -94,8 +94,8 @@ states:
 
   write_single:
     sub_workflow: file-code
-    on_complete: review
-    on_fail: review
+    on_complete: lint_fix_probe
+    on_fail: lint_fix_probe
 
   write_multi:
     task: "Implement multi-file changes (self)"
@@ -128,7 +128,7 @@ states:
       Do NOT build or verify compilation here — testing workflow handles that.
       Just write code and transition `done`.
     transitions:
-      done: review
+      done: lint_fix_probe
 
   delegate:
     task: "Delegate coding to agents"
@@ -201,7 +201,56 @@ states:
       Fix any issues found directly.
       Then → transition `done`.
     transitions:
-      done: review
+      done: lint_fix_probe
+
+  # Every write ends here, ahead of `review`: the linter's autofixes (.hx, `apq lint --fix
+  # --changed-since`) land first, so the reviewers read the fixed code and the review is sized by
+  # it. The probe takes no lease and skips a sub-agent's run, no changed .hx, no apq, an apq
+  # without the flag and a project without a lint config. `lint_fix_note` is one line on what the
+  # step did, empty when it skipped.
+  lint_fix_probe:
+    type: exec
+    station: false
+    command: "sh \"$WF_PLUGIN_ROOT/scripts/lint-fix-changed.sh\" probe"
+    cwd: "{{context.cwd}}"
+    env:
+      REVIEW_BASE: "{{context.review_base}}"
+      ROOT_WORKFLOW: "{{root_workflow}}"
+    context_set:
+      lint_fix_note: "{{stdout}}"
+    cases:
+      "0": review
+      "10": lint_fix
+    default: review
+
+  # The compiler oracle reverts a fix that breaks the build, under the lease the review lint pass
+  # takes. A fix run typechecks before and after its writes, so the limit holds three builds of a
+  # project whose oracle needs ten minutes.
+  lint_fix:
+    type: exec
+    command: "sh \"$WF_PLUGIN_ROOT/scripts/lint-fix-changed.sh\" run"
+    cwd: "{{context.cwd}}"
+    env:
+      REVIEW_BASE: "{{context.review_base}}"
+      ROOT_WORKFLOW: "{{root_workflow}}"
+    resource: { threads: 4, priority: 1 }
+    timeout: 1800000
+    context_set:
+      lint_fix_note: "{{stdout}}"
+    on_success: review
+    on_error: lint_fix_cut
+
+  # The script exits 0 whatever apq does, so this is the cut or killed run: the files go back.
+  lint_fix_cut:
+    type: exec
+    command: "sh \"$WF_PLUGIN_ROOT/scripts/lint-fix-changed.sh\" restore"
+    cwd: "{{context.cwd}}"
+    env:
+      ROOT_WORKFLOW: "{{root_workflow}}"
+    context_set:
+      lint_fix_note: "{{stdout}}"
+    on_success: review
+    on_error: review
 
   review:
     type: exec
@@ -322,6 +371,9 @@ states:
         (a new/untracked file: read it whole)
       - Review scope: `diff` — review only the changed lines
       - "Report one section per file + a batch-level cross-file section."
+      - The engine's autofix line, when non-empty: "{{context.lint_fix_note}}"
+        (its fixes are part of the diff; "did NOT run" = the linter's fixable
+        findings are still in the code)
 
       ALWAYS pass an explicit `model` to the Agent tool: `sonnet` for
       linter-covered (.hx with apq) / routine batches, `opus` for
@@ -401,7 +453,7 @@ states:
 
       After fixing → transition `done` (returns to review for re-verification).
     transitions:
-      done: review
+      done: lint_fix_probe
 
   verify:
     sub_workflow: testing
