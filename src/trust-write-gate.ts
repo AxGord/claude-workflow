@@ -202,7 +202,7 @@ function mentions<P>(
  * A redirect glued to a word is read as one; a quote the splitter removed cannot be told apart, which
  * only matters when the text after the `>` is a guarded path.
  */
-function splitRedirects(values: readonly string[]): { words: string[]; targets: string[] } {
+export function splitRedirects(values: readonly string[]): { words: string[]; targets: string[] } {
   const words: string[] = [];
   const targets: string[] = [];
   for (let i = 0; i < values.length; i++) {
@@ -317,7 +317,7 @@ function segmentPlace<P>(
 }
 
 /** The heredoc bodies of a command, and the command without them (`cat <<EOF > f` → `cat  > f`). */
-function stripHeredocs(command: string): { plain: string; bodies: string[] } {
+export function stripHeredocs(command: string): { plain: string; bodies: string[] } {
   if (!command.includes("<<")) return { plain: command, bodies: [] };
   const lines = command.split("\n");
   const out: string[] = [];

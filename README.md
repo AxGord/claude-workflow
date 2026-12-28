@@ -42,6 +42,10 @@ A missing registered hook script passes quietly; refresh the installed plugin an
 Claude Code to restore the gate, including for a same-version cache. See
 [getting started](docs/getting-started.md).
 
+A `sed` script Claude Code does not take for read-only (`sed -n '420,$p'`) on a file of a
+`.claude` folder is refused with what runs instead, so an agent never waits on the
+"sensitive file" question. See [`sed` on a `.claude` file](docs/getting-started.md#sed-on-a-claude-file).
+
 ## Why
 
 - **Agents lose their step.** A long task drifts, a context is compacted, Claude Code restarts. The engine

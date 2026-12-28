@@ -203,7 +203,19 @@ export interface Word {
   readonly value: string;
   readonly start: number;
   readonly end: number;
+  /** The parts the shell would expand (unquoted or in double quotes); absent when it has none. */
+  readonly expansions?: readonly Expansion[];
 }
+
+/** A `$NAME`, `${NAME}`, `$(…)` or backtick span of a word's `value`; `name` only for a plain variable. */
+export interface Expansion {
+  readonly start: number;
+  readonly end: number;
+  readonly name?: string;
+}
+
+/** `$NAME`, `${…}` or a special parameter at `lastIndex`; `$(` is read by `skipSubstitution`. */
+const VARIABLE = /\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\}|\{[^}\s;|&()]*\}|[0-9@*#?$!-])/y;
 
 export interface Segment {
   readonly words: readonly Word[];
@@ -223,13 +235,35 @@ export function splitSegments(command: string): Segment[] | undefined {
   let words: Word[] = [];
   let value = "";
   let start = -1;
+  let expansions: Expansion[] = [];
   const endWord = (end: number): void => {
-    if (start >= 0) words.push({ value, start, end });
+    if (start >= 0)
+      words.push({ value, start, end, ...(expansions.length > 0 ? { expansions } : {}) });
     value = "";
     start = -1;
+    expansions = [];
   };
   const begin = (i: number): void => {
     if (start < 0) start = i;
+  };
+  // The span a substitution of `text` takes when it is appended to `value` next. `$((…))` is
+  // arithmetic, left in the word as written text.
+  const substitution = (text: string): void => {
+    if (!text.startsWith("$((")) {
+      expansions.push({ start: value.length, end: value.length + text.length });
+    }
+  };
+  /** Records the variable at `at`, whose `$` is appended to `value` next. */
+  const variable = (at: number): void => {
+    VARIABLE.lastIndex = at;
+    const m = VARIABLE.exec(command);
+    if (!m) return;
+    const name = m[1] ?? m[2];
+    expansions.push({
+      start: value.length,
+      end: value.length + m[0].length,
+      ...(name !== undefined ? { name } : {}),
+    });
   };
   let i = 0;
   const n = command.length;
@@ -274,14 +308,19 @@ export function splitSegments(command: string): Segment[] | undefined {
         } else if (command[j] === "$" && command[j + 1] === "(") {
           const close = skipSubstitution(command, j);
           if (close < 0) return undefined;
+          substitution(command.slice(j, close));
           value += command.slice(j, close);
           j = close - 1;
         } else if (command[j] === "`") {
           const close = skipBackticks(command, j);
           if (close < 0) return undefined;
+          substitution(command.slice(j, close));
           value += command.slice(j, close);
           j = close - 1;
-        } else value += command[j];
+        } else {
+          if (command[j] === "$") variable(j);
+          value += command[j];
+        }
       }
       if (j >= n) return undefined;
       i = j + 1;
@@ -291,6 +330,7 @@ export function splitSegments(command: string): Segment[] | undefined {
       const close = skipSubstitution(command, i);
       if (close < 0) return undefined;
       begin(i);
+      substitution(command.slice(i, close));
       value += command.slice(i, close);
       i = close;
       continue;
@@ -299,6 +339,7 @@ export function splitSegments(command: string): Segment[] | undefined {
       const close = skipBackticks(command, i);
       if (close < 0) return undefined;
       begin(i);
+      substitution(command.slice(i, close));
       value += command.slice(i, close);
       i = close;
       continue;
@@ -318,6 +359,7 @@ export function splitSegments(command: string): Segment[] | undefined {
       continue;
     }
     begin(i);
+    if (c === "$") variable(i);
     value += c;
     i++;
   }

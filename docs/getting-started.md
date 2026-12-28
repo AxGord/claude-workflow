@@ -475,6 +475,16 @@ For example, apq owns the Haxe read policy. In a Haxe project it can refuse `gre
 
 Restart Claude Code to load the renamed hook.
 
+### `sed` on a `.claude` file
+
+Claude Code takes a `sed` script for read-only only with `-n` and line prints (`p`, `3p`, `1,5p`, joined by `;`), or when it is empty. Any other script on a file of a `.claude` folder asks the user to edit a sensitive file, and no allow rule helps. An agent reading its own saved output met that.
+
+`hooks/sed-gate.mjs` denies such a Bash call, from a sub-agent or the main conversation, and names what runs: the Read tool, `tail -n +N`, `sed -n 'N,Mp'`, Grep, or `sed` with the file on stdin. It never allows anything.
+
+It follows symlinks, `cd`, `~`, `$HOME` and variables assigned in the same command. It leaves alone a file or a whole script that only the run can tell, `.claude/worktrees/`, `sed -i` and a redirect into a `.claude` file: a real edit keeps its question.
+
+A new hook needs a Claude Code restart.
+
 ## Heavy commands share one thread pool
 
 Builds and test suites from every session on the machine go through one thread pool, so several agents working at once queue for threads instead of choking the machine:

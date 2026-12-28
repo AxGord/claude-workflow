@@ -112,6 +112,14 @@ What does get past it:
   the store and `~/.claude-*/skills/**`. The base `~/.claude/skills/...`
   spelling still contains `.claude`, so the base account keeps prompting.
 
+**A read can raise it too.** A `sed` file operand is an edit target unless the
+script is read-only to Claude Code: `-n` with `p`, `3p`, `1,5p` joined by `;`,
+or an empty script (flags `-n -E -r -z` and their long forms). `$p`, `420,$p`,
+`/re/p`, `-e`, `s///`, a `q` or `d` all prompt on a `.claude` file, also from
+`~/.claude/projects/...` where long outputs are saved. `tail -n +N`, the Read
+tool, `awk` and `sed ... < file` do not (seen on 2.1.358). `.claude/worktrees/`
+is exempt. The `workflow` plugin's PreToolUse hook refuses such a `sed`.
+
 ## Permission Path Syntax (Critical)
 
 **Single vs Double Slash**:
