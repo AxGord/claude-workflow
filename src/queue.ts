@@ -2403,6 +2403,8 @@ export interface QueueLineView {
   readonly paused: boolean;
   /** `cloud` on a running line the cloud window holds; absent on every other line. */
   readonly window?: typeof CLOUD_WINDOW;
+  /** With `window`: when its cloud session was asked for, which names the run (`cloud-status.ts`). */
+  readonly cloudStarted?: string;
   /** With `window`: the link of the cloud session that runs the line. */
   readonly cloudSession?: string;
   /** With `window`: why no cloud session is started for the line yet, or why a late one's result cannot be read. */
@@ -2595,6 +2597,7 @@ function queueView(queue: Queue): {
       ...(inCloudWindow(l)
         ? {
             window: CLOUD_WINDOW,
+            ...(l.meta.cloud_started !== undefined ? { cloudStarted: l.meta.cloud_started } : {}),
             // the one check of the link: the pane and the dashboard draw what stands here
             ...(CLOUD_SESSION_LINK.test(l.meta.cloud_session ?? "")
               ? { cloudSession: l.meta.cloud_session }

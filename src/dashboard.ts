@@ -16,7 +16,9 @@ import { measureSpend, subtreeOf } from "./spend.js";
 import { buildCost } from "./calibration.js";
 import { buildTimeline, localDay } from "./timeline.js";
 import { describeQueue, readQueue, QueueError } from "./queue.js";
+import { withCloudSteps } from "./cloud-status.js";
 import { recordHumanAnswer, type RecordedAnswer } from "./human-wait.js";
+import { stateDir } from "./workflow-dirs.js";
 import type { AgentSign } from "./engine.js";
 import { isOlderBuild, parseEngineBuild, thisEngine, type EngineBuild } from "./engine-build.js";
 
@@ -63,6 +65,7 @@ export function buildApp(
     text,
   ) => recordHumanAnswer(storage, id, route, text, "dashboard"),
   signs: (queueFile: string) => Record<string, AgentSign> = () => ({}),
+  stateDirectory: string = stateDir(),
 ): express.Express {
   const app = express();
   app.use(express.json());
@@ -173,7 +176,9 @@ export function buildApp(
       res.json({
         ...view,
         engine,
-        lines: view.lines.map(l => (silent[l.id] ? { ...l, sign: silent[l.id] } : l)),
+        lines: withCloudSteps(stateDirectory, file, view.lines).map(l =>
+          silent[l.id] ? { ...l, sign: silent[l.id] } : l,
+        ),
       });
     } catch (err) {
       res.status(err instanceof QueueError ? 422 : 500).json({ error: (err as Error).message });

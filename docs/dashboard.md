@@ -27,6 +27,9 @@ session moves, gains a driver, or is suspended.
     - Left of the slash every running line, right of it what is allowed: the window, plus the header's `reserve_slots` (`3 / 3` without one). A left number above the right's sum, after a window cut, is warning-coloured. The tab label, the status band and the dashboard's Plan header read the same.
   - `▸ Cloud 2 / 3`, only for a queue whose header has `cloud_slots` ([Queue](queue.md), § Cloud window). Without the key the pane, the band and the dashboard have no row, zero or button for it.
     - It lists the lines the cloud window holds, each with the link of its cloud session (`session ↗`) once it has one, and `waits: <why>` while none is started or a late one's result cannot be read. Running and its count leave them out.
+    - With `status_branch` in the project's `cloud.run`, the row has the step the cloud session last told: `gate › suite 12m · round 2 · gate corpus`. The first name is the task's state, the second its deepest session's; the age is the last one's.
+    - `⚠ silent 1h35`, warning-coloured, follows once nothing changed for longer than the state normally takes. A narrow pane cuts the round and the gate's row first, never the age or the silence.
+    - A line whose session told nothing yet reads `in the cloud`.
     - Its `−` / `+` step `cloud_slots` through `wf-queue`; `/wf-window cloud [N]` prints or sets it. Nothing is woken.
     - A count above `cloud_slots` is warning-coloured. Lines still held after the key is removed draw as `Cloud 1`, with no buttons.
   - `⏸ Awaiting you (n)`, only while lines wait for their owner (status `awaiting`, § Human waits of [Queue](queue.md#human-waits)), the oldest wait first. Per line: its id, how long it has waited, the question, and each link or file to show. A line the owner already answered (`answered`) is no longer awaited from them: it leaves this section and its count, and Next lists it. These lines hold no slot: they are not in Running.

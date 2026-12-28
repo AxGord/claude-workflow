@@ -248,6 +248,7 @@ cloud:
   run:
     brief: node tools/brief.js {{id}}      # prints what the session is told; run by `sh` in the project
     result_branch: cloud/{{id}}-result     # where the session pushes its result, on `origin`
+    status_branch: cloud/{{id}}-status     # optional: where its engine tells the step it is at (below)
     model: haiku                           # optional, as `claude --model`
     permission_mode: auto                  # optional, as `claude --permission-mode`
     result_file: run.md                    # optional; this is the default
@@ -284,6 +285,18 @@ How a run ends:
 - Past the limit while `origin` does not answer, or its result branch cannot be fetched: the line stays `running`, because the result may be there. Its row says why, one `CLOUD` record tells the main conversation with the link, and every pass asks again. Inside the limit such a pass says nothing.
 - A session that ended without a result is seen only by the time limit: the client offers no way to ask. A person who sees it sooner marks the line `failed`.
 - A result is data from another machine. The engine fetches its objects without writing a ref, reads that one file and runs nothing of it.
+
+With `status_branch`, the row of a cloud line reads like a local one: the step, its age, the round, the row a gate runs, and `⚠ silent` once nothing changed for longer than the state normally takes (its `stale_after`; a wait for a person is never silent). Without the key nothing is told or read.
+
+- The engine adds one last line to the brief, naming the line, the run and the branch. The cloud machine has to run this engine too: its [`UserPromptSubmit` hook](hooks.md#turn-state) records that line, and its server then tells the step.
+- Only a machine that Claude Code marks as a cloud one, given such a brief, ever pushes. An ordinary user's engine never does.
+- It looks once a minute and pushes only a changed step: one file, `wf-cloud-status.json`, in one commit that the next replaces. Where `origin` refuses to replace a commit, the commits follow each other. After a refused push it pauses, longer each time, up to an hour.
+- The file holds names of workflows and states, times, the round, the words of the gate's row and the line's id. It has no text of the task, no path and no person's name; the commit's author is the engine.
+- The cloud session must be allowed to push the branch, so give it the prefix of `result_branch`. It must hold `{{id}}` and be neither the result branch nor a name under it. A branch that holds anything else is never overwritten or removed.
+- The status is data from another machine. It is read with the pass that looks for results, at most 4000 bytes, with exactly the known keys and plain short names, for this run of this line only; anything else changes nothing. It is kept in the state directory, never in the queue file, a prompt or a command, and drawn as text.
+- The silence counts to the last time `origin` answered.
+- Pushes of this branch, its removal included, skip the project's `pre-push` hook (`--no-verify`): it judges code, and the branch has none.
+- The branch is removed from `origin` once the line is `done` or `dropped`. A `failed` line keeps it. After five refusals it stays, with a line in the server's log.
 
 How a line leaves it:
 

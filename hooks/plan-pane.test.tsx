@@ -3573,6 +3573,31 @@ test('a cloud line has the link of its session, or why none is started yet', () 
   expect(elements(tree).flatMap(e => (e.el === 'link' && e.label === 'session ↗' ? [e.href] : []))).toEqual([session])
 })
 
+// ENG-CLOUD-STEP-STATUS: a cloud row reads like a local one
+test('a cloud line shows the step its session told, its age, round and gate row, and a silence past the state\'s limit', () => {
+  const api = cloudQueue(3, ['CLOUD-1', 'CLOUD-2', 'CLOUD-3'])
+  const MIN = 60000
+  const now = 100 * MIN
+  const step = { step: 'gate › suite', since: new Date(now - 12 * MIN).toISOString() }
+  const more: Record<string, object> = {
+    'CLOUD-1': { cloudStep: { ...step, round: 2, gate: 'gate corpus' }, cloudSession: 'https://claude.ai/code/session_01AbCdEfGh' },
+    'CLOUD-2': { cloudStep: { ...step, silentMs: 95 * MIN } },
+    'CLOUD-3': { cloudStep: step, cloudWait: 'past its limit' },
+  }
+  const snapshot = snapshotOf({ ...api, lines: api.lines.map(l => ({ ...l, ...more[l.id] })) })
+  const draw = (columns: number) => paneTree({ snapshot, tab: 'plan', expanded: '', folded: [], now, columns, rows: 60, poolCounts: null, pool: null })
+  const wide = nodeText(draw(140))
+  expect(wide).toMatch(/CLOUD-1 {2}gate › suite 12m · round 2 · gate corpus {2}session ↗/)
+  expect(wide).toMatch(/CLOUD-2 {2}gate › suite 12m · ⚠ silent 1h35/)
+  expect(wide).toMatch(/CLOUD-3 {2}waits: past its limit/)
+  expect(elements(draw(140)).filter(e => e.el === 'text' && e.props.color === 'warning').map(nodeText).filter(t => t.includes('silent'))).toEqual([' · ⚠ silent 1h35'])
+  // too narrow for one line: the round and the gate row are cut first, the age and the silence never
+  const narrow = nodeText(draw(44))
+  expect(narrow).toContain('gate › suite 12m · rou')
+  expect(narrow).not.toContain('gate corpus')
+  expect(narrow).toContain('⚠ silent 1h35')
+})
+
 test('a paused cloud window draws its zero; a line still held once the key is gone is counted with no limit and no button', () => {
   expect(nodeText(planOf(snapshotOf(cloudQueue(0, []))))).toContain('Cloud 0 / 0')
   const held = planOf(snapshotOf(cloudQueue(undefined, ['CLOUD-1'])))

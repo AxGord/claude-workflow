@@ -1170,6 +1170,24 @@ describe("every view renders with the shared components", () => {
     expect(row({ cloudWait: "push <main> first" })).toContain("waits: push &lt;main&gt; first");
   });
 
+  it("plan: a cloud line shows the step its session told, as text, and its silence", () => {
+    const since = new Date(Date.now() - 12.5 * 60_000).toISOString();
+    const row = (cloudStep: object) =>
+      loadPage().run(
+        `renderPlan(${JSON.stringify({
+          ...QUEUE,
+          cloudSlots: 3,
+          lines: [{ ...QUEUE.lines[0], id: "C1", status: "running", window: "cloud", cloudStep }],
+        })})`,
+      ) as string;
+    const html = row({ step: "gate › <b>", since, round: 2, gate: "gate suite" });
+    expect(html).toContain("gate › &lt;b&gt; · 12m · round 2 · gate suite");
+    expect(html).not.toContain("silent");
+    expect(row({ step: "gate", since, silentMs: 95.5 * 60_000 })).toContain(
+      '<span class="run-over">⚠ silent 1h</span>',
+    );
+  });
+
   it("no view writes a colour literal or an inline colour", () => {
     for (const [view, html] of Object.entries(views)) {
       expect(literals(html), view).toEqual([]);

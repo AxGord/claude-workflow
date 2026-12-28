@@ -12,6 +12,7 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import lockfile from "proper-lockfile";
+import { recordCloudRun } from "./cloud-status.js";
 import { ownerConversation } from "./owner-pid.js";
 import { Storage } from "./storage.js";
 import { CLAUDE_LIMIT_WAKE_KEY, LOCK_STALE_MS, type SessionState } from "./types.js";
@@ -651,7 +652,10 @@ export async function cliReport(argv: readonly string[]): Promise<string> {
     if (rest[0] !== "ended" && rest[0] !== "running")
       throw new Error("usage: session-cli.js record-turn <state-dir> ended|running");
     try {
-      recordTurn(stateDir, rest[0], JSON.parse(rest[1]));
+      const payload: unknown = JSON.parse(rest[1]);
+      recordTurn(stateDir, rest[0], payload);
+      // the first prompt of a session a cloud window started names its run
+      if (rest[0] === "running") recordCloudRun(stateDir, payload);
     } catch (error) {
       if (!(error instanceof SyntaxError)) throw error;
     }

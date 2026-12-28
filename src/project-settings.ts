@@ -6,7 +6,7 @@
 // the default account chain; `default_bands`: difficulty bands with a model and optional service tier per account;
 // `stage_bands`: overrides by stage; `on_failure`: whether to allow Claude fallback),
 // `cloud` (`lines`: which queue lines the cloud window of a queue with `cloud_slots:` takes by default; `run`: how the engine
-// starts a cloud session for one and finds its result) and
+// starts a cloud session for one, finds its result and follows its step) and
 // `model_table` (per workflow, per stage: a range map replacing the ranges of a declared stage).
 import fs from "node:fs";
 import path from "node:path";
@@ -108,31 +108,48 @@ const namesTheLine = (v: string): boolean => v.includes(ID_PLACE);
 /** `text` with the queue line's id in every `{{id}}`. An id is letters, digits, `.`, `_` and `-`, so a shell reads it as one word. */
 export const withLineId = (text: string, id: string): string => text.replaceAll(ID_PLACE, id);
 
+const CloudBranchSchema = z
+  .string()
+  .regex(/^[A-Za-z0-9](?:[\w./-]|\{\{id\}\})*$/)
+  .refine(namesTheLine, { message: `the branch names the line by ${ID_PLACE}` });
+
 /**
  * How the engine runs a line of the cloud window: `brief` prints what the session is told (a shell command, run in the
  * project), `result_branch` is the branch of `origin` the session leaves its result on, `result_file` the file there whose first line
  * is `RESULT: READY` or `RESULT: STOPPED <why>`, `time_limit_hours` how long a run may stand without that branch.
+ * `status_branch` (absent = none) is the branch of `origin` the engine of that session keeps the line's step on.
  */
-const CloudRunSchema = z.strictObject({
-  brief: z.string().refine(namesTheLine, { message: `the command names the line by ${ID_PLACE}` }),
-  model: z
-    .string()
-    .regex(/^[A-Za-z0-9][\w.:[\]-]*$/)
-    .optional(),
-  permission_mode: z
-    .string()
-    .regex(/^[A-Za-z]+$/)
-    .optional(),
-  result_branch: z
-    .string()
-    .regex(/^[A-Za-z0-9](?:[\w./-]|\{\{id\}\})*$/)
-    .refine(namesTheLine, { message: `the branch names the line by ${ID_PLACE}` }),
-  result_file: z
-    .string()
-    .regex(/^[A-Za-z0-9_][\w./-]*$/)
-    .default("run.md"),
-  time_limit_hours: z.number().positive().default(8),
-});
+const CloudRunSchema = z
+  .strictObject({
+    brief: z
+      .string()
+      .refine(namesTheLine, { message: `the command names the line by ${ID_PLACE}` }),
+    model: z
+      .string()
+      .regex(/^[A-Za-z0-9][\w.:[\]-]*$/)
+      .optional(),
+    permission_mode: z
+      .string()
+      .regex(/^[A-Za-z]+$/)
+      .optional(),
+    result_branch: CloudBranchSchema,
+    result_file: z
+      .string()
+      .regex(/^[A-Za-z0-9_][\w./-]*$/)
+      .default("run.md"),
+    status_branch: CloudBranchSchema.optional(),
+    time_limit_hours: z.number().positive().default(8),
+  })
+  // git keeps no branch whose name is a directory of another's
+  .refine(
+    r =>
+      r.status_branch === undefined ||
+      !(
+        `${r.status_branch}/`.startsWith(`${r.result_branch}/`) ||
+        `${r.result_branch}/`.startsWith(`${r.status_branch}/`)
+      ),
+    { path: ["status_branch"], message: "a branch beside result_branch, not the same or under it" },
+  );
 export type CloudRun = z.infer<typeof CloudRunSchema>;
 
 const ProjectSettingsSchema = z.strictObject({

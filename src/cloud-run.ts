@@ -9,10 +9,22 @@
 //
 // What a session leaves is data from another machine: one named file is read out of the fetched branch, its first line decides,
 // and nothing of it is checked out or run. The client's questions are never answered here (`cloud-launch.ts`).
-import { execFile } from "node:child_process";
+//
+// With `cloud.run.status_branch` the same pass reads the step each session tells of itself (`cloud-status.ts`) for the plan
+// pane and the dashboard, and takes the branch off origin once the line has ended.
 import path from "node:path";
-import { promisify } from "node:util";
 import { accountMark } from "./cloud-account.js";
+import {
+  fileAt,
+  git,
+  hasCommit,
+  haveTip,
+  holdsOnly,
+  originHeads,
+  pushRef,
+  refOf,
+  run,
+} from "./cloud-git.js";
 import {
   briefRefusal,
   type CloudLaunch,
@@ -20,6 +32,15 @@ import {
   launchCloudSession,
   plainLine,
 } from "./cloud-launch.js";
+import {
+  type KeptRun,
+  parseCloudStatus,
+  readKeptRuns,
+  STATUS_FILE,
+  STATUS_MAX_BYTES,
+  withCloudMark,
+  writeKeptRuns,
+} from "./cloud-status.js";
 import type { Engine } from "./engine.js";
 import { handbacksOf, retireHandbacks, textId } from "./handback.js";
 import { ownerPid } from "./owner-pid.js";
@@ -50,88 +71,11 @@ export const CLOUD_PASS_MS = 60_000;
 const FIRST_PASS_MS = 5_000;
 /** A start with no session link after this long was cut off with its server. */
 const START_LOST_MS = 10 * 60_000;
-const GIT_TIMEOUT_MS = 60_000;
 const BRIEF_TIMEOUT_MS = 120_000;
 const RESULT_MAX_BYTES = 1_000_000;
 const HOUR_MS = 3_600_000;
-
-interface Ran {
-  /** The exit code; -1 when the command did not start, ran out of time or printed too much. */
-  readonly code: number;
-  readonly stdout: string;
-  readonly stderr: string;
-}
-
-const execFileAsync = promisify(execFile);
-
-async function run(
-  cmd: string,
-  args: readonly string[],
-  cwd: string,
-  timeout: number,
-): Promise<Ran> {
-  try {
-    const { stdout, stderr } = await execFileAsync(cmd, [...args], {
-      cwd,
-      timeout,
-      maxBuffer: 4 * RESULT_MAX_BYTES,
-      encoding: "utf8",
-      windowsHide: true,
-      // a remote that wants a password or a host key confirmed fails: nobody is there to type one
-      env: {
-        ...process.env,
-        GIT_TERMINAL_PROMPT: "0",
-        GIT_ASKPASS: "false",
-        SSH_ASKPASS: "false",
-        SSH_ASKPASS_REQUIRE: "force",
-      },
-    });
-    return { code: 0, stdout, stderr };
-  } catch (e) {
-    const err = e as Error & { code?: unknown; stdout?: string; stderr?: string };
-    const code = typeof err.code === "number" ? err.code : -1;
-    return { code, stdout: err.stdout ?? "", stderr: err.stderr || (code < 0 ? err.message : "") };
-  }
-}
-
-const git = (repo: string, ...args: string[]): Promise<Ran> =>
-  run("git", args, repo, GIT_TIMEOUT_MS);
-
-const FETCH = [
-  "fetch",
-  "-q",
-  "--no-tags",
-  "--refmap=",
-  "--no-auto-maintenance",
-  "--no-write-fetch-head",
-  "origin",
-];
-
-const hasCommit = async (repo: string, sha: string): Promise<boolean> =>
-  (await git(repo, "cat-file", "-e", `${sha}^{commit}`)).code === 0;
-
-/** `sha`, the tip `ref` has on origin, is in the local object store: no ref of the checkout is written for it. */
-async function haveTip(repo: string, ref: string, sha: string): Promise<boolean> {
-  if (await hasCommit(repo, sha)) return true;
-  await git(repo, ...FETCH, ref);
-  return hasCommit(repo, sha);
-}
-
-/** What origin holds of `refs`: each ref it has → its commit. A string is why origin did not answer. */
-async function originHeads(
-  repo: string,
-  refs: readonly string[],
-): Promise<ReadonlyMap<string, string> | string> {
-  const r = await git(repo, "ls-remote", "--heads", "origin", ...refs);
-  if (r.code !== 0) return plainLine(r.stderr, 200) || "git ls-remote failed";
-  const heads = new Map<string, string>();
-  for (const row of r.stdout.split("\n")) {
-    const m = /^([0-9a-f]{40,64})\t(\S+)$/.exec(row);
-    // a pattern of ls-remote also matches a longer ref that ends in it
-    if (m !== null && refs.includes(m[2])) heads.set(m[2], m[1]);
-  }
-  return heads;
-}
+/** After this many refusals of origin to remove a status branch it is left there: the next run of the line takes it over. */
+const REMOVALS_MAX = 5;
 
 /** The branch the lands of `repo` go to: the header's `land_branch:` when the repo has it, else origin's default, else `main` or `master`. */
 async function landBranch(queue: Queue, repo: string): Promise<string> {
@@ -166,11 +110,8 @@ async function readVerdict(
   file: string,
 ): Promise<CloudVerdict | undefined> {
   if (!(await haveTip(repo, ref, sha))) return undefined;
-  const size = await git(repo, "cat-file", "-s", `${sha}:${file}`);
-  if (size.code !== 0) return { kind: "none", why: `it holds no ${file}` };
-  if (Number(size.stdout) > RESULT_MAX_BYTES) return { kind: "none", why: `${file} is too large` };
-  const blob = await git(repo, "cat-file", "blob", `${sha}:${file}`);
-  return blob.code === 0 ? verdictOf(blob.stdout) : { kind: "none", why: `${file} is no file` };
+  const at = await fileAt(repo, sha, file, RESULT_MAX_BYTES);
+  return "text" in at ? verdictOf(at.text) : { kind: "none", why: at.why };
 }
 
 export interface CloudWatchDeps {
@@ -178,6 +119,8 @@ export interface CloudWatchDeps {
   readonly engine: Pick<Engine, "recordHandback" | "pickOnQueueWrite">;
   /** Whether the project's own commands (`cloud.run.brief`) may run: the rule of its workflows' exec states. */
   readonly trust: TrustStore;
+  /** The engine's state directory: what is known of each run's step is kept there. */
+  readonly stateDir: string;
   readonly launch?: (launch: CloudLaunch) => Promise<CloudLaunchOutcome>;
   /** The Claude Code process whose dispatching sessions this watch serves. */
   readonly owner?: number;
@@ -194,6 +137,8 @@ interface Pass {
   readonly waits: Set<string>;
   /** The reasons the lines had when the pass began. */
   readonly stood: ReadonlySet<string>;
+  /** The runs that have a status branch, by line: what was read of each. */
+  readonly kept: Map<string, KeptRun>;
   /** A line left the window: its slot, or its land, is for the next pick. */
   moved: boolean;
   /** The client asked or refused: nothing more is started at this pass. */
@@ -202,7 +147,6 @@ interface Pass {
 
 const WAIT_PREFIX = "CLOUD:wait:";
 const waitIdOf = (reason: string): string => `${WAIT_PREFIX}${textId(reason)}:`;
-const refOf = (branch: string): string => `refs/heads/${branch}`;
 
 export class CloudWatch {
   private readonly _deps: CloudWatchDeps;
@@ -258,18 +202,26 @@ export class CloudWatch {
     const lines = queue.lines.filter(inCloudWindow);
     const settings = lines.length === 0 ? undefined : projectCloudRun(path.dirname(file));
     const waits = new Set<string>();
-    if (settings !== undefined) {
-      const pass: Pass = {
-        file,
-        dispatcher,
-        run: settings,
-        waits,
-        stood: new Set(lines.flatMap(l => l.meta.cloud_wait ?? [])),
-        moved: false,
-        held: false,
-      };
-      await this._lines(pass, queue, lines);
-      if (pass.moved) await this._deps.engine.pickOnQueueWrite(file);
+    const kept = readKeptRuns(this._deps.stateDir, file);
+    const had = JSON.stringify([...kept]);
+    try {
+      if (settings !== undefined) {
+        const pass: Pass = {
+          file,
+          dispatcher,
+          run: settings,
+          waits,
+          stood: new Set(lines.flatMap(l => l.meta.cloud_wait ?? [])),
+          kept,
+          moved: false,
+          held: false,
+        };
+        await this._lines(pass, queue, lines);
+        if (pass.moved) await this._deps.engine.pickOnQueueWrite(file);
+      }
+      if (kept.size > 0) await this._removeEnded(file, kept);
+    } finally {
+      if (JSON.stringify([...kept]) !== had) writeKeptRuns(this._deps.stateDir, file, kept);
     }
     // a reason that no longer holds is not told any more
     const stale = (id: string): boolean =>
@@ -297,7 +249,9 @@ export class CloudWatch {
       const branch = await landBranch(queue, repo);
       const heads = await originHeads(repo, [
         refOf(branch),
-        ...group.map(l => refOf(withLineId(pass.run.result_branch, l.id))),
+        ...[pass.run.result_branch, pass.run.status_branch].flatMap(b =>
+          b === undefined ? [] : group.map(l => refOf(withLineId(b, l.id))),
+        ),
       ]);
       const unstarted: QueueLine[] = [];
       for (const line of group) {
@@ -308,7 +262,10 @@ export class CloudWatch {
               line,
               `origin of ${path.basename(repo)} did not answer: ${heads}`,
             );
-          else await this._collect(pass, line, repo, heads);
+          else {
+            await this._readStep(pass, line, repo, heads);
+            await this._collect(pass, line, repo, heads);
+          }
         } else if (closed) pass.moved = (await releaseFromCloud(pass.file, line.id)) || pass.moved;
         else unstarted.push(line);
       }
@@ -483,9 +440,13 @@ export class CloudWatch {
       await this._fail(pass, started, `the project's brief command gave no brief: ${bad}`);
       return;
     }
+    const status = pass.run.status_branch && withLineId(pass.run.status_branch, line.id);
+    if (status) pass.kept.set(line.id, { run: at, branch: status, repo });
     const outcome = await this._launch({
       cwd: repo,
-      brief: brief.stdout,
+      brief: status
+        ? withCloudMark(brief.stdout, { task: line.id, run: at, branch: status })
+        : brief.stdout,
       name: line.id,
       model: pass.run.model,
       permissionMode: pass.run.permission_mode,
@@ -541,6 +502,57 @@ export class CloudWatch {
       `the cloud run is ${text}; ${link === undefined ? "it named no session" : `session ${link}`}. It is asked for again every minute`,
     );
     await setCloudWait(pass.file, line.id, text);
+  }
+
+  /** What the session of `line` told of its step since the last pass. A status that does not read, or of an earlier run, changes nothing. */
+  private async _readStep(
+    pass: Pass,
+    line: QueueLine,
+    repo: string,
+    heads: ReadonlyMap<string, string>,
+  ): Promise<void> {
+    const started = line.meta.cloud_started;
+    if (pass.run.status_branch === undefined || started === undefined) return;
+    const branch = withLineId(pass.run.status_branch, line.id);
+    const had = pass.kept.get(line.id);
+    const kept: KeptRun =
+      had?.run === started && had.branch === branch ? had : { run: started, branch, repo };
+    const asked = new Date(this._now()).toISOString();
+    const sha = heads.get(refOf(branch));
+    if (sha === undefined || sha === kept.sha) {
+      pass.kept.set(line.id, { ...kept, asked });
+      return;
+    }
+    if (!(await haveTip(repo, refOf(branch), sha))) return;
+    const at = await fileAt(repo, sha, STATUS_FILE, STATUS_MAX_BYTES);
+    const status = "text" in at ? parseCloudStatus(at.text, line.id, started) : undefined;
+    pass.kept.set(line.id, { ...kept, sha, asked, ...(status ? { status } : {}) });
+  }
+
+  /** Takes the status branch of every line that ended (`done`, `dropped`, archived) off origin. A failed line keeps it: a retry goes on with it. */
+  private async _removeEnded(file: string, runs: Map<string, KeptRun>): Promise<void> {
+    const statuses = new Map(readQueue(file).lines.map(l => [l.id, l.status]));
+    for (const [id, kept] of [...runs]) {
+      const status = statuses.get(id);
+      if (status !== undefined && status !== "done" && status !== "dropped") continue;
+      const ref = refOf(kept.branch);
+      const heads = await originHeads(kept.repo, [ref]);
+      if (typeof heads === "string") continue;
+      const sha = heads.get(ref);
+      if (sha !== undefined) {
+        if (!(await haveTip(kept.repo, ref, sha))) continue;
+        const ours = await holdsOnly(kept.repo, sha, STATUS_FILE);
+        if (ours && !(await pushRef(kept.repo, ref, null, sha))) {
+          const refused = (kept.refused ?? 0) + 1;
+          if (refused < REMOVALS_MAX) {
+            runs.set(id, { ...kept, refused });
+            continue;
+          }
+          console.error(`Cloud watch: ${kept.branch} of ${id} could not be removed from origin`);
+        }
+      }
+      runs.delete(id);
+    }
   }
 
   private async _collect(

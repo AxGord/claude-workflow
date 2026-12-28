@@ -783,10 +783,22 @@ export function paneTree(input: PaneInput): PaneNode {
       c.slots === undefined ? null : button('cloud-dec', { kind: 'cloud', delta: -1 }, [text({ dimColor: true }, '−')]),
       c.slots === undefined ? null : button('cloud-inc', { kind: 'cloud', delta: 1 }, [text({ dimColor: true }, '+')]),
     )
-  // where a cloud line stands: no session of this machine runs it, so its row has the link of its cloud session, or why none is started yet
+  // where a cloud line stands: no session of this machine runs it, so its row has the step its cloud session last told and that session's link, or why none is started yet
   const CLOUD_LINK = 'session ↗'
-  const cloudWhere = (l: QueueLine) => (l.cloudWait ? `waits: ${l.cloudWait}` : 'in the cloud')
-  const cloudLinkCells = (l: QueueLine) => (l.cloudSession ? 2 + cells(CLOUD_LINK) : 0)
+  const cloudRow = (l: QueueLine) => {
+    const plain = { since: '', more: '', silent: '', linkCells: l.cloudSession ? 2 + cells(CLOUD_LINK) : 0 }
+    if (l.cloudWait) return { ...plain, where: `waits: ${l.cloudWait}`, tone: { color: TONE.warn } }
+    const s = l.cloudStep
+    if (!s) return { ...plain, where: 'in the cloud', tone: { dimColor: true } }
+    return {
+      ...plain,
+      where: s.step,
+      tone: { color: TONE.info },
+      since: ` ${age(now - Date.parse(s.since))}`,
+      more: `${s.round ? ` · round ${s.round}` : ''}${s.gate ? ` · ${s.gate}` : ''}`,
+      silent: s.silentMs ? ` · ⚠ silent ${age(s.silentMs)}` : '',
+    }
+  }
   // the `+N more` row that follows a capped list's first lines: a click lists the rest below it (▾) or caps the list again (▸), the fold kept across refreshes
   const moreRow = (key: string, label: string, indent = '') =>
     button('fold-' + key, { kind: 'fold', key }, [text({ dimColor: true }, fitCells(`${indent}${isOpen(key) ? '▾' : '▸'} ${label}`, columns))])
@@ -994,7 +1006,10 @@ export function paneTree(input: PaneInput): PaneNode {
     const awaitRows = awaiting.length === 0 ? 0 : 1 + (isOpen('awaiting') ? awaiting.reduce((n, a) => n + (rowOpen(a) ? 2 + a.show.length : 1), 0) : 0)
     const waitRows = q.running.filter(l => codexWaitOf(l.id)).length
     const cloudLines = q.cloud?.running ?? []
-    const cloudTwo = !fitsOneLine(cloudLines.map(l => `  ${BAR_W} ${markOf(l.id)} ${l.id}  ${cloudWhere(l)}${' '.repeat(cloudLinkCells(l))}`), columns)
+    const cloudTwo = !fitsOneLine(cloudLines.map(l => {
+      const r = cloudRow(l)
+      return `  ${BAR_W} ${markOf(l.id)} ${l.id}  ${r.where}${r.since}${r.more}${r.silent}${' '.repeat(r.linkCells)}`
+    }), columns)
     const cloudRows = q.cloud === undefined ? 0 : 1 + (isOpen('cloud') ? Math.max(1, cloudLines.length * (cloudTwo ? 2 : 1)) : 0)
     const spare = input.rows - 9 - q.running.length * (runTwo ? 2 : 1) - awaitRows - waitRows - cloudRows
     const showReady = Math.max(4, Math.min(10, Math.ceil(spare / (nextTwo ? 4 : 2))))
@@ -1062,14 +1077,21 @@ export function paneTree(input: PaneInput): PaneNode {
       q.cloud && isOpen('cloud')
         ? cloudLines.map(l => {
             const pad = '  ' + TAB
-            const tone = l.cloudWait ? { color: TONE.warn } : { dimColor: true }
-            const tail = l.cloudSession ? ['  ', link(l.cloudSession, CLOUD_LINK)] : []
-            return !cloudTwo
-              ? text({}, '  ', level(l.difficulty), ' ', kindOf(l.id), ' ', l.id, '  ', text(tone, cloudWhere(l)), ...tail)
-              : col(
-                  text({}, '  ', level(l.difficulty), ' ', kindOf(l.id), ' ', fitCells(l.id, Math.max(1, columns - 10))),
-                  text({}, pad, text(tone, fitCells(cloudWhere(l), Math.max(1, columns - pad.length - cloudLinkCells(l)))), ...tail),
-                )
+            const r = cloudRow(l)
+            const tail = [
+              r.silent === '' ? null : text({ color: TONE.warn }, r.silent),
+              ...(l.cloudSession ? ['  ', link(l.cloudSession, CLOUD_LINK)] : []),
+            ]
+            const dim = (t: string) => (t === '' ? null : text({ dimColor: true }, t))
+            if (!cloudTwo) return text({}, '  ', level(l.difficulty), ' ', kindOf(l.id), ' ', l.id, '  ', text(r.tone, r.where), dim(r.since), dim(r.more), ...tail)
+            // the round and the gate's row give way first, then the step: its age and the silence are never cut
+            const space = columns - pad.length - r.linkCells - cells(r.since) - cells(r.silent)
+            const where = fitCells(r.where, Math.max(1, space))
+            const rest = space - cells(where)
+            return col(
+              text({}, '  ', level(l.difficulty), ' ', kindOf(l.id), ' ', fitCells(l.id, Math.max(1, columns - 10))),
+              text({}, pad, text(r.tone, where), dim(r.since), rest < 6 ? null : dim(fitCells(r.more, rest)), ...tail),
+            )
           })
         : null,
       awaiting.length > 0 ? header('awaiting', TONE.warn, `⏸ Awaiting you (${awaiting.length})`) : null,

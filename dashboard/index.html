@@ -663,13 +663,21 @@ function renderPlan(q) {
     const at = entered.length ? entered[entered.length - 1].at : s.started_at;
     return `<a href="/session/${encodeURIComponent(s.session_id)}">${escapeHtml(f.workflow + ' @ ' + f.current_state)}</a> · ${timeIn(at)}${s.codexWait ? `<br>${escapeHtml(s.codexWait)}` : ''}`;
   }, 'st-run');
-  // no session of this machine runs a cloud line: its row has the link of its cloud session, or why none is started yet
+  // no session of this machine runs a cloud line: its row has the step its cloud session last told and that session's link, or why none is started yet
   if (hasCloud) {
     h += ui.label(cloudText, true);
+    const where = l => {
+      if (l.cloudWait) return `waits: ${escapeHtml(l.cloudWait)}`;
+      const s = l.cloudStep;
+      if (!s) return 'in the cloud';
+      return escapeHtml(s.step) + ` · ${timeIn(s.since)}` + (s.round ? ` · round ${Number(s.round)}` : '')
+        + (s.gate ? ` · ${escapeHtml(s.gate)}` : '')
+        + (s.silentMs ? ` · <span class="run-over">⚠ silent ${timeIn(new Date(Date.now() - s.silentMs).toISOString())}</span>` : '');
+    };
     for (const l of inCloud) {
       const session = l.cloudSession
         ? ` · <a href="${escapeHtml(l.cloudSession)}" target="_blank" rel="noopener">session ↗</a>` : '';
-      h += planRow(l, (l.cloudWait ? `waits: ${escapeHtml(l.cloudWait)}` : 'in the cloud') + session, l.cloudWait ? 'st-wait' : 'st-run');
+      h += planRow(l, where(l) + session, l.cloudWait ? 'st-wait' : 'st-run');
     }
   }
   // the lines that wait for the owner, the oldest wait first: they hold no slot, and an answered one resumes before Next

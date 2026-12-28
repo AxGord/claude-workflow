@@ -10,6 +10,7 @@ import { createDashboard } from "./dashboard.js";
 import { thisEngine } from "./engine-build.js";
 import { stateDir, workflowLoader } from "./workflow-dirs.js";
 import { delegatedOwnerPid, ownerPid } from "./owner-pid.js";
+import { CloudPublisher } from "./cloud-publish.js";
 import { CloudWatch } from "./cloud-run.js";
 import { TrustStore } from "./trust.js";
 
@@ -77,7 +78,14 @@ if (delegatedOwnerPid() === undefined) {
   // A dispatcher agent that survived a restart is watched from the start
   engine.armWatchdog();
   // The opt-in cloud window of this conversation's queues: sessions started, results collected
-  new CloudWatch({ storage, engine, trust: TrustStore.inStateDir(STATE_DIR) }).arm();
+  new CloudWatch({
+    storage,
+    engine,
+    trust: TrustStore.inStateDir(STATE_DIR),
+    stateDir: STATE_DIR,
+  }).arm();
+  // On a cloud machine such a window started, and nowhere else: the step of its line, told on a branch
+  new CloudPublisher({ storage, loader, pool: executor.pool, stateDir: STATE_DIR }).arm();
 
   // Start dashboard
   createDashboard(
