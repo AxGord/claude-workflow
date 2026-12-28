@@ -238,7 +238,7 @@ export function landShasOf(api: { lines?: { id: string; landedSha?: string }[] }
 }
 
 /** One task of the engine's /api/queue answer (describeQueue). */
-type ApiLine = { id: string; status: QueueLine['status']; window?: string;difficulty?: string; mark?: string; model?: string; after?: string; exclusive: boolean; paused: boolean; reason?: string; wait?: string; pickOrder?: number; unblockOrder?: number; admitOrder?: number; sign?: { silentMs: number; past: boolean }; priority?: string; lastNote?: string; lastNoteDate?: string; landedSha?: string; ended?: string; humanWait?: { since: string; session: string; question?: string; show?: string[]; route?: string; answered?: string } }
+type ApiLine = { id: string; status: QueueLine['status']; window?: string; cloudSession?: string; cloudWait?: string; difficulty?: string; mark?: string; model?: string; after?: string; exclusive: boolean; paused: boolean; reason?: string; wait?: string; pickOrder?: number; unblockOrder?: number; admitOrder?: number; sign?: { silentMs: number; past: boolean }; priority?: string; lastNote?: string; lastNoteDate?: string; landedSha?: string; ended?: string; humanWait?: { since: string; session: string; question?: string; show?: string[]; route?: string; answered?: string } }
 
 /** The Plan tab's queue, from the engine's /api/queue answer: the picker's own reasons, no parsing of the file here. */
 export function queueView(file: string, api: { batchSize: number; windowWakePending?: true; reserveSlots?: number; cloudSlots?: number; next?: readonly { id: string; wait?: string }[]; lines: ApiLine[] }, now: number = Date.now()): QueueView {
@@ -253,6 +253,8 @@ export function queueView(file: string, api: { batchSize: number; windowWakePend
     priority: l.priority ?? '',
     reason: l.reason ?? '',
     ...(l.wait ? { wait: l.wait } : {}),
+    ...(l.cloudSession ? { cloudSession: l.cloudSession } : {}),
+    ...(l.cloudWait ? { cloudWait: l.cloudWait } : {}),
   }))
   const order = new Map(api.lines.map(l => [l.id, l.pickOrder ?? 0]))
   const admitOrder = new Map(api.lines.flatMap(l => (l.admitOrder === undefined ? [] : [[l.id, l.admitOrder] as const])))

@@ -1163,6 +1163,11 @@ describe("every view renders with the shared components", () => {
     expect(draw(0, [running("C1", "cloud")])).toContain(
       '<span class="run-over">Cloud 1 / 0</span>',
     );
+    const row = (more: object) => draw(3, [{ ...running("C1", "cloud"), ...more }]);
+    expect(row({ cloudSession: "https://claude.ai/code/session_01AbCdEfGh" })).toContain(
+      'in the cloud · <a href="https://claude.ai/code/session_01AbCdEfGh" target="_blank" rel="noopener">session ↗</a>',
+    );
+    expect(row({ cloudWait: "push <main> first" })).toContain("waits: push &lt;main&gt; first");
   });
 
   it("no view writes a colour literal or an inline colour", () => {

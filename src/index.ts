@@ -10,6 +10,8 @@ import { createDashboard } from "./dashboard.js";
 import { thisEngine } from "./engine-build.js";
 import { stateDir, workflowLoader } from "./workflow-dirs.js";
 import { delegatedOwnerPid, ownerPid } from "./owner-pid.js";
+import { CloudWatch } from "./cloud-run.js";
+import { TrustStore } from "./trust.js";
 
 const STATE_DIR = stateDir();
 const DASHBOARD_PORT = parseInt(process.env["DASHBOARD_PORT"] ?? "3100", 10);
@@ -70,10 +72,12 @@ registerTools(server, engine, modifier, loader, storage, executor.pool);
 setContextEpochFile(path.join(STATE_DIR, `context-epoch-${ownerPid()}`));
 
 // A delegate server (another host's worker, `WF_OWNER_PID`) steps its worker's session only: the owner's
-// own server keeps the watchdog, the dashboard and the startup reaper.
+// own server keeps the watchdog, the cloud watch, the dashboard and the startup reaper.
 if (delegatedOwnerPid() === undefined) {
   // A dispatcher agent that survived a restart is watched from the start
   engine.armWatchdog();
+  // The opt-in cloud window of this conversation's queues: sessions started, results collected
+  new CloudWatch({ storage, engine, trust: TrustStore.inStateDir(STATE_DIR) }).arm();
 
   // Start dashboard
   createDashboard(

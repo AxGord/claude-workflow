@@ -273,7 +273,8 @@ For an unlinked session, the reply names the session and next action for main.
 
 A queue with `cloud_slots:` (opt-in, [Queue](https://axgord.github.io/claude-workflow/queue)) has a
 second window for lines that run in cloud sessions: the plan pane, its band and the dashboard draw
-it as its own `Cloud` group, and `/wf-window cloud N` sets it. Without the key nothing shows.
+it as its own `Cloud` group, and `/wf-window cloud N` sets it. Without the key nothing shows. With
+`cloud.run` in the project's settings the engine starts those sessions and collects their results.
 
 The plan pane commits a wider queue window before it runs a refill. Refresh recovers
 pending wakes. The pane checks for dispatcher progress after the host queues a wake.

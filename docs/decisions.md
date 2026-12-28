@@ -17,3 +17,5 @@ SendMessage to the driver, or the DELIVERY key, does not keep main quiet: the ha
 gate exit 137 (two gates, 2026-11-27): not a pool reap, timeout or abort, memory very unlikely (no kernel kill logged); suspect: the tools.test.ts abort test, in flight in both runs, kill(0) on an empty pid file; not reproduced → ENG-GATE-SIGKILL-137
 
 Shared-home Codex capacity above one → CLI 0.179.0 can overlap OAuth refresh exchanges before locking credential writes and can overlap in-place model cache writes → ENG-CODEX-ACCOUNT-CONCURRENCY
+
+starting a cloud session with no terminal (`claude -p --cloud <text>`, stdin closed, `--output-format json`) → CLI 2.1.358 refuses each: without a terminal --cloud takes only an existing session's id; a pseudo-terminal stays → ENG-CLOUD-LAUNCH-AND-COLLECT

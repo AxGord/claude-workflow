@@ -55,6 +55,10 @@ export type QueueLine = {
   priority?: string
   /** The short picker refusal shown in Next, or the resume text for an answered wait. */
   wait?: string
+  /** a line of the cloud window: the link of the session that runs it */
+  cloudSession?: string
+  /** a line of the cloud window: why no session is started for it yet, or why a late one's result cannot be read */
+  cloudWait?: string
 }
 
 /** A pending line whose only open blocker is the pending line `blocker`. */

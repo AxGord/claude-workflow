@@ -2167,6 +2167,17 @@ export function registerTools(
             .nullable()
             .optional()
             .describe("Opt-in, docs/queue.md § Cloud window; null removes the key"),
+          cloud_account: z
+            .literal("here")
+            .nullable()
+            .optional()
+            .describe(
+              "Only with cloud_slots, and only on the user's word: docs/queue.md § Cloud window",
+            ),
+          cloud_hold: z
+            .null()
+            .optional()
+            .describe("Only with cloud_slots, and only on the user's word: null removes it"),
           stale_task_after: minutesLimit(
             "Minutes a task session stays stale before the parent is told; null removes the key (= 60)",
           ),
@@ -2238,6 +2249,8 @@ const HEADER_KEY_ARGS = [
   "lessons_every",
   "reserve_slots",
   "cloud_slots",
+  "cloud_account",
+  "cloud_hold",
   "exclusive_hold",
   "overlap",
   "base",

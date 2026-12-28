@@ -2005,7 +2005,8 @@ describe("wf-run CLI (real processes)", () => {
       "-e",
       `process.on("SIGTERM",()=>{});require("fs").writeFileSync(${JSON.stringify(ready)},String(process.pid));setInterval(()=>{},1000)`,
     ]);
-    await until(() => fs.existsSync(ready));
+    // the file stands empty for a moment before the pid is in it
+    await until(() => fs.existsSync(ready) && fs.readFileSync(ready, "utf8") !== "");
     const grandchild = Number(fs.readFileSync(ready, "utf8"));
     await until(() => readPool(dir).leases[0]?.pgid !== undefined);
     // the command runs under the measuring shell, which leads the group: the recorded group holds the command

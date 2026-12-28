@@ -24,7 +24,9 @@
 //   wf-queue <q> --header-set archive_after_days=N | lessons_every=N | reserve_slots=N | exclusive_hold=yes|no | overlap=paths|files | base=/repo=sha[,/repo2=sha2] | review_base=/repo=sha[,/repo2=sha2] | land_test=CMD | record_file=FILE | land_branch=BRANCH | land_mode=linear|merge | merge_driver=NAME=CMD | record_merge=NAME[,NAME2] | sync_build=CMD | stale_task_after=N | starved_after=N | agent_ping_after=N | agent_parent_after=N [--reason TEXT]   queue_header (a header key: N ≥ 1 / yes|no / a mode / a list / one line, `key=` removes; any other key refused; --reason is echoed, not written)
 //     cloud_slots=N too (opt-in, so the printed usage leaves it out): the lines it lets into the cloud window are picked at once
 //     when a linked dispatcher holds the queue; the pick's stdout rows never name them, no session is started for them here.
+//     With it, cloud_account=here (the account signed in now may start cloud sessions) and `cloud_hold=` (go on after a client's question).
 //     A reserve_slots raise that makes an answered wait or an urgent line admissible wakes as a grown window does; it takes --defer-wake [--conversation ID] too.
+//   wf-queue <q> --cloud-result <ID>              prints where the line's cloud result is (exit 0); exit 10, nothing printed, when none came back (opt-in: not in the printed usage)
 //   wf-queue <q> --archive --older-than <days> [--include-unended] [--dry-run]   the manual archive (done/failed/dropped lines → <q>.archive.yaml); a pick does it by the header's archive_after_days
 //   wf-queue <q> --restore <ID>   one archived line back into the queue (CLI only, no MCP tool)
 //   wf-queue --convert <old.md|config.json> [--into <file.yaml>] [--status S] [--dry-run]
@@ -54,6 +56,7 @@ import {
   admitsCloudOnly,
   addQueueLine,
   addQueueLines,
+  cloudResultOf,
   filledNote,
   finishWindowWake,
   formatAddBatch,
@@ -343,6 +346,12 @@ async function main(args: string[]): Promise<number> {
     process.stdout.write(due === null ? "no gate due\n" : `human_gate: ${due} due\n`);
     return due === null ? 0 : QUEUE_EXIT.WAIT;
   }
+  if (op === "--cloud-result") {
+    if (!args[1] || args.length !== 2) throw new QueueError("--cloud-result needs a task id");
+    const at = cloudResultOf(file, args[1]);
+    if (at !== null) process.stdout.write(`${at}\n`);
+    return at === null ? QUEUE_EXIT.WAIT : 0;
+  }
   if (op === "--header") {
     if (!args[1] || args.length !== 2) throw new QueueError(USAGE);
     process.stdout.write(readQueue(file).header[args[1]] ?? "");
@@ -564,7 +573,7 @@ async function main(args: string[]): Promise<number> {
     const why = o.get("--reason")?.[0];
     process.stdout.write(`${formatHeaderKey(r.keys[0])}${why === undefined ? "" : `  # ${why}`}\n`);
     if (r.wakePending) await announceWake(file, o.has("--defer-wake"));
-    if (key === "cloud_slots")
+    if (key === "cloud_slots" || key === "cloud_hold")
       await fillCloudWindow(file).catch((e: unknown) =>
         process.stdout.write(
           `note: the cloud window was not filled: ${(e as Error).message}; the next pick fills it\n`,

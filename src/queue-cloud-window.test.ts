@@ -271,6 +271,14 @@ describe("a pause of either window", () => {
     expect(describeQueue(readQueue(file)).cloudSlots).toBe(0);
   });
 
+  it("cloud_hold: no new line goes to the cloud until it is removed", async () => {
+    const head = "batch_size: 1\ncloud_slots: 2\ncloud_hold: a question\n";
+    const file = project(head, [inCloud("K"), line("A", "cloud: true")], ALL);
+    expect((await cloudWhy(file)).A).toBe("cloud window held (cloud_hold: in the header says why)");
+    await setQueueHeaderKey(file, "cloud_hold", null);
+    expect((await would(file)).cloud).toEqual(["A"]);
+  });
+
   it("batch_size 0 leaves the cloud window open: its lines run, so the run is not over", async () => {
     const file = project("batch_size: 0\ncloud_slots: 1\n", [line("A"), line("B")], ALL);
     const r = await pickQueue(file);
@@ -297,8 +305,8 @@ describe("a line leaves the cloud window", () => {
     expect(metaOf(file, "K").window).toBeUndefined();
   });
 
-  it("a failed line goes back to the cloud on a retry", async () => {
-    const file = one();
+  it("a failed line goes back to the cloud on a retry, its earlier session forgotten", async () => {
+    const file = one("cloud_started: 2026-05-01T10:00:00Z, cloud_session: x");
     await markQueue(file, "K", "failed");
     expect(describeQueue(readQueue(file)).lines[0]?.window).toBeUndefined();
     const r = await markQueue(file, "K", "running", undefined, { retry: true });
@@ -306,6 +314,8 @@ describe("a line leaves the cloud window", () => {
       "K: failed → running in the cloud window (start no session here) (difficulty 3 → 4)",
     );
     expect(describeQueue(readQueue(file)).lines[0]?.window).toBe("cloud");
+    expect(metaOf(file, "K").cloud_started).toBeUndefined();
+    expect(metaOf(file, "K").cloud_session).toBeUndefined();
   });
 
   it.each([

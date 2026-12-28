@@ -783,8 +783,10 @@ export function paneTree(input: PaneInput): PaneNode {
       c.slots === undefined ? null : button('cloud-dec', { kind: 'cloud', delta: -1 }, [text({ dimColor: true }, '−')]),
       c.slots === undefined ? null : button('cloud-inc', { kind: 'cloud', delta: 1 }, [text({ dimColor: true }, '+')]),
     )
-  // where a cloud line stands: no session of this machine runs it; the step inside its cloud task goes here once something reports it
-  const CLOUD_WHERE = 'in the cloud'
+  // where a cloud line stands: no session of this machine runs it, so its row has the link of its cloud session, or why none is started yet
+  const CLOUD_LINK = 'session ↗'
+  const cloudWhere = (l: QueueLine) => (l.cloudWait ? `waits: ${l.cloudWait}` : 'in the cloud')
+  const cloudLinkCells = (l: QueueLine) => (l.cloudSession ? 2 + cells(CLOUD_LINK) : 0)
   // the `+N more` row that follows a capped list's first lines: a click lists the rest below it (▾) or caps the list again (▸), the fold kept across refreshes
   const moreRow = (key: string, label: string, indent = '') =>
     button('fold-' + key, { kind: 'fold', key }, [text({ dimColor: true }, fitCells(`${indent}${isOpen(key) ? '▾' : '▸'} ${label}`, columns))])
@@ -992,7 +994,7 @@ export function paneTree(input: PaneInput): PaneNode {
     const awaitRows = awaiting.length === 0 ? 0 : 1 + (isOpen('awaiting') ? awaiting.reduce((n, a) => n + (rowOpen(a) ? 2 + a.show.length : 1), 0) : 0)
     const waitRows = q.running.filter(l => codexWaitOf(l.id)).length
     const cloudLines = q.cloud?.running ?? []
-    const cloudTwo = !fitsOneLine(cloudLines.map(l => `  ${BAR_W} ${markOf(l.id)} ${l.id}  ${CLOUD_WHERE}`), columns)
+    const cloudTwo = !fitsOneLine(cloudLines.map(l => `  ${BAR_W} ${markOf(l.id)} ${l.id}  ${cloudWhere(l)}${' '.repeat(cloudLinkCells(l))}`), columns)
     const cloudRows = q.cloud === undefined ? 0 : 1 + (isOpen('cloud') ? Math.max(1, cloudLines.length * (cloudTwo ? 2 : 1)) : 0)
     const spare = input.rows - 9 - q.running.length * (runTwo ? 2 : 1) - awaitRows - waitRows - cloudRows
     const showReady = Math.max(4, Math.min(10, Math.ceil(spare / (nextTwo ? 4 : 2))))
@@ -1058,14 +1060,17 @@ export function paneTree(input: PaneInput): PaneNode {
       q.cloud ? cloudHeader(q.cloud) : null,
       q.cloud && isOpen('cloud') && cloudLines.length === 0 ? text({ dimColor: true }, '  nothing') : null,
       q.cloud && isOpen('cloud')
-        ? cloudLines.map(l =>
-            !cloudTwo
-              ? text({}, '  ', level(l.difficulty), ' ', kindOf(l.id), ' ', l.id, '  ', text({ dimColor: true }, CLOUD_WHERE))
+        ? cloudLines.map(l => {
+            const pad = '  ' + TAB
+            const tone = l.cloudWait ? { color: TONE.warn } : { dimColor: true }
+            const tail = l.cloudSession ? ['  ', link(l.cloudSession, CLOUD_LINK)] : []
+            return !cloudTwo
+              ? text({}, '  ', level(l.difficulty), ' ', kindOf(l.id), ' ', l.id, '  ', text(tone, cloudWhere(l)), ...tail)
               : col(
                   text({}, '  ', level(l.difficulty), ' ', kindOf(l.id), ' ', fitCells(l.id, Math.max(1, columns - 10))),
-                  text({ dimColor: true }, '  ' + TAB, CLOUD_WHERE),
-                ),
-          )
+                  text({}, pad, text(tone, fitCells(cloudWhere(l), Math.max(1, columns - pad.length - cloudLinkCells(l)))), ...tail),
+                )
+          })
         : null,
       awaiting.length > 0 ? header('awaiting', TONE.warn, `⏸ Awaiting you (${awaiting.length})`) : null,
       awaiting.length > 0 && isOpen('awaiting')

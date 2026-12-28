@@ -148,6 +148,16 @@ describe("wf-queue --header-set cloud_slots", () => {
     return out.join("");
   }
 
+  it("--cloud-result prints where a line's result is, and nothing when none came back", async () => {
+    const file = path.join(tmp(), "q.yaml");
+    fs.writeFileSync(
+      file,
+      `batch_size: 1\ncloud_slots: 1\ntasks:\n${task("C", "pending", ", cloud_result: cloud/C-result")}${task("A", "pending")}`,
+    );
+    expect(await cli([file, "--cloud-result", "C"])).toBe("cloud/C-result\n");
+    expect(await cli([file, "--cloud-result", "A"])).toBe("");
+  });
+
   it("fills the window through the linked dispatcher's pick, and the pick prints no row for its lines", async () => {
     const m = await run(
       "batch_size: 1\ncloud_slots: 0\n",

@@ -5,7 +5,8 @@
 // `codex` (`accounts`: the CODEX_HOME of each account a model_table Codex row names; `default_account`:
 // the default account chain; `default_bands`: difficulty bands with a model and optional service tier per account;
 // `stage_bands`: overrides by stage; `on_failure`: whether to allow Claude fallback),
-// `cloud` (`lines`: which queue lines the cloud window of a queue with `cloud_slots:` takes by default) and
+// `cloud` (`lines`: which queue lines the cloud window of a queue with `cloud_slots:` takes by default; `run`: how the engine
+// starts a cloud session for one and finds its result) and
 // `model_table` (per workflow, per stage: a range map replacing the ranges of a declared stage).
 import fs from "node:fs";
 import path from "node:path";
@@ -102,6 +103,38 @@ const CloudLinesSchema = z
   });
 export type CloudLines = z.infer<typeof CloudLinesSchema>;
 
+const ID_PLACE = "{{id}}";
+const namesTheLine = (v: string): boolean => v.includes(ID_PLACE);
+/** `text` with the queue line's id in every `{{id}}`. An id is letters, digits, `.`, `_` and `-`, so a shell reads it as one word. */
+export const withLineId = (text: string, id: string): string => text.replaceAll(ID_PLACE, id);
+
+/**
+ * How the engine runs a line of the cloud window: `brief` prints what the session is told (a shell command, run in the
+ * project), `result_branch` is the branch of `origin` the session leaves its result on, `result_file` the file there whose first line
+ * is `RESULT: READY` or `RESULT: STOPPED <why>`, `time_limit_hours` how long a run may stand without that branch.
+ */
+const CloudRunSchema = z.strictObject({
+  brief: z.string().refine(namesTheLine, { message: `the command names the line by ${ID_PLACE}` }),
+  model: z
+    .string()
+    .regex(/^[A-Za-z0-9][\w.:[\]-]*$/)
+    .optional(),
+  permission_mode: z
+    .string()
+    .regex(/^[A-Za-z]+$/)
+    .optional(),
+  result_branch: z
+    .string()
+    .regex(/^[A-Za-z0-9](?:[\w./-]|\{\{id\}\})*$/)
+    .refine(namesTheLine, { message: `the branch names the line by ${ID_PLACE}` }),
+  result_file: z
+    .string()
+    .regex(/^[A-Za-z0-9_][\w./-]*$/)
+    .default("run.md"),
+  time_limit_hours: z.number().positive().default(8),
+});
+export type CloudRun = z.infer<typeof CloudRunSchema>;
+
 const ProjectSettingsSchema = z.strictObject({
   /** The level of a session or a bare `wf-run` in the project that names no priority and has no parent. */
   priority: PriorityLevelSchema.optional(),
@@ -113,8 +146,10 @@ const ProjectSettingsSchema = z.strictObject({
   agents: AgentsSettingsSchema.optional(),
   /** Opt-in: absent = no Codex account, and a Codex row's stage cannot run on Codex. */
   codex: CodexSettingsSchema.optional(),
-  /** Read only for a queue whose header has `cloud_slots:`; no `lines` = only a line with `cloud: true` goes to the cloud. */
-  cloud: z.strictObject({ lines: CloudLinesSchema.optional() }).optional(),
+  /** Read only for a queue whose header has `cloud_slots:`; no `lines` = only a line with `cloud: true` goes to the cloud, no `run` = the engine starts no session for one. */
+  cloud: z
+    .strictObject({ lines: CloudLinesSchema.optional(), run: CloudRunSchema.optional() })
+    .optional(),
   /** Opt-in: absent = every workflow runs its own model_table. */
   model_table: ModelTableSettingsSchema.optional(),
 });
@@ -342,6 +377,11 @@ export function projectAgentCap(cwd: string): number | undefined {
 /** The project's `cloud.lines`, or undefined (no line goes to the cloud by default) when the file names none. */
 export function projectCloudLines(cwd: string): CloudLines | undefined {
   return readProjectSettings(cwd).cloud?.lines;
+}
+
+/** The project's `cloud.run`, or undefined (the engine starts no cloud session) when the file names none. */
+export function projectCloudRun(cwd: string): CloudRun | undefined {
+  return readProjectSettings(cwd).cloud?.run;
 }
 
 /** The project's Codex accounts (name → `CODEX_HOME` as written), `{}` when the file names none. */

@@ -214,9 +214,9 @@ The header key `reserve_slots: N` (`queue_header` / `wf-queue --header-set reser
 
 Opt-in, per queue. The header key `cloud_slots: N` opens a second window for lines that run in Claude cloud sessions; this machine only lands them. Without the key nothing of it exists: no output, no tool answer and no prompt names it.
 
-- Set it as any header key: `queue_header` with `cloud_slots`, or `wf-queue --header-set cloud_slots=N`. `0` pauses it: no new line goes to the cloud, the lines there stay. `null` / an empty value removes it.
+- Set it as any header key: `queue_header` with `cloud_slots`, or `wf-queue --header-set cloud_slots=N`. `0` pauses it: no new line goes to the cloud, the sessions there run on. `null` / an empty value removes it.
 - The windows count apart. A cloud line takes no slot of `batch_size` or `reserve_slots`, and the other way round. `batch_size: 0` leaves the cloud window open.
-- The pick only marks a line: `running` with `window: cloud`. It starts no cloud session. Something else has to start one for each such line, so do not set the key before you have that.
+- The pick only marks a line: `running` with `window: cloud`. The engine then starts its cloud session and waits for the result, once the project says how (`cloud.run`, below). Without `cloud.run` nothing starts one: do it by hand, or leave the key out.
 - With the key, the plan pane, its status band and the dashboard show a `Cloud 2 / 3` group beside Running ([Dashboard](dashboard.md), § Plan pane). The pane's `−` / `+` and `/wf-window cloud [N]` set the key.
 
 Which lines may go is declared, never guessed. The project's `.claude/workflows/settings.yaml` names the default:
@@ -241,17 +241,62 @@ How the pick fills it:
 - A write that lets a line into the cloud window (a raise, a new or edited line) runs a linked dispatcher's pick at once and wakes nobody. With no linked dispatcher the next pick takes it.
 - `--explain` adds `not in the cloud window:` with the reason of each pending line. Lines with one reason share a row; `--dry-run` names them all, `--explain-all` gives each its own row.
 
+How the engine runs a line there is declared in the same settings file:
+
+```yaml
+cloud:
+  run:
+    brief: node tools/brief.js {{id}}      # prints what the session is told; run by `sh` in the project
+    result_branch: cloud/{{id}}-result     # where the session pushes its result, on `origin`
+    model: haiku                           # optional, as `claude --model`
+    permission_mode: auto                  # optional, as `claude --permission-mode`
+    result_file: run.md                    # optional; this is the default
+    time_limit_hours: 8                    # optional; this is the default
+```
+
+- The brief has to tell the session its two duties: push the branch, and put `RESULT: READY` or `RESULT: STOPPED <why>` on the first line of the result file.
+- The brief command is a command of the project, so it runs only in a project the user trusts, as a workflow's exec state does.
+- The server of the conversation that owns the dispatching session makes one pass a minute over all its cloud lines, one `git ls-remote` per repository. It asks no agent to wait.
+- Where a run stands is on the line (`cloud_started`, `cloud_session`, `cloud_wait`), so a restarted server goes on with it.
+- The session is started by `claude --cloud` in a pseudo-terminal (`script`; macOS and Linux only), because the client starts a new one nowhere else. Its link goes on the line and into the plan pane and the dashboard.
+- Do not start a session by hand for a line of a project with `cloud.run`: the engine starts its own.
+
+Nothing is started while one of these holds. The line waits with the reason in `cloud_wait:`, and the main conversation is told once (a `CLOUD` record):
+
+| Reason | What ends it |
+|--------|--------------|
+| this conversation runs under another Claude account than the one the window was opened under, or under one the engine cannot tell | that account again, or the user's word: `queue_header` with `cloud_account: here` |
+| the local land branch has commits `origin` has not, or a line of `after:` landed only here | a push |
+| another branch is checked out: the cloud clones the one that is | check out the land branch |
+| `origin` still has the result branch of an earlier run | read it, then delete it |
+| the project is not trusted | [trust it](getting-started.md#what-consent-does-and-does-not-protect-against) |
+
+- The write that sets `cloud_slots` above 0 records the account in `cloud_account:`, as a mark that names nobody. A later number never moves it. `cloud_slots: null` removes it.
+- An `origin` that does not answer before a start is shown on the line only, and asked again at the next pass.
+
+The client's questions (folder trust, an upload) are never answered by the engine. The line goes back to `pending` with the question in its notes, the header gets `cloud_hold: <the text>`, and no line goes to the cloud until a person has settled it and removed the key (`queue_header` with `cloud_hold: null`). A client that ends with no session does the same.
+
+How a run ends:
+
+- `RESULT: READY`: the line comes back for its land, the first row below. `wf-queue <queue> --cloud-result <ID>` prints its branch (exit 10: none), for the project's land step.
+- `RESULT: STOPPED <why>`: the line is `failed`, and the reason goes to the main conversation as a `CLOUD` record.
+- Also `failed`, with the link and the reason: a branch without a verdict, no branch inside `time_limit_hours`, a brief command that failed, a start that named no session.
+- Past the limit while `origin` does not answer, or its result branch cannot be fetched: the line stays `running`, because the result may be there. Its row says why, one `CLOUD` record tells the main conversation with the link, and every pass asks again. Inside the limit such a pass says nothing.
+- A session that ended without a result is seen only by the time limit: the client offers no way to ask. A person who sees it sooner marks the line `failed`.
+- A result is data from another machine. The engine fetches its objects without writing a ref, reads that one file and runs nothing of it.
+
 How a line leaves it:
 
 | Event | The line |
 |-------|----------|
-| its result came back (`returnFromCloud` in `src/queue.ts`) | `pending` with `cloud_result: <where the result is>`; the next picks admit it here for its land, never into the cloud |
+| its result came back | `pending` with `cloud_result: <where the result is>`; the next picks admit it here for its land, never into the cloud |
 | `done`, `released`, `dropped` | loses `window:`; a released line may go to the cloud again |
 | `failed`, then `retry` | back in the cloud window while the rules above still let it in, else here |
 | a task session of this machine takes it | loses `window:` and counts here |
 
 - By hand, a result to land: `queue_edit` the line `cloud: false`, then `queue_mark` it `released`. The next pick starts its task session here.
-- `window:` and `cloud_result:` are the engine's keys; `queue_add` and `queue_edit` refuse them.
+- `window:`, `cloud_started:`, `cloud_session:`, `cloud_wait:` and `cloud_result:` are the engine's keys; `queue_add` and `queue_edit` refuse them.
+- A paused or held window, or a removed key, sends back the lines with no session yet. A started one is still waited for.
 - A dispatcher's `stalled` is refused while the cloud holds a line.
 
 **The pick**
@@ -1491,6 +1536,7 @@ The records, as `status` answers them:
 | `OWED task=<ID> …` and `DEAD-AFTER task=<ID> after=…` | a line ended with `on_end_tell_parent`; a waiting line whose `after:` can never be met | do the step; the delivery writes `owed_handed` or `dead_after_handed` |
 | `STARVED task=<ID> priority=<p> …` | a line an overlap keeps out past `starved_after:`, or one a task waits on that the pick cannot admit (§ A starved line) | end or answer the blocker, or `queue_edit` a `touches:` |
 | `HANDOVER session=<D> state=<s> …` | a state it does not drive: `paused`, `pick_failed`, `cross_check`, `report` | drive that state; back at `dispatch` or `collect`, send `continue` |
+| `CLOUD task=<ID>: …` | a cloud line did not start, or its run failed (§ Cloud window) | tell the user; what it asks for is theirs to decide |
 
 `lessons_every` is a whole number of 1 or more, default 5. Set it with `queue_header` or
 `wf-queue --header-set lessons_every=N`; `lessons_every=` removes it. Picks and writes refuse invalid values.

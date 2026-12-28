@@ -6,10 +6,11 @@
 // `agent_ping_after: N` / `agent_parent_after: N` (the silent-agent watch: minutes before the ping, then before the parent),
 // (those four minute limits are set by `queue_header` / `wf-queue --header-set`, `MINUTE_HEADER_KEYS`),
 // `reserve_slots: N` (extra slots above the window for an answered or `urgent` line, `0` / absent = none),
-// `cloud_slots: N` (opt-in: a second window whose lines run in cloud sessions, `0` = paused, absent = no such feature anywhere),
+// `cloud_slots: N` (opt-in: a second window whose lines run in cloud sessions, `0` = paused, absent = no such feature anywhere;
+// `cloud_account:` and `cloud_hold:` are the engine's keys beside it, `src/cloud-run.ts`),
 // `executor: claude|codex` (the default of a line without its own) and any other `key: value` a workflow reads (`--header`) — and `tasks:`, a list of
 // `{id, status, difficulty, kind, priority, model, effort, executor, repo, workflow, after, touches, owner, sweep, on_end_tell_parent, exclusive,
-// breaking, parked, split_from, split_into, resumed, ended, restored, added, base, text_hash, text, notes}` (with `cloud_slots`: `cloud`, `window`, `cloud_result` too). The file is the only truth: every write (pick, mark, add, edit, header) re-reads it
+// breaking, parked, split_from, split_into, resumed, ended, restored, added, base, text_hash, text, notes}` (with `cloud_slots`: `cloud` and `CLOUD_STATE_KEYS` too). The file is the only truth: every write (pick, mark, add, edit, header) re-reads it
 // under a lock beside it, edits the parsed document in place (key order and comments kept) and
 // writes it only while the file still reads as it did.
 //
@@ -56,6 +57,7 @@ import { PRIORITIES, type Priority } from "./priority.js";
 import { RESEARCH_WORKFLOW, researchWorkflows } from "./research-workflow.js";
 import { projectRoot } from "./pool.js";
 import { DEFAULT_WORKFLOW_WORD, projectCloudLines } from "./project-settings.js";
+import { accountMark } from "./cloud-account.js";
 import { kindMark } from "./map-layout.js";
 import { difficultyError, parseDifficulty } from "./model-table.js";
 import {
@@ -139,6 +141,19 @@ export const MARK_TARGETS = {
 } as const satisfies Record<string, { from: readonly Status[]; to: Status }>;
 export type MarkTarget = keyof typeof MARK_TARGETS;
 
+/**
+ * What the engine writes on a line of the cloud window: `window` (the window holds it), `cloud_started` (when its session
+ * was asked for), `cloud_session` (the session's link), `cloud_wait` (why no session is started yet, or why a late one's result cannot be read), `cloud_result`
+ * (where its result is).
+ */
+const CLOUD_STATE_KEYS = [
+  "window",
+  "cloud_started",
+  "cloud_session",
+  "cloud_wait",
+  "cloud_result",
+] as const;
+
 /** The task keys, in the order a new task is written. */
 export const TASK_KEYS = [
   "id",
@@ -165,8 +180,7 @@ export const TASK_KEYS = [
   "human_passed",
   "human_wait",
   "resumed",
-  "window",
-  "cloud_result",
+  ...CLOUD_STATE_KEYS,
   "claim_session",
   "overlap_since",
   "outside_touches",
@@ -189,8 +203,7 @@ const STATE_KEYS: ReadonlySet<string> = new Set([
   "human_passed",
   "human_wait",
   "resumed",
-  "window",
-  "cloud_result",
+  ...CLOUD_STATE_KEYS,
   "claim_session",
   "overlap_since",
   "outside_touches",
@@ -201,7 +214,13 @@ const STATE_KEYS: ReadonlySet<string> = new Set([
   "text_hash",
 ]);
 /** The keys of the opt-in cloud window. A refusal that lists the known keys leaves them out: a project without the window never reads of it. */
-const CLOUD_KEYS: ReadonlySet<string> = new Set(["cloud_slots", "cloud", "window", "cloud_result"]);
+const CLOUD_KEYS: ReadonlySet<string> = new Set([
+  "cloud_slots",
+  "cloud_account",
+  "cloud_hold",
+  "cloud",
+  ...CLOUD_STATE_KEYS,
+]);
 /** The keys a refusal lists (`CLOUD_KEYS` left out). */
 export const listedKeys = (keys: Iterable<string>): string =>
   [...keys].filter(k => !CLOUD_KEYS.has(k)).join(", ");
@@ -458,8 +477,7 @@ function parseTask(raw: unknown, index: number, file: string): QueueLine {
     "human_gate",
     "human_passed",
     "resumed",
-    "window",
-    "cloud_result",
+    ...CLOUD_STATE_KEYS,
     "claim_session",
     "overlap_since",
     "after",
@@ -1845,12 +1863,18 @@ const CLOUD_WINDOW = "cloud";
 export const inCloudWindow = (l: QueueLine): boolean =>
   l.status === "running" && l.meta.window === CLOUD_WINDOW;
 
+/** The header's `cloud_hold:`: what the client asked or answered instead of starting a session. No line goes to the cloud until a person removes it. */
+export const cloudHoldOf = (queue: Queue): string | undefined =>
+  queue.header.cloud_hold?.trim() || undefined;
+
 /** The running lines that take the slots of `batch_size` and `reserve_slots`. */
 const runningHere = (queue: Queue): QueueLine[] =>
   queue.lines.filter(l => l.status === "running" && !inCloudWindow(l));
 
 const CLOUD_FULL = "cloud window full";
 const CLOUD_PAUSED = "cloud window paused (cloud_slots 0)";
+const CLOUD_HELD = "cloud window held (cloud_hold: in the header says why)";
+const CLOUD_SESSION_LINK = /^https:\/\/claude\.ai\/code\/\w+$/;
 
 /** Why the project's settings keep `line` out of the cloud window; null when they let it in. */
 type CloudDefault = (line: QueueLine) => string | null;
@@ -1942,6 +1966,7 @@ function admissionPass(queue: Queue, opts: PickOpts): Omit<PickResult, "dryRun">
     const bar = cloudBar(l, byDefault.test);
     if (bar !== null) return bar;
     if (cloudSlots === 0) return CLOUD_PAUSED;
+    if (cloudHoldOf(queue) !== undefined) return CLOUD_HELD;
     return inCloud.length + cloudAdmitted.length >= cloudSlots ? CLOUD_FULL : null;
   };
   // the ordinary window first; above it up to `reserve_slots` more lines run, an answered wait or an `urgent` pending line only
@@ -2378,6 +2403,10 @@ export interface QueueLineView {
   readonly paused: boolean;
   /** `cloud` on a running line the cloud window holds; absent on every other line. */
   readonly window?: typeof CLOUD_WINDOW;
+  /** With `window`: the link of the cloud session that runs the line. */
+  readonly cloudSession?: string;
+  /** With `window`: why no cloud session is started for the line yet, or why a late one's result cannot be read. */
+  readonly cloudWait?: string;
   readonly owner?: string;
   /** The line's `sweep:` command, when it has one. */
   readonly sweep?: string;
@@ -2563,7 +2592,16 @@ function queueView(queue: Queue): {
       ...(l.meta.touches !== undefined ? { touches: l.meta.touches } : {}),
       exclusive: exclusiveOf(l),
       paused: l.paused,
-      ...(inCloudWindow(l) ? { window: CLOUD_WINDOW } : {}),
+      ...(inCloudWindow(l)
+        ? {
+            window: CLOUD_WINDOW,
+            // the one check of the link: the pane and the dashboard draw what stands here
+            ...(CLOUD_SESSION_LINK.test(l.meta.cloud_session ?? "")
+              ? { cloudSession: l.meta.cloud_session }
+              : {}),
+            ...(l.meta.cloud_wait !== undefined ? { cloudWait: l.meta.cloud_wait } : {}),
+          }
+        : {}),
       notes: l.notes.length,
       ...(l.notes.at(-1)?.date !== undefined ? { lastNoteDate: l.notes.at(-1)?.date } : {}),
       ...lastNoteOf(l),
@@ -2950,8 +2988,8 @@ export async function pickQueue(
           if (l.status === "pending") {
             const node = taskNode(e, l);
             node.set("status", "running");
-            if (toCloud.has(l.id)) setOrdered(e, node, "window", CLOUD_WINDOW);
-            else node.delete("window");
+            if (toCloud.has(l.id)) enterCloud(e, node);
+            else leaveCloud(node);
           }
           if (l.status === "awaiting") {
             // resumed: the answer is on its session now, the wait record goes; `resumed:` starts the driver's stall clock
@@ -3370,10 +3408,21 @@ function admitRefusal(queue: Queue, id: string): string | null {
   return plan.reasons.find(r => r.id === id)?.why ?? null;
 }
 
+/** The cloud window takes the line, with nothing left of an earlier run of it there. */
+function enterCloud(e: Editable, node: YAMLMap): void {
+  for (const k of ["cloud_started", "cloud_session", "cloud_wait"]) node.delete(k);
+  setOrdered(e, node, "window", CLOUD_WINDOW);
+}
+
+/** The line is no longer the cloud window's; the link of the session it had there stays. */
+function leaveCloud(node: YAMLMap): void {
+  for (const k of ["window", "cloud_started", "cloud_wait"]) node.delete(k);
+}
+
 /** Writes the task session that runs the line. A session of this machine takes the line out of the cloud window: it uses a slot here. */
 function bindSession(e: Editable, node: YAMLMap, session: string): void {
   setOrdered(e, node, "claim_session", session);
-  node.delete("window");
+  leaveCloud(node);
 }
 
 /** Bind a running line to the session that is starting it. Keep the claim across failure and retry. */
@@ -3504,7 +3553,8 @@ export async function markQueue(
       line.meta.window === CLOUD_WINDOW &&
       e.queue.cloudSlots !== undefined &&
       withPlanReads(() => cloudBar(line, cloudDefault(e.queue).test)) === null;
-    if (status !== "failed" && !cloudAgain) node.delete("window");
+    if (cloudAgain) enterCloud(e, node);
+    else if (status !== "failed") leaveCloud(node);
     if (opts.retry && opts.session) bindSession(e, node, opts.session.id);
     // a retry (or any mark out of failed / dropped) revives the line: a later death is a new episode the parent is told again
     if (isDeadAfter(line) && status !== "failed" && status !== "dropped")
@@ -3566,9 +3616,80 @@ export async function returnFromCloud(file: string, id: string, result: string):
       throw new QueueError(`${id} is ${line.status} and the cloud window does not hold it`);
     const node = taskNode(e, line);
     node.set("status", "pending");
-    node.delete("window");
+    leaveCloud(node);
     setOrdered(e, node, "cloud_result", at);
   });
+}
+
+/** One write on a line the cloud window holds; false, and nothing written, when it holds the line no more or `change` declines. */
+async function onCloudLine(
+  file: string,
+  id: string,
+  change: (e: Editable, node: YAMLMap, line: QueueLine) => boolean,
+): Promise<boolean> {
+  const r = await writing(
+    file,
+    e => {
+      const line = e.queue.lines.find(l => l.id === id);
+      if (line === undefined || !inCloudWindow(line)) return { done: false };
+      return { done: change(e, taskNode(e, line), line) };
+    },
+    undefined,
+    answer => !answer.done,
+  );
+  return r.done;
+}
+
+/** Claims the start of a cloud session for `id` (`cloud_started: at`): true for one caller only, so no line gets two sessions. */
+export const takeCloudStart = (file: string, id: string, at: string): Promise<boolean> =>
+  onCloudLine(file, id, (e, node, line) => {
+    if (line.meta.cloud_started !== undefined) return false;
+    node.delete("cloud_wait");
+    setOrdered(e, node, "cloud_started", at);
+    return true;
+  });
+
+/** The link of the cloud session that runs `id`. */
+export const setCloudSession = (file: string, id: string, link: string): Promise<boolean> =>
+  onCloudLine(file, id, (e, node) => {
+    setOrdered(e, node, "cloud_session", link);
+    return true;
+  });
+
+/** What `id` waits for (`cloud_wait:`; undefined = nothing); written only when it changed. */
+export const setCloudWait = (file: string, id: string, why: string | undefined): Promise<boolean> =>
+  onCloudLine(file, id, (e, node, line) => {
+    if (line.meta.cloud_wait === why) return false;
+    if (why === undefined) node.delete("cloud_wait");
+    else setOrdered(e, node, "cloud_wait", why);
+    return true;
+  });
+
+/**
+ * The line goes back unstarted: running in the cloud window → pending. With `hold` (what the client asked or answered) the
+ * header gets `cloud_hold:` in the same write and the text joins the line's notes, so no pick sends it or another line into
+ * the same question.
+ */
+export const releaseFromCloud = (file: string, id: string, hold?: string): Promise<boolean> =>
+  onCloudLine(file, id, (e, node) => {
+    node.set("status", "pending");
+    leaveCloud(node);
+    node.delete("cloud_session");
+    if (hold !== undefined) {
+      addNote(e, node, `no cloud session was started: ${hold}`, "cloud");
+      setHeaderKey(e, "cloud_hold", hold);
+    }
+    return true;
+  });
+
+/** Where the result of `id`'s cloud run is (`cloud_result:`); null when none came back, or the line is unknown. */
+export const cloudResultOf = (file: string, id: string): string | null =>
+  readQueue(file).lines.find(l => l.id === id)?.meta.cloud_result ?? null;
+
+/** The lines of `queue` that `line`'s `after:` names. */
+export function afterLines(queue: Queue, line: QueueLine): QueueLine[] {
+  const byId = new Map(queue.lines.map(l => [l.id, l]));
+  return afterIdsOf(line.meta.after, byId).flatMap(id => byId.get(id) ?? []);
 }
 
 /** The header key a temporary window keeps what it replaced in. */
@@ -4012,7 +4133,7 @@ function refuseNewTask(task: NewTask): { readonly id: string; readonly status: s
   for (const k of ["human_wait", "human_passed", "resumed"])
     if (task[k] !== undefined)
       throw new QueueError(`${id}: ${k} is written by the engine's human wait, not set`);
-  for (const k of ["claim_session", "overlap_since", "outside_touches", "window", "cloud_result"])
+  for (const k of ["claim_session", "overlap_since", "outside_touches", ...CLOUD_STATE_KEYS])
     if (task[k] !== undefined)
       throw new QueueError(`${id}: ${k} is written by the engine, not set`);
   if (task.split_into !== undefined)
@@ -4411,8 +4532,7 @@ export async function editQueueLine(
       k === "claim_session" ||
       k === "overlap_since" ||
       k === "outside_touches" ||
-      k === "window" ||
-      k === "cloud_result"
+      (CLOUD_STATE_KEYS as readonly string[]).includes(k)
     )
       throw new QueueError(`${id}: ${k} is written by the engine, not set`);
     else if (!EDIT_KEYS.has(k))
@@ -4743,7 +4863,8 @@ export const MINUTE_HEADER_KEYS = [
 
 /**
  * The header keys a tool may set besides the window (`batch_size` / `reason`): `archive_after_days`
- * a whole number ≥ 1, `reserve_slots` and `cloud_slots` a whole number ≥ 0, `exclusive_hold` `yes` or `no`, `overlap` a mode, `base` and `review_base` a list of
+ * a whole number ≥ 1, `reserve_slots` and `cloud_slots` a whole number ≥ 0, `cloud_account` the word `here` (the mark of the
+ * account signed in is what is stored), `cloud_hold` only removed, `exclusive_hold` `yes` or `no`, `overlap` a mode, `base` and `review_base` a list of
  * `<abs repo>=<sha>`, `land_mode` `linear` or `merge`, `executor` `claude` or `codex` (the default of a line without one),
  * `merge_driver` `<name>=<command>`, `record_merge` driver names (the `merge` attribute values that merge JSON record
  * by record), `land_test` / `record_file` / `land_branch` / `sync_build` one non-empty line, the limits of
@@ -4765,6 +4886,8 @@ export const SETTABLE_HEADER_KEYS: readonly string[] = [
   "sync_build",
   "reserve_slots",
   "cloud_slots",
+  "cloud_account",
+  "cloud_hold",
   "executor",
   ...MINUTE_HEADER_KEYS,
 ];
@@ -4829,6 +4952,13 @@ function checkHeaderValue(key: string, value: HeaderValue): void {
   } else if (key === "reserve_slots" || key === "cloud_slots") {
     if (typeof value !== "number" || !Number.isInteger(value) || value < 0)
       throw new QueueError(`${key} is a whole number ≥ 0 (null removes it), not ${String(value)}`);
+  } else if (key === "cloud_account") {
+    if (value !== "here")
+      throw new QueueError(
+        `${key} takes \`here\`: the account signed in now (null removes it), not ${String(value)}`,
+      );
+  } else if (key === "cloud_hold") {
+    throw new QueueError(`${key} is written by the engine; null removes it`);
   } else if (key === "archive_after_days") {
     if (typeof value !== "number" || !Number.isInteger(value) || value < 1)
       throw new QueueError(`${key} is a whole number ≥ 1 (null removes it), not ${String(value)}`);
@@ -4887,6 +5017,44 @@ function reserveRaise(before: Queue, after: Queue): Raise | undefined {
     : undefined;
 }
 
+/** Sets a top-level key; a new one goes above `tasks:`. */
+function setHeaderKey(e: Editable, key: string, value: unknown): void {
+  const node = e.doc.createNode(value);
+  if (e.doc.has(key)) {
+    e.doc.set(key, node);
+    return;
+  }
+  const top = e.doc.contents as YAMLMap;
+  const at = top.items.findIndex(p => String((p.key as Scalar).value) === "tasks");
+  top.items.splice(at < 0 ? top.items.length : at, 0, e.doc.createPair(key, node));
+}
+
+/** The mark of the account signed in now, for `cloud_account: here`. */
+function cloudAccountMark(): string {
+  const mark = accountMark();
+  if (mark === undefined)
+    throw new QueueError(
+      "cloud_account: Claude Code's config here names no claude.ai account to record (`claude auth login`)",
+    );
+  return mark;
+}
+
+/**
+ * The cloud window belongs to the account it was opened under: a write that opens it records that account's mark when the
+ * header has none, and one that removes `cloud_slots` takes the window's own keys with it. A later change of the number
+ * never moves the mark: another account needs the person's word, `cloud_account: here`.
+ */
+function settleCloudAccount(
+  e: Editable,
+  keys: readonly (readonly [string, HeaderValue | null])[],
+): void {
+  const slots = keys.find(([key]) => key === "cloud_slots")?.[1];
+  if (slots === null) for (const key of ["cloud_account", "cloud_hold"]) e.doc.delete(key);
+  if (typeof slots !== "number" || slots === 0 || e.doc.has("cloud_account")) return;
+  const mark = accountMark();
+  if (mark !== undefined) setHeaderKey(e, "cloud_account", mark);
+}
+
 /**
  * Apply a window and header keys atomically, validating their combined state before writing. A grown window
  * covers a reserve raised in the same call; else `reserveRaise` is set, and `recordWake` records its wake.
@@ -4927,21 +5095,14 @@ export async function setQueueHeader(
       const result =
         window === undefined ? undefined : applyQueueWindow(e, window.batchSize, why, task);
       const results = keys.map(([key, value]) => {
-        const stored = value === null ? null : typeof value === "object" ? [...value] : value;
+        const given = value === null ? null : typeof value === "object" ? [...value] : value;
+        const stored = key === "cloud_account" && given !== null ? cloudAccountMark() : given;
         const from = e.queue.header[key]?.trim() || undefined;
         if (stored === null) e.doc.delete(key);
-        else if (e.doc.has(key)) e.doc.set(key, e.doc.createNode(stored));
-        else {
-          const top = e.doc.contents as YAMLMap;
-          const at = top.items.findIndex(p => String((p.key as Scalar).value) === "tasks");
-          top.items.splice(
-            at < 0 ? top.items.length : at,
-            0,
-            e.doc.createPair(key, e.doc.createNode(stored)),
-          );
-        }
+        else setHeaderKey(e, key, stored);
         return { key, from, to: stored ?? undefined };
       });
+      settleCloudAccount(e, keys);
       const done = { window: result, keys: results };
       if (!keys.some(([key]) => key === "reserve_slots")) return done;
       const next = parseQueue(e.doc.toString(YAML_OUT), e.queue.file, e.queue.archived);

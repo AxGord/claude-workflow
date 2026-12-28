@@ -3563,6 +3563,16 @@ test('the Cloud group counts its own lines beside Running, which leaves them out
   expect(nodeText(statusBandTree(snapshot)!)).toContain('▶ 1 / 2 · Cloud 2 / 3 · ')
 })
 
+test('a cloud line has the link of its session, or why none is started yet', () => {
+  const session = 'https://claude.ai/code/session_01AbCdEfGh'
+  const api = cloudQueue(3, ['CLOUD-1', 'CLOUD-2'])
+  const more: Record<string, object> = { 'CLOUD-1': { cloudSession: session }, 'CLOUD-2': { cloudWait: 'push main first' } }
+  const tree = planOf(snapshotOf({ ...api, lines: api.lines.map(l => ({ ...l, ...more[l.id] })) }))
+  expect(nodeText(tree)).toMatch(/CLOUD-1 {2}in the cloud {2}session ↗/)
+  expect(nodeText(tree)).toMatch(/CLOUD-2 {2}waits: push main first/)
+  expect(elements(tree).flatMap(e => (e.el === 'link' && e.label === 'session ↗' ? [e.href] : []))).toEqual([session])
+})
+
 test('a paused cloud window draws its zero; a line still held once the key is gone is counted with no limit and no button', () => {
   expect(nodeText(planOf(snapshotOf(cloudQueue(0, []))))).toContain('Cloud 0 / 0')
   const held = planOf(snapshotOf(cloudQueue(undefined, ['CLOUD-1'])))
