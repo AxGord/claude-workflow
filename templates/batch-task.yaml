@@ -740,7 +740,8 @@ states:
         {{context.wt}}.log/report.md (handoff.md if blocked). Include the change, checks, and sections
         "Follow-up not done", "Tool defect found", and "Open". On a fix round carry forward any still-open items.
         Your final message starts with DONE <sha> or BLOCKED <reason> and names your report. Put lesson records,
-        if any, on one line beginning LESSONS: followed by the queue's one-line JSON.
+        if any, on one line beginning LESSONS: followed by the queue's one-line JSON; leave the LESSONS line out
+        when there are none.
         Fix cause (empty on the first round): {{context.fix_cause}}
     on_success: batch_codex_mode
     on_error: blocked
@@ -807,7 +808,8 @@ states:
         After the verdict and any list, add a `## Follow-up lines` section (what is never FIXES, one line each; the
         parent queues them after the land) and a `## Notes (non-blocking)` section for any other remarks, each
         `none` when empty; carry the previous review file's open items of both.
-        Put any lesson records on one line beginning LESSONS: followed by the queue's one-line JSON.
+        Put any lesson records on one line beginning LESSONS: followed by the queue's one-line JSON; leave the
+        LESSONS line out when there are none.
     on_success: batch_codex_mode
     on_error: blocked
 
@@ -1096,7 +1098,8 @@ states:
         cat "$LAST"
         exit 1
       fi
-      sed -n 's/^LESSONS: *//p' "$LAST" | tail -1
+      # Only a JSON payload is a record: a placeholder word (`none`, `n/a`, `-`) or nothing leaves the key empty.
+      sed -n 's/^LESSONS: *\({.*\)$/\1/p' "$LAST" | tail -1
     env:
       LAST: "{{context.wt}}.log/codex-{{context.codex_stage}}.last.md"
     context_set:
@@ -1123,7 +1126,7 @@ states:
       review="/tmp/wf-batch-logs/$TASK/review.md"
       mkdir -p "$(dirname "$review")" && cp "$last" "$review" || { echo "Cannot file the review at $review" >&2; exit 12; }
       printf '%s review=%s (tip %s)\n' "$line" "$review" "$TIP"
-      sed -n 's/^LESSONS: *//p' "$last" | tail -1
+      sed -n 's/^LESSONS: *\({.*\)$/\1/p' "$last" | tail -1
     env:
       TASK: "{{context.task}}"
       TIP: "{{context.reviewed_sha}}"

@@ -1265,6 +1265,7 @@ A landed task's lessons are filed by a script, not read by the dispatcher on eve
 
 - The worker and the reviewer of `batch-task` (and of the engine's own `engine-task`) may end their answer with records. In `batch-task` the one-line answer gains ` lessons=<one-line JSON>`. In `engine-task` the final message gains a line `LESSONS: <JSON>` (the reviewer's goes just before the verdict line). The shape is `{"lessons":[{"id","kind","dest","touches","repro","text"}]}`; `dest` is optional.
 - The driver copies each JSON verbatim into the `set` of the transition that follows the answer: `lessons` on the worker's `check`, `review_lessons` on the review's verdict transition. A round that sends records replaces the key; one that sends none leaves it.
+- With a `batch-task` Codex worker or reviewer an exec reads the `LESSONS:` line of its last message instead. It keeps only a payload that starts with `{`: a placeholder (`none`, `n/a`, `-`) or an empty one is no record.
 - After the land, the `lessons_file` exec (between `mark_done` and `cleanup`, `station: false`) writes the two keys to `<queue dir>/../backups/slice-logs/<ID>/lessons.json` and `review-lessons.json`, then runs `wf-queue <queue> --lessons <ID> --records <both>`. The context keys are the truth: the files are rewritten from them each run.
 - What each `kind` becomes:
   - `unverified`: a `backlog` line, priority `low`;
