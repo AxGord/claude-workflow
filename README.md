@@ -451,6 +451,7 @@ Recovery frees a pending lease after a reboot only when the recorded and current
 even when the lease has no recorded process group. If either UUID is unavailable, the lease stays held.
 Each Codex stage takes the first free account in its configured chain, skipping accounts that reported a limit
 in that attempt. If every eligible account is busy, the stage takes the first one that becomes available.
+A `batch-task` stage under the `claude` failure policy does not wait for a busy account: its Claude fallback takes it.
 Each account runs one worker at a time, including while that worker waits for a pooled command.
 The [account lease](docs/queue.md#an-account-chain) protects shared Codex credentials and cache writes.
 The active account and selection reason appear in `status`, pool status and the pane's Pool tab.

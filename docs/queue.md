@@ -889,7 +889,7 @@ The rows run as Codex for a line with `executor: codex`. A heir under another na
 
 A Codex row's `account`, and `codex.default_account`, may be an ordered list: `["codex-w1", "codex-main"]`. A single name stays valid. Every name must be one `codex.accounts` maps; the error names the missing one.
 
-- `account_<stage>` names the first configured entry and `accounts_<stage>` holds the chain. The pool grants the first free, eligible account in chain order. If all eligible accounts are busy, it grants whichever frees first. A usage-limit answer removes that account from the current call.
+- `account_<stage>` names the first configured entry and `accounts_<stage>` holds the chain. The pool grants the first free, eligible account in chain order. If all eligible accounts are busy, it grants whichever frees first ([`batch-task` under `claude`](#when-a-codex-run-fails) does not wait). A usage-limit answer removes that account from the current call.
 - A `codex:<account>` lease allows one worker per account for the entire run, including waits for pooled commands. The supervisor publishes the actual account, model, effort and `account_reason` in the result file so the workflow can recover the pair if the launcher dies. A lease timeout preserves the last launched pair. With no launch, those fields are null.
 - Limits apply only to the current stage attempt. Queue admission and later stages use their ordinary rules. In `claude` mode, when all compatible entries answer with limits, the affected stage uses its `claude_fallback: true` state. The next stage considers the full chain again.
 
@@ -956,6 +956,7 @@ Set `codex.on_failure` to `claude` (default) or `wait` in the project settings. 
 
 In `claude` mode, the whole chain keeps its three-hour stage deadline. In `wait` mode each attempt has up to three hours for the account lock and three hours to run. In `wait` mode, all opted-in stages stay on Codex and the driver reports `NEEDS-PARENT` if a stage blocks.
 
+- In `claude` mode, a `batch-task` stage (recon, execute, fix, review, review verify) does not wait for a busy account. With none free at once it passes `--wait-timeout 1`, `wf-codex` exits 75, and the stage takes the route of a failed run: its Claude fallback row does the work. `wait` mode still waits.
 - The CLI checks the entire account mapping before launch. A missing chain, unknown account or refused home blocks the first affected stage with the configuration error.
 - In `wait` mode and for configured band chains, the CLI skips an account if its readable `models_cache.json` excludes that entry's model or Codex rejects it as unavailable. A successful stage with a usable final message keeps its verdict after a recoverable model diagnostic. The engine-task run log names each skipped account and reason.
 - Crashes, timeouts and unusable final messages get up to two attempts per account. A lease timeout uses one attempt for every eligible account. The stage retries with the accounts that have attempts left. Exhaustion blocks with the errors.

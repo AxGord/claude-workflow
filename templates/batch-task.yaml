@@ -857,6 +857,10 @@ states:
       You run non-interactively as a Codex worker. Do not call workflow tools.";;
       esac
       if [ -n "$CHAIN" ]; then set -- --chain "$CHAIN" "$@"; else set -- --account "$A" --model "$M" --effort "$E" "$@"; fi
+      # Failure mode claude never queues behind a busy account: none free at once is a failed run (exit 75) and Claude
+      # takes the stage. wait mode keeps wf-codex's own wait for an account.
+      mode=$("$WF_PLUGIN_ROOT/scripts/wf-codex" --failure-mode --cwd "$PROJECT") || { echo "wf-codex --failure-mode failed (exit $?)" >&2; exit 1; }
+      [ "$mode" != claude ] || set -- "$@" --wait-timeout 1
       out=$("$WF_PLUGIN_ROOT/scripts/wf-codex" "$@" --cwd "$WT" --add-dir "$WT.log" --prompt "$BRIEF" --result "$result" --last-message "$last" 2>"$RUNS.err")
       rc=$?
       cat "$RUNS.err" >&2
@@ -888,6 +892,7 @@ states:
       WT: "{{context.wt}}"
       BRIEF: "{{context.codex_brief}}"
       RUNS: "{{context.wt}}.log/codex-runs-{{session_id}}.txt"
+      PROJECT: "{{project_root}}"
     timeout: 10800000
     context_set: &batch_codex_result
       codex_status: "{{stdout_lines.0}}"
