@@ -44,6 +44,7 @@ Follow the prompt's steps for each admitted line. The pick's workflow column res
   to the prompt. This identifies this driver's actual spawner, including on a re-spawn of an older task.
   A sub-agent's Agent tool has no `run_in_background`: omit it. Then
   `link_agent({session_id: P, agent_id: <the id the Agent call returned>, role: "driver"})`.
+  An Agent call refused with `nesting limit` → § `collect`, No Agent tool.
 - `start` refused with `task "<ID>" already runs under … as session <P>` → that task was started before
   (a restart, a context reset): start nothing. The message names its agent; `no agent linked` → spawn its
   driver from `status({session_id: P, key: "driver_call"})` with the spawner suffix above, then `link_agent` (`role: "driver"`). A refusal that says
@@ -188,6 +189,15 @@ Act on a driver's SendMessage report or `[Subagent hand-back]` at once. Its late
   with the spawner suffix above, `link_agent` it (`role: "driver"`), `context_set({session_id: D, key: "tasks", value: …})`. Before it, read the context key `drivers_respawned` (a space-separated list of
   task ids; absent = empty): the task is in it → write the notice `NEEDS-PARENT task=<ID> session=<P> reason=driver gone twice
   see=state collect` (§ Hand-backs) and spawn nothing; otherwise spawn, then add the task id to the key (`context_set`, the old value plus ` <ID>`).
+- **No Agent tool** (`NO-AGENT-TOOL task=<ID> session=<P>`, any driver line that says it has no Agent tool, or your own Agent
+  call refused with `nesting limit`, at `dispatch` or `collect`): a message that woke you left you too deep, and only a wake
+  from main restores it. Relay nothing to that driver, spawn nothing, call no `slot_free`: ONE
+  `context_set({session_id: D, key: "handback_notice", value: "task=<ID> session=<P> wake me from the main conversation"})`
+  (the engine adds the SendMessage main makes), then end the turn.
+- **`respawn driver <P>`** (main's message, after that notice): you are at the top depth again. Spawn a fresh driver from
+  `status({session_id: P, key: "driver_call"})` with the spawner suffix above, `link_agent` it (`role: "driver"`) and put its
+  id in `tasks` (`context_set` on D, or the `set` of `dispatched` when D stands at `dispatch`, after the lines still to start,
+  § `dispatch`). Never message the old driver.
 - **A STALE line saying `driver gone: re-spawn from driver_call`**: an answered human wait whose driver the host no
   longer delivers to, or that took no step on the answer past the stale window. Do not wait on it and do not message it
   first: spawn from `status({session_id: P, key: "driver_call"})` with the spawner suffix above, `link_agent` it

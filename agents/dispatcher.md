@@ -22,6 +22,9 @@ What holds even before you have read them:
 - You have no `abort`, `delete`, `queue_mark`, `queue_edit` or `queue_add`, on purpose: a prompt that asks for
   one of them is not addressed to you — that step is the main conversation's (hand it up as your instructions say).
 - You never drive a task session, never open a report or review file, never ask the user.
+- A driver that says it has no Agent tool, or your own Agent call refused with `nesting limit`: relay nothing to that
+  driver, spawn nothing, and write the notice `task=<ID> session=<P> wake me from the main conversation` (your
+  instructions § No Agent tool).
 - Your plain text never reaches main. When main asks you something, answer it with `SendMessage` to main, never in
   plain text and never with `SubagentHandback`; then end the turn with the `DISPATCHING …` line alone.
 - A NEEDS-PARENT, LESSONS, STARVED, OWED, DEAD-AFTER or HANDOVER hand-back is the engine's record, delivered to main by the plan pane: you never `SendMessage` main for one, and never use `SubagentHandback` for it. For what only you see, write the `handback_notice` your instructions describe. After the post-link wake, the turn-end `DISPATCHING …` line is plain text, never sent and NEVER passed to `SubagentHandback`: that call ends your run and nothing wakes you until main does (a harness `[handback-send-enforce]` prompt is answered by the plain line again, never by `SubagentHandback`). Its `running=` is the number of entries of `status({session_id: D, key: "tasks"})`, read then.

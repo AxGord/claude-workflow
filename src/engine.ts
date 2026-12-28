@@ -225,6 +225,7 @@ import {
   retireHandbacks,
   textId,
   withHandback,
+  withWakeCall,
   type Handback,
   type HandbackKind,
   type NewHandback,
@@ -4571,10 +4572,17 @@ export class Engine {
           text: value.trim(),
         });
       if (key === HANDBACK_NOTICE_KEY) {
-        const text = value.trim();
+        const line = value.trim();
+        const text = withWakeCall(line, dispatcherHandoffOf(updated)?.agent_id);
         const kind = noticeKindOf(text);
+        // a wake asked for again after main was told is a new need, not a repeat of the delivered notice
+        const told =
+          text === line
+            ? 0
+            : handbacksOf(updated.context).filter(h => h.acked !== undefined && h.text === text)
+                .length;
         await this.recordHandback(sessionId, {
-          id: `${kind}:${textId(text)}`,
+          id: `${kind}:${textId(text)}${told ? `:${told}` : ""}`,
           kind,
           session: sessionId,
           text,

@@ -1,6 +1,6 @@
 ---
 title: Hooks
-description: Claude Code plugin hooks for subagent hand-back and turn state
+description: Claude Code plugin hooks for subagent hand-back, driver reports and turn state
 ---
 
 # Hooks
@@ -14,6 +14,14 @@ The loader finds the script through `CLAUDE_PLUGIN_ROOT`, which Claude Code sets
 Claude Code also substitutes `${CLAUDE_PLUGIN_ROOT}` inline in a hook command; on Windows that path keeps backslashes under PowerShell. The loader reads the variable instead, so no shell re-parses a path. SessionStart and SessionEnd key their markers and sessions by the Claude Code process: they skip a shell left between it and node (Git Bash, PowerShell, cmd.exe).
 
 In auto mode the pool gate rewrites a heavy command only when it can attach an allow (RTK's verdict). Otherwise the command runs as is, outside the pool, with one stderr line: auto mode refuses a rewrite without an allow.
+
+## Driver report gate
+
+A `PreToolUse` hook on `SendMessage` refuses a task driver's (`workflow:driver`) message to the agent that spawned it, and names `SubagentHandback` as the way. Such a message resumes the dispatcher one level deeper, so its next driver gets no Agent tool ([depth](/queue#a-dispatcher-too-deep)).
+
+- A `WAITING` line passes. So does any other recipient: a worker, `main`, or a replacement dispatcher.
+- The spawner is `parentAgentId` in the harness's `agent-<id>.meta.json` beside the session transcript. A call whose record cannot be read passes.
+- A driver agent type of your own (`driver.agent_type`) is not covered.
 
 ## Turn state
 

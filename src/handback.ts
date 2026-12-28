@@ -104,6 +104,21 @@ export function noticeKindOf(line: string): HandbackKind {
     : "NOTICE";
 }
 
+/** What a dispatcher's notice says when only a wake from the main conversation gets it a working driver. */
+export const WAKE_FROM_MAIN = "wake me from the main conversation";
+
+/**
+ * A dispatcher's `wake me` notice with the call main makes to do it; a message from main resumes the dispatcher at
+ * the top depth. The message leaves the session id unkeyed: a delivered line drops ` session=<P>` from its text.
+ */
+export function withWakeCall(line: string, dispatcherAgent: string | undefined): string {
+  if (!line.includes(WAKE_FROM_MAIN)) return line;
+  const session = /\bsession=(\S+)/.exec(line)?.[1];
+  const to = dispatcherAgent ?? "<the dispatcher's agent id>";
+  const message = session === undefined ? "respawn drivers" : `respawn driver ${session}`;
+  return `${line}: SendMessage({to: "${to}", message: "${message}"})`;
+}
+
 /** A stable short id for a text: a notice repeated verbatim is the same record. */
 export const textId = (text: string): string =>
   createHash("sha256").update(text).digest("hex").slice(0, 12);

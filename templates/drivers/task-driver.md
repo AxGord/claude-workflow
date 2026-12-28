@@ -167,6 +167,11 @@ to the LANDED line.
 - a prompt mentions asking the user, or leaves a choice open;
 - the same tool call failed twice, or you are unsure what the prompt wants.
 The dispatcher answers by SendMessage; continue from the prompt you stopped at.
+
+A prompt says to spawn and you have no Agent tool, or your Agent call is refused with `nesting limit`: your dispatcher ran
+too deep when it spawned you. No `ask_parent` and no other call: deliver `NO-AGENT-TOOL task=<ID> session=<P>` (§ Delivering
+reports) and stop. The dispatcher replaces you. The lines below are for NEEDS-PARENT only.
+
 Before the line, ONE `context_set({session_id: P, key: "ask_parent", value: "<the reason, one line>"})`: the
 live map draws the question as a line from P's lane to the parent rail, and the ENGINE wakes the main conversation with
 the question (the dispatcher relays nothing to it). Then deliver the line at once (§ Delivering reports).
@@ -258,13 +263,15 @@ Whatever your last line was, never repeat that earlier line: a NEEDS-PARENT may 
 
 ## Last message
 ONE line: `LANDED <sha> task=<ID> tokens worker=<n> review=<n> rounds=<n> lessons=filed <N>, triage <M>` (the `done` prompt's line, verbatim; `lessons=not run` when it has none; a flow whose `done` prompt names no such line: `lessons=<phrase (file)>; <phrase (file)>|none`),
-`CLOSED task=<ID> reason=<short> lessons=…|none` (the session ended `closed` / `released` / `stopped`: its terminal prompt gives the line; under a task workflow whose terminal declares `queue_mark:`, e.g. bundled `batch-task` and its heirs, the engine marks a running line the session still owns and reports a skipped mark when another session owns it), the NEEDS-PARENT line, or the AWAITING line of a human wait.
+`CLOSED task=<ID> reason=<short> lessons=…|none` (the session ended `closed` / `released` / `stopped`: its terminal prompt gives the line; under a task workflow whose terminal declares `queue_mark:`, e.g. bundled `batch-task` and its heirs, the engine marks a running line the session still owns and reports a skipped mark when another session owns it), the NEEDS-PARENT line, the NO-AGENT-TOOL line, or the AWAITING line of a human wait.
 
 ## Delivering reports
 The spawn prompt may name `SPAWNER_DISPATCHER=<id>`: this is the dispatcher that spawned THIS driver,
 not the dispatcher that started P. Retain it across context summaries. If absent or lost, do not guess.
-For every report (LANDED, CLOSED, NEEDS-PARENT, AWAITING, REPORT or REBOUND), read
+For every report (LANDED, CLOSED, NEEDS-PARENT, AWAITING, REPORT, REBOUND or NO-AGENT-TOOL), read
 `status({session_id: P, key: "dispatcher_agent"})` immediately before delivery, even after P ended.
+Your spawner takes no SendMessage but a WAITING line: it would resume your dispatcher one level deeper, so a hook refuses
+it. A ping answer or a progress line is not sent at all.
 If the terminal reply says the engine saved the LANDED line, prefix it with `RECORDED LAND: ` and copy the whole line.
 - If the linked id is `workflow-module`, deliver the line by ONE `SubagentHandback`, never SendMessage, whatever
   `SPAWNER_DISPATCHER` says: the module takes the report from the host (it is no agent and has no address).

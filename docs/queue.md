@@ -1459,6 +1459,8 @@ dispatcher:
 - Set `WF_DISPATCHER=1` in the environment Claude Code starts in, e.g. the `env` block of `~/.claude/settings.json` or of the project's `.claude/settings.json`. Empty, `0`, `false`, `off` and `no` are off.
 - It is an environment variable and not a queue header key for two reasons: `start` answers before any queue file is known, and the nesting depth below is set in the same place.
 - Depth: main → dispatcher → task driver → worker → the worker's helper is four levels below the main conversation. Claude Code allows one less by default, so set `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=4` beside it. The DRIVER block says what the engine process sees in that variable.
+  - A resumed agent takes the depth of its waker plus one. A driver's message that wakes the dispatcher leaves its next driver without the Agent tool.
+  - So the [driver report gate](/hooks#driver-report-gate) refuses a driver's `SendMessage` to the agent that spawned it, and [A dispatcher too deep](#a-dispatcher-too-deep) covers a dispatcher that still is.
 - Off, nothing changes: the workflow is as if it had no `dispatcher:`, and `start` answers byte for byte as before.
 
 **What the engine does when it is on**
@@ -1570,6 +1572,7 @@ The records, as `status` answers them:
 | `NEEDS-PARENT task=<ID> session=<P> reason=agent-stalled agent=<id> …` | a linked agent stayed silent past `agent_parent_after` after its driver was pinged (`agent_ping_after`; [A silent agent](/action-states#a-silent-agent-—-ping-first-then-the-parent)) | look at the agent: answer its permission prompt, or stop it and tell the driver |
 | `NEEDS-PARENT task=<ID> session=<P> reason=agent-ping agent=<id> …` (or `agent-line`) | the same watch on a task with no driver agent: a silent agent, or a last line nobody took | you drive the task: send what the line says |
 | `REPORT task=<ID> session=<P> see=<file>` | a curator or research task ended with nothing to route (the driver's `report_line`); the slot is already free | read the file and tell the user; nothing to answer |
+| `task=<ID> session=<P> wake me from the main conversation: SendMessage(…)` | the dispatcher is too deep to get a working driver (§ A dispatcher too deep) | make that `SendMessage` |
 | `LESSONS lands=<n> session=<D>` + drivers' last lines | Every `lessons_every` lands, and at once for a stopped task (the engine holds the lines in `handback_lands`) | Judge each line |
 | `OWED task=<ID> …` and `DEAD-AFTER task=<ID> after=…` | a line ended with `on_end_tell_parent`; a waiting line whose `after:` can never be met | do the step; the delivery writes `owed_handed` or `dead_after_handed` |
 | `STARVED task=<ID> priority=<p> …` | a line an overlap keeps out past `starved_after:`, or one a task waits on that the pick cannot admit (§ A starved line) | end or answer the blocker, or `queue_edit` a `touches:` |
@@ -1597,6 +1600,7 @@ For each LESSONS line, follow the `collect` prompt for a landed task.
 - Replacing a dead or broken dispatcher is the main conversation's, by hand, and the only replacement there is:
   - It spawns a fresh dispatcher from `dispatcher_call` itself (a replacement the old one spawned would be the old one's child, and report to it), links it with `link_agent` (role `driver`), then sends it `continue` or the explicit restart wake. When the old one still answers, main messages it `RETIRE new=<id>`. The old one stops driving. It can still relay a late legacy hand-back.
   - Drivers read `status({session_id: P, key: "dispatcher_agent"})` before each report. They use one `SubagentHandback` when the linked dispatcher spawned them, and `SendMessage` when it is a different agent. The dispatcher appends its id to each driver spawn prompt, including re-spawns; an unknown spawner uses hand-back for relay.
+  - The [driver report gate](/hooks#driver-report-gate) holds the first rule: a driver's `SendMessage` to its spawner is refused.
   - `link_agent` of a different dispatcher records the old id (`dispatcher_replaced`) and the fresh dispatcher is shown a `REBIND:` list (`tasks` entries with an agent driver): rendered as `{{rebind}}` in bundled `collect`, appended to the `transition` / `status` reply of a heir's own `collect`.
     - It probes each driver once with `DISPATCHER CHANGED: your dispatcher is now <id>; nothing to do.`. Reports use the current link even before the probe. A replacement resumed by a driver message may run deeper; a message from the main conversation resumes it at the top level and restores depth.
     - The driver sends one `REBOUND task=<ID> session=<P> dispatcher=<id>` to the currently linked dispatcher. A driver mid-flow then refreshes its task status and continues. A driver awaiting an agent, NEEDS-PARENT, or AWAITING ends its turn after the acknowledgment. An earlier NEEDS-PARENT stays handed up.
@@ -1610,6 +1614,16 @@ For each LESSONS line, follow the `collect` prompt for a landed task.
 - A second root session on a scratch queue makes the user's plan pane show that queue: a probe should use the project's own queue or end the scratch session before looking at the pane.
 
 Not verified by a live run yet: a `SendMessage` between two dispatchers. A live probe verified where a task driver's report goes while the dispatcher has handed back (a second task's LANDED reached the dispatcher while a NEEDS-PARENT was open) and a spawn at the fourth level.
+
+#### A dispatcher too deep
+
+A driver with no Agent tool, or a dispatcher whose own Agent call is refused with `nesting limit`, means a message woke the dispatcher from below. Only a wake from the main conversation restores its depth.
+
+- The driver reports `NO-AGENT-TOOL task=<ID> session=<P>`. The dispatcher relays nothing to it and spawns nothing.
+- It writes the notice `task=<ID> session=<P> wake me from the main conversation`. The engine adds the call for main: `SendMessage({to: "<dispatcher id>", message: "respawn driver <P>"})`.
+- Woken by it, the dispatcher spawns a fresh driver from `driver_call`, links it and puts its id in `tasks`.
+
+A report needs no other carrier. A driver's `SubagentHandback` leaves its spawner's depth as it was. A replaced dispatcher is the one that a driver still reaches by `SendMessage`, and the path above covers it.
 
 #### Module mode (`WF_DISPATCHER=module`, opt-in)
 

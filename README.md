@@ -176,7 +176,7 @@ The full documentation is the site **https://axgord.github.io/claude-workflow/**
 | [Use case: anyparse](https://axgord.github.io/claude-workflow/use-case-anyparse) | A real project on the engine: a queue line's way by its difficulty, with the project's own numbers |
 | [Use case: the engine](https://axgord.github.io/claude-workflow/use-case-engine) | The engine built with itself: how a change reaches running sessions, one queue for two repositories, a field report as a line, the engine's own numbers |
 | [Workflow YAML](https://axgord.github.io/claude-workflow/workflow-yaml) | The file format, three-tier loading, `extends:` |
-| [Hooks](https://axgord.github.io/claude-workflow/hooks) | Subagent stop and background shell ownership |
+| [Hooks](https://axgord.github.io/claude-workflow/hooks) | Subagent stop, driver reports and background shell ownership |
 | [Action states](https://axgord.github.io/claude-workflow/action-states) | `exec`, `fetch`, routing, fan-out, guards, restart |
 | [Thread pool](https://axgord.github.io/claude-workflow/pool) | Why parallel agents queue: leases, budget, priority, `wf-run` |
 | [Task queue and dispatch](https://axgord.github.io/claude-workflow/queue) | Queue tools and dispatch |
@@ -249,7 +249,9 @@ drivers. For stops without reset text, configure
 statusline command. Without a reported reset, the module waits for the queue's stale window.
 Task drivers look up the linked dispatcher before sending a report. They hand back once
 to their dispatcher spawner; after a manual replacement, reports go directly to the new
-agent. A driver already mid-flow sends one REBOUND to the current dispatcher, refreshes
+agent. A hook refuses a driver's `SendMessage` to its spawner, which would resume the
+dispatcher one level deeper; a dispatcher that is too deep asks main to wake it.
+A driver already mid-flow sends one REBOUND to the current dispatcher, refreshes
 its task status, and continues. The
 task's done prompt includes the SHA recorded in the queue, and the engine saves land
 reports for the replacement's next LESSONS batch even if the driver cannot reach it.
