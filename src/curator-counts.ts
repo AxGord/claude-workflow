@@ -32,7 +32,7 @@ import {
 import { historyGitDir, historyLog } from "./curator-history.js";
 import { shellCommand } from "./posix-shell.js";
 import type { LedgerEntry } from "./ledger.js";
-import { EDIT_KEYS, owedDueLines, type Queue } from "./queue.js";
+import { EDIT_KEYS, inCloudWindow, owedDueLines, type Queue } from "./queue.js";
 import { researchWorkflows } from "./research-workflow.js";
 import {
   type HygieneFill,
@@ -322,7 +322,7 @@ export function hygieneFindings(
                 : "no research-task in the project",
         });
     }
-    if (l.status === "running" && !liveTasks.has(l.id))
+    if (l.status === "running" && !inCloudWindow(l) && !liveTasks.has(l.id))
       out.push({ id: l.id, check: "stuck", detail: "running, and no live session runs it" });
     if (l.status === "awaiting" && !liveTasks.has(l.id))
       out.push({ id: l.id, check: "stuck", detail: "awaiting, and no live session waits for it" });

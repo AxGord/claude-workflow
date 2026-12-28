@@ -621,7 +621,8 @@ export function curatorAdmission(
 ): { readonly line?: CuratorLine; readonly note?: string } {
   if (q.batchSize <= 0) return {};
   const live = q.lines.filter(l => l.status === "running" || l.status === "pending");
-  const running = q.lines.filter(l => l.status === "running").length;
+  // a line the cloud window holds takes no slot here (`inCloudWindow` of queue.ts)
+  const running = q.lines.filter(l => l.status === "running" && l.meta?.window !== "cloud").length;
   if (live.some(l => isCuratorLineId(l.id)) || running >= q.batchSize) return {};
   // a run the parent closed (failed) today is not re-added on every free slot: the next one waits for tomorrow
   const now = opts.now ?? new Date();

@@ -210,6 +210,49 @@ The header key `reserve_slots: N` (`queue_header` / `wf-queue --header-set reser
 - A row admitted into a reserve slot ends with the column `reserve` (`queue_next`: `| reserve`). A pending line that would fit only there says `not admitted: reserve is for answered/urgent lines` in `--explain`.
 - The summary reads `batch_size 3 (+1 reserve)`; the plan pane, its status band and the dashboard draw `3 / 3+1`: left of the slash every running line, right what is allowed (the window, plus the reserve). A left number above the right's sum (a window cut under running lines) is warning-coloured.
 
+**Cloud window**
+
+Opt-in, per queue. The header key `cloud_slots: N` opens a second window for lines that run in Claude cloud sessions; this machine only lands them. Without the key nothing of it exists: no output, no tool answer and no prompt names it.
+
+- Set it as any header key: `queue_header` with `cloud_slots`, or `wf-queue --header-set cloud_slots=N`. `0` pauses it: no new line goes to the cloud, the lines there stay. `null` / an empty value removes it.
+- The windows count apart. A cloud line takes no slot of `batch_size` or `reserve_slots`, and the other way round. `batch_size: 0` leaves the cloud window open.
+- The pick only marks a line: `running` with `window: cloud`. It starts no cloud session. Something else has to start one for each such line, so do not set the key before you have that.
+
+Which lines may go is declared, never guessed. The project's `.claude/workflows/settings.yaml` names the default:
+
+```yaml
+cloud:
+  lines:                          # a line must be in every list given; at least one list
+    workflow: [default, my-task]  # `default` = a line that names no workflow, nor does the header
+    repo: [app]                   # as a line's `repo:`; left out = any repo
+```
+
+- With no `cloud.lines`, only a line with `cloud: true` goes. Settings that do not read send no line by default, and the summary warns.
+- On a line, `cloud: false` keeps it here and `cloud: true` lets in one the settings leave out (`queue_add`, `queue_edit`; an empty value removes the key).
+- Never sent, `cloud: true` or not: an `urgent` line, a line whose `human_gate:` is not passed, and a line whose cloud result is back. An answered human wait resumes here.
+- An `executor: codex` line is not kept out by itself: give it `cloud: false`.
+
+How the pick fills it:
+
+- The order is the usual one. A line that fits both windows goes to the cloud, because that window exists to keep this machine's slots free. With the cloud window full it takes an ordinary slot.
+- `after:`, `touches:`, `owner:`, `exclusive:` and `breaking:` are judged over the lines of both windows together.
+- The rows on stdout and exit code 0 are the lines to start here. A pick that fills only the cloud window exits 10 and names its lines on stderr (`into the cloud window: …`); `queue_next` heads them `TO THE CLOUD WINDOW`.
+- A write that lets a line into the cloud window (a raise, a new or edited line) runs a linked dispatcher's pick at once and wakes nobody. With no linked dispatcher the next pick takes it.
+- `--explain` adds `not in the cloud window:` with the reason of each pending line. Lines with one reason share a row; `--dry-run` names them all, `--explain-all` gives each its own row.
+
+How a line leaves it:
+
+| Event | The line |
+|-------|----------|
+| its result came back (`returnFromCloud` in `src/queue.ts`) | `pending` with `cloud_result: <where the result is>`; the next picks admit it here for its land, never into the cloud |
+| `done`, `released`, `dropped` | loses `window:`; a released line may go to the cloud again |
+| `failed`, then `retry` | back in the cloud window while the rules above still let it in, else here |
+| a task session of this machine takes it | loses `window:` and counts here |
+
+- By hand, a result to land: `queue_edit` the line `cloud: false`, then `queue_mark` it `released`. The next pick starts its task session here.
+- `window:` and `cloud_result:` are the engine's keys; `queue_add` and `queue_edit` refuse them.
+- A dispatcher's `stalled` is refused while the cloud holds a line.
+
 **The pick**
 
 A pick fills the window (`batch_size` minus the running tasks) in `priority:` order (`urgent`, `high`, `normal` = default, `low`; file order within one priority) with the pending tasks (never `backlog` ones) that:

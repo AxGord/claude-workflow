@@ -67,6 +67,7 @@ import {
   formatMark,
   formatWindow,
   formatPickSummary,
+  listedKeys,
   markQueue,
   pickQueue,
   planPick,
@@ -570,10 +571,11 @@ export function formatQueueNext(
   storage?: Pick<Storage, "read">,
 ): string {
   const lines = [formatPickSummary(r, explain)];
-  for (const a of r.admitted)
+  const inCloud = r.cloud?.admitted ?? [];
+  for (const a of [...r.admitted, ...inCloud])
     lines.push(
       "",
-      `${r.dryRun ? "WOULD ADMIT" : a.resume !== undefined ? "RESUMED (running)" : "ADMITTED (running)"} ${a.id} | model: ${a.model} | effort: ${a.effort} | repo: ${a.repo}` +
+      `${r.dryRun ? "WOULD ADMIT" : a.resume !== undefined ? "RESUMED (running)" : "ADMITTED (running)"}${inCloud.includes(a) ? " TO THE CLOUD WINDOW" : ""} ${a.id} | model: ${a.model} | effort: ${a.effort} | repo: ${a.repo}` +
         (a.workflow ? ` | workflow: ${a.workflow}` : "") +
         (a.difficulty !== undefined ? ` | difficulty: ${a.difficulty}` : "") +
         (a.executor !== undefined ? ` | executor: ${a.executor}` : "") +
@@ -1846,7 +1848,7 @@ export function registerTools(
               text:
                 formatMark(r) +
                 (args.to === "running"
-                  ? args.retry === true
+                  ? args.retry === true && r.cloud !== true
                     ? engine.queueRetryNote(file, args.id)
                     : ""
                   : await pickNote(engine, storage, file, {
@@ -2158,6 +2160,13 @@ export function registerTools(
             .describe(
               "Extra slots above the window, for an answered wait or an `urgent` pending line only; 0 or null = none",
             ),
+          cloud_slots: z
+            .number()
+            .int()
+            .min(0)
+            .nullable()
+            .optional()
+            .describe("Opt-in, docs/queue.md § Cloud window; null removes the key"),
           stale_task_after: minutesLimit(
             "Minutes a task session stays stale before the parent is told; null removes the key (= 60)",
           ),
@@ -2186,7 +2195,7 @@ export function registerTools(
         const keys = HEADER_KEY_ARGS.filter(k => args[k] !== undefined);
         if (!window && keys.length === 0)
           throw new QueueError(
-            `queue_header needs batch_size + reason, a header key (${HEADER_KEY_ARGS.join(", ")}), or several`,
+            `queue_header needs batch_size + reason, a header key (${listedKeys(HEADER_KEY_ARGS)}), or several`,
           );
         if (window && (args.batch_size === undefined || args.reason === undefined))
           throw new QueueError("batch_size and reason go together");
@@ -2228,6 +2237,7 @@ const HEADER_KEY_ARGS = [
   "archive_after_days",
   "lessons_every",
   "reserve_slots",
+  "cloud_slots",
   "exclusive_hold",
   "overlap",
   "base",

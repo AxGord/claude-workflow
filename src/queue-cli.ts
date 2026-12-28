@@ -22,6 +22,8 @@
 //     --window-wake recover ID CONVERSATION assigns and claims an unowned dispatcher-start wake.
 //     --window-wake authorize ID TOKEN CONVERSATION prints start instructions at turn entry if still valid.
 //   wf-queue <q> --header-set archive_after_days=N | lessons_every=N | reserve_slots=N | exclusive_hold=yes|no | overlap=paths|files | base=/repo=sha[,/repo2=sha2] | review_base=/repo=sha[,/repo2=sha2] | land_test=CMD | record_file=FILE | land_branch=BRANCH | land_mode=linear|merge | merge_driver=NAME=CMD | record_merge=NAME[,NAME2] | sync_build=CMD | stale_task_after=N | starved_after=N | agent_ping_after=N | agent_parent_after=N [--reason TEXT]   queue_header (a header key: N ≥ 1 / yes|no / a mode / a list / one line, `key=` removes; any other key refused; --reason is echoed, not written)
+//     cloud_slots=N too (opt-in, so the printed usage leaves it out): the lines it lets into the cloud window are picked at once
+//     when a linked dispatcher holds the queue; the pick's stdout rows never name them, no session is started for them here.
 //     A reserve_slots raise that makes an answered wait or an urgent line admissible wakes as a grown window does; it takes --defer-wake [--conversation ID] too.
 //   wf-queue <q> --archive --older-than <days> [--include-unended] [--dry-run]   the manual archive (done/failed/dropped lines → <q>.archive.yaml); a pick does it by the header's archive_after_days
 //   wf-queue <q> --restore <ID>   one archived line back into the queue (CLI only, no MCP tool)
@@ -49,6 +51,7 @@ import { dispatcherSessionsOf, startDispatcherMessage, windowNudge } from "./win
 import {
   QUEUE_EXIT,
   QueueError,
+  admitsCloudOnly,
   addQueueLine,
   addQueueLines,
   filledNote,
@@ -171,6 +174,20 @@ function windowStorage(dir: string): Storage | undefined {
   return fs.existsSync(dir) ? new Storage(dir, { eventLog: false }) : undefined;
 }
 
+function cliEngine(storage: Storage, dir: string): Engine {
+  return new Engine(storage, workflowLoader(), new Executor(undefined, path.join(dir, "exec")), {
+    stateDir: dir,
+  });
+}
+
+/** Lines the cloud window can take now: a linked dispatcher's pick takes them at once. It starts nothing here, so nobody is woken. */
+async function fillCloudWindow(file: string): Promise<void> {
+  const dir = stateDir();
+  const storage = windowStorage(dir);
+  if (!storage || !admitsCloudOnly(planPick(readQueue(file)))) return;
+  await cliEngine(storage, dir).pickOnQueueWrite(file, true, false);
+}
+
 function canStartDispatcher(queue: Queue): boolean {
   const sessions = windowStorage(stateDir())?.readAll() ?? [];
   return (
@@ -202,12 +219,7 @@ async function windowNudgeLines(
     return { lines: nudges(), start: startDispatcherMessage(file) };
   if (!storage) return { lines: nudges() };
 
-  const engine = new Engine(
-    storage,
-    workflowLoader(),
-    new Executor(undefined, path.join(dir, "exec")),
-    { stateDir: dir },
-  );
+  const engine = cliEngine(storage, dir);
   const notes: string[] = [];
   for (const outcome of await engine.pickOnQueueWrite(file, true, true, r.id, pane)) {
     if (outcome.kind === "main") notes.push(`note: ${outcome.message}`);
@@ -531,11 +543,12 @@ async function main(args: string[]): Promise<number> {
     const numeric =
       key === "archive_after_days" ||
       key === "reserve_slots" ||
+      key === "cloud_slots" ||
       key === "lessons_every" ||
       (MINUTE_HEADER_KEYS as readonly string[]).includes(key);
     if (raw !== "" && numeric && key !== "lessons_every" && !/^\d+$/.test(raw))
       throw new QueueError(
-        `--header-set ${key}: a whole number ${key === "reserve_slots" ? "≥ 0" : "≥ 1"}, or empty to remove`,
+        `--header-set ${key}: a whole number ${key === "reserve_slots" || key === "cloud_slots" ? "≥ 0" : "≥ 1"}, or empty to remove`,
       );
     // `base`, `review_base` and `record_merge` are lists: their entries are comma separated.
     const value =
@@ -551,6 +564,12 @@ async function main(args: string[]): Promise<number> {
     const why = o.get("--reason")?.[0];
     process.stdout.write(`${formatHeaderKey(r.keys[0])}${why === undefined ? "" : `  # ${why}`}\n`);
     if (r.wakePending) await announceWake(file, o.has("--defer-wake"));
+    if (key === "cloud_slots")
+      await fillCloudWindow(file).catch((e: unknown) =>
+        process.stdout.write(
+          `note: the cloud window was not filled: ${(e as Error).message}; the next pick fills it\n`,
+        ),
+      );
     return 0;
   }
   const unknown = args.find(a => a !== "--dry-run" && a !== "--explain" && a !== "--explain-all");

@@ -127,7 +127,10 @@ import {
   pickSummaryWindow,
   pickWindowText,
   planPick,
+  admitsCloudOnly,
+  inCloudWindow,
   type Queue,
+  type QueueLine,
   readQueue,
   refreshSkipMarks,
   resolveRepo,
@@ -1375,7 +1378,9 @@ export class Engine {
           .map(s => s.context.task),
       );
       const missing = readQueue(queueFile)
-        .lines.filter(line => line.status === "running" && !activeTasks.has(line.id))
+        .lines.filter(
+          line => line.status === "running" && !inCloudWindow(line) && !activeTasks.has(line.id),
+        )
         .map(line => line.id);
       if (missing.length > 0)
         throw new Error(
@@ -1392,12 +1397,17 @@ export class Engine {
         );
     }
 
-    // a dispatching session does not end its run while queue lines wait for their owner's answer
+    // a dispatching session does not end its run while queue lines wait for their owner's answer or run in the cloud window
     if (frame.current_state === "collect" && transitionName === "stalled") {
-      const waiting = this._awaitingLines(session);
+      const waiting = this._queueLineIds(session, l => l.status === "awaiting");
       if (waiting.length > 0)
         throw new Error(
           `Transition "stalled" refused: ${waiting.length} line(s) of the queue await their owner's answer (${waiting.join(", ")}): end the turn; \`refill\` once an answer is recorded`,
+        );
+      const cloud = this._queueLineIds(session, inCloudWindow);
+      if (cloud.length > 0)
+        throw new Error(
+          `Transition "stalled" refused: ${cloud.length} line(s) of the queue run in the cloud window (${cloud.join(", ")}) and come back here to land: end the turn; \`refill\` once one is back`,
         );
     }
 
@@ -1888,12 +1898,12 @@ export class Engine {
   }
 
   /** The `awaiting` lines of a dispatching session's queue (its context names `queue_file` and `task_workflow`); [] on any read error. */
-  private _awaitingLines(session: SessionState): string[] {
+  private _queueLineIds(session: SessionState, wanted: (l: QueueLine) => boolean): string[] {
     const file = session.context.queue_file;
     if (typeof file !== "string" || typeof session.context.task_workflow !== "string") return [];
     try {
       return readQueue(file)
-        .lines.filter(l => l.status === "awaiting")
+        .lines.filter(wanted)
         .map(l => l.id);
     } catch {
       return [];
@@ -2547,8 +2557,12 @@ export class Engine {
     paneWindowWake = false,
   ): Promise<QueueWriteOutcome[]> {
     let admitNow: number;
+    // a pick that fills only the cloud window starts nothing here: the engine takes it for a header write too, silently
+    let cloudOnly: boolean;
     try {
-      admitNow = planPick(readQueue(file)).admitted.length;
+      const plan = planPick(readQueue(file));
+      admitNow = plan.admitted.length;
+      cloudOnly = admitsCloudOnly(plan);
     } catch {
       return [];
     }
@@ -2648,9 +2662,13 @@ export class Engine {
         continue;
       }
       const recover = at === "pick" && this.hasOrphanedExec(id);
-      if (reportOnly && !(windowWakeId && ((recover && d.wake_on_dispatch) || modulePick)))
+      if (
+        reportOnly &&
+        !cloudOnly &&
+        !(windowWakeId && ((recover && d.wake_on_dispatch) || modulePick))
+      )
         continue;
-      if (admitNow === 0 && !recover) continue;
+      if (admitNow === 0 && !cloudOnly && !recover) continue;
       if (at === "collect" && !this._collectPickRoute(d)) {
         out.push({
           session: id,
@@ -2661,7 +2679,7 @@ export class Engine {
         });
         continue;
       }
-      if (admitNow > 0)
+      if (admitNow > 0 || cloudOnly)
         await this._storage.update(id, cur => {
           if (
             !cur?.stack.length ||
@@ -2671,7 +2689,8 @@ export class Engine {
           )
             return null;
           const owed = this._withKey(cur, SLOT_OWED_KEY, "1", "engine");
-          return cur.stack[cur.active_frame].current_state === "dispatch" &&
+          return !cloudOnly &&
+            cur.stack[cur.active_frame].current_state === "dispatch" &&
             !cur.context[WAKE_OWED_KEY]
             ? this._withKey(owed, WAKE_OWED_KEY, randomBytes(12).toString("hex"), "engine")
             : owed;
@@ -2685,7 +2704,8 @@ export class Engine {
       }
       const now = this._storage.read(id);
       const state = now?.stack[now.active_frame]?.current_state ?? at;
-      if (admitNow === 0 && (!moved || state !== "dispatch")) continue;
+      const cloudFailed = cloudOnly && moved && state === "pick_failed";
+      if (admitNow === 0 && !cloudFailed && (!moved || state !== "dispatch")) continue;
       out.push(
         moved && state === "pick_failed"
           ? {
@@ -3411,7 +3431,8 @@ export class Engine {
     if (!route) return;
     const state = this._resolveState(session, workflow, at);
     if (state?.human || state?.transitions?.[route] !== "pick") return;
-    return planPick(readQueue(file)).admitted.length > 0 ? route : undefined;
+    const plan = planPick(readQueue(file));
+    return plan.admitted.length > 0 || admitsCloudOnly(plan) ? route : undefined;
   }
 
   /**
@@ -5334,18 +5355,19 @@ export class Engine {
     if (!was || frame.current_state !== "collect") return stderr;
     // `last_action_result` is the stderr's source: the newest action entry stamped it, whatever state it led to
     const entry = [...session.history].reverse().find(h => h.event === "action");
-    const head = `(computed ${entry?.at ?? "at an unknown time"} under ${pickWindowText(was.batchSize, was.reserveSlots)})`;
+    const windowText = (w: NonNullable<typeof was>): string =>
+      pickWindowText(w.batchSize, w.reserveSlots, w.cloudSlots);
+    const head = `(computed ${entry?.at ?? "at an unknown time"} under ${windowText(was)})`;
     const file = session.context.queue_file;
-    let now: { batchSize: number; reserveSlots: number } | undefined;
+    let now: ReturnType<typeof pickSummaryWindow>;
     try {
       now = typeof file === "string" ? readQueue(file) : undefined;
     } catch {
       now = undefined;
     }
-    if (!now || (now.batchSize === was.batchSize && now.reserveSlots === was.reserveSlots))
-      return `${head}\n${stderr}`;
+    if (!now || windowText(now) === windowText(was)) return `${head}\n${stderr}`;
     return (
-      `${head} stale: header changed since — it is now ${pickWindowText(now.batchSize, now.reserveSlots)}; ` +
+      `${head} stale: header changed since — it is now ${windowText(now)}; ` +
       `the counts below describe the old window: take \`refill\` for a current pick, never read them as the state now\n${stderr}`
     );
   }

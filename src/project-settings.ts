@@ -4,7 +4,8 @@
 // array of the local file replaces). Keys: `priority`, `memory_write_gate`, `trust_gate`, `agents` (`max_live`),
 // `codex` (`accounts`: the CODEX_HOME of each account a model_table Codex row names; `default_account`:
 // the default account chain; `default_bands`: difficulty bands with a model and optional service tier per account;
-// `stage_bands`: overrides by stage; `on_failure`: whether to allow Claude fallback) and
+// `stage_bands`: overrides by stage; `on_failure`: whether to allow Claude fallback),
+// `cloud` (`lines`: which queue lines the cloud window of a queue with `cloud_slots:` takes by default) and
 // `model_table` (per workflow, per stage: a range map replacing the ranges of a declared stage).
 import fs from "node:fs";
 import path from "node:path";
@@ -84,6 +85,23 @@ const ModelTableSettingsSchema = z.record(
   ),
 );
 
+/** `cloud.lines.workflow`'s word for a line that names no workflow (nor does its queue's header): the dispatcher's own. */
+export const DEFAULT_WORKFLOW_WORD = "default";
+
+/**
+ * Which queue lines the cloud window takes by default: a line whose workflow and repo are both listed. A list left
+ * out does not restrict; leaving both out would send every line, so it is refused.
+ */
+const CloudLinesSchema = z
+  .strictObject({
+    workflow: z.array(z.string().min(1)).min(1).optional(),
+    repo: z.array(z.string().min(1)).min(1).optional(),
+  })
+  .refine(l => l.workflow !== undefined || l.repo !== undefined, {
+    message: "name `workflow:`, `repo:` or both",
+  });
+export type CloudLines = z.infer<typeof CloudLinesSchema>;
+
 const ProjectSettingsSchema = z.strictObject({
   /** The level of a session or a bare `wf-run` in the project that names no priority and has no parent. */
   priority: PriorityLevelSchema.optional(),
@@ -95,6 +113,8 @@ const ProjectSettingsSchema = z.strictObject({
   agents: AgentsSettingsSchema.optional(),
   /** Opt-in: absent = no Codex account, and a Codex row's stage cannot run on Codex. */
   codex: CodexSettingsSchema.optional(),
+  /** Read only for a queue whose header has `cloud_slots:`; no `lines` = only a line with `cloud: true` goes to the cloud. */
+  cloud: z.strictObject({ lines: CloudLinesSchema.optional() }).optional(),
   /** Opt-in: absent = every workflow runs its own model_table. */
   model_table: ModelTableSettingsSchema.optional(),
 });
@@ -317,6 +337,11 @@ export function projectTrustGate(cwd: string): TrustGateMode {
 /** The project's `agents.max_live`, or undefined (no cap) when the file names none. */
 export function projectAgentCap(cwd: string): number | undefined {
   return readProjectSettings(cwd).agents?.max_live;
+}
+
+/** The project's `cloud.lines`, or undefined (no line goes to the cloud by default) when the file names none. */
+export function projectCloudLines(cwd: string): CloudLines | undefined {
+  return readProjectSettings(cwd).cloud?.lines;
 }
 
 /** The project's Codex accounts (name → `CODEX_HOME` as written), `{}` when the file names none. */
