@@ -118,6 +118,7 @@ const CloudBranchSchema = z
  * project), `result_branch` is the branch of `origin` the session leaves its result on, `result_file` the file there whose first line
  * is `RESULT: READY` or `RESULT: STOPPED <why>`, `time_limit_hours` how long a run may stand without that branch.
  * `status_branch` (absent = none) is the branch of `origin` the engine of that session keeps the line's step on.
+ * `questions: true` (absent = no) lets that status carry the question the session waits on, whose text is then on `origin`.
  */
 const CloudRunSchema = z
   .strictObject({
@@ -138,7 +139,12 @@ const CloudRunSchema = z
       .regex(/^[A-Za-z0-9_][\w./-]*$/)
       .default("run.md"),
     status_branch: CloudBranchSchema.optional(),
+    questions: z.boolean().optional(),
     time_limit_hours: z.number().positive().default(8),
+  })
+  .refine(r => r.questions !== true || r.status_branch !== undefined, {
+    path: ["questions"],
+    message: "a question travels on status_branch, and there is none",
   })
   // git keeps no branch whose name is a directory of another's
   .refine(

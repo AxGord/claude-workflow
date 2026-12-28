@@ -21,6 +21,8 @@ The `UserPromptSubmit`, `Stop` and `StopFailure` hooks run `hooks/workflow-turn.
 
 On a cloud machine (`CLAUDE_CODE_REMOTE=true`) the `UserPromptSubmit` hook also looks for the line a [cloud window](queue.md#cloud-window) puts at the end of a brief, and records the run it names in `$STATE_DIR/cloud-run`. Only an engine with that record tells its step on the status branch.
 
+There the same hook also takes the answer to a [question of the run](queue.md#cloud-window) out of the message that brings it. It checks the answer against the question that stands, records it on the workflow session, and prints whether it did beside the message.
+
 ## Subagent stop gate
 
 The plugin's `SubagentStop` hook asks a subagent to finish its running background shells before handing back. If it finds one, the hook exits 2 and tells the agent which shells to await in a foreground call or stop with `TaskStop`. The hook also runs for agents spawned in the background.

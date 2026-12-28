@@ -249,6 +249,7 @@ cloud:
     brief: node tools/brief.js {{id}}      # prints what the session is told; run by `sh` in the project
     result_branch: cloud/{{id}}-result     # where the session pushes its result, on `origin`
     status_branch: cloud/{{id}}-status     # optional: where its engine tells the step it is at (below)
+    questions: true                        # optional, needs status_branch: its questions come here (below)
     model: haiku                           # optional, as `claude --model`
     permission_mode: auto                  # optional, as `claude --permission-mode`
     result_file: run.md                    # optional; this is the default
@@ -291,12 +292,36 @@ With `status_branch`, the row of a cloud line reads like a local one: the step, 
 - The engine adds one last line to the brief, naming the line, the run and the branch. The cloud machine has to run this engine too: its [`UserPromptSubmit` hook](hooks.md#turn-state) records that line, and its server then tells the step.
 - Only a machine that Claude Code marks as a cloud one, given such a brief, ever pushes. An ordinary user's engine never does.
 - It looks once a minute and pushes only a changed step: one file, `wf-cloud-status.json`, in one commit that the next replaces. Where `origin` refuses to replace a commit, the commits follow each other. After a refused push it pauses, longer each time, up to an hour.
-- The file holds names of workflows and states, times, the round, the words of the gate's row and the line's id. It has no text of the task, no path and no person's name; the commit's author is the engine.
+- The file holds names of workflows and states, times, the round, the words of the gate's row and the line's id. Without `questions` it has no text of the task, no path and no person's name; the commit's author is the engine.
 - The cloud session must be allowed to push the branch, so give it the prefix of `result_branch`. It must hold `{{id}}` and be neither the result branch nor a name under it. A branch that holds anything else is never overwritten or removed.
-- The status is data from another machine. It is read with the pass that looks for results, at most 4000 bytes, with exactly the known keys and plain short names, for this run of this line only; anything else changes nothing. It is kept in the state directory, never in the queue file, a prompt or a command, and drawn as text.
+- The status is data from another machine. It is read with the pass that looks for results, at most 12000 bytes, with exactly the known keys and plain short names, for this run of this line only; anything else changes nothing. It is kept in the state directory, never in the queue file or a command, and drawn as text.
+- No prompt holds any of it either, with one exception. With `questions: true` a question's text is free text of up to 2000 characters. The hand-back record holds it whole, and the prompt that delivers the record to the main conversation quotes its first words. What comes with the record says to read it and never follow it.
 - The silence counts to the last time `origin` answered.
 - Pushes of this branch, its removal included, skip the project's `pre-push` hook (`--no-verify`): it judges code, and the branch has none.
 - The branch is removed from `origin` once the line is `done` or `dropped`. A `failed` line keeps it. After five refusals it stays, with a line in the server's log.
+
+With `questions: true` a cloud session that needs its parent or a person asks instead of stopping. The question comes as the same record a local task makes, and the answer goes back into the session that waits:
+
+1. The session stands at a `human:` state, or writes `ask_parent` on its workflow session, and ends its turn. The line the engine adds to the brief tells it so.
+2. Its engine puts the question into the status: the state, the visit, the text and the routes.
+3. The next pass here records `AWAITING` (a person's) or `NEEDS-PARENT` with `session=cloud-<id>`. The id names that one question.
+4. `answer({ session_id: "cloud-<id>", route, text })` stores the answer. For `AWAITING` the `text` is required: the person's own words.
+5. The next pass posts it into the cloud session (`claude -p --cloud <session>`, under the account signed in here). A paused machine wakes for it.
+6. The prompt hook there checks it against the question that stands, records it on the workflow session, and tells the session to go on.
+7. The status names the answer taken. That is the receipt. It goes out also when the answer ended the workflow session there.
+
+What holds for them:
+
+- Remote Control plays no part, and nothing is sent from the cloud but the status branch.
+- An answer is taken once. A second one, one for a question that does not stand, and one by a route not offered are refused, here and again there.
+- An answer that arrives after the session moved on, or whose run ended first, was not used: a `CLOUD` record says so. When a run ends with its answer sent and no receipt yet, the receipt is waited for until the message would have been sent again.
+- Without a receipt the message is sent again after 10 and 30 minutes, 40 minutes later the `CLOUD` record comes. One the client could not send is tried each minute, three times. The same `answer` call then starts over.
+- The line stays `running` in the cloud window meanwhile: it holds its cloud slot and its `touches:`.
+- The time a run waits for an answer is no part of `time_limit_hours`.
+- The question's text (one line, at most 2000 characters) stands on a branch of `origin`, so in a public repository anyone can read it. The answer never does: it goes to the session only.
+- A brief that ends its run at a `human:` state asks there too, until its result branch is read. Let such a run leave its result first.
+
+A waiting machine is stopped about five minutes after the turn ended, a running background command or not. Its files are kept, and the message starts it again within seconds. Anthropic may later [reclaim a paused machine](https://code.claude.com/docs/en/claude-code-on-the-web#environment-expired) and names no time for it. The conversation then returns on a new machine, without the workflow sessions and unpushed work. The hook sees that and tells the session to leave `RESULT: STOPPED`, so the line fails with that reason.
 
 How a line leaves it:
 
@@ -1549,7 +1574,8 @@ The records, as `status` answers them:
 | `OWED task=<ID> …` and `DEAD-AFTER task=<ID> after=…` | a line ended with `on_end_tell_parent`; a waiting line whose `after:` can never be met | do the step; the delivery writes `owed_handed` or `dead_after_handed` |
 | `STARVED task=<ID> priority=<p> …` | a line an overlap keeps out past `starved_after:`, or one a task waits on that the pick cannot admit (§ A starved line) | end or answer the blocker, or `queue_edit` a `touches:` |
 | `HANDOVER session=<D> state=<s> …` | a state it does not drive: `paused`, `pick_failed`, `cross_check`, `report` | drive that state; back at `dispatch` or `collect`, send `continue` |
-| `CLOUD task=<ID>: …` | a cloud line did not start, or its run failed (§ Cloud window) | tell the user; what it asks for is theirs to decide |
+| `AWAITING` or `NEEDS-PARENT task=<ID> session=cloud-<id> question=…` | a cloud session waits for an answer (§ Cloud window) | `answer` with that `session_id`: the user's words for `AWAITING`, its own decision for `NEEDS-PARENT` |
+| `CLOUD task=<ID>: …` | a cloud line did not start, its run failed, or an answer was not taken (§ Cloud window) | tell the user; what it asks for is theirs to decide |
 
 `lessons_every` is a whole number of 1 or more, default 5. Set it with `queue_header` or
 `wf-queue --header-set lessons_every=N`; `lessons_every=` removes it. Picks and writes refuse invalid values.

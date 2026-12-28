@@ -11,7 +11,8 @@
 // and nothing of it is checked out or run. The client's questions are never answered here (`cloud-launch.ts`).
 //
 // With `cloud.run.status_branch` the same pass reads the step each session tells of itself (`cloud-status.ts`) for the plan
-// pane and the dashboard, and takes the branch off origin once the line has ended.
+// pane and the dashboard, and takes the branch off origin once the line has ended. With `cloud.run.questions` that status may
+// hold a question: it is told to the main conversation, and its answer is sent until the session says that it took it.
 import path from "node:path";
 import { accountMark } from "./cloud-account.js";
 import {
@@ -33,8 +34,18 @@ import {
   plainLine,
 } from "./cloud-launch.js";
 import {
+  cloudAnswerMessage,
+  isPresentRun,
+  removeCloudAnswer,
+  sendToCloudSession,
+  writeCloudAnswer,
+} from "./cloud-question.js";
+import {
+  type CloudAnswer,
+  type CloudAsk,
   type KeptRun,
   parseCloudStatus,
+  readCloudAnswer,
   readKeptRuns,
   STATUS_FILE,
   STATUS_MAX_BYTES,
@@ -42,7 +53,7 @@ import {
   writeKeptRuns,
 } from "./cloud-status.js";
 import type { Engine } from "./engine.js";
-import { handbacksOf, retireHandbacks, textId } from "./handback.js";
+import { CLOUD_ASK_PREFIX, handbacksOf, retireHandbacks, textId } from "./handback.js";
 import { ownerPid } from "./owner-pid.js";
 import { projectRoot } from "./pool.js";
 import { shellCommand } from "./posix-shell.js";
@@ -76,6 +87,10 @@ const RESULT_MAX_BYTES = 1_000_000;
 const HOUR_MS = 3_600_000;
 /** After this many refusals of origin to remove a status branch it is left there: the next run of the line takes it over. */
 const REMOVALS_MAX = 5;
+/** An answer is sent this often before main is told that the session did not take it. */
+const SENDS_MAX = 3;
+/** How long the first message may stand with no receipt; each next one twice as long as the one before. */
+const RECEIPT_MS = 10 * 60_000;
 
 /** The branch the lands of `repo` go to: the header's `land_branch:` when the repo has it, else origin's default, else `main` or `master`. */
 async function landBranch(queue: Queue, repo: string): Promise<string> {
@@ -122,6 +137,8 @@ export interface CloudWatchDeps {
   /** The engine's state directory: what is known of each run's step is kept there. */
   readonly stateDir: string;
   readonly launch?: (launch: CloudLaunch) => Promise<CloudLaunchOutcome>;
+  /** Posts a message into a cloud session; answers why it was not taken. */
+  readonly send?: typeof sendToCloudSession;
   /** The Claude Code process whose dispatching sessions this watch serves. */
   readonly owner?: number;
   readonly now?: () => number;
@@ -147,6 +164,10 @@ interface Pass {
 
 const WAIT_PREFIX = "CLOUD:wait:";
 const waitIdOf = (reason: string): string => `${WAIT_PREFIX}${textId(reason)}:`;
+
+/** A line with this status, or none in the queue any more, needs no status branch. */
+const isOver = (status: QueueLine["status"] | undefined): boolean =>
+  status === undefined || status === "done" || status === "dropped";
 
 export class CloudWatch {
   private readonly _deps: CloudWatchDeps;
@@ -205,6 +226,8 @@ export class CloudWatch {
     const kept = readKeptRuns(this._deps.stateDir, file);
     const had = JSON.stringify([...kept]);
     try {
+      // first: a start of the same line takes the place of what is kept of its last run
+      await this._settleEnded(queue, dispatcher, kept);
       if (settings !== undefined) {
         const pass: Pass = {
           file,
@@ -223,12 +246,160 @@ export class CloudWatch {
     } finally {
       if (JSON.stringify([...kept]) !== had) writeKeptRuns(this._deps.stateDir, file, kept);
     }
-    // a reason that no longer holds is not told any more
-    const stale = (id: string): boolean =>
-      id.startsWith(WAIT_PREFIX) && ![...waits].some(w => id.startsWith(w));
+    // a reason that no longer holds is not told any more, nor a question that no longer stands
+    const asks = this._standing(file, kept);
+    const stale = (h: { readonly id: string; readonly session?: string }): boolean =>
+      h.id.startsWith(WAIT_PREFIX)
+        ? ![...waits].some(w => h.id.startsWith(w))
+        : h.session?.startsWith(CLOUD_ASK_PREFIX) === true && !asks.has(h.session);
     const have = handbacksOf(this._deps.storage.read(dispatcher)?.context ?? {});
-    if (have.some(h => h.acked === undefined && stale(h.id)))
-      await retireHandbacks(this._deps.storage, dispatcher, h => stale(h.id));
+    if (have.some(h => h.acked === undefined && stale(h)))
+      await retireHandbacks(this._deps.storage, dispatcher, stale);
+  }
+
+  /** The questions of `file`'s cloud lines that wait for an answer of this side. */
+  private _standing(file: string, runs: ReadonlyMap<string, KeptRun>): ReadonlySet<string> {
+    const lines = new Map(readQueue(file).lines.map(l => [l.id, l]));
+    const out = new Set<string>();
+    for (const [id, { asking, ...run }] of runs) {
+      if (asking === undefined || !isPresentRun(lines.get(id), run)) continue;
+      const answer = readCloudAnswer(this._deps.stateDir, asking.id);
+      if (answer === undefined || answer.gave_up) out.add(CLOUD_ASK_PREFIX + asking.id);
+    }
+    return out;
+  }
+
+  /** The questions of runs that are over: an answer one of them did not take is told. */
+  private async _settleEnded(
+    queue: Queue,
+    dispatcher: string,
+    runs: Map<string, KeptRun>,
+  ): Promise<void> {
+    for (const [id, kept] of [...runs]) {
+      const { asking, ...run } = kept;
+      const line = queue.lines.find(l => l.id === id);
+      if (asking === undefined || isPresentRun(line, run)) continue;
+      const answer = readCloudAnswer(this._deps.stateDir, asking.id);
+      // the run's result may come before the status that names the answer it took
+      const last = (answer && (await this._lastTold(id, run))) ?? kept;
+      if (
+        answer?.due !== undefined &&
+        answer.refused === undefined &&
+        last.status?.took?.ask !== asking.id &&
+        this._now() < Date.parse(answer.due) &&
+        !isOver(line?.status) &&
+        [undefined, run.run].includes(line?.meta.cloud_started)
+      )
+        continue;
+      await this._settle({ dispatcher }, { id }, asking.id, last, "its run was over");
+      runs.set(id, run);
+    }
+  }
+
+  /** Question `ask` does not stand any more: its answer is dropped, and told when the session took none or another one. */
+  private async _settle(
+    pass: Pick<Pass, "dispatcher">,
+    line: Pick<QueueLine, "id">,
+    ask: string,
+    kept: KeptRun,
+    why: string,
+  ): Promise<void> {
+    const answer = readCloudAnswer(this._deps.stateDir, ask);
+    if (answer === undefined) return;
+    const took = kept.status?.took;
+    const used = took?.ask === ask ? took.route : undefined;
+    if (used !== answer.route)
+      await this._tell(
+        pass,
+        line,
+        `CLOUD:${line.id}:answer:${ask}:${answer.at}`,
+        used === undefined
+          ? `the answer \`${answer.route}\` to its question came late and was not used: ${why}`
+          : `the cloud session had taken the earlier answer \`${used}\`, so \`${answer.route}\` was not used`,
+      );
+    removeCloudAnswer(this._deps.stateDir, ask);
+  }
+
+  /** The question the session of `line` waits on: told once, and its answer sent until the session says that it took it. */
+  private async _question(pass: Pass, line: QueueLine): Promise<void> {
+    const kept = pass.kept.get(line.id);
+    if (pass.run.questions !== true || !kept?.status || !isPresentRun(line, kept)) return;
+    const { ask } = kept.status;
+    const { asking, ...run } = kept;
+    let since = this._now();
+    if (asking !== undefined) {
+      since = Date.parse(asking.since);
+      if (asking.id !== ask?.id) {
+        await this._settle(pass, line, asking.id, kept, "the cloud session had moved on");
+        run.waited_ms = (run.waited_ms ?? 0) + this._now() - since;
+        since = this._now();
+      }
+    }
+    pass.kept.set(line.id, {
+      ...run,
+      ...(ask ? { asking: { id: ask.id, since: new Date(since).toISOString() } } : {}),
+    });
+    if (ask === undefined) return;
+    const answer = readCloudAnswer(this._deps.stateDir, ask.id);
+    if (answer === undefined) await this._tellQuestion(pass, line, ask, kept.status.workflow);
+    else if (!answer.gave_up) await this._sendAnswer(pass, line, ask, answer);
+  }
+
+  private async _tellQuestion(
+    pass: Pass,
+    line: QueueLine,
+    ask: CloudAsk,
+    workflow: string,
+  ): Promise<void> {
+    const session = CLOUD_ASK_PREFIX + ask.id;
+    await this._deps.engine.recordHandback(pass.dispatcher, {
+      id: `${ask.kind}:${session}`,
+      kind: ask.kind,
+      task: line.id,
+      session,
+      text: [
+        `${ask.kind} task=${line.id} session=${session} question=${plainLine(ask.text, 120)}`,
+        `  asked in the cloud at ${ask.state} (visit ${ask.visit}, task workflow ${workflow}): "${ask.text}"`,
+        `  answers: ${ask.routes.join(" | ")}`,
+        `  its session: ${line.meta.cloud_session ?? "not known"}`,
+      ].join("\n"),
+    });
+  }
+
+  private async _sendAnswer(
+    pass: Pass,
+    line: QueueLine,
+    ask: CloudAsk,
+    answer: CloudAnswer,
+  ): Promise<void> {
+    const now = this._now();
+    if (answer.due !== undefined && now < Date.parse(answer.due)) return;
+    const { cloud_session: link = "", cloud_started: at = "" } = line.meta;
+    if (answer.tries >= SENDS_MAX) {
+      writeCloudAnswer(this._deps.stateDir, ask.id, { ...answer, gave_up: true });
+      const why =
+        answer.refused === undefined
+          ? "it was sent, and the session does not say that it took it"
+          : `the client could not send it: "${answer.refused}"`;
+      await this._tell(
+        pass,
+        line,
+        `CLOUD:${line.id}:answer:${ask.id}:${answer.at}`,
+        `the answer \`${answer.route}\` was not taken after ${SENDS_MAX} attempts: ${why}. Look at ${link}; the same \`answer\` call on ${CLOUD_ASK_PREFIX}${ask.id} sends it again`,
+      );
+      return;
+    }
+    const refused = await (this._deps.send ?? sendToCloudSession)(
+      link,
+      cloudAnswerMessage(line.id, at, ask, answer),
+    );
+    const pause = refused === undefined ? RECEIPT_MS * 2 ** answer.tries : CLOUD_PASS_MS;
+    writeCloudAnswer(this._deps.stateDir, ask.id, {
+      ...answer,
+      tries: answer.tries + 1,
+      due: new Date(now + pause).toISOString(),
+      refused,
+    });
   }
 
   private async _lines(pass: Pass, queue: Queue, lines: readonly QueueLine[]): Promise<void> {
@@ -264,6 +435,7 @@ export class CloudWatch {
             );
           else {
             await this._readStep(pass, line, repo, heads);
+            await this._question(pass, line);
             await this._collect(pass, line, repo, heads);
           }
         } else if (closed) pass.moved = (await releaseFromCloud(pass.file, line.id)) || pass.moved;
@@ -395,7 +567,12 @@ export class CloudWatch {
     else pass.waits.add(waitIdOf(had));
   }
 
-  private async _tell(pass: Pass, line: QueueLine, id: string, text: string): Promise<void> {
+  private async _tell(
+    pass: Pick<Pass, "dispatcher">,
+    line: Pick<QueueLine, "id">,
+    id: string,
+    text: string,
+  ): Promise<void> {
     await this._deps.engine.recordHandback(pass.dispatcher, {
       id,
       kind: "CLOUD",
@@ -445,7 +622,12 @@ export class CloudWatch {
     const outcome = await this._launch({
       cwd: repo,
       brief: status
-        ? withCloudMark(brief.stdout, { task: line.id, run: at, branch: status })
+        ? withCloudMark(brief.stdout, {
+            task: line.id,
+            run: at,
+            branch: status,
+            ...(pass.run.questions ? { questions: true } : {}),
+          })
         : brief.stdout,
       name: line.id,
       model: pass.run.model,
@@ -478,11 +660,18 @@ export class CloudWatch {
     );
   }
 
-  /** The run is past its limit: the time a start may take while it named no session, else the project's time limit. */
+  /**
+   * The run is past its limit: the time a start may take while it named no session, else the project's time limit, which the
+   * time spent waiting for an answer is no part of.
+   */
   private _late(pass: Pass, line: QueueLine): boolean {
     const limit =
       line.meta.cloud_session === undefined ? START_LOST_MS : pass.run.time_limit_hours * HOUR_MS;
-    return !(this._now() - Date.parse(line.meta.cloud_started ?? "") < limit);
+    const kept = pass.kept.get(line.id);
+    const { waited_ms = 0, asking } = kept && isPresentRun(line, kept) ? kept : {};
+    const waits = asking === undefined ? 0 : this._now() - Date.parse(asking.since);
+    const ran = this._now() - Date.parse(line.meta.cloud_started ?? "") - waited_ms - waits;
+    return !(ran < limit);
   }
 
   /**
@@ -523,10 +712,24 @@ export class CloudWatch {
       pass.kept.set(line.id, { ...kept, asked });
       return;
     }
-    if (!(await haveTip(repo, refOf(branch), sha))) return;
-    const at = await fileAt(repo, sha, STATUS_FILE, STATUS_MAX_BYTES);
-    const status = "text" in at ? parseCloudStatus(at.text, line.id, started) : undefined;
-    pass.kept.set(line.id, { ...kept, sha, asked, ...(status ? { status } : {}) });
+    const read = await this._statusAt(line.id, kept, sha);
+    if (read !== undefined) pass.kept.set(line.id, { ...read, asked });
+  }
+
+  /** `kept` with the status its branch holds at `sha`; undefined when that commit could not be fetched. */
+  private async _statusAt(id: string, kept: KeptRun, sha: string): Promise<KeptRun | undefined> {
+    if (!(await haveTip(kept.repo, refOf(kept.branch), sha))) return undefined;
+    const at = await fileAt(kept.repo, sha, STATUS_FILE, STATUS_MAX_BYTES);
+    const status = "text" in at ? parseCloudStatus(at.text, id, kept.run) : undefined;
+    return { ...kept, sha, ...(status ? { status } : {}) };
+  }
+
+  /** `kept` with what its status branch holds now; undefined when origin does not say. */
+  private async _lastTold(id: string, kept: KeptRun): Promise<KeptRun | undefined> {
+    const ref = refOf(kept.branch);
+    const heads = await originHeads(kept.repo, [ref]);
+    const sha = typeof heads === "string" ? undefined : heads.get(ref);
+    return sha === undefined ? undefined : this._statusAt(id, kept, sha);
   }
 
   /** Takes the status branch of every line that ended (`done`, `dropped`, archived) off origin. A failed line keeps it: a retry goes on with it. */
@@ -534,7 +737,7 @@ export class CloudWatch {
     const statuses = new Map(readQueue(file).lines.map(l => [l.id, l.status]));
     for (const [id, kept] of [...runs]) {
       const status = statuses.get(id);
-      if (status !== undefined && status !== "done" && status !== "dropped") continue;
+      if (!isOver(status)) continue;
       const ref = refOf(kept.branch);
       const heads = await originHeads(kept.repo, [ref]);
       if (typeof heads === "string") continue;

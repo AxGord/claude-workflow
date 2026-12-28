@@ -796,7 +796,8 @@ export function paneTree(input: PaneInput): PaneNode {
       tone: { color: TONE.info },
       since: ` ${age(now - Date.parse(s.since))}`,
       more: `${s.round ? ` · round ${s.round}` : ''}${s.gate ? ` · ${s.gate}` : ''}`,
-      silent: s.silentMs ? ` · ⚠ silent ${age(s.silentMs)}` : '',
+      // a run that waits for an answer is never silent, so one place holds either
+      silent: s.asks ? ` · ⏸ ${s.asks}` : s.silentMs ? ` · ⚠ silent ${age(s.silentMs)}` : '',
     }
   }
   // the `+N more` row that follows a capped list's first lines: a click lists the rest below it (▾) or caps the list again (▸), the fold kept across refreshes

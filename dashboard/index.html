@@ -672,6 +672,7 @@ function renderPlan(q) {
       if (!s) return 'in the cloud';
       return escapeHtml(s.step) + ` · ${timeIn(s.since)}` + (s.round ? ` · round ${Number(s.round)}` : '')
         + (s.gate ? ` · ${escapeHtml(s.gate)}` : '')
+        + (s.asks ? ` · <span class="run-over">⏸ ${escapeHtml(s.asks)}</span>` : '')
         + (s.silentMs ? ` · <span class="run-over">⚠ silent ${timeIn(new Date(Date.now() - s.silentMs).toISOString())}</span>` : '');
     };
     for (const l of inCloud) {

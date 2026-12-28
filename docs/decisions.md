@@ -19,3 +19,5 @@ gate exit 137 (two gates, 2026-11-27): not a pool reap, timeout or abort, memory
 Shared-home Codex capacity above one → CLI 0.179.0 can overlap OAuth refresh exchanges before locking credential writes and can overlap in-place model cache writes → ENG-CODEX-ACCOUNT-CONCURRENCY
 
 starting a cloud session with no terminal (`claude -p --cloud <text>`, stdin closed, `--output-format json`) → CLI 2.1.358 refuses each: without a terminal --cloud takes only an existing session's id; a pseudo-terminal stays → ENG-CLOUD-LAUNCH-AND-COLLECT
+
+the answer to a cloud run's question as a file on a branch its engine watches → measured: the machine stops about 5 min after the turn ends, background command or not: nothing there watches; a message (`claude -p --cloud <session>`) starts it again, files kept → ENG-CLOUD-QUESTIONS-BOTH-WAYS

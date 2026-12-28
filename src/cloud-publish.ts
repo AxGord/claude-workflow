@@ -5,14 +5,18 @@
 // One pass a minute, as the reader makes, pushes only when the step changed: a state that came and went in between costs no
 // push. The branch holds one commit that each push replaces; where origin takes no replacement the commits follow each other.
 import {
+  askedHere,
   type CloudMark,
   type CloudStatus,
   type CloudStep,
   cloudRunHere,
   GateSchema,
+  keepAsked,
   STATUS_FILE,
   tellableStep,
+  tookHere,
 } from "./cloud-status.js";
+import { openQuestionOf } from "./cloud-question.js";
 import { commitOfFile, haveTip, holdsOnly, originHeads, pushRef, refOf } from "./cloud-git.js";
 import type { Loader } from "./loader.js";
 import type { Pool } from "./pool.js";
@@ -59,10 +63,14 @@ function gateRow(
   }
 }
 
-/** Where the line's task stands on this machine; undefined while no session of it lives, or when a name in it is not a plain one. */
+/**
+ * Where the line's task stands on this machine; undefined while no session of it lives, or when a name in it is not a plain one.
+ * With `questions` also what it waits on, asked by the deepest session that asks.
+ */
 export function stepOf(
   task: string,
   deps: Pick<CloudPublisherDeps, "storage" | "loader" | "pool">,
+  questions = false,
 ): CloudStep | undefined {
   const live = deps.storage.readWhere(h => h.live);
   const ids = new Set(live.map(s => s.session_id));
@@ -74,11 +82,13 @@ export function stepOf(
   if (top === undefined) return undefined;
   const tree = new Set([top.session_id]);
   let leaf = top;
+  let ask = questions ? openQuestionOf(top, deps.loader) : undefined;
   for (;;) {
     const child = newest(live.filter(s => s.parent_session_id === leaf.session_id));
     if (child === undefined || tree.has(child.session_id)) break;
     tree.add(child.session_id);
     leaf = child;
+    if (questions) ask = openQuestionOf(leaf, deps.loader) ?? ask;
   }
   const own = frameOf(top);
   const at = frameOf(leaf);
@@ -91,9 +101,10 @@ export function stepOf(
     state: own.current_state,
     ...(leaf === top ? {} : { child: { workflow: at.workflow, state: at.current_state } }),
     since: leaf.history.filter(h => h.to !== undefined).at(-1)?.at ?? leaf.started_at,
-    limit_s: waitsForPerson ? 0 : staleAfter(state),
+    limit_s: waitsForPerson || ask !== undefined ? 0 : staleAfter(state),
     ...(visits > 1 ? { round: visits } : {}),
     ...(gate !== undefined ? { gate } : {}),
+    ...(ask !== undefined ? { ask } : {}),
   });
 }
 
@@ -129,12 +140,17 @@ export class CloudPublisher {
   }
 
   public async pass(): Promise<void> {
-    if (this._over || this._passing || this._now() < this._pausedUntil) return;
+    if (this._over || this._passing) return;
     const mark = cloudRunHere(this._deps.stateDir);
     if (mark === undefined) return;
     this._passing = true;
     try {
-      const step = stepOf(mark.task, this._deps);
+      const asked = mark.questions ? askedHere(this._deps.stateDir) : undefined;
+      const at = stepOf(mark.task, this._deps, mark.questions) ?? this._closed(asked);
+      // a machine that waits is stopped within minutes, so a question, and its end, goes out at every pass until origin has it
+      if (!at?.ask && !asked && this._now() < this._pausedUntil) return;
+      const took = mark.questions ? tookHere(this._deps.stateDir) : undefined;
+      const step = at && took ? { ...at, took } : at;
       const told = JSON.stringify(step);
       if (step === undefined || told === this._told) return;
       const status: CloudStatus = {
@@ -147,6 +163,7 @@ export class CloudPublisher {
       if (await this._push(mark.cwd, mark, JSON.stringify(status))) {
         this._told = told;
         this._refused = 0;
+        if (mark.questions) keepAsked(this._deps.stateDir, step);
       } else {
         this._refused++;
         const pause = Math.min(REFUSED_PAUSE_MAX_MS, PUBLISH_PASS_MS * 2 ** this._refused);
@@ -155,6 +172,14 @@ export class CloudPublisher {
     } finally {
       this._passing = false;
     }
+  }
+
+  /** The step `asked` without its question, once the session that asked has ended: no live session tells of it any more. */
+  private _closed(asked: CloudStep | undefined): CloudStep | undefined {
+    if (asked?.ask === undefined) return undefined;
+    const { ask, ...rest } = asked;
+    const lives = this._deps.storage.readWhere(h => h.live).some(s => s.session_id === ask.session);
+    return lives ? undefined : rest;
   }
 
   private async _push(repo: string, mark: CloudMark, text: string): Promise<boolean> {

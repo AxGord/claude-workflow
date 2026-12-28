@@ -12,7 +12,9 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import lockfile from "proper-lockfile";
+import { isCloudAnswer, takeCloudAnswer } from "./cloud-question.js";
 import { recordCloudRun } from "./cloud-status.js";
+import { PARENT_ANSWER_KEY } from "./stale.js";
 import { ownerConversation } from "./owner-pid.js";
 import { Storage } from "./storage.js";
 import { CLAUDE_LIMIT_WAKE_KEY, LOCK_STALE_MS, type SessionState } from "./types.js";
@@ -636,6 +638,17 @@ async function pickupWake(
   }
 }
 
+/** On a cloud machine, the note beside a prompt that carries an answer (`takeCloudAnswer`); undefined for any other prompt. */
+async function cloudAnswerNote(stateDir: string, payload: unknown): Promise<string | undefined> {
+  if (process.env.CLAUDE_CODE_REMOTE !== "true" || !isCloudAnswer(payload)) return undefined;
+  const storage = new Storage(stateDir, { eventLog: false });
+  const loader = cliLoader();
+  const engine = new Engine(storage, loader, new Executor(), { stateDir });
+  const setAnswer = (session: string, value: string) =>
+    engine.setContextDelivering(session, PARENT_ANSWER_KEY, value, "parent");
+  return takeCloudAnswer({ stateDir, storage, loader, setAnswer }, payload);
+}
+
 /** What the hook and pane commands print for `argv`, or "". */
 export async function cliReport(argv: readonly string[]): Promise<string> {
   const [command, stateDir, ...rest] = argv;
@@ -654,8 +667,12 @@ export async function cliReport(argv: readonly string[]): Promise<string> {
     try {
       const payload: unknown = JSON.parse(rest[1]);
       recordTurn(stateDir, rest[0], payload);
-      // the first prompt of a session a cloud window started names its run
-      if (rest[0] === "running") recordCloudRun(stateDir, payload);
+      if (rest[0] === "running") {
+        const note = await cloudAnswerNote(stateDir, payload);
+        if (note !== undefined) return note;
+        // the first prompt of a session a cloud window started names its run
+        recordCloudRun(stateDir, payload);
+      }
     } catch (error) {
       if (!(error instanceof SyntaxError)) throw error;
     }

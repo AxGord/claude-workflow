@@ -3598,6 +3598,16 @@ test('a cloud line shows the step its session told, its age, round and gate row,
   expect(narrow).toContain('⚠ silent 1h35')
 })
 
+// ENG-CLOUD-QUESTIONS-BOTH-WAYS
+test('a cloud line whose session waits for an answer says whose, at any width', () => {
+  const api = cloudQueue(3, ['CLOUD-1'])
+  const cloudStep = { step: 'look', since: new Date(0).toISOString(), round: 2, gate: 'gate corpus', asks: 'asks you' }
+  const snapshot = snapshotOf({ ...api, lines: api.lines.map(l => (l.id === 'CLOUD-1' ? { ...l, cloudStep } : l)) })
+  const draw = (columns: number) => paneTree({ snapshot, tab: 'plan', expanded: '', folded: [], now: 12 * 60000, columns, rows: 60, poolCounts: null, pool: null })
+  expect(nodeText(draw(140))).toMatch(/CLOUD-1 {2}look 12m · round 2 · gate corpus · ⏸ asks you/)
+  expect(nodeText(draw(30))).toContain('⏸ asks you')
+})
+
 test('a paused cloud window draws its zero; a line still held once the key is gone is counted with no limit and no button', () => {
   expect(nodeText(planOf(snapshotOf(cloudQueue(0, []))))).toContain('Cloud 0 / 0')
   const held = planOf(snapshotOf(cloudQueue(undefined, ['CLOUD-1'])))

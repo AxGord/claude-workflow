@@ -50,6 +50,10 @@ const NOT_INHERITED = [
   "CCR_FORCE_BUNDLE",
 ];
 
+/** `env` for a client of its own: undefined for each variable that ties it to this server's conversation. */
+export const ownClientEnv = (): Record<string, undefined> =>
+  Object.fromEntries(NOT_INHERITED.map(name => [name, undefined]));
+
 /** A whole id: one the screen ends in may be cut short. */
 const SESSION_ID = /\b(?:session|cse)_[A-Za-z0-9]{8,}(?=[^A-Za-z0-9])/g;
 

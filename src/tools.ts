@@ -42,7 +42,13 @@ import {
 import { activeParents, askStanding, askStandingNote, staleNote } from "./stale.js";
 import { scopeVerdict } from "./session-scope.js";
 import { ownerPid } from "./owner-pid.js";
-import { HANDBACKS_KEY, HANDBACK_STATUS_PREFIX, handbackDetails, handbacksOf } from "./handback.js";
+import {
+  CLOUD_ASK_PREFIX,
+  HANDBACKS_KEY,
+  HANDBACK_STATUS_PREFIX,
+  handbackDetails,
+  handbacksOf,
+} from "./handback.js";
 import { MODULE_DISPATCH_KEY } from "./module-dispatch.js";
 import {
   dispatcherHandoffOf,
@@ -1144,6 +1150,10 @@ export function registerTools(
       const write = async (): Promise<CallToolResult> => {
         try {
           const sid = engine.resolveSessionId(args.session_id);
+          if (sid.startsWith(CLOUD_ASK_PREFIX))
+            throw new Error(
+              `${sid} is a question of a cloud session: answer({ session_id: "${sid}", route, text })`,
+            );
           engine.assertNotSuspended(sid);
           const warning = engine.assertOwnership(sid, args.force);
           const {
@@ -1609,7 +1619,8 @@ export function registerTools(
         "Record the owner's answer to a session that stands at a human wait state (`human:`; a task driver's `AWAITING task=<ID> session=<P>` line, " +
         "the dashboard's `Awaiting you` section): `route` is one of the state's answers, `text` the owner's words verbatim (the engine writes them " +
         "into the state's answer key when the task moves on). The task's queue line is marked answered: the next pick resumes it before any " +
-        "pending line (priority, then the longest wait). The engine runs or queues that pick for a linked dispatcher and the owning Claude Code workflow module delivers the wake. The module also sends the task's linked driver its wake once the line runs; a driver the host no longer delivers to, or one that takes no step past the state's stale window, is reported as `driver gone: re-spawn from driver_call` (a STALE line). At collect the pick can use `refill: pick` when `slot_free` is absent. The owning module asks main to resume the linked agent if its workflow stays idle after the send. If delivery is unavailable or unconfirmed, the reply gives the manual wake. Call it only with the user's own answer.",
+        "pending line (priority, then the longest wait). The engine runs or queues that pick for a linked dispatcher and the owning Claude Code workflow module delivers the wake. The module also sends the task's linked driver its wake once the line runs; a driver the host no longer delivers to, or one that takes no step past the state's stale window, is reported as `driver gone: re-spawn from driver_call` (a STALE line). At collect the pick can use `refill: pick` when `slot_free` is absent. The owning module asks main to resume the linked agent if its workflow stays idle after the send. If delivery is unavailable or unconfirmed, the reply gives the manual wake. Call it only with the user's own answer. " +
+        "A `session_id` of the form `cloud-<id>` is a question of a cloud session (docs/queue.md § Cloud window): `AWAITING` takes the user's own words, `NEEDS-PARENT` your decision; it is taken once.",
       inputSchema: z
         .object({
           session_id: z.string().describe("The waiting session (the AWAITING line's session=)"),
@@ -1623,6 +1634,10 @@ export function registerTools(
     },
     async args => {
       try {
+        if (args.session_id.startsWith(CLOUD_ASK_PREFIX)) {
+          const said = engine.answerCloud(args.session_id, args.route, args.text ?? "");
+          return { content: [{ type: "text", text: said }] };
+        }
         const r = await engine.answer(args.session_id, args.route, args.text ?? "", "main");
         const settings = engine.takeSettingsWarning(args.session_id);
         return { content: [{ type: "text", text: [r.note, settings].filter(Boolean).join("\n") }] };

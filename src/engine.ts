@@ -212,6 +212,7 @@ import {
   type Staleness,
   type WatchLimits,
 } from "./stale.js";
+import { answerCloudQuestion } from "./cloud-question.js";
 import { ASK_KEY, openAsk } from "./event-fold.js";
 import {
   HANDBACK_LANDS_KEY,
@@ -1763,6 +1764,16 @@ export class Engine {
     } catch {
       // no queue, no line: the move stands; a land of a gated line is refused at its done mark
     }
+  }
+
+  /** The answer to question `ask` (`cloud-<id>`) of a line some live session's queue has in the cloud window. */
+  public answerCloud(ask: string, route: string, text: string, by = "main"): string {
+    const dir = this._options.stateDir;
+    if (dir === undefined) throw new Error("this server keeps no cloud runs");
+    const files = this._storage
+      .readWhere(h => h.live && typeof h.queueFile === "string")
+      .flatMap(s => (typeof s.context.queue_file === "string" ? [s.context.queue_file] : []));
+    return answerCloudQuestion(dir, [...new Set(files)], ask, { route, text, by });
   }
 
   /** The owner's answer to the human wait `sessionId` stands at (the `answer` tool). */

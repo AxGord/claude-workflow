@@ -59,8 +59,8 @@ export type QueueLine = {
   cloudSession?: string
   /** a line of the cloud window: why no session is started for it yet, or why a late one's result cannot be read */
   cloudWait?: string
-  /** a line of the cloud window: the step its session last told (`state › state`), since when (ISO), the visit of the task's state from the second on, the row a gate runs, and `silentMs` once nothing changed for longer than the state normally takes */
-  cloudStep?: { step: string; since: string; round?: number; gate?: string; silentMs?: number }
+  /** a line of the cloud window: the step its session last told (`state › state`), since when (ISO), the visit of the task's state from the second on, the row a gate runs, `asks` while it waits for an answer, and `silentMs` once nothing changed for longer than the state normally takes */
+  cloudStep?: { step: string; since: string; round?: number; gate?: string; asks?: 'asks you' | 'asks main' | 'answer sent'; silentMs?: number }
 }
 
 /** A pending line whose only open blocker is the pending line `blocker`. */

@@ -1874,7 +1874,7 @@ const runningHere = (queue: Queue): QueueLine[] =>
 const CLOUD_FULL = "cloud window full";
 const CLOUD_PAUSED = "cloud window paused (cloud_slots 0)";
 const CLOUD_HELD = "cloud window held (cloud_hold: in the header says why)";
-const CLOUD_SESSION_LINK = /^https:\/\/claude\.ai\/code\/\w+$/;
+export const CLOUD_SESSION_LINK = /^https:\/\/claude\.ai\/code\/\w+$/;
 
 /** Why the project's settings keep `line` out of the cloud window; null when they let it in. */
 type CloudDefault = (line: QueueLine) => string | null;

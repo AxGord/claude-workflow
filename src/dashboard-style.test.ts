@@ -1186,6 +1186,10 @@ describe("every view renders with the shared components", () => {
     expect(row({ step: "gate", since, silentMs: 95.5 * 60_000 })).toContain(
       '<span class="run-over">⚠ silent 1h</span>',
     );
+    // ENG-CLOUD-QUESTIONS-BOTH-WAYS
+    expect(row({ step: "look", since, asks: "asks you" })).toContain(
+      '12m · <span class="run-over">⏸ asks you</span>',
+    );
   });
 
   it("no view writes a colour literal or an inline colour", () => {
