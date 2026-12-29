@@ -1,0 +1,29 @@
+import { randomUUID } from "node:crypto";
+import { OWNER_START_KEY, ownerAlive, processStart } from "./process.js";
+// Call under the wake record's lock. The pane launches the CLI directly, so its parent holds the claim.
+export function changeWakeClaim(saved, action, key, token, ownerPid) {
+    const claim = saved && typeof saved === "object" ? saved : undefined;
+    if (action === "claim") {
+        const previous = claim?.key === key ? claim : undefined;
+        if (saved === key ||
+            (previous && ownerAlive({ claude_code_pid: previous.pid, [OWNER_START_KEY]: previous.start })))
+            return;
+        const pid = process.ppid;
+        const start = processStart(pid);
+        const next = { key, token: randomUUID(), pid, start };
+        return { claim: next, reply: next.token };
+    }
+    if (claim?.key !== key || claim.token !== token)
+        return;
+    if (action === "release")
+        return { claim: undefined, reply: "ok" };
+    if (action === "confirm")
+        return claim.state === "sent-unconfirmed" ? { claim: key, reply: "ok" } : undefined;
+    // The pane prepares from the running delivery callback, before submitting.
+    // If the sender dies before acknowledgment, the next pane retries the same wake.
+    const pid = ownerPid && ownerAlive({ claude_code_pid: ownerPid }) ? ownerPid : claim.pid;
+    return {
+        claim: { ...claim, pid, start: processStart(pid), state: "sent-unconfirmed" },
+        reply: "ok",
+    };
+}
