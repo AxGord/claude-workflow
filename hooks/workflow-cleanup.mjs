@@ -6,7 +6,7 @@
 // NOT depend on the MCP server being alive.
 import fs from "node:fs";
 import path from "node:path";
-import { claudeCodePid, parsePayload, readFirstLine, stateDir } from "./hook-lib.mjs";
+import { claudeCodePid, logPickupDrop, parsePayload, readFirstLine, stateDir } from "./hook-lib.mjs";
 
 // Mirror of KEEP_TERMINAL_SESSIONS in src/types.ts
 const KEEP_TERMINAL = 3;
@@ -70,7 +70,11 @@ async function main() {
   } catch {
     /* no state dir */
   }
-  for (const n of names) if (n.startsWith("pickup-wake-") && n.endsWith(`-${PPID}`)) rm(path.join(STATE_DIR, n));
+  for (const n of names) {
+    if (!n.startsWith("pickup-wake-") || !n.endsWith(`-${PPID}`)) continue;
+    rm(path.join(STATE_DIR, n));
+    logPickupDrop(STATE_DIR, n, "its Claude Code session ended");
+  }
   const sid = input?.session_id;
   const conversation = typeof sid === "string" ? sid : sid == null || sid === false ? "" : String(sid);
 

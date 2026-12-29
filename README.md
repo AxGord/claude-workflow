@@ -189,7 +189,9 @@ On resume, the picked-up sessions belong to the new process. After a normal `Sto
 picked up silently and work continues on the owner's next message. If the previous process was cut off
 mid-turn (or a `StopFailure` ended it), or a root still has a linked agent, a dispatcher campaign, an
 exec step or a live session below it, the plan pane submits one turn with instructions to wake the
-drivers and check their workflow status, before the owner types a message.
+drivers and check their workflow status, before the owner types a message. That turn counts as
+delivered only when a turn has ended after it: until then the pane submits it again with a backoff,
+and after five quiet minutes it says so in a pane row and a notification.
 A human wait can declare `human.resume: <command>` to restore its preview once per pickup,
 before the wait is announced. A failure is shown with the wait and does not move it.
 The plan pane raises one host notification (task id and the question's first line) per new unanswered

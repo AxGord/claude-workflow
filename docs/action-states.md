@@ -35,6 +35,13 @@ When Claude Code exits (SessionEnd), its active sessions and their active descen
     the pane closed. It claims the pickup before submitting and retries a refused prompt on refresh.
     Roots added after preparation wait for the next turn; the existing claim remains valid.
     A pickup whose sessions have all ended, suspended or changed owners starts no turn.
+  - A submit the host took proves no turn, so the wake stays in `$STATE_DIR/pickup-wake-<conversation>-<pid>`
+    until the `Stop` hook records a turn that ended after it. Until then the pane submits it again after
+    2, 4, 8, 15 and then every 30 minutes, never while a turn or a background agent runs.
+  - Unanswered for 5 minutes with nothing moving under the picked-up sessions, it is shown as a pane row
+    and raised as one notification.
+  - `$STATE_DIR/pickup-wake.log` keeps a line per step (`posted`, `claimed`, `submitted`, `released`,
+    `confirmed`, `moved`, `kept`, `skipped`, `stalled`, `dropped` with why).
   - The turn starts only when the previous process was cut off mid-turn. The `UserPromptSubmit`, `Stop`
     and `StopFailure` hooks record the conversation's last turn in `$STATE_DIR/turn-state-<conversation>`
     (`running` or `ended`).

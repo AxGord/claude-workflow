@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { ROOT, claudeCodePid, isFile, parsePayload, readFirstLine, stateDir } from "./hook-lib.mjs";
+import { ROOT, claudeCodePid, isFile, logPickupDrop, parsePayload, readFirstLine, stateDir } from "./hook-lib.mjs";
 
 const env = process.env;
 const STATE_DIR = stateDir();
@@ -261,6 +261,8 @@ async function contextReply() {
     if (alive(Number(pid))) continue;
     try {
       fs.rmSync(path.join(STATE_DIR, name), { force: true });
+      if (/^pickup-wake-.*-\d+$/.test(name))
+        logPickupDrop(STATE_DIR, name, "the Claude Code process that posted it is gone");
     } catch {
       /* not ours to remove */
     }

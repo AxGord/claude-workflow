@@ -95,6 +95,15 @@ export function hookArgs() {
   return process.argv.slice(2);
 }
 
+/** A line of the pickup wake log (src/session-cli.ts writes the other steps): a record a hook removes is a wake dropped. */
+export function logPickupDrop(dir, name, why) {
+  try {
+    fs.appendFileSync(path.join(dir, "pickup-wake.log"), `${new Date().toISOString()} dropped ${name}: ${why}\n`);
+  } catch {
+    /* the log never fails a hook */
+  }
+}
+
 /** One line on stderr. */
 export function warn(line) {
   process.stderr.write(line + "\n");

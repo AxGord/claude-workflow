@@ -6,6 +6,9 @@
 //   node build/session-cli.js claim-owner-notice|release-owner-notice <state-dir> <line-id> <session> <since>   (the pane)
 //   node build/session-cli.js claim|prepare|release|confirm-handback <state-dir> <conversation> <session> <hand-back id> [token]   (the pane)
 //   node build/session-cli.js claim|prepare|release|confirm|refuse-driver-wake <state-dir> <conversation> <session> <key> [token] [reason]   (the pane)
+//   node build/session-cli.js claim-pickup-wake <state-dir> <conversation> [now-ms [idle|busy]]   (the pane)
+//   node build/session-cli.js settle-pickup-wake <state-dir> <conversation>   (the pane)
+//   node build/session-cli.js prepare|release|confirm-pickup-wake <state-dir> <conversation> <token>   (the pane)
 // and prints what it prints. No server is involved: the hook runs before the
 // new process's server answers, and writes go through Storage's file locks.
 import { createHash, randomUUID } from "node:crypto";
@@ -514,10 +517,66 @@ function ownerNotice(
       // a record another process removed meanwhile
     }
   }
+  if (id === OWNER_NOTICE_PICKUP)
+    logPickupWake(stateDir, "stalled", `session=${session} posted=${since}: owner notified`);
   return "claimed";
 }
 
-type PickupWake = { roots: string[]; claim?: unknown; preparedRoots?: string[] };
+/** The line id the pane claims its "picked-up campaign stands still" notice under. */
+const OWNER_NOTICE_PICKUP = "pickup-wake";
+
+/** The submit being made: claimed at `at`; `roots` and `turn` are set by `prepare`. */
+type PickupAttempt = { at: number; retry: boolean; roots?: string[]; turn?: number };
+/** Submits the host took that no turn has answered yet; `turn` is the turn state's stamp before the last one. */
+type PickupSent = { roots: string[]; tries: number; next: number; turn: number };
+/** `roots` are those no turn has answered yet: the record lives until one has. */
+type PickupWake = {
+  roots: string[];
+  posted?: number;
+  claim?: unknown;
+  attempt?: PickupAttempt;
+  sent?: PickupSent;
+};
+
+/** The waits between the submits of one unanswered wake; the last one repeats. */
+const PICKUP_RETRY_MS = [2, 4, 8, 15, 30].map(minutes => minutes * 60_000);
+const PICKUP_LOG_MAX_BYTES = 256 * 1024;
+
+/** One line per step of a pickup wake, kept after its record is gone. */
+function logPickupWake(stateDir: string, step: string, detail: string): void {
+  const file = path.join(stateDir, "pickup-wake.log");
+  try {
+    if (fs.existsSync(file) && fs.statSync(file).size > PICKUP_LOG_MAX_BYTES)
+      fs.renameSync(file, `${file}.1`);
+    fs.appendFileSync(file, `${new Date().toISOString()} ${step} ${detail}\n`);
+  } catch {
+    // the log never fails a wake
+  }
+}
+
+/** When the conversation's turn state was last written; 0 with none. */
+function turnStamp(stateDir: string, conversation: string): number {
+  try {
+    return fs.statSync(turnStateFile(stateDir, conversation)).mtimeMs;
+  } catch {
+    return 0;
+  }
+}
+
+/** A turn of the conversation ended (Stop) after the last submit: a submit's return alone proves no turn. */
+function pickupAnswered(stateDir: string, conversation: string, sent: PickupSent): boolean {
+  return lastTurnEnded(stateDir, [conversation]) && turnStamp(stateDir, conversation) !== sent.turn;
+}
+
+function sentPickup(sent: PickupSent | undefined, attempt: PickupAttempt): PickupSent {
+  const tries = (sent?.tries ?? 0) + 1;
+  return {
+    roots: [...new Set([...(sent?.roots ?? []), ...(attempt.roots ?? [])])],
+    tries,
+    next: attempt.at + PICKUP_RETRY_MS[Math.min(tries, PICKUP_RETRY_MS.length) - 1],
+    turn: attempt.turn ?? 0,
+  };
+}
 
 function pickupWakeFile(stateDir: string, owner: string, pid: number): string {
   if (!/^[a-zA-Z0-9_-]+$/.test(owner)) throw new Error("invalid pickup wake conversation ID");
@@ -556,12 +615,30 @@ async function movePickupWake(
       const current = fs.existsSync(newFile)
         ? (JSON.parse(fs.readFileSync(newFile, "utf8")) as PickupWake)
         : undefined;
-      // An old claim refers to the previous conversation; let the pane claim again.
+      // An old claim refers to the previous conversation; let the pane claim again. A submit
+      // under way still counts, so the new conversation does not send it twice at once.
+      const inFlight = (old.claim as Partial<WakeClaim> | undefined)?.state === "sent-unconfirmed";
+      const moved = inFlight && old.attempt?.roots ? sentPickup(old.sent, old.attempt) : old.sent;
+      const sent = [moved, current?.sent].filter(s => s !== undefined);
+      const posted = [old.posted, current?.posted].filter(p => p !== undefined);
       savePickupWake(newFile, {
+        ...current,
         roots: [...new Set([...(current?.roots ?? []), ...old.roots])],
-        ...(current?.claim ? { claim: current.claim, preparedRoots: current.preparedRoots } : {}),
+        ...(posted.length ? { posted: Math.min(...posted) } : {}),
+        ...(sent.length
+          ? {
+              sent: {
+                roots: [...new Set(sent.flatMap(s => s.roots))],
+                tries: Math.max(...sent.map(s => s.tries)),
+                next: Math.max(...sent.map(s => s.next)),
+                // only a turn of the new conversation answers it from here
+                turn: turnStamp(stateDir, to),
+              },
+            }
+          : {}),
       });
       fs.unlinkSync(oldFile);
+      logPickupWake(stateDir, "moved", `pid=${pid} conversation=${from} to=${to}`);
     } finally {
       await unlockSecond();
     }
@@ -570,69 +647,155 @@ async function movePickupWake(
   }
 }
 
-async function postPickupWake(file: string, roots: readonly SessionState[]): Promise<void> {
+async function postPickupWake(
+  stateDir: string,
+  owner: string,
+  pid: number,
+  roots: readonly SessionState[],
+): Promise<void> {
   if (roots.length === 0) return;
+  const file = pickupWakeFile(stateDir, owner, pid);
   const unlock = await lockPickupWake(file);
   try {
     const previous = fs.existsSync(file)
       ? (JSON.parse(fs.readFileSync(file, "utf8")) as PickupWake)
       : undefined;
+    const ids = roots.map(s => s.session_id);
     savePickupWake(file, {
       ...previous,
-      roots: [...new Set([...(previous?.roots ?? []), ...roots.map(s => s.session_id)])],
+      posted: previous?.posted ?? Date.now(),
+      roots: [...new Set([...(previous?.roots ?? []), ...ids])],
     });
+    logPickupWake(stateDir, "posted", `pid=${pid} conversation=${owner} roots=${ids.join(",")}`);
   } finally {
     await unlock();
   }
 }
 
+/**
+ * Confirms the submits a turn has ended after. Returns the record left to deliver: `wake` itself when
+ * nothing was answered, undefined when all was and the record is gone. Call under the record's lock.
+ */
+function confirmPickup(
+  stateDir: string,
+  owner: string,
+  file: string,
+  wake: PickupWake,
+  who: string,
+): PickupWake | undefined {
+  const { sent } = wake;
+  if (!sent || !pickupAnswered(stateDir, owner, sent)) return wake;
+  const rest = wake.roots.filter(id => !sent.roots.includes(id));
+  logPickupWake(
+    stateDir,
+    "confirmed",
+    `${who} roots=${sent.roots.join(",")} a turn ended after submit ${sent.tries}`,
+  );
+  if (!rest.length) {
+    fs.unlinkSync(file);
+    return undefined;
+  }
+  const left = { ...wake, roots: rest, sent: undefined };
+  savePickupWake(file, left);
+  return left;
+}
+
 /** The pane's CLI is a direct child of Claude Code, just like its owner-wake CLI. */
 async function pickupWake(
   stateDir: string,
-  action: WakeAction,
+  action: WakeAction | "settle",
   owner: string,
-  token?: string,
+  args: readonly string[],
 ): Promise<string> {
   const pid = process.ppid;
+  const token = action === "claim" ? undefined : args[0];
+  const who = `pid=${pid} conversation=${owner}`;
   if (ownerConversation(stateDir, pid) !== owner) return "";
   const file = pickupWakeFile(stateDir, owner, pid);
   if (!fs.existsSync(file)) return "";
   const unlock = await lockPickupWake(file);
   try {
     if (!fs.existsSync(file) || ownerConversation(stateDir, pid) !== owner) return "";
-    const wake = JSON.parse(fs.readFileSync(file, "utf8")) as PickupWake;
-    const change = changeWakeClaim(wake.claim, action, "pickup", token);
-    if (!change) return "";
-    if (action === "confirm") {
-      const prepared = new Set(wake.preparedRoots ?? wake.roots);
-      const remaining = wake.roots.filter(id => !prepared.has(id));
-      if (remaining.length) savePickupWake(file, { roots: remaining });
-      else fs.unlinkSync(file);
+    const saved = JSON.parse(fs.readFileSync(file, "utf8")) as PickupWake;
+    if (action === "settle")
+      return confirmPickup(stateDir, owner, file, saved, who) === saved ? "" : "answered";
+    if (action === "claim") {
+      const now = Number(args[0] ?? Date.now());
+      const wake = confirmPickup(stateDir, owner, file, saved, who);
+      if (!wake) return "";
+      const fresh = wake.roots.some(id => !wake.sent?.roots.includes(id));
+      // a retry waits for its time and for an idle session: the unanswered submit may still be queued
+      const retry = !!wake.sent && now >= wake.sent.next && args[1] !== "busy";
+      if (!fresh && !retry) return "";
+      const change = changeWakeClaim(wake.claim, action, "pickup");
+      if (!change) return "";
+      savePickupWake(file, { ...wake, claim: change.claim, attempt: { at: now, retry } });
+      logPickupWake(stateDir, "claimed", `${who} submit=${(wake.sent?.tries ?? 0) + 1}`);
       return change.reply;
     }
-    let reply = change.reply;
-    if (action === "prepare") {
-      const storage = new Storage(stateDir, { eventLog: false });
-      const roots = wake.roots
-        .map(id => storage.read(id))
-        .filter(
-          (s): s is SessionState =>
-            !!s?.stack?.length &&
-            !s.suspended_at &&
-            s.claude_session_id === owner &&
-            s.context.claude_code_pid === pid,
-        );
-      if (roots.length === 0) {
-        fs.unlinkSync(file);
+    const wake = saved;
+    const change = changeWakeClaim(wake.claim, action, "pickup", token);
+    if (!change) return "";
+    const { attempt } = wake;
+    const kept: PickupWake = { ...wake };
+    delete kept.claim;
+    delete kept.attempt;
+    if (action === "release") {
+      savePickupWake(file, kept);
+      logPickupWake(stateDir, "released", `${who} the host did not take the prompt`);
+      return change.reply;
+    }
+    // `confirm` says only that the host took the prompt: the record stays until a turn ends
+    if (action === "confirm") {
+      if (!attempt?.roots) return "";
+      const sent = sentPickup(wake.sent, attempt);
+      savePickupWake(file, { ...kept, sent });
+      logPickupWake(
+        stateDir,
+        "submitted",
+        `${who} roots=${attempt.roots.join(",")} submit=${sent.tries} retry_after=${new Date(sent.next).toISOString()}`,
+      );
+      return change.reply;
+    }
+    const storage = new Storage(stateDir, { eventLog: false });
+    const asked = wake.roots.filter(id => attempt?.retry || !wake.sent?.roots.includes(id));
+    const alive = asked
+      .map(id => storage.read(id))
+      .filter(
+        (s): s is SessionState =>
+          !!s?.stack?.length && !s.suspended_at && s.context.claude_code_pid === pid,
+      );
+    const roots = alive.filter(s => s.claude_session_id === owner);
+    if (roots.length === 0) {
+      // a handover restamps the sessions before it moves this record: keep it for the move
+      if (alive.length) {
+        savePickupWake(file, kept);
+        logPickupWake(stateDir, "kept", `${who} its sessions moved to another conversation`);
         return "";
       }
-      const engine = new Engine(storage, cliLoader(), new Executor());
-      reply = formatPickupReport(storage, roots, pid, owner, s => engine.routeTest(s));
-      wake.preparedRoots = roots.map(s => s.session_id);
+      const rest = wake.roots.filter(id => !asked.includes(id));
+      if (rest.length) savePickupWake(file, { ...kept, roots: rest });
+      else fs.unlinkSync(file);
+      logPickupWake(
+        stateDir,
+        "dropped",
+        `${who} roots=${asked.join(",")} none is live in this process (ended, suspended or taken over)`,
+      );
+      return "";
     }
-    if (action === "release" || action === "claim") delete wake.preparedRoots;
-    savePickupWake(file, { ...wake, claim: change.claim });
-    return reply;
+    const engine = new Engine(storage, cliLoader(), new Executor());
+    const report = formatPickupReport(storage, roots, pid, owner, s => engine.routeTest(s));
+    savePickupWake(file, {
+      ...wake,
+      claim: change.claim,
+      attempt: {
+        at: attempt?.at ?? Date.now(),
+        retry: attempt?.retry ?? false,
+        roots: roots.map(s => s.session_id),
+        turn: turnStamp(stateDir, owner),
+      },
+    });
+    return report;
   } finally {
     await unlock();
   }
@@ -677,6 +840,11 @@ export async function cliReport(argv: readonly string[]): Promise<string> {
       if (!(error instanceof SyntaxError)) throw error;
     }
     return "";
+  }
+  if (command === "settle-pickup-wake") {
+    if (!stateDir || rest.length !== 1 || !rest[0])
+      throw new Error(`usage: session-cli.js ${command} <state-dir> <conversation>`);
+    return pickupWake(stateDir, "settle", rest[0], []);
   }
   if (command === "claim-owner-notice" || command === "release-owner-notice") {
     if (!stateDir || rest.length !== 3 || !rest.every(Boolean))
@@ -727,11 +895,12 @@ export async function cliReport(argv: readonly string[]): Promise<string> {
     /^(claim|prepare|release|confirm)-(owner|pickup)-wake$/.exec(command) ?? [];
   if (action === "claim" || action === "prepare" || action === "release" || action === "confirm") {
     if (kind === "pickup") {
-      if (!stateDir || rest.length !== (action === "claim" ? 1 : 2) || !rest.every(Boolean))
+      const [min, max] = action === "claim" ? [1, 3] : [2, 2];
+      if (!stateDir || rest.length < min || rest.length > max || !rest.every(Boolean))
         throw new Error(
-          `usage: session-cli.js ${command} <state-dir> <conversation>${action === "claim" ? "" : " <token>"}`,
+          `usage: session-cli.js ${command} <state-dir> <conversation>${action === "claim" ? " [now-ms [idle|busy]]" : " <token>"}`,
         );
-      return pickupWake(stateDir, action, rest[0], rest[1]);
+      return pickupWake(stateDir, action, rest[0], rest.slice(1));
     }
     if (!stateDir || rest.length !== (action === "claim" ? 3 : 4) || !rest.every(Boolean))
       throw new Error(
@@ -769,11 +938,16 @@ export async function cliReport(argv: readonly string[]): Promise<string> {
       s => engine.migrateNestedDispatcher(s),
       owner,
       owner
-        ? roots =>
-            postPickupWake(
-              pickupWakeFile(stateDir, owner, pid),
-              pickupWakeRoots(storage, stateDir, [rest[0], owner], roots),
-            )
+        ? roots => {
+            const wanted = pickupWakeRoots(storage, stateDir, [rest[0], owner], roots);
+            if (roots.length && !wanted.length)
+              logPickupWake(
+                stateDir,
+                "skipped",
+                `pid=${pid} conversation=${owner} the last turn ended and no picked-up root has running work`,
+              );
+            return postPickupWake(stateDir, owner, pid, wanted);
+          }
         : undefined,
       s => engine.resumeHuman(s),
     );

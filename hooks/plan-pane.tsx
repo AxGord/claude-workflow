@@ -13,9 +13,11 @@ const PERIOD_MS = 15000
 const STALE_MS = 3 * 24 * 3600 * 1000
 /** A weekly limit can outlast the normal session read window. */
 const LIMIT_WAKE_READ_MS = 8 * 24 * 3600 * 1000
+/** How long a restart's pickup wake may go unanswered, nothing moving, before the pane says so. */
+const PICKUP_STALL_MS = 5 * 60 * 1000
 
 // Bump the tag when Snapshot changes shape: a reload then declines the old value.
-const snap = atom({ plugin: 'workflow', key: 'snapshot' } as const, null, { shape: 'snap-20' })
+const snap = atom({ plugin: 'workflow', key: 'snapshot' } as const, null, { shape: 'snap-21' })
 const view = atom({ plugin: 'workflow', key: 'view' } as const, 'plan', { shape: 'view-1' })
 /** Whether the pane is open: the band above the prompt hides while it is (the pane holds the same and more). */
 const paneOpen = atom({ plugin: 'workflow', key: 'paneOpen' } as const, false, { shape: 'pane-open-1' })
@@ -933,8 +935,8 @@ async function ownedSessions($: any) {
   const dir = await paneStateDir($)
   const entries = await $.fs.list(dir).catch(() => [])
   const pickupPrefix = `pickup-wake-${sid}-`
-  const pickupWake = entries.some((f: { kind: string; name: string }) =>
-    f.kind === 'file' && f.name.startsWith(pickupPrefix) && /^\d+$/.test(f.name.slice(pickupPrefix.length)))
+  const pickupWakes: string[] = entries.flatMap((f: { kind: string; name: string }) =>
+    f.kind === 'file' && f.name.startsWith(pickupPrefix) && /^\d+$/.test(f.name.slice(pickupPrefix.length)) ? [f.name] : [])
   const owned: (Parsed & { row: SessionRow })[] = []
   for (const f of entries) {
     if (f.kind !== 'file' || !f.name.endsWith('.json') || now - f.mtimeMs > LIMIT_WAKE_READ_MS) continue
@@ -955,11 +957,53 @@ async function ownedSessions($: any) {
     if (p.claude !== sid || !p.row || (now - f.mtimeMs > STALE_MS && p.limitDueAt === undefined && p.row.handbacks === undefined)) continue
     owned.push({ ...p, row: p.row })
   }
-  return { now, dir, pickupWake, owned }
+  return { now, dir, pickupWakes, owned }
+}
+
+/** Whether a turn or a background agent runs, or a prompt waits on the person. */
+async function isSessionBusy($: any): Promise<boolean> {
+  try {
+    const status = (await $.session.info()).state?.status
+    return status === 'busy' || status === 'waiting'
+  } catch {
+    return false
+  }
+}
+
+/** Whether a turn has ended since the wake's submit: the CLI then confirms it and drops what it answered. */
+async function isPickupAnswered($: any, dir: string): Promise<boolean> {
+  const root = (await $.process.hookEnv())?.CLAUDE_PLUGIN_ROOT
+  if (!root) return false
+  const owner = await $.session.id()
+  return await runWakeCommand($, ['node', `${root}/build/session-cli.js`, 'settle-pickup-wake', dir, owner]) === 'answered'
+}
+
+/** The picked-up roots whose wake no turn has answered for PICKUP_STALL_MS, with nothing moved under them since. */
+async function stalledPickup($: any, dir: string, records: readonly string[], rows: readonly SessionRow[], now: number): Promise<Snapshot['pickupStalled']> {
+  for (const name of records) {
+    let record: { roots?: unknown; posted?: unknown }
+    try {
+      record = JSON.parse(await $.fs.read(`${dir}/${name}`))
+    } catch {
+      continue
+    }
+    const { roots, posted } = record
+    if (!Array.isArray(roots) || typeof posted !== 'number' || now - posted < PICKUP_STALL_MS) continue
+    const campaign = new Set<string>(roots.filter(id => rows.some(r => r.id === id)))
+    const sessions = [...campaign]
+    // a Set visits what is added while it is walked: this takes the whole sub-tree
+    for (const id of campaign) for (const r of rows) if (r.parent === id) campaign.add(r.id)
+    const isMoving = rows.some(r => campaign.has(r.id) && Math.max(r.since, r.exec?.since ?? 0) > posted)
+    if (sessions.length === 0 || isMoving || await isSessionBusy($)) continue
+    // the claim that confirms an answered wake runs after this snapshot: settle it before calling it unanswered
+    if (await isPickupAnswered($, dir)) continue
+    return { since: posted, sessions }
+  }
+  return undefined
 }
 
 async function build($: any, source?: Awaited<ReturnType<typeof ownedSessions>>): Promise<Snapshot> {
-  const { now, dir, pickupWake, owned } = source ?? await ownedSessions($)
+  const { now, dir, pickupWakes, owned } = source ?? await ownedSessions($)
   await loadGraph($, now)
   const sessions: SessionRow[] = []
   let queueFile = ''
@@ -1007,12 +1051,14 @@ async function build($: any, source?: Awaited<ReturnType<typeof ownedSessions>>)
   const landedSum = landedUsd(landed)
   const parentSum = parentUsd(ledger.parent, now, projectDirOf(repoOf(queueFile)))
   const oldEngine = loaded.queue ? await oldEngineNotice($, loaded.engine, own) : undefined
+  const pickupStalled = await stalledPickup($, dir, pickupWakes, sessions, now)
   return {
     at: now,
     sessions,
     queue,
     ...(oldEngine !== undefined ? { oldEngine } : {}),
-    ...(pickupWake ? { pickupWake: true as const } : {}),
+    ...(pickupWakes.length > 0 ? { pickupWake: true as const } : {}),
+    ...(pickupStalled !== undefined ? { pickupStalled } : {}),
     lands: landed,
     landBranch: read.branch,
     recent,
@@ -1091,6 +1137,34 @@ async function notifyOwnerWaits($: any, queue: QueueView | null): Promise<void> 
   }
 }
 
+/** The pickup stall this module has dealt with: a refresh asks the durable record once per stall. */
+let pickupNoticed = 0
+
+/** One native notification for a picked-up campaign that stands still, claimed as an owner wait's is. */
+async function notifyPickupStall($: any, stall: Snapshot['pickupStalled']): Promise<void> {
+  if (!stall || pickupNoticed === stall.since) return
+  pickupNoticed = stall.since
+  const root = (await $.process.hookEnv())?.CLAUDE_PLUGIN_ROOT
+  const dir = await paneStateDir($)
+  const record = (action: 'claim' | 'release') => runWakeCommand($, ['node', `${root}/build/session-cli.js`, `${action}-owner-notice`, dir, 'pickup-wake', stall.sessions[0]!, String(stall.since)])
+  try {
+    if (root) {
+      const claimed = await record('claim')
+      if (claimed === undefined) pickupNoticed = 0
+      if (claimed !== 'claimed') return
+    }
+    const result = await $.ui.notify(`Picked up after the restart, but no turn has run: ${stall.sessions.join(', ')}. Send any message to go on.`, { title: 'Workflow stands still', key: `pickup:${stall.since}` })
+    if (result?.isSent === true) return
+    await $.ui.log(`plan pane pickup stall: not notified (${String(result?.reason)})`)
+    if (result?.reason === 'no-surface') {
+      if (root) await record('release')
+      pickupNoticed = 0
+    }
+  } catch (err) {
+    await $.ui.log(`plan pane pickup stall notify: ${String(err).split('\n')[0]}`)
+  }
+}
+
 async function refresh($: any, recoverWindow = true): Promise<Snapshot> {
   const owned = await ownedSessions($)
   for (const pending of [...wakeFinalizations]) await finalizeWake($, pending)
@@ -1122,6 +1196,7 @@ async function refresh($: any, recoverWindow = true): Promise<Snapshot> {
   if (wakesWaitingForUser.size > 0) s = { ...s, wakeWaiting: [...new Set(wakesWaitingForUser.values())] }
   await update($, snap, () => s)
   await notifyOwnerWaits($, s.queue)
+  await notifyPickupStall($, s.pickupStalled)
   // a day's fold key leaves with the day: the folded atom does not grow
   await update($, folded, f => pruneLandFolds(f, new Set(s.lands.map(l => l.at.slice(0, 5)))))
   // an Awaiting row's fold key leaves with the wait; a snapshot with no queue read drops nothing
@@ -1426,13 +1501,20 @@ async function sendHandbacks($: any, rows: readonly SessionRow[]): Promise<void>
   if (!scheduled) done()
 }
 
+/**
+ * The restart pickup's continuation turn. A submit that returns proves no turn (the host can lose a start-up turn
+ * before the model), so `confirm` only records it: the CLI keeps the wake until a turn ends and offers it again,
+ * with a backoff, while none does.
+ */
 async function sendPickupWake($: any): Promise<void> {
   const root = (await $.process.hookEnv())?.CLAUDE_PLUGIN_ROOT
   if (!root) return
   const [dir, owner] = await Promise.all([paneStateDir($), $.session.id()])
-  const command: WakeCommand = (action, token) =>
-    ['node', `${root}/build/session-cli.js`, `${action}-pickup-wake`, dir, owner, ...(token ? [token] : [])]
   await scheduleWake($, async () => {
+    const [now, isBusy] = await Promise.all([$.clock.now(), isSessionBusy($)])
+    const command: WakeCommand = (action, token) =>
+      ['node', `${root}/build/session-cli.js`, `${action}-pickup-wake`, dir, owner,
+        ...(action === 'claim' ? [String(now), isBusy ? 'busy' : 'idle'] : token ? [token] : [])]
     const token = await runWakeCommand($, command('claim'))
     if (!token) return
     // Prepare builds the instructions from the live sessions still owned by this host.

@@ -179,8 +179,10 @@ export type Snapshot = {
   at: number
   sessions: SessionRow[]
   queue: QueueView | null
-  /** A SessionStart pickup left a continuation turn for this conversation. */
+  /** A SessionStart pickup left a continuation turn for this conversation that no turn has answered. */
   pickupWake?: true
+  /** It has gone unanswered for minutes with nothing moving under the picked-up `sessions`, since `since` (ms). */
+  pickupStalled?: { since: number; sessions: string[] }
   /** The queue has an unowned dispatcher-start wake that the user can recover. */
   windowWakeRecovery?: true
   /** Agents the host refuses to resume until the user asks: no main handoff can wake them. */

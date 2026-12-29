@@ -25,7 +25,7 @@ A `PreToolUse` hook on `SendMessage` refuses a task driver's (`workflow:driver`)
 
 ## Turn state
 
-The `UserPromptSubmit`, `Stop` and `StopFailure` hooks run `hooks/workflow-turn.mjs`, which records `running` or `ended` for the conversation in `$STATE_DIR/turn-state-<conversation>`. A resume [pickup](/action-states#restart-suspend-and-resume) starts its wake turn only for a conversation whose last turn did not end, or whose root still has work running. Records older than 30 days are removed at SessionStart. Restart Claude Code to load the hooks.
+The `UserPromptSubmit`, `Stop` and `StopFailure` hooks run `hooks/workflow-turn.mjs`, which records `running` or `ended` for the conversation in `$STATE_DIR/turn-state-<conversation>`. A resume [pickup](/action-states#restart-suspend-and-resume) starts its wake turn only for a conversation whose last turn did not end, or whose root still has work running. A turn that ends after that wake was submitted also marks it delivered. Records older than 30 days are removed at SessionStart. Restart Claude Code to load the hooks.
 
 On a cloud machine (`CLAUDE_CODE_REMOTE=true`) the `UserPromptSubmit` hook also looks for the line a [cloud window](queue.md#cloud-window) puts at the end of a brief, and records the run it names in `$STATE_DIR/cloud-run`. Only an engine with that record tells its step on the status branch.
 
