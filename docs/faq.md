@@ -73,6 +73,12 @@ The refusal names the files and the way out: save first, or add your files by na
 `git_tree_gate: off` in `.claude/workflows/settings.yaml` turns the guard off.
 Details: [Uncommitted work guard](/getting-started#uncommitted-work-guard).
 
+## Claude Code refused a command whose `cd` would fail
+
+The directory of the `cd` does not exist, and the command goes on after it, so the rest would run in the start directory. Fix the path, create the directory first, or write `cd <dir> || exit 1`.
+
+`cd_chain_gate: warn` or `off` in `.claude/workflows/settings.yaml` changes the answer. Details: [Failed `cd` guard](/getting-started#failed-cd-guard).
+
 ## Claude Code refused a new memory file with a list of seven rows
 
 The project set `memory_write_gate` in `.claude/workflows/settings.yaml`, and the agent created a new file under `~/.claude/projects/*/memory/` with no `why-memory:` line in its frontmatter. The agent writes the file again with `why-memory: 7 <why no row 1-6 fits>`, or places the knowledge in a row that fits. Delete the key to turn the gate off. Details and limits: [Memory write gate](/getting-started#memory-write-gate-opt-in).

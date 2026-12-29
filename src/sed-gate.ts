@@ -27,7 +27,7 @@ export interface SedDecision {
 export type Variables = Map<string, string>;
 
 interface Read {
-  /** The word as the shell would pass it; an expansion only the run can tell reads as `1`. */
+  /** The word as the shell would pass it; an expansion only the run can tell reads as `stand` (`1`). */
   readonly text: string;
   readonly known: boolean;
   /** Whether nothing but such expansions makes the word. */
@@ -41,7 +41,7 @@ const LONG_QUIET = new Set(["--quiet", "--silent"]);
 const LONG_READING = new Set(["--regexp-extended", "--zero-terminated", "--posix"]);
 
 /** The word from `from` of its value on, its variables replaced by what `vars` holds. */
-export function read(word: Word, command: string, vars: Variables, from = 0): Read {
+export function read(word: Word, command: string, vars: Variables, from = 0, stand = "1"): Read {
   const value = word.value;
   let text = "";
   let at = from;
@@ -51,7 +51,7 @@ export function read(word: Word, command: string, vars: Variables, from = 0): Re
     if (e.start < at) continue;
     const literal = value.slice(at, e.start);
     const to = e.name === undefined ? undefined : vars.get(e.name);
-    text += literal + (to ?? "1");
+    text += literal + (to ?? stand);
     written ||= literal !== "" || to !== undefined;
     known &&= to !== undefined;
     at = e.end;

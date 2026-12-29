@@ -2,7 +2,8 @@
 // counts as its main checkout, like the queue and the pool's project), with the user's gitignored
 // `settings.local.yaml` beside it deep-merged over it (objects merge key by key; a scalar or an
 // array of the local file replaces). Keys: `priority`, `memory_write_gate`, `trust_gate`,
-// `git_tree_gate` (`off`, or `discard` / `foreign`: `deny`, `warn`, `off`), `agents` (`max_live`),
+// `git_tree_gate` (`off`, or `discard` / `foreign`: `deny`, `warn`, `off`), `cd_chain_gate` (`deny`,
+// `warn`, `off`), `agents` (`max_live`),
 // `codex` (`accounts`: the CODEX_HOME of each account a model_table Codex row names; `default_account`:
 // the default account chain; `default_bands`: difficulty bands with a model and optional service tier per account;
 // `stage_bands`: overrides by stage; `on_failure`: whether to allow Claude fallback),
@@ -67,6 +68,10 @@ const GitTreeGateSchema = z.union([
     foreign: GitTreeModeSchema.optional(),
   }),
 ]);
+
+/** How the cd chain gate answers: refuse, only warn, or not look. */
+const CdChainModeSchema = z.enum(["deny", "warn", "off"]);
+export type CdChainMode = z.infer<typeof CdChainModeSchema>;
 
 /** The agent cap: the most agents of one session tree that may be live at once. */
 const AgentsSettingsSchema = z.strictObject({
@@ -184,6 +189,8 @@ const ProjectSettingsSchema = z.strictObject({
   trust_gate: TrustGateSchema.optional(),
   /** The guard of uncommitted work (`git-tree-gate.ts`): absent = `deny` for both halves, `off` = no look. */
   git_tree_gate: GitTreeGateSchema.optional(),
+  /** A failed `cd` the rest of a command runs on after (`cd-chain-gate.ts`): absent = `deny`, `off` = no look. */
+  cd_chain_gate: CdChainModeSchema.optional(),
   /** Opt-in: absent = no cap, a spawn is nobody's business. */
   agents: AgentsSettingsSchema.optional(),
   /** Opt-in: absent = no Codex account, and a Codex row's stage cannot run on Codex. */
@@ -416,6 +423,11 @@ export function projectGitTreeGate(cwd: string): GitTreeGateModes {
   const gate = readProjectSettings(cwd).git_tree_gate;
   if (gate === "off") return { discard: "off", foreign: "off" };
   return { discard: gate?.discard ?? "deny", foreign: gate?.foreign ?? "deny" };
+}
+
+/** The project's `cd_chain_gate`; absent = `deny`. */
+export function projectCdChainGate(cwd: string): CdChainMode {
+  return readProjectSettings(cwd).cd_chain_gate ?? "deny";
 }
 
 /** The project's `agents.max_live`, or undefined (no cap) when the file names none. */

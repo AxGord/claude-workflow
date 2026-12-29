@@ -4,6 +4,7 @@
 import { resolveIn } from "./path-canon.js";
 import { basename, commandOf, splitSegments, type Word } from "./pool-gate.js";
 import { assign, read, redirectsOf, type Variables } from "./sed-gate.js";
+import { cdDestination, programAt } from "./shell-walk.js";
 import { stripHeredocs } from "./trust-write-gate.js";
 
 export interface GitArg {
@@ -30,19 +31,6 @@ export interface GitCall {
 }
 
 const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh"]);
-/** Words in front of a command that only run it; the value is whether it takes a number as its first operand. */
-const RUNNERS: Readonly<Record<string, boolean>> = {
-  env: false,
-  rtk: false,
-  command: false,
-  exec: false,
-  nohup: false,
-  time: false,
-  sudo: false,
-  nice: false,
-  stdbuf: false,
-  timeout: true,
-};
 /** Global options of git that take the next word. */
 const GLOBAL_VALUE = new Set([
   "-c",
@@ -62,33 +50,6 @@ interface Walk {
   unstaged: boolean;
   made: boolean;
   privateIndex: boolean;
-}
-
-/** The index of the word that names the program, past the runners and their options. */
-function programAt(words: readonly Word[]): { at: number; fed: boolean } {
-  let k = 0;
-  let fed = false;
-  while (k < words.length) {
-    const name = basename(words[k].value);
-    if (name === "xargs") {
-      fed = true;
-      k++;
-      while (k < words.length && words[k].value.startsWith("-")) {
-        if (/^-[IEnPLsd]$/.test(words[k].value)) k++;
-        k++;
-      }
-      continue;
-    }
-    if (!Object.hasOwn(RUNNERS, name)) break;
-    k++;
-    while (k < words.length && /^(-|[A-Za-z_]\w*=)/.test(words[k].value)) {
-      if (/^(-u|-n)$/.test(words[k].value)) k++;
-      k++;
-    }
-    if (RUNNERS[name] && /^\d/.test(words[k]?.value ?? "")) k++;
-    if (name === "rtk" && words[k]?.value === "proxy") k++;
-  }
-  return { at: k, fed };
 }
 
 const INDEX = "GIT_INDEX_FILE";
@@ -167,13 +128,7 @@ function directory(words: readonly Word[], walk: Walk): void {
     walk.dir = undefined;
     return;
   }
-  const to = words.slice(1).find(w => w.value === "-" || !w.value.startsWith("-"));
-  if (!to) walk.dir = walk.vars.get("HOME");
-  else {
-    const r = read(to, walk.command, walk.vars);
-    walk.dir =
-      r.known && r.text !== "-" && walk.dir !== undefined ? resolveIn(walk.dir, r.text) : undefined;
-  }
+  walk.dir = cdDestination(words, walk.command, walk.vars, walk.dir);
 }
 
 function walkCommand(command: string, walk: Walk, depth: number): void {

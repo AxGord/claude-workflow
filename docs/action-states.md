@@ -285,6 +285,7 @@ Size a range's `max` from a measurement of held against used (`LC_ALL=C ps`), no
   - A child still inherits its parent, never the file; `set_priority` still changes a session later.
   - The keys are `priority`, `memory_write_gate` (`deny` or `ask`), `trust_gate` (`deny` by default, or `ask`),
     `git_tree_gate` (`off`, or `discard` / `foreign`: [Uncommitted work guard](/getting-started#uncommitted-work-guard)),
+    `cd_chain_gate` (`deny` by default, `warn` or `off`: [Failed `cd` guard](/getting-started#failed-cd-guard)),
     `agents.max_live` (a positive
     integer), `codex` (including `accounts` for `CODEX_HOME` mappings), and `model_table` (workflow,
     stage, then ranges). When reading settings, an unknown key, a bad value or invalid YAML makes

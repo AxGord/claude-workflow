@@ -541,6 +541,39 @@ git_tree_gate:
 
 The session record lives in `$STATE_DIR/git-gate/` and is removed after 30 days without a write. A new hook needs a Claude Code restart.
 
+### Failed `cd` guard
+
+A `cd` to a missing directory fails and leaves the shell where it was. What the command runs next works there, so a relative path writes into the wrong tree and reports success.
+
+`hooks/cd-chain-gate.mjs` refuses such a Bash call, on by default. It follows the operators after the `cd`:
+
+| Command, `gone` missing | Verdict |
+|---|---|
+| `cd gone; rm a` or on two lines | refused |
+| `cd gone && make; git add -A` | refused: `git add` runs |
+| `cd gone && rm a` | passes: nothing runs |
+| `cd gone \|\| exit 1; rm a` | passes |
+| `cd gone && make; echo "exit $?"` | passes: it only reports |
+| `cd gone && server & client` | passes: a background list moves nothing |
+
+`set -e` counts as a stop where the shell would stop. A redirect or a `$(…)` in the reporting command does not count as only reporting.
+
+**Not judged:** a target only the run can tell (`"$D"`, a glob), and a `cd` that is a condition or part of a pipeline.
+
+**Made by the command:** a directory an earlier part may create passes. It names it, clones or unpacks, or makes it under a name such as `$P/$k` in a loop. A `sh -c` text or a shell's heredoc counts what the outer command made.
+
+A relative `cd` after a build or a script (`npm run build; cd dist`) passes too.
+
+A `cd` into another tree that exists is not refused: `cd <worktree> && …` is how a worker runs.
+
+**Switch it off** per project in `.claude/workflows/settings.yaml`:
+
+```yaml
+cd_chain_gate: off   # or warn; deny is the default
+```
+
+A new hook needs a Claude Code restart.
+
 ## Heavy commands share one thread pool
 
 Builds and test suites from every session on the machine go through one thread pool, so several agents working at once queue for threads instead of choking the machine:
