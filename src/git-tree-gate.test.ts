@@ -90,7 +90,7 @@ function dirty(): string {
 
 describe("reading the git calls of a command", () => {
   const calls = (command: string) =>
-    gitCalls(command, "/base", { HOME: "/home/u" }).map(c => [
+    gitCalls(command, "/base", { HOME: "/home/me" }).map(c => [
       c.dir,
       c.sub,
       ...c.args.map(a => a.text),

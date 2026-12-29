@@ -35,6 +35,8 @@ For a worker, reviewer or investigator of an engine slice. The engine repo is Ty
 
 The repo is open source. Never commit a personal or temporary setting: models, effort, budget, a `/Users/...` path, a private project name, a personal toolchain. A model or budget change goes to the consuming project's own workflow files.
 
+A fixture or example home directory is `/Users/me` or `/home/me`: `check:static` refuses a line the change adds under any other name.
+
 Public surface, where a change needs docs, a skill line and a pin:
 
 - the MCP tools and their replies (`src/tools.ts`)

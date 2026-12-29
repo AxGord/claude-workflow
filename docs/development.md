@@ -36,8 +36,10 @@ npm run build    # tsc 7 (the `typescript7` alias) → compiles src/ to build/
 npm run dev      # tsc 7 --watch
 npm start        # node build/index.js
 npm test         # vitest run (src/test-settings-env.ts isolates home, Claude config and checkout settings; test-created fixtures retain their settings and Playwright keeps its browser cache; the other setup files: src/test-git-env.ts points git at no global config so a fixture commit never signs; src/test-owner-env.ts clears `WF_OWNER_PID` so a gate run under a delegate owner still sees `process.ppid` as the owner; src/test-kill-tripwire.ts refuses a signal to pid 0, 1 or -1 and logs the caller to wf-test-kill-tripwire.log under the OS temp dir)
-npm run check    # tsc 7 --noEmit + format:check + lint + scan + vitest + check:ci (the pre-commit gate)
-npm run check:static   # the first half of check: tsc 7 --noEmit + format:check + lint + scan (serial, ~2 cores)
+npm run check    # tsc 7 --noEmit + format:check + home-paths + lint + scan + vitest + check:ci (the pre-commit gate)
+npm run check:static   # the first half of check: tsc 7 --noEmit + format:check + home-paths + lint + scan (serial, ~2 cores)
+npm run home-paths     # scripts/check-home-paths.mjs: a line the change adds (since master or origin/master, uncommitted and
+                       # untracked included) may spell a home directory only as /Users/me or /home/me; old lines are not judged
 npm run check:tests    # the second half: vitest + the pane tests + check:ci (vitest takes WF_THREADS workers when it is set)
 npm run check:leased   # full host check under pool leases sized to each half (scripts/check-leased.sh): 2 threads, then 4-6; builds first (2 threads) when build/ is missing or older than a src file
 npm run check:ci # the suite as CI runs it (scripts/check-ci.sh): env -i, an empty HOME, no system git
