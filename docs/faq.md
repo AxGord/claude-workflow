@@ -64,6 +64,15 @@ Other files there, a native `.js` workflow for one, pass without this question. 
 
 Set `trust_gate: ask` in `.claude/workflows/settings.yaml` to be asked instead (confirm only what you asked for). Approve a project yourself with `<plugin dir>/scripts/wf-trust <project>` in a terminal (the question prints that path). What the guard covers and does not: [Trusting project workflows](/getting-started#what-consent-does-and-does-not-protect-against).
 
+## Claude Code refused a `git` command that would lose or take changes
+
+`restore`, `checkout`, `reset --hard`, `clean` or `stash drop` would have discarded work that stands nowhere else.
+Or `add -A` / `commit -a` would have taken changes that were there before the session.
+
+The refusal names the files and the way out: save first, or add your files by name.
+`git_tree_gate: off` in `.claude/workflows/settings.yaml` turns the guard off.
+Details: [Uncommitted work guard](/getting-started#uncommitted-work-guard).
+
 ## Claude Code refused a new memory file with a list of seven rows
 
 The project set `memory_write_gate` in `.claude/workflows/settings.yaml`, and the agent created a new file under `~/.claude/projects/*/memory/` with no `why-memory:` line in its frontmatter. The agent writes the file again with `why-memory: 7 <why no row 1-6 fits>`, or places the knowledge in a row that fits. Delete the key to turn the gate off. Details and limits: [Memory write gate](/getting-started#memory-write-gate-opt-in).

@@ -24,7 +24,7 @@ export interface SedDecision {
 }
 
 /** The values the command itself sets (and `HOME`), by variable name. */
-type Variables = Map<string, string>;
+export type Variables = Map<string, string>;
 
 interface Read {
   /** The word as the shell would pass it; an expansion only the run can tell reads as `1`. */
@@ -41,7 +41,7 @@ const LONG_QUIET = new Set(["--quiet", "--silent"]);
 const LONG_READING = new Set(["--regexp-extended", "--zero-terminated", "--posix"]);
 
 /** The word from `from` of its value on, its variables replaced by what `vars` holds. */
-function read(word: Word, command: string, vars: Variables, from = 0): Read {
+export function read(word: Word, command: string, vars: Variables, from = 0): Read {
   const value = word.value;
   let text = "";
   let at = from;
@@ -67,7 +67,7 @@ function read(word: Word, command: string, vars: Variables, from = 0): Read {
 }
 
 /** Takes the assignments of a segment that only assigns (`F=x`, `export F=x`, `for f in …`, `read f`). */
-function assign(seg: Segment, command: string, vars: Variables): void {
+export function assign(seg: Segment, command: string, vars: Variables): void {
   const words = commandOf(seg).words;
   const name = words[0]?.value;
   if (name === "for" || name === "read") {
@@ -85,7 +85,7 @@ function assign(seg: Segment, command: string, vars: Variables): void {
 }
 
 /** A segment's arguments and the files its redirects write; a quoted `<` or `>` is no redirect. */
-function redirectsOf(seg: Segment, command: string): { args: Word[]; targets: Word[] } {
+export function redirectsOf(seg: Segment, command: string): { args: Word[]; targets: Word[] } {
   const values = seg.words.map((w, i) => {
     const raw = command.slice(w.start, w.end);
     const redirect = raw.search(/[<>]/);

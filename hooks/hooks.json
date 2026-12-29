@@ -7,6 +7,11 @@
             "type": "command",
             "command": "node -e \"const p=require('path'),r=process.env.CLAUDE_PLUGIN_ROOT,f=r&&p.join(r,'hooks',process.argv[1]+'.mjs');f&&require('fs').existsSync(f)&&import(require('url').pathToFileURL(f).href)\" workflow-start",
             "timeout": 30
+          },
+          {
+            "type": "command",
+            "command": "node -e \"const p=require('path'),r=process.env.CLAUDE_PLUGIN_ROOT,f=r&&p.join(r,'hooks',process.argv[1]+'.mjs');f&&require('fs').existsSync(f)&&import(require('url').pathToFileURL(f).href)\" git-tree-gate",
+            "timeout": 30
           }
         ]
       }
@@ -135,6 +140,21 @@
             "type": "command",
             "command": "node -e \"const p=require('path'),r=process.env.CLAUDE_PLUGIN_ROOT,f=r&&p.join(r,'hooks',process.argv[1]+'.mjs');f&&require('fs').existsSync(f)&&import(require('url').pathToFileURL(f).href)\" sed-gate",
             "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "node -e \"const p=require('path'),r=process.env.CLAUDE_PLUGIN_ROOT,f=r&&p.join(r,'hooks',process.argv[1]+'.mjs');f&&require('fs').existsSync(f)&&import(require('url').pathToFileURL(f).href)\" git-tree-gate",
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "matcher": "Write|Edit|MultiEdit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node -e \"const p=require('path'),r=process.env.CLAUDE_PLUGIN_ROOT,f=r&&p.join(r,'hooks',process.argv[1]+'.mjs');f&&require('fs').existsSync(f)&&import(require('url').pathToFileURL(f).href)\" git-tree-gate",
+            "timeout": 30
           }
         ]
       },

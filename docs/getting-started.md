@@ -485,6 +485,62 @@ It follows symlinks, `cd`, `~`, `$HOME` and variables assigned in the same comma
 
 A new hook needs a Claude Code restart.
 
+### Uncommitted work guard
+
+`hooks/git-tree-gate.mjs` reads every Bash call that runs `git` and judges it by the tree at that moment. It is on by default. A clean tree, or a path with no change, passes in silence.
+
+**Loss.** These are refused when they would discard content that stands nowhere else:
+
+- `git restore <path>`, `git checkout -- <path>`, `git checkout .`
+- `git reset --hard`, `git checkout -f`, `git switch -f`
+- `git clean -f` (untracked files; with `-x` or `-X` the ignored ones too)
+- `git stash drop` and `git stash clear`
+
+The refusal shows what would go and how to save it. Save it as a separate call, then repeat the command.
+
+Content counts as kept when the index, `HEAD` or the source of a restore holds it, or a stash entry does. A patch counts when written by the command the refusal prints. A dropped stash entry counts when a branch or tag holds it, or its files are in the tree again.
+
+**Sweep.** These are refused when they would take changes that were there before the session:
+
+- `git add -A`, `git add .`, `git add -u`, `git add <directory>`
+- `git commit -a`, `git commit <directory>`, and a plain `git commit` of such an index
+
+Add your own files by name. A file added by its own path is taken as the session's choice.
+
+**Whose a change is:**
+
+| Change | Verdict |
+|---|---|
+| Dirty at the session's start, or not modified since it | not the session's: refused |
+| Touched by the session's `Write` or `Edit`, clean before | the session's: passes |
+| Anything in a worktree or repository made after the start | the session's: passes |
+| Changed since the start by something else | unknown: passes with a warning |
+| No record of the session's start | unknown: passes with a warning |
+
+A warning goes into the agent's context and never stops the call. A file that was dirty before the session stays refused after the session edits it: it holds both.
+
+A target only the run can tell (`git add "$F"`, `git checkout "$B"`, `git stash drop "$X"`) warns at most. It is silent when the tree holds nothing the call could take or drop.
+
+The sweep half passes a command that names its own index (`GIT_INDEX_FILE=…`): the index of the tree is not written.
+
+**Switch it off** per project in `.claude/workflows/settings.yaml`:
+
+```yaml
+git_tree_gate: off
+```
+
+Or set the halves apart. Each takes `deny` (the default), `warn` or `off`:
+
+```yaml
+git_tree_gate:
+  discard: deny   # loss
+  foreign: warn   # sweep
+```
+
+**Limits.** It guards a confused agent, not an adversary. It does not see a git alias, a command built at run time, git started by a script, or a change made earlier in the same command line. A linked worktree created after the session started counts as the session's own, whoever created it.
+
+The session record lives in `$STATE_DIR/git-gate/` and is removed after 30 days without a write. A new hook needs a Claude Code restart.
+
 ## Heavy commands share one thread pool
 
 Builds and test suites from every session on the machine go through one thread pool, so several agents working at once queue for threads instead of choking the machine:
