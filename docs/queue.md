@@ -648,7 +648,7 @@ The child is `batch-task`:
 4. `work_check` (exec: one clean commit on the branch, no rebase left in progress; the shell-less `workflow:driver` runs no git itself);
 5. `sync` (exec under the land lock: the branch rebased onto the repo's branch, § Sync and the land), then `sync_rebuild` (exec: the header's `sync_build:`);
 6. `review_scope` (exec: the diff's class), then `fix_scope` (exec: [a prose-only fix round](#a-prose-only-fix-round-is-not-reviewed-again) goes to the land);
-7. `review` (a read-only Claude or Codex reviewer, with verification on later rounds; FIXES → `work`);
+7. `review` (a read-only Claude or Codex reviewer, with verification on later rounds; FIXES → `work`, or [`review_risk`](#rarer-findings-the-user-chooses));
 8. `project_land` (the land + `land_test` under the repo's land lock). Its exit 4 prints the repo state, and a timeout goes to `land_timeout`; `stop` goes through `stop_state`, an exec that records `repo_state`;
 9. `mark_done`;
 10. `cleanup` (the worktree, then the branch: an ancestor of HEAD, or found by its `Slice: <ID>` trailer on HEAD's history; neither → kept).
@@ -847,6 +847,21 @@ An `extends: batch-task` workflow inherits these states and routes. A replacemen
 `work`, `review`, `sync_conflict` or `blocked` must carry the corresponding prompt and
 routes if it needs the Codex path. A replacement work check or sync chain must pass
 the synced commit as `reviewed_sha` before review.
+
+#### Rarer findings: the user chooses
+
+From round 3, a reviewer whose new findings are rarer cases than the last round's adds a `## Trend` section to the review and `rarer=yes` to its verdict line. It states each open finding by real harm and probability.
+
+`batch-task` then goes to `review_risk`, not to `work`. The driver hands the parent a `NEEDS-PARENT reason=review-rarer-findings`. The parent asks the user, or decides when none is at hand:
+
+- `fix`: another fix round, with fresh `work` and `review` budgets;
+- `accept`: the line lands with those findings open; queue them.
+
+A Claude review is routed by the driver (`risk`), a Codex one by `batch_codex_review_route`. `engine-task` has its own review states and does not do this.
+
+The bundled `coding` asks the same at `review_decision` and `cross_file`, with the round from `{{visits.review}}`.
+
+Every `batch-task` worker also checks, before its first edit, that the line's symptom or gap is still in the tree. If a landed change removed it, it answers `BLOCKED` and changes nothing.
 
 #### A prose-only fix round is not reviewed again
 

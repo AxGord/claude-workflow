@@ -95,6 +95,9 @@ states:
       Unit tests are failing. Analyze the failures and fix the code.
 
       Do NOT fix tests to match wrong behavior — fix the implementation.
+      A failure that also happens without your change is not unrelated until
+      you have read its assertion and the path to it. Only a flake or an
+      environment failure becomes a separate item; report it.
       A small, already-diagnosed fix → edit inline YOURSELF; do NOT hand it to
       a background SendMessage-resume and idle-wait — that path is
       background-only and can't gate synchronously (see task-delegation

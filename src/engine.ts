@@ -432,7 +432,11 @@ const WORK_SIGNAL_VARS = ["context.review_file", "context.fix_cause"] as const;
  * The bundled batch-task review states whose reviewer files `/tmp/wf-batch-logs/<task>/review.md` and whose FIXES
  * route is `fix` → `work`; a heir that replaces one keeps its name and that route. Other routes file elsewhere.
  */
-const BATCH_REVIEW_STATES: ReadonlySet<string> = new Set(["review", "batch_codex_review_claude"]);
+const BATCH_REVIEW_STATES: ReadonlySet<string> = new Set([
+  "review",
+  "batch_codex_review_claude",
+  "review_risk",
+]);
 const FIXES_VERDICT = /^(VERDICT +)?FIXES\b/u;
 
 /** The FIXES verdict line of a filed review (markdown markers dropped), `""` when the file is absent or holds none. */

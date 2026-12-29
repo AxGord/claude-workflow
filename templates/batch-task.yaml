@@ -1,5 +1,5 @@
 name: batch-task
-description: "One task of a `batch` queue — a child session a cheap DRIVER agent runs for the batch dispatcher (`driver:`): claim (the line's difficulty → model/effort by model_table) → project_prepare [exec: a worktree beside the repo] → recon_route [exec: an OPTIONAL read-only recon of a line whose difficulty has a `recon` row and reaches the threshold (default 4); no row = off: the project's facts hook → a Claude or Codex recon → recon.md; proceed → recon_next → work, premise_failed / split → the parent] → work (Claude worker or Codex execute/fix) → work_check [exec: one clean commit on the branch] → sync [exec under the repo's land lock: the branch rebased onto the repo's branch (the header's merge_driver); a conflict → sync_conflict, the worker resolves the stopped rebase] → sync_rebuild [exec: the header's sync_build, until it is green on the tip] → review_scope [exec: the diff's class → the reviewer's model] → fix_scope [exec: a fix round of a `[docs]`-only FIXES list that changed only prose goes to the land with no new review] → review (Claude reviewer or Codex review/verification; FIXES → work) → look_route [exec: a line with `human_gate:` not yet passed → owner_look, a human wait that frees the window slot until the owner answers go / fix / close] → project_land [exec under the repo's land lock: the header's land_mode, linear (default: rebased again when the branch moved, one commit with a `Slice: <ID>` trailer, a fast-forward) or merge (--no-ff); then the queue's land_test] → mark_done [exec: `[x]` + the record_file line] → lessons_file [exec: the agents' lesson records → queue lines / triage rows, never fails the land] → cleanup [exec] → done. The parent can take parent_fix from blocked with a brief. A project overrides project_prepare / project_land (and recon_next, to put its planner after the recon) through `extends: batch-task`."
+description: "One task of a `batch` queue — a child session a cheap DRIVER agent runs for the batch dispatcher (`driver:`): claim (the line's difficulty → model/effort by model_table) → project_prepare [exec: a worktree beside the repo] → recon_route [exec: an OPTIONAL read-only recon of a line whose difficulty has a `recon` row and reaches the threshold (default 4); no row = off: the project's facts hook → a Claude or Codex recon → recon.md; proceed → recon_next → work, premise_failed / split → the parent] → work (Claude worker or Codex execute/fix) → work_check [exec: one clean commit on the branch] → sync [exec under the repo's land lock: the branch rebased onto the repo's branch (the header's merge_driver); a conflict → sync_conflict, the worker resolves the stopped rebase] → sync_rebuild [exec: the header's sync_build, until it is green on the tip] → review_scope [exec: the diff's class → the reviewer's model] → fix_scope [exec: a fix round of a `[docs]`-only FIXES list that changed only prose goes to the land with no new review] → review (Claude reviewer or Codex review/verification; FIXES → work; from the third review a FIXES of ever rarer cases → review_risk: the parent asks the user to fix or accept) → look_route [exec: a line with `human_gate:` not yet passed → owner_look, a human wait that frees the window slot until the owner answers go / fix / close] → project_land [exec under the repo's land lock: the header's land_mode, linear (default: rebased again when the branch moved, one commit with a `Slice: <ID>` trailer, a fast-forward) or merge (--no-ff); then the queue's land_test] → mark_done [exec: `[x]` + the record_file line] → lessons_file [exec: the agents' lesson records → queue lines / triage rows, never fails the land] → cleanup [exec] → done. The parent can take parent_fix from blocked with a brief. A project overrides project_prepare / project_land (and recon_next, to put its planner after the recon) through `extends: batch-task`."
 initial: claim
 # Allow the Codex exec chains and two parent-directed recovery rounds.
 max_transitions: 160
@@ -379,7 +379,9 @@ states:
            in every call; every `transition` reply IS the next prompt — never call `status` after it. Work
            ONLY inside {{context.wt}} (branch `batch/{{context.task}}`): ONE commit on that branch, a clean
            worktree at the end; never touch {{context.cwd}} itself; never push. Check the on-disk state
-           first — work already applied is reconciled, not done twice. When {{context.wt}}.log/recon.md
+           first — work already applied is reconciled, not done twice. Before your first edit of the first round, name the
+           symptom or the gap the line targets and check that this tree still has it: a change landed since the line was
+           written may have removed it; if so, change nothing and answer BLOCKED naming that change. When {{context.wt}}.log/recon.md
            exists, read it before the code: the recon's facts, premise check and split advice. Edit and create files ONLY with the
            Edit/Write tools; never through an interpreter script, `sed -i` or a heredoc redirect (the log, pid and marker files of the Waits procedure are the one exception): a hook
            `ask` stalls a background agent (nobody answers it), and code that merely mentions a guarded
@@ -655,7 +657,10 @@ states:
            defect, or a missing test or pin the brief asks for. A new edge case the brief does not name, extra
            evidence, harness hardening and wording are never FIXES: each goes under `## Follow-up lines`, one line
            each (the parent queues them after the land). From round 2 on (a re-review), FIXES only for unresolved
-           items from the previous FIXES list or a regression the fix round introduced. Your review is a
+           items from the previous FIXES list or a regression the fix round introduced. From round 3 on, when what is
+           new this round is a rarer case than what the previous review found, add a section `## Trend` to the file
+           (what that round found, what this one finds, each open finding by its real harm and how likely it is) and
+           add `rarer=yes` to your verdict line. Your review is a
            FILE: write, with the Write tool, /tmp/wf-batch-logs/{{context.task}}/review.md (the verdict, the reasons; for FIXES the full fix list,
            numbered, under a line that is only `FIXES:`, after the reasons; start an item with `[docs]` only when all it
            asks for is a text change in CHANGELOG.md, README.md or docs/**/*.md, or with `[report]` only when all it
@@ -671,14 +676,36 @@ states:
       On its notification: ONE `transition` by the verdict, with `set: {review_text: <its one-line handback
       verbatim (`work_check` refuses a tree still at `reviewed_sha` after a FIXES, so the list must reach the
       worker first)>, tokens_review: <the value already set ({{context.tokens_review}}, empty = 0) PLUS this
-      agent's tokens>, review_lessons: <the JSON after `lessons=` on its line, verbatim; leave the key out when none>}`: MERGE → `land`; FIXES → `fix` (the
+      agent's tokens>, review_lessons: <the JSON after `lessons=` on its line, verbatim; leave the key out when none>}`: MERGE → `land`; FIXES with
+      `rarer=yes` on review 3 or later (this is review {{cycle_visits.review}}) → `risk`, the user's choice; any other FIXES → `fix` (the
       worker's cause = the verdict line + "read /tmp/wf-batch-logs/{{context.task}}/review.md whole"; with design=yes the driver first asks its decider, see its instructions, and adds "read {{context.wt}}.log/decisions.md whole"); REJECT → `reject`. The keys ride on the transition (`set`): they are written first, in the same call.
     transitions:
       land: look_route
       fix: work
+      risk: review_risk
       reject: blocked
       codex: review_codex
       codex_verify: review_verify_codex
+
+  # A later review whose new findings are rarer cases than the last: fixing them may cost more than the risk, so the
+  # choice is not the agents'. `ask: parent`, so a run with no user at hand is answered by the parent.
+  review_risk:
+    ask: parent
+    # a `fix` the parent chooses gets a full budget of rounds
+    resets_visits: [work, review]
+    prompt: |-
+      Review {{visits.review}} of {{context.task}} still asks for FIXES, and what is new in it is rarer than what the
+      review before found: {{context.review_text}}
+      The choice is the user's, not yours. A driver: `context_set` `ask_parent` = "{{context.task}} review
+      {{visits.review}}: ask the user to fix, or accept the risk (trend and findings in
+      /tmp/wf-batch-logs/{{context.task}}/review.md)", hand back NEEDS-PARENT reason=review-rarer-findings
+      see=/tmp/wf-batch-logs/{{context.task}}/review.md, and take NO transition. The parent shows the user the trend and each
+      open finding by its real harm and probability and asks; with no user at hand the parent decides. `fix` = another fix
+      round with this review. `accept` = the line lands with those findings open (queue them). Nothing that moves the task
+      off its goal without a yes.
+    transitions:
+      fix: work
+      accept: look_route
 
   work_codex:
     type: exec
@@ -734,7 +761,9 @@ states:
         editing it. Leave one clean commit on the branch. On a fix round, amend the existing commit after
         reading the complete cause and any file it names (a FIXES list whose every item is tagged `[report]` asks
         only for report.md: rewrite it and leave the commit as it is). Check the on-disk state first so you do not repeat
-        work that is already applied. When {{context.wt}}.log/recon.md exists, read it before the code: the
+        work that is already applied. Before your first edit of the first round, name the symptom or the gap the line
+        targets and check that this tree still has it: a change landed since the line was written may have removed it;
+        if so, change nothing and answer BLOCKED naming that change. When {{context.wt}}.log/recon.md exists, read it before the code: the
         recon's facts, premise check and split advice. Do not edit the main checkout {{context.cwd}} or push.
         Run the project's checks in the foreground and finish them before returning. Write your report to
         {{context.wt}}.log/report.md (handoff.md if blocked). Include the change, checks, and sections
@@ -800,6 +829,9 @@ states:
         or pin the brief asks for. A new edge case the brief does not name, extra evidence, harness hardening and
         wording are never FIXES. From round 2 on, FIXES only for unresolved items from the previous FIXES list or
         a regression the fix round introduced.
+        From round 3 on, when what is new this round is a rarer case than what the previous review found, write the
+        verdict line as `FIXES: rarer=yes` and add a section `## Trend` (what that round found, what this one finds,
+        each open finding by its real harm and how likely it is): the user then chooses to fix or accept the risk.
         Return MERGE on its own line, or FIXES: on its own line followed by the full numbered fix list.
         In that list, start an item with `[docs]` only when all it asks for is a text change in CHANGELOG.md,
         README.md or docs/**/*.md, or with `[report]` only when all it asks for is a text change in the worker's
@@ -1071,7 +1103,7 @@ states:
     claude_fallback: true
     full_on_revisit: true
     prompt: *review_prompt
-    transitions: { land: look_route, fix: work, reject: blocked }
+    transitions: { land: look_route, fix: work, risk: review_risk, reject: blocked }
 
   batch_codex_recon_claude:
     station: false
@@ -1151,12 +1183,15 @@ states:
     station: false
     command: |-
       if printf '%s\n' "$TEXT" | head -1 | grep -qE '^(VERDICT +)?MERGE([:[:space:]]|$)'; then exit 0; fi
-      if [ "$ROUND" -ge 3 ]; then echo "Review round cap: $TEXT"; exit 1; fi
+      if [ "$ROUND" -ge 3 ]; then
+        printf '%s\n' "$TEXT" | head -1 | grep -qE '(^|[[:space:]])rarer=yes([[:space:]]|$)' && exit 11
+        echo "Review round cap: $TEXT"; exit 1
+      fi
       exit 10
     env:
       TEXT: "{{context.review_text}}"
       ROUND: "{{cycle_visits.review}}"
-    cases: { "0": look_route, "10": work }
+    cases: { "0": look_route, "10": work, "11": review_risk }
     default: blocked
 
   look_route:
@@ -1197,7 +1232,7 @@ states:
       answer_key: owner_words
       passes: [go]
     prompt: |-
-      {{context.task}} is reviewed (MERGE) and waits for its owner (`human_gate:` on its line). On the answer:
+      {{context.task}} is reviewed (MERGE, or its open findings accepted at `review_risk`) and waits for its owner (`human_gate:` on its line). On the answer:
       `go` → the land; `fix` → a fix round of the same worker, its cause = "the owner's words: read `owner_words` of
       {{session_id}} (status with key) whole" (then the gate and a review, back here); `close` → the task will not land.
     transitions:

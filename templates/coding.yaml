@@ -299,10 +299,21 @@ states:
 
   review_decision:
     task: "Decide on review results"
+    # the round number below changes on every visit
+    full_on_revisit: true
     prompt: |
-      The review sub-workflow completed (trivial path: lint-review fixes
-      findings inline; agent path: batch reports). Decide:
-      - `ok` → nothing unresolved, proceed to testing
+      The review completed (trivial path: lint-review fixes findings inline;
+      agent path: batch reports). This is review round {{visits.review}}.
+
+      From round 3 on, when what is new is a rarer case than the last round
+      found: do not choose yourself. Show the user the trend (what each round
+      found) and every open finding by its real harm and probability, and ask:
+      fix, or accept the risk. `ok` with a finding open, or anything that moves
+      the task off its goal, needs their yes. With no user at hand, ask your
+      parent the same way (report and end your turn).
+
+      Decide:
+      - `ok` → nothing unresolved (or the risk accepted), proceed to testing
       - `fix` → unresolved issues remain, fix them
     transitions:
       ok: verify
@@ -404,7 +415,11 @@ states:
 
   cross_file:
     task: "Cross-file review analysis"
+    # the round number below changes on every visit
+    full_on_revisit: true
     prompt: |
+      This is review round {{visits.review}}.
+
       Review the big picture. Seams WITHIN a batch are already covered by
       that batch agent's cross-file section — do not re-derive them; focus
       on seams BETWEEN batches and on set-wide patterns (these apply even
@@ -419,8 +434,15 @@ states:
             kept without a reviewer agent get their ONLY review here — read
             their diff now, it is not covered by any batch report.
 
+      From round 3 on, when what is new is a rarer case than the last round
+      found: do not choose yourself. Show the user the trend (what each round
+      found) and every open finding by its real harm and probability, and ask:
+      fix, or accept the risk. `ok` with a finding open, or anything that moves
+      the task off its goal, needs their yes. With no user at hand, ask your
+      parent the same way (report and end your turn).
+
       Choose transition:
-      - `ok` → no issues, proceed to testing
+      - `ok` → no issues (or the risk accepted), proceed to testing
       - `fix` → found issues that need fixing
     transitions:
       ok: verify

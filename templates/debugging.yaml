@@ -120,7 +120,12 @@ states:
 
   diagnosed:
     prompt: |
-      Root cause identified. Present diagnosis to the user, then decide:
+      Root cause identified. Before you show the diagnosis, give every claim it
+      rests on its `file:line` or the output that shows it, and mark one without
+      as unverified. A word that carries a framework's meaning (modal, blocking,
+      lazy, never, owns) needs a read or a probe.
+
+      Present diagnosis to the user, then decide:
       - Trivial fix (1-2 lines, obvious, no risk) → `fix`
       - Significant changes needed → `done` (exit to parent workflow; user decides next)
       - Unclear scope or trade-offs → `ask_user`
