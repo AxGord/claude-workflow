@@ -235,7 +235,7 @@ describe("curator due with no dispatcher", () => {
     expect(meta).toMatchObject({ queue, jobs: ["hygiene"] });
     // under a dispatching session (one that names a task workflow) the pick admits it: no notice
     const disp = await engine.start("explore", undefined, undefined, project, undefined, {
-      task_workflow: "batch-task",
+      task_workflow: "explore",
     });
     const child = await engine.start("explore", undefined, disp.sessionId, project, undefined, {
       task: "NEXT",

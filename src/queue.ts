@@ -56,6 +56,7 @@ import {
 import { PRIORITIES, type Priority } from "./priority.js";
 import { RESEARCH_WORKFLOW, researchWorkflows } from "./research-workflow.js";
 import { projectRoot } from "./pool.js";
+import { canonicalWorkflowName } from "./entry-alias.js";
 import { DEFAULT_WORKFLOW_WORD, projectCloudLines } from "./project-settings.js";
 import { accountMark } from "./cloud-account.js";
 import { kindMark } from "./map-layout.js";
@@ -1832,6 +1833,58 @@ export function repoNamed(queue: Queue, repo: string | undefined): string | null
       return null; // no such directory
     }
   });
+}
+
+/** `dir` through symlinks, in the on-disk spelling; `dir` itself when it does not exist. */
+function onDisk(dir: string): string {
+  try {
+    return fs.realpathSync.native(dir);
+  } catch {
+    return dir;
+  }
+}
+
+/** The main checkout `dir` belongs to, as `onDisk` spells it. */
+const checkoutOf = (dir: string): string => onDisk(projectRoot(onDisk(dir)));
+
+/**
+ * Why a session of line `id` of the queue `file` may not start as `workflow` in `cwd`; null when it may, or when the
+ * queue does not read or does not hold the line. `taskWorkflow` is the dispatcher's default for a line that nothing
+ * else gives a workflow. A repo outside any git checkout refuses no `cwd`.
+ */
+export function startRefusal(
+  file: string,
+  id: string,
+  workflow: string,
+  cwd: string,
+  taskWorkflow: string | undefined,
+): string | null {
+  let queue: Queue;
+  try {
+    queue = readQueue(file);
+  } catch {
+    return null; // an unreadable queue holds no line
+  }
+  const line = queue.lines.find(l => l.id === id);
+  if (line === undefined) return null;
+  const repo = resolveRepo(queue, line);
+  if (repo === null) return `${id}: repo: "${line.meta.repo}" resolves to no directory`;
+  const why: string[] = [];
+  const home = checkoutOf(repo);
+  if (fs.existsSync(path.join(home, ".git")) && checkoutOf(cwd) !== home)
+    why.push(
+      `the line works in ${repo} and cwd ${cwd} is not a checkout of it: pass cwd: "${repo}" or a worktree of it`,
+    );
+  if (workflowOf(line) === null)
+    why.push(`workflow: "${line.meta.workflow}" is not a workflow name`);
+  else {
+    const runs = effectiveWorkflow(queue, line, repo) ?? taskWorkflow;
+    if (runs !== undefined && canonicalWorkflowName(runs, `${id} in ${queue.file}`) !== workflow)
+      why.push(
+        `the line runs workflow ${runs}, not ${workflow}: pass workflow: "${runs}" (to run another, queue_edit its workflow: first)`,
+      );
+  }
+  return why.length === 0 ? null : `${id}: ${why.join("; ")}`;
 }
 
 /** The lines whose `touches:` / `owner:` / `exclusive:` claim stands: a wait that `frees_touches` claims nothing, unless the line is exclusive or owned. */

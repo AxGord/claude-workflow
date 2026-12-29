@@ -55,7 +55,7 @@ tasks:
   - id: ${task}
     status: pending
     repo: ${repo}
-    workflow: batch-task
+    workflow: ${workflow}
     difficulty: 5
     executor: codex
     text: Research it.

@@ -1352,6 +1352,12 @@ driver:
   - then the `link_agent` to make.
 - A missing instructions file is named there as a WARNING; a bare name that is no shipped driver fails the load. A heir inherits `driver:` unless it sets its own whole.
 - `start({ …, context: { task, queue_file, difficulty } })` starts the session with those context keys. The dispatcher includes `executor` when admission supplies it. The model table uses `difficulty` from 1 to 10. The engine reserves `cwd`, `claude_code_pid`, `claude_code_pid_start`, `project` and `project_root`.
+- With `task` and `queue_file`, `start` reads that line and creates no session when it does not match the call:
+  - `cwd` is not the line's repo (`repo:`, else the queue's project) or a worktree of it: the answer names the `cwd` to pass. A repo outside any git checkout is not compared;
+  - the workflow is not the line's (`workflow:`, else the header's, else the research default, else the dispatcher's `task_workflow`): the answer names it. To run another, `queue_edit` the line first;
+  - the line's `repo:` or `workflow:` does not resolve.
+
+  A start with no `task`, or with a task the queue does not hold, is not checked.
 - `start({ …, reply: "id" })` answers `SESSION: <id> @ <state>` and no prompt (`NOTE:` lines, when due, come before it; a `driver:` workflow's DRIVER block still follows).
   - The state's prompt and the workflow rules are left out, for a parent that starts a child only to hand its id on; the child's own agent reads the prompt with `status`.
   - Without `reply` the answer is the full prompt as before. Only the value `id` exists.

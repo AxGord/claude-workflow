@@ -93,7 +93,7 @@ async function dispatcherAtCollect({ refillOnly = false } = {}) {
 
   const { sessionId } = await engine.start("batch", undefined, undefined, dir, undefined, {
     queue_file: queue,
-    task_workflow: "batch-task",
+    task_workflow: "look",
   });
   await engine.transition(sessionId, "continue");
   await engine.transition(sessionId, "ready");

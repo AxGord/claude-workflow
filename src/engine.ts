@@ -134,6 +134,7 @@ import {
   readQueue,
   refreshSkipMarks,
   resolveRepo,
+  startRefusal,
   staleTaskAfter,
   agentWatchAfter,
   type Starved,
@@ -860,6 +861,21 @@ export class Engine {
         console.error(
           `start: a second root session on purpose in PID ${ownerPid()}: ${forceReason.trim()}`,
         );
+    }
+
+    // Before the workflows of `cwd` are loaded: a wrong repo can hold a workflow of the same name.
+    if (initial.task && initial.queue_file) {
+      const byDefault = parentSessionId
+        ? this._storage.read(parentSessionId)?.context.task_workflow
+        : undefined;
+      const wrong = startRefusal(
+        initial.queue_file,
+        initial.task,
+        workflowName,
+        cwd ?? process.cwd(),
+        typeof byDefault === "string" && byDefault !== "" ? byDefault : undefined,
+      );
+      if (wrong) throw new Error(`start refused: ${wrong}`);
     }
 
     let sessionId: string;
