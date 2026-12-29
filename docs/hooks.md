@@ -13,6 +13,8 @@ The loader finds the script through `CLAUDE_PLUGIN_ROOT`, which Claude Code sets
 
 Claude Code also substitutes `${CLAUDE_PLUGIN_ROOT}` inline in a hook command; on Windows that path keeps backslashes under PowerShell. The loader reads the variable instead, so no shell re-parses a path. SessionStart and SessionEnd key their markers and sessions by the Claude Code process: they skip a shell left between it and node (Git Bash, PowerShell, cmd.exe).
 
+`WF_OWNER_PID` names that process for a hook run on its behalf. A Claude Code found among the hook's own parents before that pid is its own owner: one named `claude`, or the one `CLAUDE_PID` names.
+
 In auto mode the pool gate rewrites a heavy command only when it can attach an allow (RTK's verdict). Otherwise the command runs as is, outside the pool, with one stderr line: auto mode refuses a rewrite without an allow.
 
 ## Driver report gate

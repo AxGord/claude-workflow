@@ -19,6 +19,8 @@ line. Like `stop`, this command requires exec consent. See [Human wait](workflow
 
 When Claude Code exits (SessionEnd), its active sessions and their active descendants are **suspended**: stack, context and children stay, no ledger line is written. The SessionStart hook records which conversation each process runs (`$STATE_DIR/claude-session-<pid>`); the server stamps it on every session it starts, and SessionEnd stamps the ending one.
 
+A `claude` started from an exec step inherits `WF_OWNER_PID`, but its hooks act for it, not for the outer process. SessionEnd also leaves everything as is when the ending conversation is neither the recorded one nor in `claude-ids-<pid>`: the ids the last SessionStart went by, a failed handover's and a resumed transcript's included.
+
 - **`claude --resume` / `--continue`** find workflow sessions through the SessionStart hook (`source: "resume"`).
   The hook uses the UUID in the resumed transcript filename when available and otherwise uses the hook’s session ID.
   For a transcript that keeps its original filename, pickup follows the full chain of unexpired handovers.
@@ -66,6 +68,7 @@ When Claude Code exits (SessionEnd), its active sessions and their active descen
 - A read-only foreground exec with `recheck_on_resume: true` runs again after its saved result is adopted. Routing uses the fresh exit code.
 - A [`detach:` job](#detached-exec-—-detach) is not part of the step: it runs on, and its result is written by whichever server sees it end, ended sessions included.
 - **`resume({ session_id })`** — the explicit path (startup, another account, `--fork-session`) — hands the session and its sub-tree to the current process and returns the session's state.
+  - With no `claude-session-<pid>` marker for this process the session keeps its old conversation id, and the reply warns of it. Write the marker (`/compact` runs SessionStart), then `resume` again.
   - A session records its owner's start time (`context.claude_code_pid_start`, `ps -o lstart`): a recorded PID that now runs a program started at another time is a recycled number, so its owner counts as gone (restart pickup, `resume`, the startup reaper, `STALE`). A session older than the key trusts the bare PID.
   - `resume({ session_id, force: true })` takes a session (and its active sub-tree) whose recorded owner still looks alive, which a plain `resume` refuses (`is active in PID …`, naming this option); each session so taken gets a history `takeover` event naming the old owner and the new one.
   - Its suspended sub-agent sessions are listed as agent → session → state, each with the `SendMessage` that wakes its agent; the agent continues ITS OWN session with `resume`, not a new `start`.

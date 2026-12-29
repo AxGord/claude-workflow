@@ -69,25 +69,64 @@ async function processInfo(pid, table) {
   }
 }
 
+/** A process's image name as the walks compare it: lower case, no `.exe`, no login-shell `-`. */
+const commandName = info => info?.name.toLowerCase().replace(/\.exe$/, "").replace(/^-/, "");
+
+/**
+ * The Claude Code between this hook and the delegated `owner`, or undefined. A `claude` an exec step starts
+ * inherits the outer `WF_OWNER_PID`: it is known by its process name, or as `own`, the `CLAUDE_PID` it gives
+ * its hooks (an npm install on Windows runs as `node.exe`).
+ */
+async function nestedClaudeCode(owner, own, table) {
+  let pid = process.ppid;
+  for (let hop = 0; hop < 16 && pid > 1 && pid !== owner; hop++) {
+    if (pid === own) return pid;
+    const info = await processInfo(pid, table);
+    if (commandName(info) === "claude") return pid;
+    if (!info) break;
+    pid = info.ppid;
+  }
+  return undefined;
+}
+
 /**
  * The Claude Code process this hook runs for: the owner the MCP server records (`WF_OWNER_PID`, else the server's
- * parent). A hook's own parent is Claude Code only when the shell between them replaced itself; Git Bash and
- * PowerShell on Windows stay in between (Git Bash's launcher adds a second bash), so shells are skipped upwards.
- * A process that cannot be read ends the walk where it is.
+ * parent), unless a nearer Claude Code among the hook's parents runs it. A hook's own parent is Claude Code only
+ * when the shell between them replaced itself; Git Bash and PowerShell on Windows stay in between (Git Bash's
+ * launcher adds a second bash), so shells are skipped upwards. A process that cannot be read ends the walk.
  */
 export async function claudeCodePid(env = process.env) {
-  const raw = env.WF_OWNER_PID?.trim();
-  if (raw && /^\d+$/.test(raw) && Number(raw) > 1) return Number(raw);
   let cached;
   const table = async () => (cached ??= await windowsProcesses().catch(() => undefined));
+  const raw = env.WF_OWNER_PID?.trim();
+  if (raw && /^\d+$/.test(raw) && Number(raw) > 1)
+    return (await nestedClaudeCode(Number(raw), Number(env.CLAUDE_PID), table)) ?? Number(raw);
   let pid = process.ppid;
   for (let hop = 0; hop < 4; hop++) {
     const info = await processInfo(pid, table);
-    const name = info?.name.toLowerCase().replace(/\.exe$/, "").replace(/^-/, "");
-    if (!info || !SHELLS.has(name) || !(info.ppid > 1)) break;
+    if (!info || !SHELLS.has(commandName(info)) || !(info.ppid > 1)) break;
     pid = info.ppid;
   }
   return pid;
+}
+
+/**
+ * Every conversation id the last SessionStart of process `pid` went by, one a line. Its `claude-session-<pid>`
+ * marker alone lags: a failed handover keeps the old id there, and a resumed transcript may carry another one.
+ */
+export const conversationIdsFile = (dir, pid) => path.join(dir, `claude-ids-${pid}`);
+
+/** Whether `conversation` may be one process `pid` runs: nothing recorded for the pid rules nothing out. */
+export function runsConversation(dir, pid, conversation) {
+  const lines = file => {
+    try {
+      return fs.readFileSync(file, "utf8").split("\n").map(l => l.trim()).filter(Boolean);
+    } catch {
+      return [];
+    }
+  };
+  const recorded = lines(path.join(dir, `claude-session-${pid}`));
+  return recorded.length === 0 || [...recorded, ...lines(conversationIdsFile(dir, pid))].includes(conversation);
 }
 
 /** The hook's arguments after its name (`node -e <loader> <name> a b` and `node <file> a b` alike). */

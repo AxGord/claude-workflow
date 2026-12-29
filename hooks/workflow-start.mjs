@@ -4,7 +4,16 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { ROOT, claudeCodePid, isFile, logPickupDrop, parsePayload, readFirstLine, stateDir } from "./hook-lib.mjs";
+import {
+  ROOT,
+  claudeCodePid,
+  conversationIdsFile,
+  isFile,
+  logPickupDrop,
+  parsePayload,
+  readFirstLine,
+  stateDir,
+} from "./hook-lib.mjs";
 
 const env = process.env;
 const STATE_DIR = stateDir();
@@ -255,7 +264,7 @@ async function contextReply() {
   // A crashed Claude Code never runs SessionEnd, so its markers stay behind: drop every marker whose pid is no
   // longer alive (never this instance's own).
   for (const name of list(STATE_DIR)) {
-    if (!/^(context-epoch|claude-session|pickup-wake)-/.test(name)) continue;
+    if (!/^(context-epoch|claude-session|claude-ids|pickup-wake)-/.test(name)) continue;
     const pid = name.slice(name.lastIndexOf("-") + 1);
     if (pid === String(PPID) || !/^[0-9]+$/.test(pid)) continue;
     if (alive(Number(pid))) continue;
@@ -283,6 +292,20 @@ async function contextReply() {
   const input = parsePayload(await readFirstLine(1000)) ?? {};
   const source = text(input.source);
   const conversation = text(input.session_id);
+  const transcript = text(input.transcript_path);
+  // A resumed transcript can still carry the original UUID in its filename.
+  const name = transcript.split(/[\\/]/).pop() ?? "";
+  const transcriptId = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\.jsonl$/.test(name)
+    ? name.slice(0, -".jsonl".length)
+    : "";
+  // What SessionEnd knows this process by, written before a handover that may fail or be cut off.
+  if (conversation) {
+    try {
+      fs.writeFileSync(conversationIdsFile(STATE_DIR, PPID), [conversation, transcriptId].filter(Boolean).join("\n") + "\n");
+    } catch {
+      /* no state dir */
+    }
+  }
   // Keep the previous marker until a changed conversation has been handed over.
   const marker = path.join(STATE_DIR, `claude-session-${PPID}`);
   const previous = stripNl(read(marker) ?? "");
@@ -302,7 +325,6 @@ async function contextReply() {
       /* no state dir */
     }
   }
-  const transcript = text(input.transcript_path);
   // Physical path so a symlinked cwd (e.g. /tmp → /private/tmp) compares equal to the engine's
   // getcwd()-resolved context.cwd.
   let hookCwd;
@@ -342,10 +364,7 @@ async function contextReply() {
   // (turn-state-<conversation>, hooks/workflow-turn.mjs) or a root has work running. Without the CLI: list the
   // suspended roots for an explicit resume().
   if (source === "resume" && conversation) {
-    let resumed = conversation;
-    const name = transcript.split(/[\\/]/).pop() ?? "";
-    if (/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\.jsonl$/.test(name))
-      resumed = name.slice(0, -".jsonl".length);
+    const resumed = transcriptId || conversation;
     if (sessionCliAvailable()) {
       const picked = sessionCli("pickup", STATE_DIR, resumed, String(PPID));
       if (!picked.ok) {

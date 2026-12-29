@@ -519,6 +519,11 @@ export function formatResume(result: ResumeResult): string {
     `RESUMED: ${result.status.sessionId}`,
     formatStatus(result.status, { showSessionId: true, forceFullPrompt: true }),
   ];
+  if (result.staleConversation !== undefined)
+    parts.push(
+      "",
+      `WARNING: the conversation id was not stamped: no claude-session-<pid> marker records this process's conversation. The session keeps "${result.staleConversation}", and the plan pane leaves out rows of another conversation. The SessionStart hook writes the marker (/compact runs it); then call resume again.`,
+    );
   const children = result.suspendedChildren;
   const byId = new Map(children.map(s => [s.session_id, s]));
   const parents = new Map([...byId, [result.session.session_id, result.session]]);
@@ -1576,7 +1581,7 @@ export function registerTools(
     {
       description:
         "Continue a SUSPENDED session after its Claude Code process exits. For automatic pickup, `claude --resume` follows conversation handovers written or followed within the last 30 days through SessionStart. " +
-        "This tool hands the session and its sub-tree to this process and returns the session's status. The resumed session records the current conversation ID when available. For a capped session, a raised workflow max_transitions is applied without changing its other snapshot definitions. A session stopped inside " +
+        "This tool hands the session and its sub-tree to this process and returns the session's status. The resumed session records the current conversation ID; when none is recorded for this process the reply warns that the old ID stays. For a capped session, a raised workflow max_transitions is applied without changing its other snapshot definitions. A session stopped inside " +
         "an action state finishes it first; a completed result blocked by the cap is retained and routed without rerunning. An exec still running is waited for; one that left no result runs again. " +
         "Lists its suspended sub-agent sessions with the message that wakes each agent. A sub-agent continues ITS OWN session with resume, not start. " +
         "A session whose recorded owner process looks alive is refused; `force: true` takes it (and its active sub-tree) over anyway and records the forced takeover in its history.",

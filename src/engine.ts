@@ -513,6 +513,8 @@ export interface ResumeResult {
   readonly session: SessionState;
   /** The routing-step test (exec / fetch / `station: false` states) of a session's own workflow: each parent is judged by its own. */
   readonly routeOf: (parent: SessionState) => IsRoute;
+  /** Set when this process's conversation is unknown, so the session keeps the id recorded before. */
+  readonly staleConversation?: string;
 }
 
 /** The `resume:` step a session is in: its spec, step, and where (frame, workflow, state, visit) it was entered. */
@@ -4069,10 +4071,11 @@ export class Engine {
       );
 
     const now = new Date().toISOString();
+    const claudeSessionId = this._claudeSessionId();
     await takeOver(
       this._storage,
       sessionId,
-      { pid, claudeSessionId: this._claudeSessionId(), ...(options?.force ? { force: true } : {}) },
+      { pid, claudeSessionId, ...(options?.force ? { force: true } : {}) },
       now,
       "root",
       s => this.migrateNestedDispatcher(s),
@@ -4115,6 +4118,9 @@ export class Engine {
       suspendedChildren,
       session: this._storage.read(sessionId) ?? resumed,
       routeOf: parent => this.routeTest(parent),
+      ...(!claudeSessionId && session.claude_session_id
+        ? { staleConversation: session.claude_session_id }
+        : {}),
     };
   }
 

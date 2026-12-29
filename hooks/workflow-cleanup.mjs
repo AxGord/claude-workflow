@@ -6,7 +6,16 @@
 // NOT depend on the MCP server being alive.
 import fs from "node:fs";
 import path from "node:path";
-import { claudeCodePid, logPickupDrop, parsePayload, readFirstLine, stateDir } from "./hook-lib.mjs";
+import {
+  claudeCodePid,
+  conversationIdsFile,
+  logPickupDrop,
+  parsePayload,
+  readFirstLine,
+  runsConversation,
+  stateDir,
+  warn,
+} from "./hook-lib.mjs";
 
 // Mirror of KEEP_TERMINAL_SESSIONS in src/types.ts
 const KEEP_TERMINAL = 3;
@@ -61,9 +70,18 @@ async function main() {
   const input = parsePayload(await readFirstLine(1000));
   const now = new Date().toISOString().replace(/\.\d{3}Z$/, ".000Z");
 
+  const sid = input?.session_id;
+  const conversation = typeof sid === "string" ? sid : sid == null || sid === false ? "" : String(sid);
+  // Another conversation than this process runs is ending (a nested Claude Code taken for it): nothing here is its.
+  if (conversation !== "" && !runsConversation(STATE_DIR, PPID, conversation)) {
+    warn(`workflow-cleanup: conversation ${conversation} is not the one process ${PPID} runs — nothing suspended`);
+    return;
+  }
+
   // This instance's markers (hooks/workflow-start.mjs) die with it.
   rm(path.join(STATE_DIR, `context-epoch-${PPID}`));
   rm(path.join(STATE_DIR, `claude-session-${PPID}`));
+  rm(conversationIdsFile(STATE_DIR, PPID));
   let names = [];
   try {
     names = fs.readdirSync(STATE_DIR);
@@ -75,8 +93,6 @@ async function main() {
     rm(path.join(STATE_DIR, n));
     logPickupDrop(STATE_DIR, n, "its Claude Code session ended");
   }
-  const sid = input?.session_id;
-  const conversation = typeof sid === "string" ? sid : sid == null || sid === false ? "" : String(sid);
 
   const suspend = ({ f, s }) => {
     s.history = [...(Array.isArray(s.history) ? s.history : []), { frame: s.active_frame ?? null, event: "suspend", at: now }];

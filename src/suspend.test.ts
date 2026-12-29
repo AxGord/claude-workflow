@@ -121,6 +121,27 @@ describe("suspend / resume", () => {
     expect(storage.read(sessionId)!.claude_session_id).toBe("conv-123");
   });
 
+  it("resume says so when no marker records the conversation, and stamps it once the marker is back", async () => {
+    const stateDir = tmp("wf-state-");
+    const marker = path.join(stateDir, `claude-session-${process.ppid}`);
+    fs.writeFileSync(marker, "conv-old\n");
+    const { storage, engine, restart } = mount({ simple: SIMPLE_WORKFLOW }, stateDir);
+    const { sessionId } = await engine.start("simple");
+    await orphan(storage, [sessionId]);
+    await engine.reapOrphanedSessions();
+    fs.rmSync(marker);
+
+    const next = restart();
+    expect(formatResume(await next.resume(sessionId))).toContain(
+      'WARNING: the conversation id was not stamped: no claude-session-<pid> marker records this process\'s conversation. The session keeps "conv-old"',
+    );
+    expect(storage.read(sessionId)!.claude_session_id).toBe("conv-old");
+
+    fs.writeFileSync(marker, "conv-new\n");
+    expect(formatResume(await next.resume(sessionId))).not.toContain("not stamped");
+    expect(storage.read(sessionId)!.claude_session_id).toBe("conv-new");
+  });
+
   it("resume hands the session and its sub-tree to this process; the children stay suspended until their agents resume them", async () => {
     const { storage, engine, restart } = mount({ simple: SIMPLE_WORKFLOW });
     const root = await engine.start("simple");

@@ -207,6 +207,8 @@ and the route to take, including in the default queue-backed Plan tab and narrow
 Conversation handovers are retained for 30 days after they were last written or followed.
 If the process changes conversation ID, including on a fork after resume, its active sessions
 and pending continuation follow the new ID; sessions owned by other processes stay with them.
+A `claude` that an exec step starts is its own process to the hooks: its exit suspends nothing of
+the outer one. When no conversation ID is recorded for a process, `resume` says the old one stays.
 
 The queue documentation covers `queue_next`, `queue_add_batch`, `wf-queue`, and the refusal of hand edits.
 Repeated owed-step or dead-dependency hand-back records leave the queue file untouched.
