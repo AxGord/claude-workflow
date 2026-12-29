@@ -1597,7 +1597,7 @@ The records, as `status` answers them:
 | `LESSONS lands=<n> session=<D>` + drivers' last lines | Every `lessons_every` lands, and at once for a stopped task (the engine holds the lines in `handback_lands`) | Judge each line |
 | `OWED task=<ID> …` and `DEAD-AFTER task=<ID> after=…` | a line ended with `on_end_tell_parent`; a waiting line whose `after:` can never be met | do the step; the delivery writes `owed_handed` or `dead_after_handed` |
 | `STARVED task=<ID> priority=<p> …` | a line an overlap keeps out past `starved_after:`, or one a task waits on that the pick cannot admit (§ A starved line) | end or answer the blocker, or `queue_edit` a `touches:` |
-| `HANDOVER session=<D> state=<s> …` | a state it does not drive: `paused`, `pick_failed`, `cross_check`, `report` | drive that state; back at `dispatch` or `collect`, send `continue` |
+| `HANDOVER session=<D> state=<s> …` | a state it does not drive: `paused`, `pick_failed`, `cross_check`, `report` | drive that state; back at `dispatch` or `collect`, send a dispatcher agent `continue` (the module carries on by itself) |
 | `AWAITING` or `NEEDS-PARENT task=<ID> session=cloud-<id> question=…` | a cloud session waits for an answer (§ Cloud window) | `answer` with that `session_id`: the user's words for `AWAITING`, its own decision for `NEEDS-PARENT` |
 | `CLOUD task=<ID>: …` | a cloud line did not start, its run failed, or an answer was not taken (§ Cloud window) | tell the user; what it asks for is theirs to decide |
 

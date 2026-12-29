@@ -208,12 +208,14 @@ and pending continuation follow the new ID; sessions owned by other processes st
 
 The queue documentation covers `queue_next`, `queue_add_batch`, `wf-queue`, and the refusal of hand edits.
 Repeated owed-step or dead-dependency hand-back records leave the queue file untouched.
-The engine records every hand-back to the main conversation (a human wait, an owed step, a dead dependency,
-lessons, a report, a handover) in the dispatching session when it arises; the plan pane delivers each once and
+The engine records every hand-back to the main conversation (a human wait, a question, an owed step,
+a dead dependency, a starved line, lessons, a report, a Codex wait, a handover, news of a cloud line, a notice)
+in the dispatching session when it arises; the plan pane delivers each once and
 redelivers an unacknowledged one after a restart. The dispatcher agent sends main only the answer to a
 question of main's own, by `SendMessage`; its stop hook refuses such an answer left in plain text.
 Each arrives as one line, those pending together in one prompt; the `status` call the line names answers the
-whole record and what to do with it.
+whole record and what to do with it. The DRIVER block and the `DISPATCH MODULE` block both say what each kind
+asks of main.
 An `urgent` or `high` line that a `touches:` overlap keeps out past `starved_after:` minutes (queue header,
 default 60), and a line a running task waits on that the pick cannot admit, raise a `STARVED` line.
 The limits in the header (`starved_after`, `stale_task_after`, `agent_ping_after`, `agent_parent_after`,
