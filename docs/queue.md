@@ -1800,6 +1800,12 @@ jobs:                   # a job runs only when it is listed; `enabled: false` tu
 
 A job's options other than these are its own: a `notes:` text is guidance the judge reads.
 
+The `hygiene` job reports only where a check applies:
+
+- `require` asks a pending line that is not parked, at a write too, so unparking a line that lacks a required key is refused;
+- `duplicate` compares the whole text of open lines, so a shared opening quote is no duplicate;
+- `forbid_words` reads every line that is not done, parked and failed ones included.
+
 The `hygiene` job's `research_workflow: <name>` is for a project that runs its `kind: research` lines through a task workflow of its own. Unset, the `research` check flags an open research line with no `research-task` workflow file in the project, or whose own `workflow:` has no `research` in its name. Set, a line with no workflow passes when `.claude/workflows/<name>.yaml` (or `.yml`) exists, and a line whose `workflow:` equals `<name>` passes; a missing file is still flagged.
 
 ### When a job is due

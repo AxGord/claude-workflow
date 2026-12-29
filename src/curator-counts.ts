@@ -248,12 +248,14 @@ export interface HygieneFinding {
   readonly fill?: HygieneFill;
 }
 
-const norm = (t: string): string => t.toLowerCase().replace(/\s+/g, " ").trim().slice(0, 200);
+// the whole text: split lines may open with the same long quote
+const norm = (t: string): string => t.toLowerCase().replace(/\s+/g, " ").trim();
 
 /**
- * The queue's lines that break a check: a pending line without a required key (`require:`, default workflow and
- * touches), a research line whose workflow is no research workflow, a running line no live session runs, a
- * duplicate text, a project rule (`rules: [{match: {key: regex}, require: [key] | {key: regex}}]`), a forbidden word.
+ * The queue's lines that break a check: a pending line, not parked, without a required key (`require:`, default
+ * workflow and touches), a research line whose workflow is no research workflow, a running line no live session
+ * runs, a duplicate of an open line's whole text, a project rule
+ * (`rules: [{match: {key: regex}, require: [key] | {key: regex}}]`), a forbidden word in a line that is not done.
  * A rule whose missing key has one admissible value carries a `fill`.
  * The job's `research_workflow: <name>` names the task workflow a project runs its research lines through: a
  * research line with no workflow passes when `.claude/workflows/<name>.yaml|yml` exists, and so does a line naming it.
@@ -334,7 +336,8 @@ export function hygieneFindings(
       else texts.set(key, l.id);
     }
     for (const v of ruleViolations(subject, job.options)) found(l.id, v);
-    for (const v of wordViolations(subject, job.options)) found(l.id, v);
+    // a done line never reaches a brief again
+    if (l.status !== "done") for (const v of wordViolations(subject, job.options)) found(l.id, v);
   }
   return out;
 }

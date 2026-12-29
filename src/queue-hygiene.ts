@@ -10,6 +10,8 @@ import type { QueueLine } from "./queue.js";
 export interface HygieneSubject {
   readonly id: string;
   readonly status: string;
+  /** `parked: true`: never admitted until unparked. */
+  readonly parked: boolean;
   readonly text: string;
   readonly notes: readonly string[];
   readonly fields: Readonly<Record<string, string>>;
@@ -34,6 +36,7 @@ export interface HygieneViolation {
 export const subjectOfLine = (l: QueueLine): HygieneSubject => ({
   id: l.id,
   status: l.status,
+  parked: l.paused,
   text: l.text,
   notes: l.notes.map(n => n.text),
   fields: l.meta,
@@ -86,9 +89,9 @@ export function singleValue(pattern: unknown): string | null {
   return out !== "" && matches(out, pattern) ? out : null;
 }
 
-/** A pending line without a key the job's `require:` lists (default `workflow` and `touches`). */
+/** A pending line, not parked, without a key the job's `require:` lists (default `workflow` and `touches`). */
 export function requireViolations(s: HygieneSubject, options: Options): HygieneViolation[] {
-  if (s.status !== "pending") return [];
+  if (s.status !== "pending" || s.parked) return [];
   const keys = Array.isArray(options.require)
     ? options.require.map(String)
     : ["workflow", "touches"];
@@ -191,6 +194,7 @@ export function subjectOfRecord(
   return {
     id: typeof rec.id === "string" ? rec.id : "",
     status,
+    parked: rec.parked === true,
     text: typeof rec.text === "string" ? rec.text.trim() : "",
     notes,
     fields,
