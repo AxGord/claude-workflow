@@ -139,7 +139,8 @@ const CloudBranchSchema = z
  * How the engine runs a line of the cloud window: `brief` prints what the session is told (a shell command, run in the
  * project), `result_branch` is the branch of `origin` the session leaves its result on, `result_file` the file there whose first line
  * is `RESULT: READY` or `RESULT: STOPPED <why>`, `time_limit_hours` how long a run may stand without that branch.
- * `status_branch` (absent = none) is the branch of `origin` the engine of that session keeps the line's step on.
+ * `status_branch` (absent = none) is the branch of `origin` the engine of that session keeps the line's step on; with it the
+ * time limit ends a silent run only, and a run that still tells its step ends at a fixed multiple of it (`cloud-run.ts`).
  * `questions: true` (absent = no) lets that status carry the question the session waits on, whose text is then on `origin`.
  */
 const CloudRunSchema = z

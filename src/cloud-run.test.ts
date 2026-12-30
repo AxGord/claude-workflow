@@ -459,8 +459,92 @@ describe("the end of a cloud run", () => {
     await w.pass();
     expect(w.line("A").status).toBe("failed");
     expect(w.said()).toEqual([
-      `CLOUD task=A: the cloud run failed: no result on cloud/A-result after 2 h, the time limit; session ${LINK}`,
+      `CLOUD task=A: the cloud run failed: no result on cloud/A-result after 2 h, the time limit; a result it pushes later is still taken; session ${LINK}`,
     ]);
+  });
+
+  // ENG-CLOUD-LIMIT-FAILS-A-LIVE-RUN
+  describe("after the line was failed for time", () => {
+    /** `w` with its line A failed at the limit and the hand-back of that taken. */
+    async function failed(): Promise<World> {
+      const w = await started();
+      w.clock += 2 * HOUR;
+      await w.pass();
+      expect(w.line("A").status).toBe("failed");
+      await w.ack();
+      return w;
+    }
+
+    it("a result that comes late returns the line once, and main hears it once", async () => {
+      const w = await failed();
+      const run = w.line("A").meta.cloud_started;
+      expect(w.line("A").meta.cloud_overdue).toBe(run);
+      await w.pass();
+      expect(w.line("A").status).toBe("failed");
+      w.result("A", { "run.md": "RESULT: READY\n" });
+      w.clock += MINUTE;
+      await w.pass();
+      const { status, meta } = w.line("A");
+      expect([status, meta.window, meta.cloud_overdue, meta.cloud_result]).toEqual([
+        "pending",
+        undefined,
+        undefined,
+        "cloud/A-result",
+      ]);
+      expect(w.wake()).toBeTruthy();
+      expect(w.said()).toEqual([
+        `CLOUD task=A: the cloud run that was failed for time has left its result: the line is pending again for its land, with cloud_result: cloud/A-result; session ${LINK}`,
+      ]);
+      await w.ack();
+      await w.pass();
+      expect(w.said()).toEqual([]);
+    });
+
+    it("a late STOPPED is said once and leaves the line failed", async () => {
+      const w = await failed();
+      w.result("A", { "run.md": "RESULT: STOPPED red\n" });
+      await w.pass();
+      expect(w.line("A").status).toBe("failed");
+      expect(w.said()).toEqual([
+        `CLOUD task=A: the cloud run that was failed for time has left its result: it stopped and says "red" (cloud/A-result); the line stays failed; session ${LINK}`,
+      ]);
+      await w.ack();
+      await w.pass();
+      expect(w.said()).toEqual([]);
+    });
+
+    it("a late result of an earlier run does not touch a retried or a dropped line", async () => {
+      const retried = await failed();
+      await markQueue(retried.file, "A", "running", undefined, { retry: true });
+      retried.result("A", { "run.md": "RESULT: READY\n" });
+      await retried.pass();
+      const { status, meta } = retried.line("A");
+      // the new run is not started while the old result stands on origin
+      expect([status, meta.cloud_result, meta.cloud_overdue, meta.cloud_started]).toEqual([
+        "running",
+        undefined,
+        undefined,
+        undefined,
+      ]);
+      expect(retried.launched).toHaveLength(1);
+
+      const dropped = await failed();
+      await markQueue(dropped.file, "A", "dropped", "not wanted");
+      dropped.result("A", { "run.md": "RESULT: READY\n" });
+      await dropped.pass();
+      expect([dropped.line("A").status, dropped.line("A").meta.cloud_result]).toEqual([
+        "dropped",
+        undefined,
+      ]);
+      expect(dropped.said()).toEqual([]);
+    });
+
+    it("a line a STOPPED result failed is not asked after", async () => {
+      const w = await started();
+      w.result("A", { "run.md": "RESULT: STOPPED red\n" });
+      await w.pass();
+      expect(w.line("A").meta.cloud_overdue).toBeUndefined();
+    });
   });
 
   it("past the time limit an origin that cannot be asked is said once, with the link, and shown on the row; before it nothing is", async () => {
@@ -605,6 +689,62 @@ describe("the end of a cloud run", () => {
         await w.pass();
         expect(w.step()).toEqual(good);
       }
+    });
+
+    // ENG-CLOUD-LIMIT-FAILS-A-LIVE-RUN
+    it("past the time limit a silent run is failed, and the text says when it last told its step", async () => {
+      const w = await started({ settings });
+      w.clock += HOUR;
+      const changed = new Date(w.clock).toISOString();
+      w.tell(status(w));
+      await w.pass();
+      // 30 min is the state's limit: at the time limit the step has stood longer
+      w.clock += HOUR;
+      await w.pass();
+      expect(w.line("A").status).toBe("failed");
+      expect(w.said()).toEqual([
+        `CLOUD task=A: the cloud run failed: no result on cloud/A-result after 2 h, the time limit; its session is silent: it last told its step at ${changed}, 60 min ago (implement); a result it pushes later is still taken; session ${LINK}`,
+      ]);
+    });
+
+    it("a long step inside its own limit, or with none, is not a silence", async () => {
+      for (const limit_s of [14400, 0]) {
+        const w = await started({ settings });
+        w.tell(status(w, { limit_s }));
+        await w.pass();
+        w.clock += 3 * HOUR;
+        await w.pass();
+        expect(w.line("A").status).toBe("running");
+      }
+    });
+
+    it("a run that still tells its step ends at three times the time limit, and the text says it lives", async () => {
+      const w = await started({ settings });
+      const start = w.clock;
+      w.clock = start + 6 * HOUR - MINUTE;
+      const changed = new Date(w.clock).toISOString();
+      w.tell(status(w, { child: { workflow: "w", state: "write" } }));
+      await w.pass();
+      expect(w.line("A").status).toBe("running");
+      w.clock = start + 6 * HOUR;
+      await w.pass();
+      expect(w.line("A").status).toBe("failed");
+      expect(w.said()).toEqual([
+        `CLOUD task=A: the cloud run failed: no result on cloud/A-result after 6 h, the limit of a whole run (3 times time_limit_hours); its session still told its step at ${changed}, 1 min ago (implement › write): do not retry it while it runs; a result it pushes later is still taken; session ${LINK}`,
+      ]);
+    });
+
+    it("a status branch that moved and cannot be read is not a silence", async () => {
+      const w = await started({ settings });
+      w.tell(status(w));
+      await w.pass();
+      w.clock += 2 * HOUR;
+      w.tell(status(w, { state: "gate" }));
+      const tip = git(w.origin, "rev-parse", "cloud/A-status");
+      const object = path.join(w.origin, "objects", tip.slice(0, 2), tip.slice(2));
+      fs.renameSync(object, `${object}.away`);
+      await w.pass();
+      expect(w.line("A").status).toBe("running");
     });
 
     it("the branch goes with the line's land; a failed line keeps it, and its retry shows nothing of the old run", async () => {

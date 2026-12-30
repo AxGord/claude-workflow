@@ -151,14 +151,15 @@ export type MarkTarget = keyof typeof MARK_TARGETS;
 
 /**
  * What the engine writes on a line of the cloud window: `window` (the window holds it), `cloud_started` (when its session
- * was asked for), `cloud_session` (the session's link), `cloud_wait` (why no session is started yet, or why a late one's result cannot be read), `cloud_result`
- * (where its result is).
+ * was asked for), `cloud_session` (the session's link), `cloud_wait` (why no session is started yet, or why a late one's result cannot be read), `cloud_overdue`
+ * (the start of a run the line was failed for time on, whose result is still asked for), `cloud_result` (where its result is).
  */
 const CLOUD_STATE_KEYS = [
   "window",
   "cloud_started",
   "cloud_session",
   "cloud_wait",
+  "cloud_overdue",
   "cloud_result",
 ] as const;
 
@@ -2036,6 +2037,13 @@ const CLOUD_WINDOW = "cloud";
 export const inCloudWindow = (l: QueueLine): boolean =>
   l.status === "running" && l.meta.window === CLOUD_WINDOW;
 
+/** A line failed for time whose run may still push its result: not retried, dropped or taken by a session of this machine since. */
+export const isOverdueCloudLine = (l: QueueLine): boolean =>
+  l.status === "failed" &&
+  l.meta.window === CLOUD_WINDOW &&
+  l.meta.cloud_overdue !== undefined &&
+  l.meta.cloud_overdue === l.meta.cloud_started;
+
 /** The header's `cloud_hold:`: what the client asked or answered instead of starting a session. No line goes to the cloud until a person removes it. */
 export const cloudHoldOf = (queue: Queue): string | undefined =>
   queue.header.cloud_hold?.trim() || undefined;
@@ -3588,13 +3596,13 @@ function admitRefusal(queue: Queue, id: string): string | null {
 
 /** The cloud window takes the line, with nothing left of an earlier run of it there. */
 function enterCloud(e: Editable, node: YAMLMap): void {
-  for (const k of ["cloud_started", "cloud_session", "cloud_wait"]) node.delete(k);
+  for (const k of ["cloud_started", "cloud_session", "cloud_wait", "cloud_overdue"]) node.delete(k);
   setOrdered(e, node, "window", CLOUD_WINDOW);
 }
 
 /** The line is no longer the cloud window's; the link of the session it had there stays. */
 function leaveCloud(node: YAMLMap): void {
-  for (const k of ["window", "cloud_started", "cloud_wait"]) node.delete(k);
+  for (const k of ["window", "cloud_started", "cloud_wait", "cloud_overdue"]) node.delete(k);
 }
 
 /** Writes the task session that runs the line. A session of this machine takes the line out of the cloud window: it uses a slot here. */
@@ -3833,6 +3841,50 @@ export const setCloudSession = (file: string, id: string, link: string): Promise
     setOrdered(e, node, "cloud_session", link);
     return true;
   });
+
+/** Written before the watch fails `id` for time: the result its run may still push is then taken (`isOverdueCloudLine`). */
+export const setCloudOverdue = (file: string, id: string): Promise<boolean> =>
+  onCloudLine(file, id, (e, node, line) => {
+    setOrdered(e, node, "cloud_overdue", line.meta.cloud_started);
+    return true;
+  });
+
+/**
+ * The run that started at `run` left a result after its line was failed for time. With `result` the line goes to pending as
+ * `returnFromCloud` puts it; without it (the result is no land) the line stays failed and is asked for no more. False, and
+ * nothing written, when the line is not failed for that run any more.
+ */
+export async function settleOverdueCloud(
+  file: string,
+  id: string,
+  run: string,
+  result?: string,
+): Promise<boolean> {
+  const r = await writing(
+    file,
+    e => {
+      const line = e.queue.lines.find(l => l.id === id);
+      if (line === undefined || !isOverdueCloudLine(line) || line.meta.cloud_started !== run)
+        return { done: false };
+      const node = taskNode(e, line);
+      if (result === undefined) node.delete("cloud_overdue");
+      else {
+        if (isDeadAfter(line))
+          for (const w of dependentsOf(e.queue, id)) taskNode(e, w).delete("dead_after_handed");
+        node.set("status", "pending");
+        leaveCloud(node);
+        node.delete("ended");
+        node.delete("restored");
+        setOrdered(e, node, "cloud_result", result);
+        addNote(e, node, "its cloud result came back after the time limit", "cloud");
+      }
+      return { done: true };
+    },
+    undefined,
+    answer => !answer.done,
+  );
+  return r.done;
+}
 
 /** What `id` waits for (`cloud_wait:`; undefined = nothing); written only when it changed. */
 export const setCloudWait = (file: string, id: string, why: string | undefined): Promise<boolean> =>

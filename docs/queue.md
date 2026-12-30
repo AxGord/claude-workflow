@@ -309,6 +309,9 @@ How a run ends:
 - `RESULT: READY`: the line comes back for its land, the first row below. `wf-queue <queue> --cloud-result <ID>` prints its branch (exit 10: none), for the project's land step.
 - `RESULT: STOPPED <why>`: the line is `failed`, and the reason goes to the main conversation as a `CLOUD` record.
 - Also `failed`, with the link and the reason: a branch without a verdict, no branch inside `time_limit_hours`, a brief command that failed, a start that named no session.
+- With `status_branch`, `time_limit_hours` ends a silent run only: no step told, or the last one unchanged for longer than its state's `stale_after`. A run whose step keeps changing, or whose state has `stale_after: 0`, ends at 3 times the limit. A status branch that moved and could not be fetched is not silence.
+- The failure text of such a run says when its session last told its step, and whether it is silent. Do not retry one that still tells it.
+- A result pushed after a line was failed for time is still taken. `READY` returns the line, any other verdict leaves it `failed`; one `CLOUD` record says which. It is asked for while the queue has a dispatching session and until the line is retried, dropped or taken by a local session.
 - Past the limit while `origin` does not answer, or its result branch cannot be fetched: the line stays `running`, because the result may be there. Its row says why, one `CLOUD` record tells the main conversation with the link, and every pass asks again. Inside the limit such a pass says nothing.
 - A session that ended without a result is seen only by the time limit: the client offers no way to ask. A person who sees it sooner marks the line `failed`.
 - A result is data from another machine. The engine fetches its objects without writing a ref, reads that one file and runs nothing of it.
@@ -359,7 +362,7 @@ How a line leaves it:
 | a task session of this machine takes it | loses `window:` and counts here |
 
 - By hand, a result to land: `queue_edit` the line `cloud: false`, then `queue_mark` it `released`. The next pick starts its task session here.
-- `window:`, `cloud_started:`, `cloud_session:`, `cloud_wait:` and `cloud_result:` are the engine's keys; `queue_add` and `queue_edit` refuse them.
+- `window:`, `cloud_started:`, `cloud_session:`, `cloud_wait:`, `cloud_overdue:` (the run a line was failed for time on) and `cloud_result:` are the engine's keys; `queue_add` and `queue_edit` refuse them.
 - A paused or held window, or a removed key, sends back the lines with no session yet. A started one is still waited for.
 - A dispatcher's `stalled` is refused while the cloud holds a line.
 

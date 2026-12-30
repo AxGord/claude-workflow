@@ -1,6 +1,6 @@
 // Runs the lines a queue's cloud window holds (`window: cloud`, docs/queue.md § Cloud window): starts a cloud session for each,
 // waits for the branch it leaves its result on, and hands the line back for its land. Off unless the queue has `cloud_slots:`
-// and the project's settings have `cloud.run`.
+// and the project's settings have `cloud.run`. A line failed for time is still asked after: its run may be alive.
 //
 // One pass a minute in the server of the conversation that owns the queue's dispatching session: that conversation's Claude
 // account is the one a session is started under. The pass keeps nothing in memory that matters. The line itself says where
@@ -43,6 +43,7 @@ import {
 import {
   type CloudAnswer,
   type CloudAsk,
+  type CloudStatus,
   type KeptRun,
   parseCloudStatus,
   readCloudAnswer,
@@ -62,6 +63,7 @@ import {
   afterLines,
   cloudHoldOf,
   inCloudWindow,
+  isOverdueCloudLine,
   landedShaOf,
   markQueue,
   type Queue,
@@ -70,8 +72,10 @@ import {
   releaseFromCloud,
   resolveRepo,
   returnFromCloud,
+  setCloudOverdue,
   setCloudSession,
   setCloudWait,
+  settleOverdueCloud,
   takeCloudStart,
 } from "./queue.js";
 import type { Storage } from "./storage.js";
@@ -85,6 +89,8 @@ const START_LOST_MS = 10 * 60_000;
 const BRIEF_TIMEOUT_MS = 120_000;
 const RESULT_MAX_BYTES = 1_000_000;
 const HOUR_MS = 3_600_000;
+/** A run that still tells its step ends at this many times the time limit: one that loops for ever still ends. */
+const RUN_CAP = 3;
 /** After this many refusals of origin to remove a status branch it is left there: the next run of the line takes it over. */
 const REMOVALS_MAX = 5;
 /** An answer is sent this often before main is told that the session did not take it. */
@@ -165,6 +171,11 @@ interface Pass {
 const WAIT_PREFIX = "CLOUD:wait:";
 const waitIdOf = (reason: string): string => `${WAIT_PREFIX}${textId(reason)}:`;
 
+const agoOf = (ms: number): string => {
+  const min = Math.max(0, Math.round(ms / 60_000));
+  return min < 120 ? `${min} min` : `${Math.round(min / 60)} h`;
+};
+
 /** A line with this status, or none in the queue any more, needs no status branch. */
 const isOver = (status: QueueLine["status"] | undefined): boolean =>
   status === undefined || status === "done" || status === "dropped";
@@ -220,7 +231,7 @@ export class CloudWatch {
 
   private async _queue(file: string, dispatcher: string): Promise<void> {
     const queue = readQueue(file);
-    const lines = queue.lines.filter(inCloudWindow);
+    const lines = queue.lines.filter(l => inCloudWindow(l) || isOverdueCloudLine(l));
     const settings = lines.length === 0 ? undefined : projectCloudRun(path.dirname(file));
     const waits = new Set<string>();
     const kept = readKeptRuns(this._deps.stateDir, file);
@@ -407,6 +418,7 @@ export class CloudWatch {
     for (const l of lines) {
       const repo = resolveRepo(queue, l);
       if (repo === null) {
+        if (isOverdueCloudLine(l)) continue;
         const why = `its repo: ${l.meta.repo ?? ""} is not on this machine`;
         if (l.meta.cloud_started !== undefined) await this._unasked(pass, l, why);
         else await this._wait(pass, l, why);
@@ -426,7 +438,9 @@ export class CloudWatch {
       ]);
       const unstarted: QueueLine[] = [];
       for (const line of group) {
-        if (line.meta.cloud_started !== undefined) {
+        if (isOverdueCloudLine(line)) {
+          if (typeof heads !== "string") await this._collectLate(pass, line, repo, heads);
+        } else if (line.meta.cloud_started !== undefined) {
           if (typeof heads === "string")
             await this._unasked(
               pass,
@@ -434,9 +448,9 @@ export class CloudWatch {
               `origin of ${path.basename(repo)} did not answer: ${heads}`,
             );
           else {
-            await this._readStep(pass, line, repo, heads);
+            const unread = await this._readStep(pass, line, repo, heads);
             await this._question(pass, line);
-            await this._collect(pass, line, repo, heads);
+            await this._collect(pass, line, repo, heads, unread);
           }
         } else if (closed) pass.moved = (await releaseFromCloud(pass.file, line.id)) || pass.moved;
         else unstarted.push(line);
@@ -660,18 +674,64 @@ export class CloudWatch {
     );
   }
 
-  /**
-   * The run is past its limit: the time a start may take while it named no session, else the project's time limit, which the
-   * time spent waiting for an answer is no part of.
-   */
-  private _late(pass: Pass, line: QueueLine): boolean {
-    const limit =
-      line.meta.cloud_session === undefined ? START_LOST_MS : pass.run.time_limit_hours * HOUR_MS;
+  /** How long the run has run; the time spent waiting for an answer is no part of it. */
+  private _ran(pass: Pass, line: QueueLine): number {
     const kept = pass.kept.get(line.id);
     const { waited_ms = 0, asking } = kept && isPresentRun(line, kept) ? kept : {};
     const waits = asking === undefined ? 0 : this._now() - Date.parse(asking.since);
-    const ran = this._now() - Date.parse(line.meta.cloud_started ?? "") - waited_ms - waits;
-    return !(ran < limit);
+    return this._now() - Date.parse(line.meta.cloud_started ?? "") - waited_ms - waits;
+  }
+
+  /** The step the present run told last; undefined without `status_branch` or before the first one. */
+  private _status(pass: Pass, line: QueueLine): CloudStatus | undefined {
+    const kept = pass.kept.get(line.id);
+    return pass.run.status_branch !== undefined && kept && isPresentRun(line, kept)
+      ? kept.status
+      : undefined;
+  }
+
+  /** Nothing says that the run lives: no step was told, or the one told stands for longer than its state's own limit. */
+  private _silent(pass: Pass, line: QueueLine): boolean {
+    const status = this._status(pass, line);
+    if (status === undefined) return true;
+    const stood = this._now() - Date.parse(status.changed);
+    return status.limit_s > 0 && stood > status.limit_s * 1000;
+  }
+
+  /**
+   * The run is past its limit: the time a start may take while it named no session, else the project's time limit for a run
+   * that is silent, and `RUN_CAP` times that for one that still tells its step. `unread` = its status branch moved and could
+   * not be read, so it is not silent.
+   */
+  private _late(pass: Pass, line: QueueLine, unread = false): boolean {
+    const started = line.meta.cloud_session !== undefined;
+    const limit = started ? pass.run.time_limit_hours * HOUR_MS : START_LOST_MS;
+    const ran = this._ran(pass, line);
+    if (ran < limit) return false;
+    if (!started || !(ran < limit * RUN_CAP)) return true;
+    return !unread && this._silent(pass, line);
+  }
+
+  /** Why a started run is failed for time, with what its session told of its step, so that a live one is not retried. */
+  private _overTime(pass: Pass, line: QueueLine, branch: string): string {
+    const { time_limit_hours: hours, status_branch } = pass.run;
+    if (status_branch === undefined)
+      return `no result on ${branch} after ${hours} h, the time limit`;
+    const limit =
+      this._ran(pass, line) < hours * RUN_CAP * HOUR_MS
+        ? `${hours} h, the time limit`
+        : `${hours * RUN_CAP} h, the limit of a whole run (${RUN_CAP} times time_limit_hours)`;
+    const status = this._status(pass, line);
+    let told = "its session never told its step";
+    if (status !== undefined) {
+      const { state, child, changed } = status;
+      const step = child === undefined ? state : `${state} › ${child.state}`;
+      const last = `at ${changed}, ${agoOf(this._now() - Date.parse(changed))} ago (${step})`;
+      told = this._silent(pass, line)
+        ? `its session is silent: it last told its step ${last}`
+        : `its session still told its step ${last}: do not retry it while it runs`;
+    }
+    return `no result on ${branch} after ${limit}; ${told}`;
   }
 
   /**
@@ -693,15 +753,18 @@ export class CloudWatch {
     await setCloudWait(pass.file, line.id, text);
   }
 
-  /** What the session of `line` told of its step since the last pass. A status that does not read, or of an earlier run, changes nothing. */
+  /**
+   * What the session of `line` told of its step since the last pass. A status that does not read, or of an earlier run,
+   * changes nothing. True when the branch moved and its commit could not be fetched.
+   */
   private async _readStep(
     pass: Pass,
     line: QueueLine,
     repo: string,
     heads: ReadonlyMap<string, string>,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const started = line.meta.cloud_started;
-    if (pass.run.status_branch === undefined || started === undefined) return;
+    if (pass.run.status_branch === undefined || started === undefined) return false;
     const branch = withLineId(pass.run.status_branch, line.id);
     const had = pass.kept.get(line.id);
     const kept: KeptRun =
@@ -710,10 +773,11 @@ export class CloudWatch {
     const sha = heads.get(refOf(branch));
     if (sha === undefined || sha === kept.sha) {
       pass.kept.set(line.id, { ...kept, asked });
-      return;
+      return false;
     }
     const read = await this._statusAt(line.id, kept, sha);
     if (read !== undefined) pass.kept.set(line.id, { ...read, asked });
+    return read === undefined;
   }
 
   /** `kept` with the status its branch holds at `sha`; undefined when that commit could not be fetched. */
@@ -758,11 +822,41 @@ export class CloudWatch {
     }
   }
 
+  /** A line failed for time: the result its run pushed since is taken as one in time is, or said and asked for no more. */
+  private async _collectLate(
+    pass: Pass,
+    line: QueueLine,
+    repo: string,
+    heads: ReadonlyMap<string, string>,
+  ): Promise<void> {
+    const branch = withLineId(pass.run.result_branch, line.id);
+    const sha = heads.get(refOf(branch));
+    if (sha === undefined) return;
+    const verdict = await readVerdict(repo, refOf(branch), sha, pass.run.result_file);
+    if (verdict === undefined) return;
+    const { cloud_started: at = "", cloud_session: link } = line.meta;
+    const ready = verdict.kind === "ready";
+    if (!(await settleOverdueCloud(pass.file, line.id, at, ready ? branch : undefined))) return;
+    if (ready) pass.moved = true;
+    const said = ready
+      ? `the line is pending again for its land, with cloud_result: ${branch}`
+      : verdict.kind === "stopped"
+        ? `it stopped and says "${verdict.why}" (${branch}); the line stays failed`
+        : `${branch} has no result: ${verdict.why}; the line stays failed`;
+    await this._tell(
+      pass,
+      line,
+      `CLOUD:${line.id}:late:${at}`,
+      `the cloud run that was failed for time has left its result: ${said}${link === undefined ? "" : `; session ${link}`}`,
+    );
+  }
+
   private async _collect(
     pass: Pass,
     line: QueueLine,
     repo: string,
     heads: ReadonlyMap<string, string>,
+    unread: boolean,
   ): Promise<void> {
     const link = line.meta.cloud_session;
     const branch = withLineId(pass.run.result_branch, line.id);
@@ -785,14 +879,13 @@ export class CloudWatch {
       else await this._fail(pass, line, `${branch} has no result: ${verdict.why}`, link);
       return;
     }
-    if (!this._late(pass, line)) return;
-    await this._fail(
-      pass,
-      line,
+    if (!this._late(pass, line, unread)) return;
+    const why =
       link === undefined
         ? `its start was cut off, and a session may run: look for ${line.id} at https://claude.ai/code before a retry`
-        : `no result on ${branch} after ${pass.run.time_limit_hours} h, the time limit`,
-      link,
-    );
+        : this._overTime(pass, line, branch);
+    // before the mark: a failed line without the key is asked after no more
+    await setCloudOverdue(pass.file, line.id);
+    await this._fail(pass, line, `${why}; a result it pushes later is still taken`, link);
   }
 }

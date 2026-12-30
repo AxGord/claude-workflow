@@ -20,7 +20,7 @@ import { openQuestionOf } from "./cloud-question.js";
 import { commitOfFile, haveTip, holdsOnly, originHeads, pushRef, refOf } from "./cloud-git.js";
 import type { Loader } from "./loader.js";
 import type { Pool } from "./pool.js";
-import { staleAfter } from "./stale.js";
+import { STALE_AFTER_DEFAULTS, staleAfter } from "./stale.js";
 import type { Storage } from "./storage.js";
 import type { SessionState } from "./types.js";
 
@@ -174,12 +174,15 @@ export class CloudPublisher {
     }
   }
 
-  /** The step `asked` without its question, once the session that asked has ended: no live session tells of it any more. */
+  /**
+   * The step `asked` without its question, once the session that asked has ended: no live session tells of it any more. It
+   * waits for nobody, so it may not say that it stands for ever: the launching machine would take the run for a live one.
+   */
   private _closed(asked: CloudStep | undefined): CloudStep | undefined {
     if (asked?.ask === undefined) return undefined;
     const { ask, ...rest } = asked;
     const lives = this._deps.storage.readWhere(h => h.live).some(s => s.session_id === ask.session);
-    return lives ? undefined : rest;
+    return lives ? undefined : { ...rest, limit_s: STALE_AFTER_DEFAULTS.prompt };
   }
 
   private async _push(repo: string, mark: CloudMark, text: string): Promise<boolean> {
