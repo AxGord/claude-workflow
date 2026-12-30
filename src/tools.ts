@@ -21,6 +21,7 @@ import {
   START_PRIORITY_DESCRIPTION,
   STATUS_KEY_DESCRIPTION,
   STATUS_ROUTES_KEY,
+  STATUS_QUEUE_LINE_KEY,
   ROLE_NAME,
   type SessionState,
 } from "./types.js";
@@ -69,6 +70,8 @@ import {
   filledNote,
   formatAddBatch,
   editQueueLine,
+  queueLineText,
+  replacedNote,
   formatHeaderKey,
   formatMark,
   formatWindow,
@@ -918,6 +921,14 @@ export function registerTools(
           return {
             content: [{ type: "text", text: formatRoutes(status.availableTransitions) }],
           };
+        if (args.key === STATUS_QUEUE_LINE_KEY && !Object.hasOwn(status.context, args.key)) {
+          const { queue_file: file, task } = status.context;
+          if (typeof file !== "string" || typeof task !== "string")
+            throw new Error(
+              `"${STATUS_QUEUE_LINE_KEY}" reads a task session's line: session ${sid} has no queue_file and task in its context`,
+            );
+          return { content: [{ type: "text", text: queueLineText(file, task) }] };
+        }
         if (args.key === MODULE_DISPATCH_KEY && !Object.hasOwn(status.context, args.key))
           return {
             content: [{ type: "text", text: JSON.stringify(engine.moduleDispatchPlan(sid)) }],
@@ -1889,7 +1900,7 @@ export function registerTools(
     {
       description:
         "Add a task to a YAML task queue under its lock (the lock queue_next / queue_mark take, so no status " +
-        "is lost to a concurrent write): `task` is `{id, status?: pending|backlog, difficulty, kind: bug|feature|research (absent = feature; any other value is refused), priority: urgent|high|normal|low (the pick admits higher first, then file order; any other value is refused), model, effort, executor: claude|codex (codex runs the task workflow's model_table Codex rows, else the engine's default ones, as Codex; absent = the header's `executor:`), repo, workflow, after: [ids], touches: [paths, or `file.md § Heading` for one section of a Markdown file; a heading not found is warned and claims the whole file], split_from (the id of the line this one is a slice of; a task of the queue or its archive), owner, sweep, on_end_tell_parent (one line: the step the parent owes when the line ends; the dispatcher hands it back once as `OWED task=<ID> status=<done|failed> sha=<sha>: <text>`), exclusive, breaking, parked, text, notes: [{from, date, text}]}`; `ended` (the day a line reached done or failed) is queue_mark's: a new task cannot set it. " +
+        "is lost to a concurrent write): `task` is `{id, status?: pending|backlog, difficulty, kind: bug|feature|research (absent = feature; any other value is refused), priority: urgent|high|normal|low (the pick admits higher first, then file order; any other value is refused), model, effort, executor: claude|codex (codex runs the task workflow's model_table Codex rows, else the engine's default ones, as Codex; absent = the header's `executor:`), repo, workflow, after: [ids], touches: [paths, or `file.md § Heading` for one section of a Markdown file; a heading not found is warned and claims the whole file; an entry that names no path — no `/` or `.`, nothing of that name in the repo, no `(new)` mark — is refused], split_from (the id of the line this one is a slice of; a task of the queue or its archive), owner, sweep, on_end_tell_parent (one line: the step the parent owes when the line ends; the dispatcher hands it back once as `OWED task=<ID> status=<done|failed> sha=<sha>: <text>`), exclusive, breaking, parked, text, notes: [{from, date, text}]}`; `ended` (the day a line reached done or failed) is queue_mark's: a new task cannot set it. " +
         "The line records where it was written: `base` (HEAD of the line's repo — `repo:` or the queue's project; left out when that is not a git repo) and `text_hash` (short sha256 of text + touches + owner (+ sweep when set)), both set by queue_add / queue_edit only; `ended` (queue_mark's), `restored` (the archive restore's), and `claim_session` (the engine's task session claim) are read-only to callers. " +
         "Refused unless it reads as a pick reads it: a new id, known keys only, every id in `after:` a task of the queue " +
         "(none a failed or dropped line with no `split_into`: it could never be admitted; no cycle), a one-word `workflow:`, a `repo:` that resolves, a `difficulty:` of 1..10 (REQUIRED on a pending line: `difficulty: <1-10> is required on a pending line`; backlog, `parked` and `model: —` lines need none), a `kind:` of bug|feature|research (a research line without a line or header `workflow:` runs `research-task` when its repo or the queue's project has one; the answer says `runs workflow <name>` and warns on a research line with a non-research workflow). The project's hygiene rules (its curator config's `hygiene` job: `require`, `rules`, `forbid_words`) apply too: a rule whose pattern admits exactly one value (`^research-task$`) FILLS a missing key and the answer says `filled by the project's hygiene rules: …`; any other violation refuses the write and names the rule. Goes after `after_id`, before `before_id`, " +
@@ -1992,7 +2003,7 @@ export function registerTools(
         "Change one task's fields in a YAML task queue under the queue's lock: `set: { field: value }` " +
         '(difficulty, kind: bug|feature|research — anything else is refused, priority: urgent|high|normal|low — anything else is refused, model, effort, executor: claude|codex — anything else is refused, repo, workflow, after, touches, split_from, owner, sweep (one non-empty line: a command for the workflow of the project, no pick rule), on_end_tell_parent (one non-empty line: the step the parent owes when the line ends; the dispatcher hands it back once as `OWED …`), exclusive, breaking, parked, text (`ended` is set by queue_mark only, read-only here; so is `restored` (written by the archive restore); so are `base` / `text_hash`: an edit that changes text, touches, owner, sweep or repo rewrites both — base = HEAD of its repo now — and any other edit leaves them); `""` or null removes the field; `after`/`touches` a list or a comma-separated string) and/or `append_note` ' +
         "(appended to `notes:` as `{from, date, text}`, `from` default `parent`). The status is queue_mark's. " +
-        "A set field keeps its place; values are checked as queue_add checks them (the project's hygiene rules too: a missing key with one admissible value is filled in and the answer says so; an edit is refused only for a violation it makes), so an edit that leaves a pending line (not parked, not `model: —`) with no `difficulty:` is refused (a line already without one stays editable). Setting or widening `after` on a RUNNING line adds a warning: `after` gates only admission, so the line keeps running and its driver is not told (the edit is still recorded for a rerun). Returns the task as written (YAML). A write that makes a line admissible while a slot is free is picked by the engine for a dispatcher agent's session; the workflow module in the owning Claude Code conversation delivers the recorded wake even with the plan pane closed. The owning module asks main to resume the linked agent if its workflow stays idle after the send. If delivery is unavailable or unconfirmed, the reply gives the manual wake. At report this uses the declared `refill: pick` route; an automatic pick failure directs an available retry to the owning conversation. An agentless session at report, collect or dispatch owes main a wake with the next action. The plan pane claims it inside the delivery callback, confirms when the owner’s turn starts, and retries on refresh if reload canceled the callback. The session’s next move clears it.",
+        "A set field keeps its place; values are checked as queue_add checks them (the project's hygiene rules too: a missing key with one admissible value is filled in and the answer says so; an edit is refused only for a violation it makes), so an edit that leaves a pending line (not parked, not `model: —`) with no `difficulty:` is refused (a line already without one stays editable). Setting or widening `after` on a RUNNING line adds a warning: `after` gates only admission, so the line keeps running and its driver is not told (the edit is still recorded for a rerun). A `touches` entry the edit adds must name a path, as in queue_add. Returns the task as written (YAML), then `<key>: was <value>` for each value it replaced or removed (a changed text by its old text_hash). Never call it only to read a line — to read a line: status({ session_id: <its task session>, key: \"queue_line\" }). A write that makes a line admissible while a slot is free is picked by the engine for a dispatcher agent's session; the workflow module in the owning Claude Code conversation delivers the recorded wake even with the plan pane closed. The owning module asks main to resume the linked agent if its workflow stays idle after the send. If delivery is unavailable or unconfirmed, the reply gives the manual wake. At report this uses the declared `refill: pick` route; an automatic pick failure directs an available retry to the owning conversation. An agentless session at report, collect or dispatch owes main a wake with the next action. The plan pane claims it inside the delivery callback, confirms when the owner’s turn starts, and retries on refresh if reload canceled the callback. The session’s next move clears it.",
       inputSchema: z
         .object({
           ...QUEUE_SEL,
@@ -2021,6 +2032,7 @@ export function registerTools(
               type: "text",
               text:
                 r.task +
+                (r.replaced !== undefined ? `\n${replacedNote(r.replaced)}` : "") +
                 (r.runs !== undefined ? `\n${r.runs}` : "") +
                 (r.filled !== undefined ? `\n${filledNote(r.filled).slice(2)}` : "") +
                 (r.warnings ?? []).map(w => `\nwarning: ${w}`).join("") +

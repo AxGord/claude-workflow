@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { addQueueLine, describeQueue, readQueue } from "./queue.js";
+import { stubFiles } from "./test-helpers.js";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -18,6 +19,7 @@ function project(): { queue: string; workflows: string[] } {
   const dir = path.join(proj, ".claude", "workflows");
   fs.mkdirSync(dir, { recursive: true });
   fs.mkdirSync(path.join(proj, ".claude", "batch"), { recursive: true });
+  stubFiles(proj, "R", ...Array.from({ length: 10 }, (_, i) => `R${i}`));
   const workflows = ["survey", "other"].map(name => path.join(dir, `${name}.yaml`));
   fs.writeFileSync(workflows[0], "name: survey\nextends: research-task\n");
   fs.writeFileSync(workflows[1], "name: other\n");

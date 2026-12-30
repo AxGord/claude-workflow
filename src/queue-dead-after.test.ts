@@ -54,7 +54,7 @@ describe("an after: on a failed or dropped line (no split_into) can never be adm
       addQueueLine(f, {
         id: "LATE",
         difficulty: 3,
-        touches: ["late"],
+        touches: ["src/late.ts"],
         after: ["DEAD"],
         text: "late",
       }),
@@ -71,7 +71,7 @@ describe("an after: on a failed or dropped line (no split_into) can never be adm
     const r = await addQueueLine(f, {
       id: "LATE",
       difficulty: 3,
-      touches: ["late"],
+      touches: ["src/late.ts"],
       after: ["S"],
       text: "late",
     });

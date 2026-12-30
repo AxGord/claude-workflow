@@ -41,6 +41,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import lockfile from "proper-lockfile";
 import YAML, { type Document, isMap, isScalar, isSeq, Scalar, type YAMLMap, YAMLSeq } from "yaml";
 import {
@@ -669,12 +670,31 @@ function touchesOf(line: QueueLine): Touch[] | null {
 }
 
 function parseTouches(line: QueueLine): Touch[] | null {
+  if (line.meta.touches === undefined) return null; // overlaps everything
+  return touchEntries(line).flatMap(e => parseTouch(e) ?? []);
+}
+
+/** A line's `touches:` entries as written: a list item naming a section is one whatever its heading holds, any other text splits on its commas. */
+function touchEntries(line: QueueLine): string[] {
   const v = line.meta.touches;
-  if (v === undefined) return null; // overlaps everything
-  // a list item naming a section is one entry whatever its heading holds; any other text splits on its commas
-  const entries =
-    line.touchList?.flatMap(e => (e.includes("§") ? [e] : splitList(e))) ?? splitList(v);
-  return entries.flatMap(e => parseTouch(e) ?? []);
+  if (v === undefined) return [];
+  return line.touchList?.flatMap(e => (e.includes("§") ? [e] : splitList(e))) ?? splitList(v);
+}
+
+/**
+ * The `touches:` entries of `line` that name no path: no `/` or `.` in the first word, nothing of that name in the
+ * line's repo, no `(new)` mark. An unresolved repo has no files to look in, so it judges nothing.
+ */
+function namelessTouches(queue: Queue, line: QueueLine): string[] {
+  const repo = resolveRepo(queue, line);
+  if (repo === null) return [];
+  return touchEntries(line).filter(e => {
+    if (parseTouch(e) === null || /\(\s*new\b/i.test(e)) return false;
+    const word = stripParens(e.split("§")[0] ?? "")
+      .trim()
+      .split(/\s+/)[0];
+    return !!word && !/[/\\.]/.test(word) && !fs.existsSync(path.join(repo, word));
+  });
 }
 
 /** The paths of a line's `touches:` entries, each once. */
@@ -3835,11 +3855,24 @@ function afterCycle(queue: Queue, id: string): string[] | null {
  * Checks the fields `keys` of `line` (every field when `keys` is undefined) as a pick would read
  * them in `queue` (which holds the task): `after:` names only tasks of the queue and closes no
  * cycle, `workflow:` is one word, `repo:` resolves, `difficulty:` is 1..10,
- * `kind:` and `priority:` are one of theirs, `executor:` is claude or codex, `sweep:` is one non-empty line.
+ * `kind:` and `priority:` are one of theirs, `executor:` is claude or codex, `sweep:` is one non-empty line,
+ * every `touches:` entry outside `heldTouches` (those the line already had) names a path.
  */
-function checkFields(queue: Queue, line: QueueLine, keys?: ReadonlySet<string>): void {
+function checkFields(
+  queue: Queue,
+  line: QueueLine,
+  keys?: ReadonlySet<string>,
+  heldTouches: ReadonlySet<string> = new Set(),
+): void {
   const has = (k: string): boolean =>
     (keys === undefined || keys.has(k)) && line.meta[k] !== undefined;
+  if (has("touches")) {
+    const bad = namelessTouches(queue, line).filter(e => !heldTouches.has(e));
+    if (bad.length > 0)
+      throw new QueueError(
+        `${line.id}: touches: ${bad.map(e => `"${e}"`).join(", ")} names no path (no \`/\` or \`.\`, nothing of that name in ${resolveRepo(queue, line)}): write the path from the repo's root, or mark a file the line creates \`(new)\``,
+      );
+  }
   if (has("after")) {
     const byId = new Map(queue.lines.map(l => [l.id, l]));
     const unknown = unknownAfterIds(line.meta.after, byId, queue.archived);
@@ -4554,6 +4587,56 @@ export interface EditResult {
   readonly filled?: readonly string[];
   /** The keys of `set` whose value this write changed (a key set to the value it already held is not one). */
   readonly changed?: readonly string[];
+  /** `<key>: was <value>` for each value this write replaced or removed (`replacedValues`). */
+  readonly replaced?: readonly string[];
+}
+
+/** A value on one line, as YAML that `queue_edit` reads back. */
+function oneLine(v: unknown): string {
+  if (typeof v === "string" && /[\n\r]/.test(v)) return JSON.stringify(v);
+  return YAML.stringify(v, { lineWidth: 0, collectionStyle: "flow" }).trim();
+}
+
+/**
+ * Each key of `before` whose value `after` replaced or lost, with the old value, so that a wrong edit is undone
+ * from the reply. A `text` is too long to repeat: its old hash names it (`notes` are only appended).
+ */
+function replacedValues(
+  before: Readonly<Record<string, unknown>>,
+  after: Readonly<Record<string, unknown>>,
+  oldTextHash: string,
+): string[] {
+  const textChanged =
+    before.text !== undefined && str(before.text).trim() !== str(after.text ?? "").trim();
+  return Object.entries(before).flatMap(([k, was]) => {
+    if (k === "notes" || was === null) return [];
+    if (k === "text")
+      return textChanged
+        ? [
+            `text: ${after.text === undefined ? "removed" : "changed"} (old text_hash ${oldTextHash})`,
+          ]
+        : [];
+    if (k === "text_hash" && textChanged) return [];
+    return isDeepStrictEqual(was, after[k]) ? [] : [`${k}: was ${oneLine(was)}`];
+  });
+}
+
+/** The lines of a `queue_edit` answer for `EditResult.replaced`; empty when nothing was. */
+export const replacedNote = (replaced: readonly string[] = []): string =>
+  replaced.length === 0 ? "" : `replaced or removed:\n${replaced.map(r => `  ${r}`).join("\n")}`;
+
+/** The line `id` as the queue file (else its archive) holds it, as YAML. Reads only. */
+export function queueLineText(file: string, id: string): string {
+  const queue = readQueue(file);
+  const archived = !queue.lines.some(l => l.id === id) && queue.archived.has(id);
+  const source = archived ? fs.readFileSync(archivePath(file), "utf8") : queue.source;
+  const tasks = YAML.parseDocument(source).get("tasks", true);
+  const node = isSeq(tasks)
+    ? tasks.items.find(n => isMap(n) && String(n.get("id")) === id)
+    : undefined;
+  if (!isMap(node)) throw new QueueError(`no task ${id} in ${queue.file}`);
+  const head = archived ? `# archived, in ${archivePath(file)}\n` : "";
+  return head + new YAML.Document(node).toString(YAML_OUT).trimEnd();
 }
 
 /**
@@ -4601,6 +4684,7 @@ export async function editQueueLine(
   let hygiene: ReturnType<typeof hygieneOf> = null;
   let fills: readonly HygieneFill[] = [];
   let hadViolations = new Set<string>();
+  let heldTouches: ReadonlySet<string> = new Set();
   const done = await writing(
     file,
     e => {
@@ -4608,6 +4692,8 @@ export async function editQueueLine(
       wasMissing = difficultyRequired(line) !== null;
       waitedBefore = blockedBy(line, new Map(e.queue.lines.map(l => [l.id, l])), e.queue.archived);
       const node = taskNode(e, line);
+      const before = node.toJSON() as Record<string, unknown>;
+      heldTouches = new Set(touchEntries(line));
       for (const [k, raw] of Object.entries(set)) {
         const v = fieldValue(e, k, raw);
         if (v === null) node.delete(k);
@@ -4643,12 +4729,22 @@ export async function editQueueLine(
             ? (after.fields[k] !== undefined) !== (line.meta[k] !== undefined)
             : after.fields[k] !== line.meta[k],
       );
-      return { id, task: new YAML.Document(node).toString(YAML_OUT).trimEnd(), changed };
+      const replaced = replacedValues(
+        before,
+        node.toJSON() as Record<string, unknown>,
+        line.meta.text_hash ?? lineTextHash(line),
+      );
+      return {
+        id,
+        task: new YAML.Document(node).toString(YAML_OUT).trimEnd(),
+        changed,
+        ...(replaced.length > 0 ? { replaced } : {}),
+      };
     },
     next => {
       lessonsEvery(next);
       const line = lineOf(next, id);
-      checkFields(next, line, new Set(Object.keys(set)));
+      checkFields(next, line, new Set(Object.keys(set)), heldTouches);
       // an edit is refused only when it MAKES the line lack a difficulty: a line written before the rule stays editable
       const why = wasMissing ? null : difficultyRequired(line);
       if (why !== null) throw new QueueError(why);

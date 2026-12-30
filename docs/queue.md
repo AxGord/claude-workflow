@@ -439,6 +439,9 @@ Each admitted task is set `running` under the queue's lock (`<file>.lock`, an at
   - The fields are checked as `queue_add` checks them, so an edit that leaves a pending line (not parked, not `model: —`) with no `difficulty:` is refused, while a line written before the rule stays editable. The status stays `queue_mark`'s.
   - Setting or widening `after:` on a running line answers with a warning: `after:` gates only admission, so the line keeps running and its driver is not told. The warning names the dependencies not done; the edit is still recorded for a rerun. All dependencies done, or a pending line: no warning.
   - An edit of `text`, `touches`, `owner` or `sweep` that changes the brief, or of `repo` to another value, rewrites `base` (at the HEAD of the line's repo then) and `text_hash`; any other edit leaves them.
+  - The answer is the task as written, then `<key>: was <value>` for every value the edit replaced or removed, so a wrong edit is undone from the answer. A changed `text` is named by its old `text_hash`.
+  - To read a line, do not edit it: `status({ session_id, key: "queue_line" })` on its task session answers the line as YAML, from the queue's archive once archived.
+- A `touches:` entry that `queue_add`, `queue_add_batch` or `queue_edit` writes must name a path: a `/` or `.` in it, a file or directory of that name in the line's repo, or a `(new)` mark. An edit judges only the entries it adds.
 - `queue_header` sets header keys under the lock. It takes `queue`, `file`, `batch_size`, `reason`, `until`,
   `archive_after_days`, `lessons_every`, `reserve_slots`, `exclusive_hold`, `overlap`, `base`, `review_base`,
   `land_test`, `record_file`, `land_branch`, `land_mode`, `merge_driver`, `record_merge`, `sync_build`, `executor`,

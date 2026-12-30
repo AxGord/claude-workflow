@@ -5,6 +5,7 @@ import path from "node:path";
 import YAML from "yaml";
 import { afterEach, describe, expect, it } from "vitest";
 import { addQueueLine, editQueueLine } from "./queue.js";
+import { stubFiles } from "./test-helpers.js";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -38,6 +39,7 @@ describe("queue_edit that changes only repo:", () => {
     const file = path.join(proj, ".claude", "batch", "q.yaml");
     fs.writeFileSync(file, "batch_size: 2\ntasks: []\n");
 
+    stubFiles(proj, "a");
     await addQueueLine(file, { id: "A", difficulty: 3, touches: "a", text: "Do A." });
     const baseOf = (): unknown =>
       (
@@ -64,6 +66,7 @@ describe("queue_edit that changes only repo:", () => {
         YAML.parse(fs.readFileSync(file, "utf8")) as { tasks: { id: string; base?: string }[] }
       ).tasks.find(t => t.id === "A")?.base;
 
+    stubFiles(other, "a");
     await addQueueLine(file, {
       id: "A",
       difficulty: 3,

@@ -994,8 +994,11 @@ export const WorkflowTransitionInputSchema = z.object({
 /** A `status` key that is not a context key: the session's current transitions (a context key of this name wins). */
 export const STATUS_ROUTES_KEY = "routes";
 
+/** A `status` key that is not a context key: a task session's queue line as written (a context key of this name wins). */
+export const STATUS_QUEUE_LINE_KEY = "queue_line";
+
 export const STATUS_KEY_DESCRIPTION =
-  "Return only this context key's FULL value (status cuts every value to 200 chars). `routes` (when the context has no such key): the session's transitions at its current state, `a|b|c`. `module_dispatch` (likewise): what the workflow module owes a dispatching session in module mode, as JSON. `handback:<id>` (on a dispatching session, the call a delivered hand-back line names): that record whole, its text and the `Main:` line saying what to do";
+  "Return only this context key's FULL value (status cuts every value to 200 chars). `routes` (when the context has no such key): the session's transitions at its current state, `a|b|c`. `queue_line` (likewise, on a task session): its line of the queue (`queue_file` + `task` in context) as YAML, an archived line from the archive — the way to READ a line, `queue_edit` writes it. `module_dispatch` (likewise): what the workflow module owes a dispatching session in module mode, as JSON. `handback:<id>` (on a dispatching session, the call a delivered hand-back line names): that record whole, its text and the `Main:` line saying what to do";
 
 export const WorkflowStatusInputSchema = z.object({
   session_id: z.string().describe("Session identifier"),

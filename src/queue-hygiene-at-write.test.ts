@@ -14,6 +14,7 @@ import {
   readQueue,
 } from "./queue.js";
 import { singleValue } from "./queue-hygiene.js";
+import { stubFiles } from "./test-helpers.js";
 
 // ENG-QUEUE-HYGIENE-AT-WRITE: the project's curator hygiene rules (`require`, `rules`, `forbid_words`) are applied
 // when a line is written. A rule whose pattern admits exactly one value fills the missing key in (and the answer
@@ -41,6 +42,8 @@ function project(hygiene: (engine: string) => string, extra = "edits: direct\n")
   const engine = path.join(root, "engine");
   fs.mkdirSync(path.join(engine, ".git"), { recursive: true });
   fs.mkdirSync(path.join(root, ".claude", "batch"), { recursive: true });
+  stubFiles(root, "a");
+  stubFiles(engine, "a");
   fs.writeFileSync(
     path.join(root, ".claude", "curator.yaml"),
     `${extra}jobs:\n  hygiene:\n${hygiene(engine)

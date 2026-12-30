@@ -19,6 +19,7 @@ import {
   cleanupDir,
   isSignalablePid,
   SIMPLE_WORKFLOW,
+  stubFiles,
 } from "./test-helpers.js";
 import type { SessionState } from "./types.js";
 
@@ -358,6 +359,7 @@ describe("ENG-1a: status context, failed outcome, start cwd", () => {
     const { call } = mount({ w: SIMPLE_WORKFLOW });
     const proj = fs.mkdtempSync(path.join(os.tmpdir(), "wf-qadd-"));
     fs.mkdirSync(path.join(proj, ".git"));
+    stubFiles(proj, "a", "b");
     const cwd = vi.spyOn(process, "cwd").mockReturnValue(proj);
     try {
       const made = await call("queue_add", {

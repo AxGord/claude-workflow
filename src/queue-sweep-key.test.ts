@@ -17,6 +17,7 @@ import {
   textHashOf,
 } from "./queue.js";
 import { formatQueueNext } from "./tools.js";
+import { stubFiles } from "./test-helpers.js";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -29,6 +30,9 @@ function queue(repoIsGit: boolean): { file: string; proj: string } {
   const proj = fs.mkdtempSync(path.join(os.tmpdir(), "wf-sweep-key-"));
   dirs.push(proj);
   fs.mkdirSync(path.join(proj, ".claude", "batch"), { recursive: true });
+  // without git the queue's project is its own directory
+  stubFiles(proj, "a", "b", "k", "n");
+  stubFiles(path.join(proj, ".claude", "batch"), "a", "b", "k", "n");
   if (repoIsGit) {
     const g = (...a: string[]): string =>
       execFileSync("git", ["-C", proj, ...a], { encoding: "utf8" });

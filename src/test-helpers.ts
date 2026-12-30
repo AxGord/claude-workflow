@@ -113,6 +113,11 @@ export function createFixtureDir(workflows: Record<string, object>): string {
   return dir;
 }
 
+/** Empty files at `names` under `dir`, so that a fixture's one-word `touches:` entries name files of its repo. */
+export function stubFiles(dir: string, ...names: string[]): void {
+  for (const n of names) fs.writeFileSync(path.join(dir, n), "");
+}
+
 export function createTestLoader(workflows: Record<string, object>): {
   loader: Loader;
   dir: string;

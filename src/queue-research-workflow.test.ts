@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { addQueueLine, describeQueue, editQueueLine, planPick, readQueue } from "./queue.js";
+import { stubFiles } from "./test-helpers.js";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -16,6 +17,7 @@ function project(): string {
   dirs.push(proj);
   fs.mkdirSync(path.join(proj, ".claude", "batch"), { recursive: true });
   fs.mkdirSync(path.join(proj, ".claude", "workflows"), { recursive: true });
+  stubFiles(proj, "a", "b");
   fs.writeFileSync(
     path.join(proj, ".claude", "workflows", "research-task.yaml"),
     "name: research-task\n",
@@ -169,6 +171,7 @@ describe("kind: research picks the research workflow (ENG-RESEARCH-KIND-PICKS-RE
     const other = fs.mkdtempSync(path.join(os.tmpdir(), "wf-research-other-"));
     dirs.push(other);
     execFileSync("git", ["-C", other, "init", "-q"]);
+    stubFiles(other, "a");
     const r = await addQueueLine(file, {
       id: "R",
       difficulty: 3,

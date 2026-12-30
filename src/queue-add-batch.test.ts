@@ -12,6 +12,7 @@ import {
   readQueue,
 } from "./queue.js";
 import { registerTools } from "./tools.js";
+import { stubFiles } from "./test-helpers.js";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -26,6 +27,7 @@ function setup(extra = ""): string {
   dirs.push(root);
   fs.mkdirSync(path.join(root, ".git"));
   fs.mkdirSync(path.join(root, ".claude", "batch"), { recursive: true });
+  stubFiles(root, "a", "b", "c");
   const file = path.join(root, ".claude", "batch", "q.yaml");
   fs.writeFileSync(
     file,

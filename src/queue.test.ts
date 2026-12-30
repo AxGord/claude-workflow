@@ -36,6 +36,7 @@ import {
 import { kindMark } from "./map-layout.js";
 import { formatQueueNext } from "./tools.js";
 import { convertLine, markdownToYaml } from "./queue-convert.js";
+import { stubFiles } from "./test-helpers.js";
 
 /** The old Markdown fixtures, read as the YAML they convert to. */
 const parseMd = (text: string, file: string) => parseQueue(markdownToYaml(text), file);
@@ -67,6 +68,7 @@ function queueFile(body: string, header = "batch_size: 2"): string {
   const proj = path.join(root, "proj");
   fs.mkdirSync(path.join(proj, ".git"), { recursive: true });
   fs.mkdirSync(path.join(proj, ".claude", "batch"), { recursive: true });
+  stubFiles(proj, "a", "b", "c", "d", "e", "f", "g", "n", "n0", "n1", "n2", "n3");
   const file = path.join(proj, ".claude", "batch", "q.yaml");
   fs.writeFileSync(file, markdownToYaml(`# Batch: t\n${header}\n\n## Tasks\n${body}\n`));
   return file;
@@ -1347,6 +1349,7 @@ describe("wf-queue CLI", () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "wf-queue-cli-"));
     dirs.push(root);
     fs.mkdirSync(path.join(root, ".git"));
+    stubFiles(root, "a", "b", "c");
     vi.spyOn(process, "cwd").mockReturnValue(root);
     const def = path.join(root, ".claude", "batch", "queue.yaml");
     const named = path.join(root, ".claude", "batch", "wave.yaml");
@@ -1544,6 +1547,7 @@ describe("queue names", () => {
     const main = path.join(root, "main");
     fs.mkdirSync(path.join(main, ".git", "worktrees", "wt"), { recursive: true });
     fs.mkdirSync(path.join(main, "sub"), { recursive: true });
+    stubFiles(main, "a", "b");
     return { root, main };
   }
 
@@ -2298,6 +2302,7 @@ function gitQueue(): { file: string; proj: string } {
   fs.mkdirSync(path.join(proj, ".claude", "batch"), { recursive: true });
   git(proj, "init", "-q");
   commit(proj, "first");
+  stubFiles(proj, "a", "b", "c");
   const file = path.join(proj, ".claude", "batch", "q.yaml");
   fs.writeFileSync(file, "batch_size: 2\ntasks: []\n");
   return { file, proj };
@@ -2339,6 +2344,7 @@ describe("queue line base: and text_hash:", () => {
     git(other, "init", "-q");
     const otherHead = commit(other, "o");
     commit(proj, "second");
+    stubFiles(other, "a");
     await addQueueLine(file, { id: "A", difficulty: 3, repo: other, touches: "a", text: "t" });
     expect(fieldsOf(file, "A").base).toBe(otherHead);
   });
