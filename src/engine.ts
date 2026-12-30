@@ -234,7 +234,7 @@ import {
 
 /**
  * The moves out of `collect` taken once a task has ended or the window has run dry (the pick then refills or ends
- * the run), refused while an answer is unrelayed. `refill` and `stop` stay free: `refill` ends no task and
+ * the run), refused to an agent while an answer is unrelayed. `refill` and `stop` stay free: `refill` ends no task and
  * re-enters `collect`, `stop` is the main conversation's own word; either way the answer stays held on its session.
  */
 /** The dispatcher's context key that records a freed slot whose pick has not run (see `_pickFreedSlot`). */
@@ -1412,8 +1412,13 @@ export class Engine {
         );
     }
 
-    // a dispatching session's `collect` cannot end while a task holds a parent answer nobody relayed
-    if (frame.current_state === "collect" && PARENT_ANSWER_GUARDED.has(transitionName)) {
+    // A dispatching session's `collect` cannot end while a task holds a parent answer nobody relayed. The engine's own
+    // pick is not refused: it admits no running line, and the answer stays held on its task session in every state.
+    if (
+      actor !== "engine" &&
+      frame.current_state === "collect" &&
+      PARENT_ANSWER_GUARDED.has(transitionName)
+    ) {
       const held = this.parentAnswerLines(sessionId);
       if (held.length > 0)
         throw new Error(
@@ -2512,8 +2517,8 @@ export class Engine {
    * key at its end: the dispatcher never waits on the parent for a slot an ended session holds. The freed slot is
    * filled by the engine itself: a dispatcher standing at `collect` takes `slot_free` here (the pick), because the
    * driver's last line may be a hand-up that moves nothing (a research close's NEEDS-PARENT) and the slot must not
-   * idle until main sends `refill`. It stays at `collect` while a task holds an unrelayed parent answer (the move is
-   * refused then); the dispatcher's own `slot_free` follows as before. A failed or abandoned end keeps its entry.
+   * idle until main sends `refill`. Another task's unrelayed parent answer does not stop this pick (it does stop the
+   * dispatcher's own `slot_free`). A failed or abandoned end keeps its entry.
    */
   private async _dropEndedTask(ended: SessionState, report?: string): Promise<boolean> {
     const parentId = ended.parent_session_id;
@@ -2559,9 +2564,9 @@ export class Engine {
   }
 
   /**
-   * The engine's `slot_free` for a dispatcher parked at `collect` (see `_dropEndedTask`). A dispatcher elsewhere, or one
-   * holding an unrelayed parent answer, cannot take it now: the slot is recorded as owed (`slot_owed`) and
-   * `settleOwedSlot` runs the pick when the dispatcher next stands at `collect` with no answer held.
+   * The engine's `slot_free` for a dispatcher parked at `collect` (see `_dropEndedTask`). A dispatcher elsewhere cannot
+   * take it now: the slot is recorded as owed (`slot_owed`) and `settleOwedSlot` runs the pick when the dispatcher next
+   * stands at `collect`.
    */
   private async _pickFreedSlot(dispatcherId: string): Promise<void> {
     const d = this._storage.read(dispatcherId);
@@ -3424,8 +3429,8 @@ export class Engine {
   }
 
   /**
-   * Takes the owed pick of a dispatcher once it stands at `collect` with no parent
-   * answer held; the flag is cleared before the pick, so a pick that admits a line leaves nothing owed. Returns the
+   * Takes the owed pick of a dispatcher once it stands at `collect`, held parent answers
+   * or not; the flag is cleared before the pick, so a pick that admits a line leaves nothing owed. Returns the
    * status of the move, or undefined when nothing was owed or the move is not possible yet.
    */
   public async settleOwedSlot(
@@ -3446,8 +3451,7 @@ export class Engine {
         const frame = current.stack[current.active_frame];
         if (frame.current_state !== "collect") return null;
         const route = this._collectPickRoute(current, prefer);
-        if (!route || (route === "refill" && this.parentAnswerLines(dispatcherId).length))
-          return null;
+        if (!route) return null;
         const cleared = this._withKey(current, SLOT_OWED_KEY, "", "engine");
         move = this._prepareTransition(cleared, route, "engine", [], true);
         return this._claimAutomaticPick(move);

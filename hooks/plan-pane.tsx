@@ -189,6 +189,11 @@ export function parseSession(text: string): Parsed | null {
   const hold = ctx.parent_hold as { text?: unknown } | undefined
   const held = state === 'blocked' && typeof hold?.text === 'string' && hold.text !== '' ? hold.text : ''
   // the hand-backs the engine recorded on this session that the owner was not told yet; an acknowledged one is never listed again
+  // the engine's next send of a delivered wake whose cause still stands (`owner_wake_retry`): the row carries the wake
+  // again once it is due, and never without a due time, whatever `owner_wake_claimed` holds by then
+  const retry = ctx.owner_wake_retry as { wake?: unknown; due?: unknown; delivered?: unknown } | undefined
+  const sent = retry?.wake === wake ? retry : undefined
+  const redue = typeof sent?.due === 'number' && Date.now() >= sent.due
   const handbacks = !j.suspended_at && Array.isArray(ctx.handbacks)
     ? (ctx.handbacks as { id?: unknown; text?: unknown; acked?: unknown }[])
         .filter(h => typeof h?.id === 'string' && typeof h?.text === 'string' && h.acked === undefined)
@@ -217,9 +222,9 @@ export function parseSession(text: string): Parsed | null {
       ...(codexWait ? { codexWait } : {}),
       ...(held !== '' ? { held } : {}),
       ...(handbacks.length > 0 ? { handbacks } : {}),
-      ...(!j.suspended_at && (!agent || (mainWake as { allowAgent?: boolean })?.allowAgent === true) && typeof mainWake?.id === 'string' && typeof mainWake?.message === 'string' && ctx.owner_wake_claimed !== `main:${mainWake.id}` ? { mainWake: { id: mainWake.id, message: mainWake.message } } : {}),
+      ...(!j.suspended_at && (!agent || (mainWake as { allowAgent?: boolean })?.allowAgent === true) && typeof mainWake?.id === 'string' && typeof mainWake?.message === 'string' && (mainWake as { delivered?: unknown }).delivered !== mainWake.id && ctx.owner_wake_claimed !== `main:${mainWake.id}` ? { mainWake: { id: mainWake.id, message: mainWake.message } } : {}),
       ...(!j.suspended_at && typeof wake === 'string' && wake !== '' &&
-        receipt !== `agent-moved:${wake}` && receipt !== `agent-main:${wake}` &&
+        (redue || (sent?.delivered !== true && receipt !== `agent-moved:${wake}` && receipt !== `agent-main:${wake}`)) &&
         !(limit?.dispatcher === agent && limit?.coveredWake === wake) ? { wake } : {}),
       recent: done.slice(-RECENT),
       next: [],

@@ -74,9 +74,9 @@ Act on a driver's SendMessage report or `[Subagent hand-back]` at once. Its late
   (LANDED, CLOSED, REPORT, NEEDS-PARENT), FIRST `status({session_id: D, key: "tasks"})`: the task is NOT in `tasks` → its slot is
   freed already, call no `slot_free`; read D's state
   (`dispatch` → start the admitted lines first, § `dispatch`; `collect` → nothing admitted); the line needs nothing more from you.
-  When the engine could not pick at once (D stood at `dispatch`, or a task held an unrelayed parent answer) it OWES the pick: it runs
-  by itself when D next enters `collect` (your `dispatched`) or when the last parent answer is cleared, and the reply of that call shows D's
-  new state, so take no `slot_free` for it either. The task IS in `tasks` (it ended failed or stopped, its slot not freed) → its bullet's
+  When the engine could not pick at once (D stood at `dispatch`) it OWES the pick: it runs
+  by itself when D next enters `collect` (your `dispatched`), and the reply of that call shows D's
+  new state, so take no `slot_free` for it either. A held parent answer of another task stops your own `slot_free`, never the engine's pick. The task IS in `tasks` (it ended failed or stopped, its slot not freed) → its bullet's
   `slot_free` as written.
 - **`LANDED <sha> task=<ID> …`** or **`CLOSED task=<ID> …`** (a driver's last line; a project may name the
   field differently, e.g. `slice=<ID>`): the task session ended. Do NOT do what the prompt says about its
@@ -141,7 +141,9 @@ Act on a driver's SendMessage report or `[Subagent hand-back]` at once. Its late
     your own request. Never relay it bare, reworded or as a question.
   - a worker's, reviewer's or driver's line it relays → as the next bullet.
   - `dispatch` (the owning conversation's workflow module sends this after an automatic pick, a held parent answer,
-    or a stale watchdog wake) → read `status({session_id: D})`. At `dispatch`, start the admitted lines first as in
+    or a stale watchdog wake) → read `status({session_id: D})`, with no `key` (`module_dispatch` is module mode's plan, refused
+    to you). Your turn cannot end while a held answer is unrelayed or an admitted line has no task session or driver: the
+    `SubagentStop` hook names the missing calls, once. At `dispatch`, start the admitted lines first as in
     § `dispatch`, then handle held parent answers at `collect`. At `collect`, relay any `PARENT-ANSWER:` lines and
     ping the drivers of any `NEEDS-PARENT … reason=stale` lines (main hears of them from the engine), send the messages of
     any agent watch lines (§ Agent watch, below), then end the turn.

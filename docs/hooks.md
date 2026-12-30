@@ -48,4 +48,6 @@ The same hook holds a [dispatcher agent](/queue) to answering the main conversat
 - No `SendMessage` to main succeeded since.
 - The last text holds more than the `DISPATCHING` or `WAITING FOR LINK` line.
 
+The hook also refuses a linked dispatcher agent's stop, once per stop, while a task's parent answer is unrelayed, or at `dispatch` while an admitted line has no task session or driver. The message names the missing calls. A `WAITING FOR LINK` turn passes.
+
 A passing stop releases the slot under the optional [agent cap](/getting-started#agent-cap-opt-in). Use [`wf-orphans`](/getting-started) for detached worktree processes outside Claude Code's task tracking. Restart Claude Code to load the hook.

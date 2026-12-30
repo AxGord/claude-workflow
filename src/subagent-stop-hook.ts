@@ -1,12 +1,14 @@
 import fs from "node:fs";
 import readline from "node:readline";
 import { replyRefusal } from "./dispatcher-reply.js";
+import { unfinishedRefusal } from "./dispatcher-turn-end.js";
 
 interface StopPayload {
   readonly hook_event_name?: unknown;
   readonly stop_hook_active?: unknown;
   readonly agent_type?: unknown;
   readonly last_assistant_message?: unknown;
+  readonly agent_id?: unknown;
   readonly agent_transcript_path?: unknown;
   readonly background_tasks?: readonly BackgroundTask[];
 }
@@ -110,6 +112,16 @@ async function shellRefusal(payload: StopPayload, transcript: string): Promise<s
   );
 }
 
+/** A state dir or workflow that cannot be read lets the stop pass and keeps the other refusals. */
+function dispatcherRefusal(payload: StopPayload): string | undefined {
+  try {
+    return unfinishedRefusal(payload.agent_type, payload.agent_id, payload.last_assistant_message);
+  } catch (err) {
+    process.stderr.write(`subagent-stop-gate: ${(err as Error).message}\n`);
+    return undefined;
+  }
+}
+
 async function main(): Promise<void> {
   const payload = JSON.parse(fs.readFileSync(0, "utf8")) as StopPayload | null;
   if (payload?.hook_event_name !== "SubagentStop" || payload.stop_hook_active === true) return;
@@ -119,6 +131,7 @@ async function main(): Promise<void> {
   const refusals = [
     await shellRefusal(payload, transcript),
     await replyRefusal(payload.agent_type, payload.last_assistant_message, transcript),
+    dispatcherRefusal(payload),
   ].filter(refusal => refusal !== undefined);
   if (!refusals.length) return;
   process.stderr.write(`${refusals.join("\n")}\n`);

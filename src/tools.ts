@@ -50,6 +50,7 @@ import {
   handbackDetails,
   handbacksOf,
 } from "./handback.js";
+import { MODULE_DISPATCHER_ID } from "./driver.js";
 import { MODULE_DISPATCH_KEY } from "./module-dispatch.js";
 import {
   dispatcherHandoffOf,
@@ -929,10 +930,14 @@ export function registerTools(
             );
           return { content: [{ type: "text", text: queueLineText(file, task) }] };
         }
-        if (args.key === MODULE_DISPATCH_KEY && !Object.hasOwn(status.context, args.key))
-          return {
-            content: [{ type: "text", text: JSON.stringify(engine.moduleDispatchPlan(sid)) }],
-          };
+        if (args.key === MODULE_DISPATCH_KEY && !Object.hasOwn(status.context, args.key)) {
+          const plan = engine.moduleDispatchPlan(sid);
+          if (plan.linked !== "" && plan.linked !== MODULE_DISPATCHER_ID)
+            throw new Error(
+              `"${MODULE_DISPATCH_KEY}" is the workflow module's plan and session ${sid} is driven by dispatcher agent ${plan.linked}, not by the module: read status({ session_id: "${sid}" }) with no key, which prints the calls to make and the parent answers to relay.`,
+            );
+          return { content: [{ type: "text", text: JSON.stringify(plan) }] };
+        }
         if (
           args.key?.startsWith(HANDBACK_STATUS_PREFIX) &&
           !Object.hasOwn(status.context, args.key)

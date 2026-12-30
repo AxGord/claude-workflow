@@ -38,6 +38,7 @@ import { changeWakeClaim, type WakeAction, type WakeClaim } from "./wake-claim.j
 import {
   PickupFailure,
   STATUS_TOOL,
+  activeSubtree,
   dispatcherHandoffOf,
   dispatcherHolds,
   dispatcherSplit,
@@ -209,6 +210,72 @@ export function cliLoader(): Loader {
 // intervals for the dispatcher to act before asking main to resume it.
 const DISPATCHER_WAKE_GRACE_MS = 30_000;
 
+/** A delivered wake whose cause still stands this long after is sent again, this many sends in all. */
+const WAKE_REDELIVERY_MS = 5 * 60_000;
+const WAKE_DELIVERIES = 3;
+const WAKE_RETRY_KEY = "owner_wake_retry";
+
+/** The sends of `wake_owed` so far; `due` is when the next is owed, absent once no further one is. */
+interface WakeRetry {
+  wake: string;
+  tries: number;
+  due?: number;
+  /** The last send arrived: no claim of this wake until `due`, none at all without one, whoever holds the claim slot. */
+  delivered?: true;
+}
+
+/** `main_wake_owed`: `delivered` is the id main received, so a later rewrite under a new id is owed again. */
+interface MainWake {
+  id?: string;
+  delivered?: string;
+  allowAgent?: boolean;
+  message?: string;
+  baseMessage?: string;
+  questions?: unknown[];
+  /** The text that says a dispatcher ignored wake `wake`; it goes once that cause does. */
+  gaveUp?: { wake: string; text: string };
+}
+
+/**
+ * `text` added to the main wake under a new id: a delivered one stays in the context, so waiting for the slot to empty
+ * could tell main nothing at all. An earlier message survives only while undelivered and meant for a linked agent too.
+ */
+function withMainMessage(saved: MainWake | undefined, wake: string, text: string): MainWake {
+  const owed = saved?.allowAgent === true && saved.delivered !== saved.id ? saved : undefined;
+  const base = owed?.baseMessage ?? (owed?.questions ? undefined : owed?.message);
+  return {
+    ...owed,
+    id: randomUUID(),
+    allowAgent: true,
+    gaveUp: { wake, text },
+    baseMessage: [base, text].filter(Boolean).join("\n\n"),
+    message: [owed?.message, text].filter(Boolean).join("\n\n"),
+  };
+}
+
+/** The main wake without its give-up text, under its own id; undefined when nothing else is in it. */
+function withoutGiveUp(owed: MainWake): MainWake | undefined {
+  const { gaveUp, ...rest } = owed;
+  const strip = (s: string | undefined) =>
+    s
+      ?.split("\n\n")
+      .filter(part => part !== gaveUp?.text)
+      .join("\n\n") || undefined;
+  const message = strip(rest.message);
+  return message ? { ...rest, message, baseMessage: strip(rest.baseMessage) } : undefined;
+}
+
+/** A wake's cause the engine can tell is still there: a parent answer held, or admitted lines at `dispatch`. */
+function wakeCauseStands(storage: Storage, session: SessionState): boolean {
+  if (session.stack[session.active_frame]?.current_state === "dispatch") return true;
+  return activeSubtree(storage, session.session_id)
+    .slice(1)
+    .some(id => {
+      const answer = storage.read(id)?.context.parent_answer;
+      return typeof answer === "string" && answer.trim() !== "";
+    });
+}
+
 async function ownerWake(
   storage: Storage,
   action: WakeAction,
@@ -222,9 +289,7 @@ async function ownerWake(
     if (!current?.stack.length || current.claude_session_id !== owner || current.suspended_at)
       return null;
     const context = { ...current.context };
-    const main = context[MAIN_WAKE_OWED_KEY] as
-      | { id?: string; allowAgent?: boolean; message?: string; questions?: unknown[] }
-      | undefined;
+    const main = context[MAIN_WAKE_OWED_KEY] as MainWake | undefined;
     const owed = context[WAKE_OWED_KEY];
     const agentWake = typeof owed === "string" ? owed : "";
     const dispatcher = dispatcherHandoffOf(current);
@@ -234,7 +299,22 @@ async function ownerWake(
     const direct = agentWake && agent && key === directKey;
     const handoffKey = `agent-main:${agentWake}`;
     const handoff = agentWake && agent && key === handoffKey;
-    const mainWake = main?.id && (!agent || main.allowAgent === true) && key === `main:${main.id}`;
+    const mainWake =
+      main?.id &&
+      main.delivered !== main.id &&
+      (!agent || main.allowAgent === true) &&
+      key === `main:${main.id}`;
+    if (mainWake && main.gaveUp && (action === "claim" || action === "prepare")) {
+      if (main.gaveUp.wake !== agentWake || !wakeCauseStands(storage, current)) {
+        const rest = withoutGiveUp(main);
+        if (rest) context[MAIN_WAKE_OWED_KEY] = rest;
+        else delete context[MAIN_WAKE_OWED_KEY];
+        return { ...current, context };
+      }
+    }
+    // Recorded on the message itself: another wake may hold the claim slot by now, and take it again later.
+    if (mainWake && action === "confirm")
+      context[MAIN_WAKE_OWED_KEY] = { ...main, delivered: main.id };
     const limit = context[CLAUDE_LIMIT_WAKE_KEY] as ClaudeLimitWake | undefined;
     if (limit && limit.dispatcher === dispatcher?.agent_id) {
       const limitKey = `limit:${limit.dueAt}`;
@@ -262,8 +342,29 @@ async function ownerWake(
     }
     if (!direct && !handoff && !mainWake) return null;
     let saved = context[OWNER_WAKE_CLAIM_KEY];
-    const claim = saved && typeof saved === "object" ? (saved as WakeClaim) : undefined;
     const verifiedKey = `agent-moved:${agentWake}`;
+    const sent = context[WAKE_RETRY_KEY] as WakeRetry | undefined;
+    const retry = sent?.wake === agentWake ? sent : undefined;
+    if ((direct || handoff) && action === "claim" && retry?.delivered) {
+      if (retry.due === undefined || Date.now() < retry.due) return null;
+      const spent: WakeRetry = { wake: agentWake, tries: retry.tries, delivered: true };
+      if (!wakeCauseStands(storage, current)) {
+        context[WAKE_RETRY_KEY] = spent;
+        return { ...current, context };
+      }
+      if (retry.tries >= WAKE_DELIVERIES) {
+        context[WAKE_RETRY_KEY] = spent;
+        const text = `The dispatcher agent ${agent} was woken ${retry.tries} times and session ${id} still holds a parent answer it has not relayed or admitted lines it has not started. Send exactly: SendMessage({ to: "${agent}", message: "dispatch" }). If that changes nothing, spawn a replacement from status({ session_id: "${id}", key: "dispatcher_call" }).`;
+        context[MAIN_WAKE_OWED_KEY] = withMainMessage(main, agentWake, text);
+        return { ...current, context };
+      }
+      context[WAKE_RETRY_KEY] = { wake: agentWake, tries: retry.tries + 1 };
+      if (saved === handoffKey || saved === verifiedKey) {
+        delete context[OWNER_WAKE_CLAIM_KEY];
+        saved = undefined;
+      }
+    }
+    const claim = saved && typeof saved === "object" ? (saved as WakeClaim) : undefined;
     if ((direct || handoff) && saved === verifiedKey) return null;
     if (direct && saved === handoffKey) return null;
     if (direct && action === "claim" && claim?.key === handoffKey) {
@@ -283,6 +384,7 @@ async function ownerWake(
               (h.via !== undefined || (h.event === "context_set" && h.actor === agent)),
           )
       ) {
+        if (retry) context[WAKE_RETRY_KEY] = { ...retry, delivered: true };
         return { ...current, context: { ...context, [OWNER_WAKE_CLAIM_KEY]: verifiedKey } };
       }
       if (direct && Date.now() >= attempt.deadline) {
@@ -301,7 +403,23 @@ async function ownerWake(
         ? context.claude_code_pid
         : undefined,
     );
-    if (!change) return null;
+    if (!change) {
+      // A confirm of the sent message stands when another wake's claim took the slot meanwhile.
+      // `saved` is another wake's claim object, or the key string its confirm left.
+      const overtaken = saved !== undefined && (claim?.key ?? saved) !== key;
+      if (!mainWake || action !== "confirm" || !overtaken) return null;
+      reply = "ok";
+      return { ...current, context };
+    }
+    if ((direct || handoff) && action === "prepare") {
+      context[WAKE_RETRY_KEY] = {
+        wake: agentWake,
+        tries: retry?.tries ?? 1,
+        due: Date.now() + WAKE_REDELIVERY_MS,
+      };
+    }
+    if (handoff && action === "confirm" && retry)
+      context[WAKE_RETRY_KEY] = { ...retry, delivered: true };
     reply =
       action === "prepare" && main?.questions && key === `main:${main.id}`
         ? `${change.reply}\n${main.message ?? ""}`

@@ -482,9 +482,10 @@ An MCP queue write or human-wait answer that opens admission runs or queues a pi
 - At `collect`, the engine takes the dispatcher's `slot_free`. The picker admits lines under the queue lock and records `wake_owed` when it reaches `dispatch`.
   - A linked dispatcher at `collect` uses `refill: pick` if it has no `slot_free`.
   - The `Last pick:` block of `status` at `collect` is headed `(computed <time> under batch_size N)`. After the header's `batch_size` or `reserve_slots` changed, it adds `stale: header changed since` and the window now: its counts are the old window's, so refill for a current pick.
-  - At `dispatch` or `pick`, the engine records `slot_owed`. The next pick runs when the dispatcher returns to `collect` with no parent answer held.
+  - At `dispatch` or `pick`, the engine records `slot_owed`. The next pick runs when the dispatcher returns to `collect`, held parent answers or not.
 - The module scans for wakes on sessions with its conversation ID before reading the pane's dashboard and queue data. It claims the record and uses `$.session.send` to deliver `dispatch`. A window raise through the pane no longer sends `lines added` at `collect`: the engine takes the pick itself (below).
   - A queued send stays unconfirmed until the workflow session shows progress. After 30 seconds without progress, the next refresh asks main to resume the linked agent with `SendMessage`.
+  - A delivered wake whose cause still stands (a held parent answer, or a session at `dispatch`) is sent again 5 minutes later, 3 sends in all (`context.owner_wake_retry`). Then that wake is sent no more, and main is asked once (the message is dropped if the cause clears first) to run `SendMessage({ to: "<agent>", message: "dispatch" })`, or to replace the agent.
   - A refused send remains owed. A refusal that says the agent "was not resumed", or an agent that is ended or gone from the host's list, makes the module ask main to resume it.
   - A refusal that says the work stays stopped until the user asks gets no main handoff, since main cannot resume it either. The pane shows a line naming the agent and logs it once.
   - Any other refusal of a listed live agent is retried on refresh and logged once.
@@ -1514,7 +1515,9 @@ dispatcher:
 - A `transition` or `status` reply carries `UNANSWERED: task=<ID> session=<P> driver=<id> asked=<time> (<n> ago): <question>` for each driver question (`ask_parent`) in the session's sub-tree that no move has answered for over 10 minutes: the dispatcher's next pass shows an answer that never reached its driver, with no polling.
 - A nonempty task `ask_parent` queues a main-conversation wake with the question and task session, even if a dispatcher is linked. A link does not establish that its agent is still running. Repeated writes while a wake is pending share its ID; the pane delivers it using a recoverable claim.
 - A parent's answer to a `NEEDS-PARENT` is `context_set({session_id: <session=>, key: "parent_answer", value: "<route or decision>"})` on the task session; the owning conversation's workflow module wakes the linked dispatcher at `collect` or `dispatch`.
-  - `collect` renders each held answer as `PARENT-ANSWER: task=<ID> session=<P> driver=<id>: <text>` (`{{parent_answers}}`) and refuses `slot_free` and `stalled` (`unrelayed`) while one stands.
+  - `collect` renders each held answer as `PARENT-ANSWER: task=<ID> session=<P> driver=<id>: <text>` (`{{parent_answers}}`) and refuses the dispatcher's `slot_free` and `stalled` (`unrelayed`) while one stands.
+  - The engine's own pick is not refused: it admits no running line, and the answer stays held on its task session.
+  - A dispatcher agent's turn cannot end while an answer is unrelayed, or at `dispatch` while an admitted line has no task session or driver. The `SubagentStop` hook names the missing calls, once per stop.
   - The question is no longer repeated as `UNANSWERED`.
   - The route `retry` is held and relayed like any other. It interrupts instead only on a task at a Codex limit wait. A state with no `retry` transition refuses it and names its routes.
 - A driver that got the answer writes `context_set({session_id: <P>, key: "parent_answer_ack", value: "<first words of the answer>"})` first, before it relays the answer to the worker and before it clears `ask_parent`.
@@ -1546,7 +1549,7 @@ dispatcher:
 - `collect`: on a driver's `REPORT` line (a curator or research task that ended with nothing to route) the engine has recorded the line for the main conversation as a notice (the driver's `report_line`); no `CLOSED` message of the parent is awaited.
 - The engine drops a task session that ended completed from `tasks` at its end (a failed end keeps its entry and slot).
   - The dispatcher standing at `collect`, the engine takes `slot_free` for it: the pick runs at once. If the pick reaches `dispatch`, the engine records `wake_owed` so the dispatcher is woken.
-  - At `dispatch`, or while a task holds an unrelayed `parent_answer`, the engine records the slot as owed (`slot_owed`) and runs the pick when the dispatcher next enters `collect` or the last answer is cleared.
+  - At `dispatch`, the engine records the slot as owed (`slot_owed`) and runs the pick when the dispatcher next enters `collect`. Another task's unrelayed `parent_answer` does not delay it.
 - The agent so reads `tasks` first and calls its own `slot_free` only for a task still listed.
 - `collect`: on a driver's `LANDED` or `CLOSED` line it first reads `tasks`: a task still listed gets `slot_free` with `tasks` in the `set`, a task the engine already freed (it ended completed) gets no `slot_free`. The engine holds the lines for the next LESSONS record and records it at once for a `stopped` task, with its reason and repo state.
 - `paused`: the engine takes `retry` itself and wakes the dispatcher with `dispatch`. On main's message `retry` (the `queue_header` answer names it when the engine could not) the dispatcher takes `retry` with no `set`; every other message at a state it does not drive stays main's `continue`.
@@ -1656,7 +1659,7 @@ The dispatcher agent's work is mechanical, so with `WF_DISPATCHER=module` no dis
 **What runs where**
 
 - The engine links the module, as the pseudo agent id `workflow-module`, when the session leaves the `after` state (bundled: `plan_queue`). `start` and that `transition` answer with a `DISPATCH MODULE` block in place of the DRIVER block: main spawns nothing. A session that left `after` before the switch is linked by one `link_agent({session_id: D, agent_id: "workflow-module", role: "driver"})`; the engine refuses that id unless `WF_DISPATCHER=module`.
-- The engine says what is due as data: `status({session_id: D, key: "module_dispatch"})` is a JSON plan (the lines the last pick admitted, the task sessions with their drivers, the ones whose slot is free, the drivers to spawn, the parent answers to relay, the wakes owed).
+- The engine says what is due as data: `status({session_id: D, key: "module_dispatch"})` is a JSON plan (the lines the last pick admitted, the task sessions with their drivers, the ones whose slot is free, the drivers to spawn, the parent answers to relay, the wakes owed). On a session a dispatcher agent drives, the key is refused: the agent reads `status` with no key.
 - The module runs a pass on each refresh of the pane (every 15 s, and when a driver reports) through the same workflow tools an agent would call (`$.mcp.call`), plus the host's agent spawn and message:
   - at `dispatch`: `start` of each admitted line with `actor: "workflow-module"`, then the task's driver spawned from its own `driver:` block (`SPAWNER_DISPATCHER=workflow-module` appended) and linked, then `dispatched` with `tasks`;
   - at `collect`: `slot_free` with the rest of `tasks` once a task session has ended or stands at an unanswered human wait (the slot comes from the engine's state, not from a driver's line), `refill` for a raised window, `stalled` when nothing runs and the last pick admitted nothing;

@@ -90,7 +90,7 @@ describe("a research close under a dispatcher", () => {
     expect(picksAfter).toBe(picksBefore + 1);
   });
 
-  it("runs the owed pick once the last held parent answer is cleared", async () => {
+  it("takes the pick while another task's parent answer is held, keeping the answer", async () => {
     const { storage, call, sid } = setup();
     const d = sid(await call("start", { workflow: "disp", reply: "id" }));
     const start = async (task: string): Promise<string> =>
@@ -115,13 +115,10 @@ describe("a research close under a dispatcher", () => {
 
     await call("transition", { session_id: a, transition: "done" });
 
-    // the pick is refused while the answer stands: the dispatcher stays at collect, the slot is owed
+    // the freed slot is filled though B's answer is unrelayed: nothing of the pick touches B
     expect(storage.read(d)!.context.tasks).toBe(`RESEARCH-B=${b}`);
-    expect(picks()).toBe(picksBefore);
-    expect(storage.read(d)!.stack[0].current_state).toBe("collect");
-
-    await call("context_set", { session_id: b, key: "parent_answer", value: "" });
     expect(picks()).toBe(picksBefore + 1);
+    expect(storage.read(b)!.context.parent_answer).toBe("route done");
   });
 
   it("runs the owed pick when the dispatcher re-enters collect from dispatch", async () => {
