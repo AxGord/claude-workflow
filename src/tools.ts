@@ -1784,7 +1784,7 @@ export function registerTools(
         "fills the window (batch_size minus the running tasks) in `priority:` order (urgent, high, normal, low; file order within one) with pending tasks whose `after:` ids are all done, " +
         "that are not `parked`, and whose `touches:` / `owner:` overlap no running or just-admitted task (`touches:` within " +
         "one repo only, where no `touches:` = overlaps every task; `exclusive: true` = overlaps every task of its own repo (another repo is unaffected), and while it waits only for running lines of its repo, no later line of that repo is admitted (`held for exclusive <ID>`; header `exclusive_hold: no` turns that off); `breaking: true` = admitted only into an empty window, nothing else admitted while it runs; " +
-        "header `overlap: files` = only file entries conflict, a directory or glob is a hint; two entries naming sections of one Markdown file (`docs/a.md § Heading`) conflict only when one section is or holds the other, a heading not found being the whole file; two entries naming records of one JSON file that the repo merges with a `record_merge:` driver (`apq.json § a.b`, `arms.json § arms[name=X]`) conflict only when one record is or holds the other, a bare entry being the whole file; files a running or awaiting line's worktree branch changed outside its `touches:` (a Markdown file by the sections changed, a record-merged JSON file by the records changed) count as that line's own, are recorded in `outside_touches:` with a note and printed as `warning: <ID> edits outside touches: …`; a worktree git is at work in — merge, rebase, unfinished checkout — is not measured, its record stands and a warning says so); sets each admitted task running under the queue's lock, so two calls never admit one task. `backlog` tasks are never admitted. Returns id, " +
+        "header `overlap: files` = only file entries conflict, a directory or glob is a hint; two entries naming sections of one Markdown file (`docs/a.md § Heading`) conflict only when one section is or holds the other, a heading not found being the whole file; two entries naming records of one JSON file that the repo merges with a `record_merge:` driver (`apq.json § a.b`, `arms.json § arms[name=X]`) conflict only when one record is or holds the other, a bare entry being the whole file; files a running or awaiting line's worktree branch changed outside its `touches:` (a Markdown file by the sections changed, a record-merged JSON file by the records changed) count as that line's own, are recorded in `outside_touches:` with a note and printed as `warning: <ID> edits outside touches: …`; under header `layout_check:` a file changed in layout only does not count, and a failure of that command is a warning that keeps the file claimed;a worktree git is at work in — merge, rebase, unfinished checkout — is not measured, its record stands and a warning says so); sets each admitted task running under the queue's lock, so two calls never admit one task. `backlog` tasks are never admitted. Returns id, " +
         "model, effort, repo (absolute), workflow (the line's, else the header's, else `research-task` for a research line whose repo or queue project has it), difficulty (1..10, when set: " +
         "the task workflow's model_table maps it to model/effort), kind (bug|feature|research; feature when the task has none), sweep (when set: the line's command, data for the project's workflow, no pick rule reads it), executor (when the line or the header names one: `codex` = the task's context `executor`, which runs its model_table Codex rows, else the engine's default Codex rows, as Codex) and text per admitted task. `batch_size: 0` pauses ordinary lines; answered waits and urgent lines may use reserve slots. Both window and reserve at 0 pause all admission. With nothing running, a queue whose lines only window 0 keeps out is paused (not done), whatever the reserve.An answered wait names its linked driver to SendMessage first; only a failed SendMessage warrants a fresh driver. " +
         "With the header's `reserve_slots: N` an answered human wait or an `urgent` pending line is also admitted into up to N slots above a full window (marked `reserve`); every other line waits. " +
@@ -2065,7 +2065,7 @@ export function registerTools(
         'And/or the run\'s own keys, each `null` removes: `base: ["<absolute repo path>=<sha>"]` (one entry per repo the tasks touch), `review_base: ["<absolute repo path>=<sha>"]` (the diff baseline of the cross-check per repo: its next visit reviews only the delta from it; one entry per repo in ONE call: a set replaces the whole list), `land_test: <command run after each merge>`, ' +
         "`record_file: <file a landed task appends a record line to>`, `land_branch: <branch>`, `overlap: paths|files`, " +
         "`land_mode: linear|merge` (how bundled `batch-task` lands: linear, the default, = one fast-forwarded commit with a `Slice: <ID>` trailer; merge = `git merge --no-ff`), " +
-        "`merge_driver: <name>=<command>` (the git merge driver its rebase runs), `record_merge: [<name>]` (the `.gitattributes` merge=<name> drivers that merge JSON record by record: the pick then lets two lines edit different records of one such file), `sync_build: <command run in the task's worktree after its branch is rebased>`, `executor: claude|codex` (the executor of a line without its own: codex runs the task workflow's model_table Codex rows, else the engine's default ones, as Codex). " +
+        "`merge_driver: <name>=<command>` (the git merge driver its rebase runs), `record_merge: [<name>]` (the `.gitattributes` merge=<name> drivers that merge JSON record by record: the pick then lets two lines edit different records of one such file), `layout_check: <driver>[,<driver>]=<command>` (the command that says which files a branch changed in layout only; a file those drivers merge and no `touches:` entry names is then not claimed outside `touches:`), `sync_build:<command run in the task's worktree after its branch is rebased>`, `executor: claude|codex` (the executor of a line without its own: codex runs the task workflow's model_table Codex rows, else the engine's default ones, as Codex). " +
         "And/or `reserve_slots: N` (a whole number ≥ 0, `0` or `null` = none: up to N lines run above the window, admitted only for an answered human wait or an `urgent` pending line; they remain available when `batch_size: 0`). " +
         "And/or the limits, each a whole number of minutes ≥ 1, `null` removes: `stale_task_after` (a task session stale that long is raised to the parent; default 60), " +
         "`starved_after` (an `urgent` or `high` line skipped for overlap that long raises `STARVED`; default 60), " +
@@ -2167,6 +2167,14 @@ export function registerTools(
             .optional()
             .describe(
               "Drivers (`merge=<name>` in `.gitattributes`) that merge a JSON file record by record; null removes the key",
+            ),
+          layout_check: z
+            .string()
+            .min(1)
+            .nullable()
+            .optional()
+            .describe(
+              "`<driver>[,<driver>]=<command>`: the merge=<name> drivers that merge by structure, and the command that says which changed files of a worktree are layout only, so the pick claims none of them (docs/queue.md); null removes the key",
             ),
           sync_build: z
             .string()
@@ -2298,6 +2306,7 @@ const HEADER_KEY_ARGS = [
   "land_mode",
   "merge_driver",
   "record_merge",
+  "layout_check",
   "sync_build",
   "executor",
   ...MINUTE_HEADER_KEYS,

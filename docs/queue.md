@@ -29,6 +29,7 @@ land_mode: linear             # optional: linear (default: one fast-forwarded co
 merge_driver: mine=node bin/merge.js %O %A %B   # optional: the git merge driver batch-task's rebase runs
 sync_build: npm run build     # optional: run in the task's worktree after its branch is rebased
 record_merge: [mine]           # optional: merge drivers that merge JSON record by record (§ Records of a JSON file)
+layout_check: mine=node bin/changed.js   # optional: which changed files are layout only (§ Files changed in layout only)
 stale_task_after: 90          # optional limits, whole minutes: a stale task, a starved line, a silent agent
 starved_after: 90             # (also agent_ping_after / agent_parent_after)
 record_file: records.md
@@ -161,6 +162,31 @@ A branch's changes outside `touches:` are claimed by record too:
 - An array whose elements cannot all be named apart, or whose named elements changed places, is one record.
 - The whole file is recorded when either side does not parse, the file is new or deleted, or the document itself changed kind.
 
+**Files changed in layout only**
+
+A formatter change can touch half a tree with line breaks alone, and each such file then counts as the running line's own. A project whose merge driver reads a layout-only difference as none names the command that finds those files:
+
+```yaml
+layout_check: mine=node /abs/path/changed.js   # <driver>[,<driver>]=<command>
+```
+
+The driver names are `merge=<name>` values of `.gitattributes`. Only drivers that merge by structure belong there: a line merge conflicts on a reflowed file. The land must run them.
+
+The command is run by `sh` with the line's worktree as its directory:
+
+```
+<command> <base sha> <file>…
+```
+
+For each file it compares the base commit's version with the worktree's and prints one line: `M <path>  <class>`, with two or more spaces before the class. Only the class `layout` releases a file. Indented and other lines are ignored. It exits 0.
+
+- Asked about: a file changed outside `touches:`, present on both sides, whose `merge` attribute is a named driver. A declared, new or deleted file stays claimed.
+- A command that fails, prints nothing readable or skips a file releases nothing for it. The pick warns `layout_check of <ID> <why>: still claimed: <files>`.
+- One run has 60 s. After a time-out the pick does not run the command again.
+- An answer is kept per command, path and the two file contents, in `<state dir>/layout-cache/`. A later change of the file is asked anew. A failure is not kept.
+- The command runs outside the queue lock. Very many files are asked about in several runs.
+- `--explain` lists the released files as `<ID>: layout only, not claimed: <files>`. Without the key every file is claimed.
+
 **Keep the file out of git**
 
 Keep the queue file untracked and ignored (e.g. `.claude/batch/` in `.gitignore`): a tracked queue is dirtied by the first pick, and `batch-task`'s land refuses a dirty tree (exit 3).
@@ -174,7 +200,7 @@ The plugin's PreToolUse hook (`hooks/queue-write-gate.mjs`) denies an agent's `W
 - A queue file is a `.yaml` / `.yml` file directly in a `.claude/batch/` directory (the queue, a named queue, `<queue>.archive.yaml`), or any other existing `.yaml` / `.yml` file with a top-level `batch_size:` and `tasks:` (a queue of another repo, named by a full path).
 - Bash: a redirect onto it, `cp` / `mv` / `rm` / `touch` / `tee` / `sed -i`, `sh -c` bodies and heredocs fed to a shell. A read (`cat`, `grep`, `wf-queue <file> --header …`) passes, so do the MCP tools and `wf-queue`: they are no Edit or Write call and carry the file only as an argument.
 - A speed bump, not a sandbox. An interpreter's inline code (`node -e`, `python -c`) is not examined, because a script that reads the queue is as common as one that writes it; a path built at run time is not seen.
-- The header keys a flow needs (`base`, `review_base`, `land_test`, `record_file`, `land_branch`, `land_mode`, `merge_driver`, `record_merge`, `sync_build`, `overlap`, and the limits `stale_task_after`, `starved_after`, `agent_ping_after`, `agent_parent_after`) are set through `queue_header` / `wf-queue --header-set`; the bundled `batch` and `entry` flows do so, and a pin refuses a bundled template that tells an agent to edit a queue by hand.
+- The header keys a flow needs (`base`, `review_base`, `land_test`, `record_file`, `land_branch`, `land_mode`, `merge_driver`, `record_merge`, `layout_check`, `sync_build`, `overlap`, and the limits `stale_task_after`, `starved_after`, `agent_ping_after`, `agent_parent_after`) are set through `queue_header` / `wf-queue --header-set`; the bundled `batch` and `entry` flows do so, and a pin refuses a bundled template that tells an agent to edit a queue by hand.
 - A queue file the tools cannot read is repaired by the user in a terminal.
 - The hook needs a Claude Code restart.
 
@@ -370,6 +396,7 @@ A pick fills the window (`batch_size` minus the running tasks) in `priority:` or
     - changed means committed since the merge base with the repo's HEAD, uncommitted, or untracked and not ignored; each pick reads it;
     - a Markdown file counts by the sections its changed lines fall in, not whole (§ Sections of a Markdown file);
     - a JSON file the repo merges by record counts by the records changed (§ Records of a JSON file);
+    - under header `layout_check:`, a file changed in layout only does not count (§ Files changed in layout only);
     - the tree is the linked worktree the line's session names (`wt` / `worktree`), else `<repo>/../.wt/<repo-name>/<ID>`; a line working in the main checkout is not read;
     - `touches:` is never narrowed or rewritten and the running line is never stopped; `merge=union` files stay out;
     - the engine records the files in `outside_touches:` (refused as input) and notes `edits outside touches: <files>` once per file;
@@ -444,8 +471,8 @@ Each admitted task is set `running` under the queue's lock (`<file>.lock`, an at
 - A `touches:` entry that `queue_add`, `queue_add_batch` or `queue_edit` writes must name a path: a `/` or `.` in it, a file or directory of that name in the line's repo, or a `(new)` mark. An edit judges only the entries it adds.
 - `queue_header` sets header keys under the lock. It takes `queue`, `file`, `batch_size`, `reason`, `until`,
   `archive_after_days`, `lessons_every`, `reserve_slots`, `exclusive_hold`, `overlap`, `base`, `review_base`,
-  `land_test`, `record_file`, `land_branch`, `land_mode`, `merge_driver`, `record_merge`, `sync_build`, `executor`,
-  `stale_task_after`, `starved_after`, `agent_ping_after` and `agent_parent_after` (all optional):
+  `land_test`, `record_file`, `land_branch`, `land_mode`, `merge_driver`, `record_merge`, `layout_check`,
+  `sync_build`, `executor`, `stale_task_after`, `starved_after`, `agent_ping_after` and `agent_parent_after` (all optional):
   - the window: `batch_size: N` with `reason:` (`0` pauses ordinary lines; the two go together);
   - with `until: "<TASK-ID> done"` the window is temporary:
     - the header keeps the window and reason it replaced as `window_until:`;
@@ -460,7 +487,7 @@ Each admitted task is set `running` under the queue's lock (`<file>.lock`, an at
     - `stale_task_after` (default 60): a task session stale that long is raised to the parent;
     - `starved_after` (default 60): an `urgent` or `high` line skipped for overlap that long raises `STARVED`;
     - `agent_ping_after` (absent = no watch unless a state sets `ping_after`) and `agent_parent_after` (default 10): [A silent agent](/action-states#a-silent-agent-—-ping-first-then-the-parent);
-  - and/or the run's own keys, each `null` removes: `base: ["<abs repo>=<sha>"]`, `review_base: ["<abs repo>=<sha>"]`, `land_test: <command>`, `record_file: <file>`, `land_branch: <branch>`, `land_mode: linear|merge`, `merge_driver: <name>=<command>`, `record_merge: ["<name>"]`, `sync_build: <command>`, `overlap: paths|files`. A bad value (a relative `base` or `review_base` path, a multi-line command, a `merge_driver` with no `<name>=`) is refused with nothing written. With the hand edit refused, this is how a flow sets them.
+  - and/or the run's own keys, each `null` removes: `base: ["<abs repo>=<sha>"]`, `review_base: ["<abs repo>=<sha>"]`, `land_test: <command>`, `record_file: <file>`, `land_branch: <branch>`, `land_mode: linear|merge`, `merge_driver: <name>=<command>`, `record_merge: ["<name>"]`, `layout_check: <driver>[,<driver>]=<command>`, `sync_build: <command>`, `overlap: paths|files`. A bad value (a relative `base` or `review_base` path, a multi-line command, a `merge_driver` with no `<name>=`) is refused with nothing written. With the hand edit refused, this is how a flow sets them.
     - `review_base` has the shape of `base`: the sha the cross-check reviewed up to, so its next visit diffs only the refill's delta.
     - A set replaces the whole list: give one entry per repo in ONE call.
   - A window that GROWS (`wf-queue --batch-size` too) nudges what the engine does not move itself: a dispatcher at `collect` moves only on a land's `slot_free` or main's `refill`.
@@ -552,7 +579,7 @@ An MCP queue write or human-wait answer that opens admission runs or queues a pi
     A wake recorded without a conversation ID still prints a start instruction for the CLI caller when applicable.
   - `--header-set KEY=VALUE [--reason T]` sets `archive_after_days`, `lessons_every`, `reserve_slots`,
     `exclusive_hold`, `overlap`, `base`, `review_base`, `land_test`, `record_file`, `land_branch`, `land_mode`,
-    `merge_driver`, `record_merge`, `sync_build`, `executor`, `stale_task_after`, `starved_after`, `agent_ping_after`
+    `merge_driver`, `record_merge`, `layout_check`, `sync_build`, `executor`, `stale_task_after`, `starved_after`, `agent_ping_after`
     or `agent_parent_after`. `key=` removes the key; another key is refused. The reason is echoed, not written.
   - `--archive --older-than <days> [--include-unended] [--dry-run]`;
   - `--restore <ID>` (an archived line back into the queue);

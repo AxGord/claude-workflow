@@ -32,7 +32,7 @@
 // nothing. A shared FILE entry the task's repo merges with `merge=union` (`git check-attr merge`, read once per pick per repo) never conflicts. A pick also counts as a running or
 // awaiting line's claim what its worktree's branch changed outside `touches:` (`measureOutside`, recorded in `outside_touches:`;
 // for a Markdown file, the sections its changed lines fall in; for a record-merged JSON file, the records changed; a worktree git is at work in,
-// or stopped half-way in, is not measured). A bad `overlap:` refuses the pick only; marks and edits still work. `workflow:` names the
+// or stopped half-way in, is not measured; under the header's `layout_check:` a file changed in layout only is not claimed).A bad `overlap:` refuses the pick only; marks and edits still work. `workflow:` names the
 // task's own workflow, else the header's, else a research default or the dispatcher's default; `difficulty:` (1..10) is what a
 // task workflow's `model_table` maps to model/effort; `kind:` (`bug|feature|research`, absent = feature) is the
 // task's type, reported by the pick; `executor: codex` (the line's, else the header's) runs its table's Codex rows (else the engine's default Codex rows) as Codex. `backlog` tasks are never picked. A write that leaves a pending
@@ -73,6 +73,12 @@ import {
   subjectOfRecord,
   wordViolations,
 } from "./queue-hygiene.js";
+import {
+  LAYOUT_CHECK_SHAPE,
+  LayoutAsker,
+  type LayoutSubject,
+  parseLayoutCheck,
+} from "./queue-layout.js";
 import { waitTail } from "./queue-wait.js";
 import { formatSeconds } from "./stale.js";
 import {
@@ -407,6 +413,10 @@ export interface PickResult {
   readonly probeStalls?: readonly string[];
   /** Claim-holding lines whose branch changed files outside their `touches:`, which the overlap check counts as theirs. */
   readonly outsideTouches?: readonly { readonly id: string; readonly files: readonly string[] }[];
+  /** Files of those branches not claimed: the header's `layout_check:` command calls their change layout only. */
+  readonly layoutOnly?: readonly { readonly id: string; readonly files: readonly string[] }[];
+  /** Why the `layout_check:` command answered nothing about files that therefore stay claimed. */
+  readonly layoutFailures?: readonly LayoutFailure[];
   /** Lines whose branch changes git did not answer in time this pick: what was recorded before stands. */
   readonly outsideStalls?: readonly { readonly id: string; readonly tree: string }[];
   /** Lines not measured this pick because git was at work in their worktree (`why` says what showed it): what was recorded before stands. */
@@ -415,6 +425,13 @@ export interface PickResult {
     readonly tree: string;
     readonly why: string;
   }[];
+}
+
+/** One reason the `layout_check:` command released nothing; no `id` = the header key itself is unreadable. */
+export interface LayoutFailure {
+  readonly id?: string;
+  readonly why: string;
+  readonly files: readonly string[];
 }
 
 /** `unknown key priority on X: ignored by this server` — one line per task with unknown keys. */
@@ -1344,6 +1361,8 @@ interface OutsideTouches {
   readonly files: ReadonlyMap<string, readonly string[]>;
   readonly stalled: readonly { readonly id: string; readonly tree: string }[];
   readonly busy: readonly { readonly id: string; readonly tree: string; readonly why: string }[];
+  readonly layoutOnly: readonly { readonly id: string; readonly files: readonly string[] }[];
+  readonly layoutFailures: readonly LayoutFailure[];
 }
 
 /**
@@ -1482,19 +1501,75 @@ function sectioned(
   return out;
 }
 
+/** The regular files of `files` as `base` holds them, with their blobs; null when git did not answer. */
+function baseBlobs(
+  tree: string,
+  base: string,
+  files: readonly string[],
+): { subjects: LayoutSubject[] | null; timedOut: boolean } {
+  const subjects: LayoutSubject[] = [];
+  // in slices: one command line holds only so many names
+  for (let i = 0; i < files.length; i += 100) {
+    const r = gitRead(tree, ["ls-tree", "-z", base, "--", ...files.slice(i, i + 100)]);
+    if (r.out === null) return { subjects: null, timedOut: r.timedOut };
+    for (const entry of r.out) {
+      const m = /^100\d+ blob ([0-9a-f]+)\t([\s\S]+)$/.exec(entry);
+      if (m?.[1] !== undefined && m[2] !== undefined) subjects.push({ baseBlob: m[1], file: m[2] });
+    }
+  }
+  return { subjects, timedOut: false };
+}
+
+/** What one tree's `layout_check:` released, and why it answered nothing about the rest. */
+interface LayoutFound {
+  readonly released: ReadonlySet<string>;
+  readonly failures: readonly { readonly why: string; readonly files: readonly string[] }[];
+}
+
+/**
+ * Which of the `outside` files of `tree` the header's `layout_check:` calls changed in layout only. Asked only about
+ * a file a structural merge driver of the key merges (a plain line merge would conflict on it), that no `touches:`
+ * entry of the line names. null when git did not answer.
+ */
+async function layoutReleased(
+  asker: LayoutAsker,
+  tree: string,
+  head: string,
+  outside: readonly string[],
+  declared: readonly Touch[],
+  attrs: ReadonlyMap<string, string>,
+): Promise<{ found: LayoutFound | null; timedOut: boolean }> {
+  const none = { found: { released: new Set<string>(), failures: [] }, timedOut: false };
+  const asked = outside.filter(
+    f =>
+      asker.check.drivers.has(attrs.get(f) ?? "") &&
+      !declared.some(t => f === t.path || f.startsWith(`${t.path}/`)),
+  );
+  if (asked.length === 0) return none;
+  const merge = gitRead(tree, ["merge-base", head, "HEAD"]);
+  const base = merge.out?.join("").trim();
+  if (base === undefined) return merge.timedOut ? { found: null, timedOut: true } : none;
+  const blobs = baseBlobs(tree, base, asked);
+  if (blobs.subjects === null) return blobs.timedOut ? { found: null, timedOut: true } : none;
+  const answer = await asker.ask(tree, base, blobs.subjects);
+  return { found: { released: answer.released, failures: answer.failed }, timedOut: false };
+}
+
 /**
  * The `outside_touches:` entries of one line's `tree`: the files changed since its merge base with `head`
  * (committed, uncommitted, untracked and not ignored) that no `touches:` entry names or covers, less the
- * `merge=union` ones; of a Markdown file, the changed sections (`outsideSections`), of a record-merged JSON file,
- * the changed records (`outsideRecords`). `entries` is null when git did not answer.
+ * `merge=union` ones and those `asker` calls layout only; of a Markdown file, the changed sections
+ * (`outsideSections`), of a record-merged JSON file, the changed records (`outsideRecords`). `entries` is null when
+ * git did not answer.
  */
-function treeOutside(
+async function treeOutside(
   queue: Queue,
   repo: string,
   tree: string,
   head: string,
   declared: readonly Touch[],
-): { entries: string[] | null; timedOut: boolean } {
+  asker: LayoutAsker | undefined,
+): Promise<{ entries: string[] | null; timedOut: boolean; layout?: LayoutFound }> {
   const names = ["--name-only", "--no-renames", "-z"];
   const since = gitRead(tree, ["diff", "--merge-base", head, ...names]);
   // a tracked file the tree holds as `head` does is not the branch's change: a merge that has written main's
@@ -1519,18 +1594,36 @@ function treeOutside(
   const outside = changed.filter(
     f => attrs.get(f) !== "union" && (byRecord.has(f) || !declared.some(t => covers(t, f))),
   );
-  const entries = sectioned(repo, tree, head, outside, declared, byRecord);
-  return { entries, timedOut: entries === null };
+  let layout: LayoutFound | undefined;
+  if (asker !== undefined) {
+    const r = await layoutReleased(asker, tree, head, outside, declared, attrs);
+    if (r.found === null) return { entries: null, timedOut: r.timedOut };
+    layout = r.found;
+  }
+  const claimed = outside.filter(f => layout?.released.has(f) !== true);
+  const entries = sectioned(repo, tree, head, claimed, declared, byRecord);
+  return { entries, timedOut: entries === null, ...(layout ? { layout } : {}) };
 }
 
 /**
  * `treeOutside` of every claim-holding line with a worktree. A tree git is at work in, before the reads or after
- * them, or whose HEAD moved between, is not measured. Synchronous bounded git reads: call it OUTSIDE the queue lock.
+ * them, or whose HEAD moved between, is not measured. Bounded git reads and the `layout_check:` command, which may
+ * take seconds: call it OUTSIDE the queue lock.
  */
-function measureOutside(queue: Queue): OutsideTouches {
+async function measureOutside(queue: Queue): Promise<OutsideTouches> {
   const files = new Map<string, readonly string[]>();
   const stalled: { id: string; tree: string }[] = [];
   const busy: { id: string; tree: string; why: string }[] = [];
+  const layoutOnly: { id: string; files: readonly string[] }[] = [];
+  const layoutFailures: LayoutFailure[] = [];
+  const header = queue.header.layout_check?.trim();
+  const check = header ? parseLayoutCheck(header) : null;
+  if (header && check === null)
+    layoutFailures.push({
+      why: "the header's layout_check: is not <driver>[,<driver>]=<command>",
+      files: [],
+    });
+  const asker = check === null ? undefined : new LayoutAsker(queue.file, check);
   for (const l of claimsAmong(queue.lines.filter(holdsClaim))) {
     const declared = touchesOf(l);
     const repo = declared === null ? null : resolveRepo(queue, l);
@@ -1552,7 +1645,7 @@ function measureOutside(queue: Queue): OutsideTouches {
       if (main.timedOut) stalled.push({ id: l.id, tree: repo });
       continue;
     }
-    const found = treeOutside(queue, repo, tree, head, declared);
+    const found = await treeOutside(queue, repo, tree, head, declared, asker);
     if (found.entries === null) {
       if (found.timedOut) stalled.push({ id: l.id, tree });
       continue;
@@ -1564,10 +1657,17 @@ function measureOutside(queue: Queue): OutsideTouches {
     }
     const moved = after.state.head === before.state.head ? undefined : "HEAD moved during the read";
     const why = after.state.busy ?? moved;
-    if (why !== undefined) busy.push({ id: l.id, tree, why });
-    else files.set(l.id, found.entries);
+    if (why !== undefined) {
+      busy.push({ id: l.id, tree, why });
+      continue;
+    }
+    files.set(l.id, found.entries);
+    if (found.layout?.released.size)
+      layoutOnly.push({ id: l.id, files: [...found.layout.released].sort() });
+    for (const f of found.layout?.failures ?? []) layoutFailures.push({ id: l.id, ...f });
   }
-  return { files, stalled, busy };
+  asker?.save();
+  return { files, stalled, busy, layoutOnly, layoutFailures };
 }
 
 /** `queue` as the pick reads it: a measured line carries what was measured, a line holding no claim carries nothing. */
@@ -3014,10 +3114,12 @@ export async function pickQueue(
     const starved = starvedLines(queue, Date.now()).map(s => `STARVED: ${s.text}`);
     return starved.length > 0 ? { starved } : {};
   };
-  const measured = measureOutside(readQueue(file));
+  const measured = await measureOutside(readQueue(file));
   const stalls = {
     ...(measured.stalled.length > 0 ? { outsideStalls: measured.stalled } : {}),
     ...(measured.busy.length > 0 ? { outsideBusy: measured.busy } : {}),
+    ...(measured.layoutOnly.length > 0 ? { layoutOnly: measured.layoutOnly } : {}),
+    ...(measured.layoutFailures.length > 0 ? { layoutFailures: measured.layoutFailures } : {}),
   };
   if (opts.dryRun === true) {
     const queue = withOutside(readQueue(file), measured);
@@ -5019,7 +5121,7 @@ export const MINUTE_HEADER_KEYS = [
  * account signed in is what is stored), `cloud_hold` only removed, `exclusive_hold` `yes` or `no`, `overlap` a mode, `base` and `review_base` a list of
  * `<abs repo>=<sha>`, `land_mode` `linear` or `merge`, `executor` `claude` or `codex` (the default of a line without one),
  * `merge_driver` `<name>=<command>`, `record_merge` driver names (the `merge` attribute values that merge JSON record
- * by record), `land_test` / `record_file` / `land_branch` / `sync_build` one non-empty line, the limits of
+ * by record), `layout_check` `<driver>[,<driver>]=<command>` (`queue-layout.ts`), `land_test` / `record_file` / `land_branch` / `sync_build` one non-empty line, the limits of
  * {@link MINUTE_HEADER_KEYS} a whole number of minutes ≥ 1; each removed with `null`.
  */
 export const SETTABLE_HEADER_KEYS: readonly string[] = [
@@ -5035,6 +5137,7 @@ export const SETTABLE_HEADER_KEYS: readonly string[] = [
   "land_mode",
   "merge_driver",
   "record_merge",
+  "layout_check",
   "sync_build",
   "reserve_slots",
   "cloud_slots",
@@ -5095,6 +5198,11 @@ function checkHeaderValue(key: string, value: HeaderValue): void {
     )
       throw new QueueError(
         `${key} is a list of merge driver names, as \`.gitattributes\` writes them in merge=<name> (null removes it), not ${String(value)}`,
+      );
+  } else if (key === "layout_check") {
+    if (typeof value !== "string" || !LAYOUT_CHECK_SHAPE.test(value))
+      throw new QueueError(
+        `${key} is <driver>[,<driver>]=<command> on one line: the merge= names that merge by structure, then the command that says which changed files are layout only (null removes it), not ${String(value)}`,
       );
   } else if (key === "executor") {
     if (typeof value !== "string" || executorValue(value) === null)
@@ -5426,8 +5534,17 @@ export function formatPickSummary(r: PickResult, explain: boolean | "all"): stri
     out.push(
       `warning: ${b.id}'s branch changes are not measured, git is at work in ${b.tree} (${b.why}): its recorded outside_touches stand`,
     );
+  for (const f of r.layoutFailures ?? [])
+    out.push(
+      f.id === undefined
+        ? `warning: ${f.why}: no file is released`
+        : `warning: layout_check of ${f.id} ${f.why}: still claimed: ${f.files.join(", ")}`,
+    );
   if (r.curator !== undefined) out.push(r.curator);
   out.push(...explainLines(r.reasons, explain));
+  if (explain !== false)
+    for (const o of r.layoutOnly ?? [])
+      out.push(`  ${o.id}: layout only, not claimed: ${o.files.join(", ")}`);
   if (explain !== false && r.unionIgnored !== undefined && r.unionIgnored.length > 0)
     out.push(`  ignored (merge=union): ${r.unionIgnored.join(", ")}`);
   out.push(...cloudExplainLines(r, explain));

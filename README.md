@@ -227,6 +227,8 @@ whole minutes) are set and removed with `queue_header` or `wf-queue --header-set
 A file a running line's branch changed outside its `touches:` counts in the overlap as that line's own
 (`outside_touches:`, one note per file, a warning in the pick's reply). A worktree git is at work in (a merge,
 a rebase, an unfinished checkout) is not measured: what was recorded stands, and the pick says so.
+Where a formatter change reflows many files, the header key `layout_check:` names a project command that says which
+were changed in layout only; those are not claimed ([Files changed in layout only](docs/queue.md)).
 A `touches:` entry may name a Markdown section (`docs/testing.md § The slice gate`): two sections of one file
 overlap only when one is or holds the other, and a branch's Markdown edits count by section
 ([Sections of a Markdown file](docs/queue.md)).
