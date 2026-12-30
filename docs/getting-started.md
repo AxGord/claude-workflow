@@ -206,7 +206,7 @@ tasks:
   - id: T2
     status: pending
     difficulty: 2
-    touches: [ docs ]
+    touches: [ docs/login.md ]
     text: |-
       Document the password rules in docs/login.md.
   - id: T3

@@ -72,7 +72,7 @@ states:
            - id: T1
              status: pending
              difficulty: 7
-             touches: [src/a, docs]
+             touches: [src/a, docs/a.md]
              text: |-
                <self-contained task prompt>
            - id: T2

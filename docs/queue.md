@@ -48,7 +48,7 @@ tasks:
     model: sonnet
     repo: other-repo
     after: [T1]
-    touches: [src/a, docs]
+    touches: [src/a, docs/a.md]
     owner: typer
     parked: true              # never admitted until unparked
     text: |-
