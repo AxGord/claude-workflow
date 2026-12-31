@@ -1784,8 +1784,9 @@ states:
     station: false
     type: exec
     # The worker's lesson records (its `LESSONS:` line, as the driver would pass them); the tree is judged by work_check, which refuses an unready one.
+    # Only a JSON payload is a record, as in review_codex_lessons: a placeholder word (`none`, `n/a`, `-`) or nothing leaves the key empty.
     command: |-
-      printf %s "$(grep '^LESSONS:' "$LAST" | tail -1 | sed 's/^LESSONS:[[:space:]]*//')"
+      printf %s "$(sed -n 's/^LESSONS:[[:space:]]*\({.*\)$/\1/p' "$LAST" | tail -1)"
       exit 0
     env:
       LAST: "{{context.wt}}-logs/codex-{{context.codex_stage}}.last.md"
@@ -1819,7 +1820,7 @@ states:
     station: false
     type: exec
     command: |-
-      printf %s "$(grep '^LESSONS:' "$LAST" | tail -1 | sed 's/^LESSONS:[[:space:]]*//')"
+      printf %s "$(sed -n 's/^LESSONS:[[:space:]]*\({.*\)$/\1/p' "$LAST" | tail -1)"
       exit 0
     env:
       LAST: "{{context.wt}}-logs/codex-{{context.codex_stage}}.last.md"

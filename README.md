@@ -270,7 +270,7 @@ for a linked dispatcher. Pick rows carry the task columns, including workflow fr
 then the queue header, then the research default when available. A recorded human-wait answer uses the same pick, and a
 `parent_answer` queues a wake so the dispatcher can relay the decision.
 A task's later Codex worker briefs end with its `parent_answer`s; review briefs do not.
-A `batch-task` Codex `LESSONS:` line is a record only when its payload starts with `{`; `LESSONS: none` is none.
+A `batch-task` or `engine-task` Codex `LESSONS:` line is a record only if its payload starts with `{`; `none` is not.
 The owning Claude Code workflow module delivers the wake even with the plan pane closed.
 A task’s nonempty `ask_parent` also queues a main-conversation wake, including when a
 dispatcher is linked: the link alone cannot establish that its agent is still running.
