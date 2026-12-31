@@ -11,6 +11,153 @@ export const THIN_BELOW = 5;
 /** A stage's pick by difficulty (1..10): `model/effort`. */
 export type StagePicks = ReadonlyMap<number, string>;
 
+/** This many lands in a row on another row make a lasting switch; fewer are strays. */
+export const LASTING = 5;
+
+/** A session started before an edit of a row may still run the old one this long after it. */
+const STRADDLE_MS = 2 * 86_400_000;
+
+/** Cells that switch within this of one another come from one edit. */
+const SAME_EDIT_MS = 3 * 86_400_000;
+
+/** A lasting switch of the row the lands of one (stage, difficulty) recorded. */
+export interface RowSwitch {
+  readonly stage: string;
+  readonly difficulty: number;
+  readonly from: string;
+  readonly to: string;
+  /** When the last land seen on `from` before the switch started. */
+  readonly lastOld: number;
+  /** When the first land of the run on `to` ended. */
+  readonly firstNew: number;
+}
+
+/** The rows a workflow's `model_table.review` names (`light` and the like), as `model/effort`. */
+export function reviewVariants(doc: unknown): Set<string> {
+  const review = (doc as { model_table?: { review?: unknown } } | null | undefined)?.model_table
+    ?.review;
+  const out = new Set<string>();
+  for (const v of Object.values(review ?? {})) {
+    const row = v as { model?: unknown; effort?: unknown } | null;
+    if (typeof v === "string") out.add(v.trim().replace(/\s+/, "/"));
+    else if (typeof row?.model === "string") out.add(`${row.model}/${String(row.effort)}`);
+  }
+  return out;
+}
+
+interface RanRow {
+  readonly stage: string;
+  readonly difficulty: number;
+  readonly lands: { readonly started: number; readonly ended: number; readonly row: string }[];
+}
+
+/**
+ * The lasting switches of the rows one workflow's lands recorded (`stages.<stage>`), per stage and difficulty. A
+ * row is settled by `LASTING` lands in a row; fewer on another row (a Codex fallback, a session older than the
+ * edit) change nothing. An escalated land ran above its difficulty's row and is not read, nor is a review that ran
+ * on one of the table's review variants (`variants`, `reviewVariants`): that is a pick by the change, not an edit.
+ */
+export function rowSwitches(
+  lands: readonly LedgerEntry[],
+  variants: ReadonlySet<string> = new Set(),
+): RowSwitch[] {
+  const cells = new Map<string, RanRow>();
+  for (const e of [...lands].sort((x, y) => Date.parse(x.ended_at) - Date.parse(y.ended_at))) {
+    const { difficulty } = e;
+    if (difficulty === undefined || (e.escalations ?? 0) > 0) continue;
+    for (const [stage, ran] of Object.entries(e.stages ?? {})) {
+      if (stage.startsWith("review") && variants.has(`${ran.model}/${ran.effort}`)) continue;
+      const key = `${stage} ${difficulty}`;
+      const cell = cells.get(key) ?? { stage, difficulty, lands: [] };
+      cells.set(key, cell);
+      cell.lands.push({
+        started: Date.parse(e.started_at),
+        ended: Date.parse(e.ended_at),
+        row: `${ran.model}/${ran.effort}`,
+      });
+    }
+  }
+  const out: RowSwitch[] = [];
+  for (const { stage, difficulty, lands: ran } of cells.values()) {
+    let settled: string | undefined;
+    let lastOld = 0;
+    let run: { row: string; n: number; first: number } | undefined;
+    for (const l of ran) {
+      if (l.row === settled) {
+        lastOld = Math.max(lastOld, l.started);
+        run = undefined;
+        continue;
+      }
+      if (run?.row === l.row) run.n++;
+      else run = { row: l.row, n: 1, first: l.ended };
+      if (run.n < LASTING) continue;
+      if (settled !== undefined)
+        out.push({ stage, difficulty, from: settled, to: run.row, lastOld, firstNew: run.first });
+      settled = run.row;
+      lastOld = l.started;
+      run = undefined;
+    }
+  }
+  return out;
+}
+
+/** Whether a commit at `at`, with these picks on each side of it, is the edit behind the switch. */
+export function commitExplains(
+  s: RowSwitch,
+  at: number,
+  before: ReadonlyMap<string, StagePicks>,
+  after: ReadonlyMap<string, StagePicks>,
+): boolean {
+  return (
+    at <= s.firstNew &&
+    at >= s.lastOld - STRADDLE_MS &&
+    before.get(s.stage)?.get(s.difficulty) !== s.to &&
+    after.get(s.stage)?.get(s.difficulty) === s.to
+  );
+}
+
+/** The switches of one edit: its date (the first land on a new row) and the picks it changed. */
+export interface SwitchedTable {
+  readonly at: number;
+  /** The last land seen on an old row: the edit came after it, so the older side is counted back from here. */
+  readonly lastOld: number;
+  readonly was: ReadonlyMap<string, StagePicks>;
+  readonly now: ReadonlyMap<string, StagePicks>;
+}
+
+/**
+ * Switches that one edit can account for, as one change: the cell ran its old row up to the edit, and switched
+ * soon after it, or as the same stage's same rows did (a rare difficulty lands later).
+ */
+export function switchedTables(switches: readonly RowSwitch[]): SwitchedTable[] {
+  const groups: { at: number; switches: RowSwitch[] }[] = [];
+  for (const s of [...switches].sort((x, y) => x.firstNew - y.firstNew)) {
+    const group = groups.find(
+      g =>
+        s.lastOld < g.at + STRADDLE_MS &&
+        !g.switches.some(o => o.stage === s.stage && o.difficulty === s.difficulty) &&
+        (s.firstNew - g.at <= SAME_EDIT_MS ||
+          g.switches.some(o => o.stage === s.stage && o.from === s.from && o.to === s.to)),
+    );
+    if (group) group.switches.push(s);
+    else groups.push({ at: s.firstNew, switches: [s] });
+  }
+  return groups.map(g => {
+    const was = new Map<string, Map<number, string>>();
+    const now = new Map<string, Map<number, string>>();
+    for (const s of g.switches) {
+      was.set(s.stage, (was.get(s.stage) ?? new Map<number, string>()).set(s.difficulty, s.from));
+      now.set(s.stage, (now.get(s.stage) ?? new Map<number, string>()).set(s.difficulty, s.to));
+    }
+    return {
+      at: g.at,
+      lastOld: Math.min(g.at, Math.max(...g.switches.map(s => s.lastOld))),
+      was,
+      now,
+    };
+  });
+}
+
 /** The picks written in a workflow revision, including revisions before the range migration. */
 export function stagePicks(doc: unknown): Map<string, StagePicks> {
   const out = new Map<string, StagePicks>();

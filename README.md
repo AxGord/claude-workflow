@@ -325,7 +325,8 @@ a reserve. A raise, or an urgent line for the reserve, takes a linked dispatcher
 Set `lessons_every` through `queue_header` or `wf-queue`. It also covers task sync and linear landing,
 the model table, drivers, agent types, the curator (`wf-curator`; hygiene at `queue_add`), and the routing census
 (`wf-routing-census`). Curator hygiene asks no required key of a parked line, reports no forbidden word on a done one,
-and calls two lines duplicates only when their whole text is the same.
+and calls two lines duplicates only when their whole text is the same. Curator calibration also judges a
+model-row change that no commit shows (one made in `settings.local.yaml`), from the rows the lands ran on.
 
 An `executor: codex` queue task can use the bundled `batch-task` paths for work,
 fix rounds, review and verification. A workflow that extends `batch-task` inherits those

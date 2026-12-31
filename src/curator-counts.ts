@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import YAML from "yaml";
 import { isProjectSettingsFile, parseWorkflowSource } from "./model-table-source.js";
-import { calibrate } from "./calibration.js";
+import { bandOf, calibrate } from "./calibration.js";
 import {
   type CuratorContext,
   INDEX_BUDGET_DEFAULT,
@@ -24,11 +24,16 @@ import {
 } from "./curator.js";
 import {
   changedRows,
+  commitExplains,
+  reviewVariants,
+  rowSwitches,
   type StageEvidence,
   type StagePicks,
   stageEvidence,
   stagePicks,
+  switchedTables,
 } from "./curator-tuning.js";
+import { DIFFICULTY_MAX } from "./types.js";
 import { historyGitDir, historyLog } from "./curator-history.js";
 import { shellCommand } from "./posix-shell.js";
 import type { LedgerEntry } from "./ledger.js";
@@ -344,11 +349,12 @@ export function hygieneFindings(
 
 // ---- calibration ----
 
-/** A commit that changed a `model_table` row, with the like-for-like evidence of each changed stage and band. */
+/** A change of a `model_table` row, with the like-for-like evidence of each changed stage and band. */
 export interface TuningChange {
   readonly file: string;
   readonly workflow: string;
-  readonly commit: string;
+  /** The commit that changed the row; null when none explains it (the lands show the switch): nothing to revert. */
+  readonly commit: string | null;
   readonly at: string;
   readonly subject: string;
   readonly stages: readonly StageEvidence[];
@@ -389,7 +395,10 @@ function tunedWorkflows(job: JobConfig, project: string): { file: string; name: 
   return out;
 }
 
-/** The tuning changes shown per workflow file: the newest. */
+const NO_COMMIT =
+  "no commit explains this change (a settings file over the workflow, or another override); dated by the first land on the new row";
+
+/** The tuning changes shown per workflow file: the newest committed ones, and the newest without a commit. */
 const TUNING_SHOWN = 3;
 const TUNING_SCANNED = 60;
 
@@ -418,9 +427,11 @@ const picksOf = (text: string | undefined): ReturnType<typeof stagePicks> | unde
 
 /**
  * The newest tuning changes of each tuned workflow file: a commit whose diff changes a `model_table` row (the file
- * parsed at the commit and at its parent; a comment or any other edit is none). Each changed (stage, band) carries
+ * parsed at the commit and at its parent; a comment or any other edit is none), and a lasting switch of the row the
+ * lands recorded that no such commit explains (`rowSwitches`). Each changed (stage, band) carries
  * the lands of that band on each side, in process-shape cells judged on that stage's own spend (curator-tuning.ts).
- * A side stops at the neighbouring change of the same stage and band.
+ * A side stops at the neighbouring commit of the same stage and band; against a change without a commit, on either
+ * end, at the neighbour of the same stage and difficulty.
  */
 export function tuningChanges(
   job: JobConfig,
@@ -441,9 +452,9 @@ export function tuningChanges(
         { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
       ).trim();
     } catch {
-      continue; // not under git: no history to judge
+      // not under git: only the lands can show a change
     }
-    const changes = log
+    const committed = log
       .split("\n")
       .filter(Boolean)
       .flatMap(line => {
@@ -454,26 +465,77 @@ export function tuningChanges(
         const changed = changedRows(was, now);
         return changed.length === 0
           ? []
-          : [{ commit, at, subject: subject ?? "", t: Date.parse(at), changed, was, now }];
+          : [
+              {
+                commit,
+                at,
+                subject: subject ?? "",
+                t: Date.parse(at),
+                since: Date.parse(at),
+                changed,
+                was,
+                now,
+              },
+            ];
       });
     const lands = entries.filter(e => e.workflow === w.name);
+    const variants = reviewVariants(parseWorkflowSource(fs.readFileSync(w.file, "utf8")));
+    const unexplained = rowSwitches(lands, variants).filter(
+      s => !committed.some(c => commitExplains(s, c.t, c.was, c.now)),
+    );
+    const uncommitted = switchedTables(unexplained).map(c => ({
+      commit: null,
+      at: new Date(c.at).toISOString(),
+      subject: NO_COMMIT,
+      t: c.at - 1, // the land that dates the change is on its new side
+      since: c.lastOld,
+      changed: changedRows(c.was, c.now),
+      was: c.was,
+      now: c.now,
+    }));
+    const changes = [...committed, ...uncommitted].sort((x, y) => y.t - x.t);
+    const shown = new Set([
+      ...committed.slice(0, TUNING_SHOWN),
+      ...uncommitted.sort((x, y) => y.t - x.t).slice(0, TUNING_SHOWN),
+    ]);
     const day = 86_400_000;
-    for (const c of changes.slice(0, TUNING_SHOWN)) {
+    for (const c of changes.filter(x => shown.has(x))) {
       const stages = c.changed.map(ch => {
-        const same = changes
-          .filter(o => o.changed.some(x => x.stage === ch.stage && x.band === ch.band))
-          .map(o => o.t);
-        const next = Math.min(Number.POSITIVE_INFINITY, ...same.filter(t => t > c.t));
-        const prev = Math.max(Number.NEGATIVE_INFINITY, ...same.filter(t => t < c.t));
+        // Two commits cut each other's sides across the whole band. Where either change is one the lands show,
+        // it cuts only for the difficulties it changed: a switch of one row says nothing about the band's others.
+        const changedIn = (o: (typeof changes)[number], d: number | undefined): boolean =>
+          d !== undefined && o.was.get(ch.stage)?.get(d) !== o.now.get(ch.stage)?.get(d);
+        const times = (d: number | undefined): number[] =>
+          changes
+            .filter(o =>
+              c.commit !== null && o.commit !== null
+                ? o.changed.some(x => x.stage === ch.stage && x.band === ch.band)
+                : changedIn(o, d),
+            )
+            .map(o => o.t);
+        const nextOf = (d: number | undefined): number =>
+          Math.min(Number.POSITIVE_INFINITY, ...times(d).filter(t => t > c.t));
+        const prevOf = (d: number | undefined): number =>
+          Math.max(Number.NEGATIVE_INFINITY, ...times(d).filter(t => t < c.t));
         const after = lands.filter(e => {
           const x = Date.parse(e.ended_at);
-          return x > c.t && x <= next;
+          return x > c.t && x <= nextOf(e.difficulty);
         });
-        const span =
-          after.length === 0 ? 0 : Math.max(...after.map(e => Date.parse(e.ended_at))) - c.t;
+        // The change has lasted until the last of its own difficulties was changed again.
+        const own = Array.from({ length: DIFFICULTY_MAX }, (_, i) => i + 1).filter(
+          d => bandOf(d) === ch.band && changedIn(c, d),
+        );
+        const until = Math.max(...own.map(nextOf));
+        const span = Math.max(
+          0,
+          ...lands
+            .map(e => Date.parse(e.ended_at))
+            .filter(x => x <= until)
+            .map(x => x - c.t),
+        );
         const before = lands.filter(e => {
           const x = Date.parse(e.ended_at);
-          return x <= c.t && x > prev && x > c.t - Math.max(span, 7 * day);
+          return x <= c.t && x > prevOf(e.difficulty) && x > c.since - Math.max(span, 7 * day);
         });
         const none: StagePicks = new Map();
         return stageEvidence(

@@ -1876,6 +1876,8 @@ The `hygiene` job's `research_workflow: <name>` is for a project that runs its `
   - A file's `indexes` are the indexes that list it. A file no index lists gets the indexes whose chain reaches it, so one two hubs' chains reach is multi-indexed. A link between two notes is no membership: the walk never continues through a file another index lists. An index's `links` counts its own links of both forms.
   - A link to no file is dangling, from an index or from any file the walk reached (`index` names that file). A `[[missing]]` link has `target: missing`.
 - **Calibration evidence.** A tuning change is a commit whose diff changes a `model_table` row (the file parsed at the commit and at its parent; a comment or other edit is none; `escalate` and `review` rows are not read).
+  - A change without a commit comes from the ledger: a settings file over the workflow, or another override, that no commit shows. The row a stage's lands recorded switches and stays for 5 lands of one difficulty.
+  - It has `commit: null`, so there is nothing to revert, and is dated by the first land on the new row. Escalated lands and reviews on a `model_table.review` variant are not read.
   - Per changed stage and difficulty band, the counts hold that band's lands on each side, split into process-shape cells: the stages that spent, and no, one or several review rounds.
   - A cell gives n, the median and mean of THAT stage's `spend.by_agent` USD, review rounds, escalations and verdicts (findings with the job's `findings_key`). The whole task's spend is never compared.
   - A land that recorded the row its stage ran on goes to the side whose row for its difficulty it ran on (else `off_row_lands`); a land at a difficulty whose row did not change is in neither side.
