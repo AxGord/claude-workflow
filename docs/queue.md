@@ -182,10 +182,21 @@ For each file it compares the base commit's version with the worktree's and prin
 
 - Asked about: a file changed outside `touches:`, present on both sides, whose `merge` attribute is a named driver. A declared, new or deleted file stays claimed.
 - A command that fails, prints nothing readable or skips a file releases nothing for it. The pick warns `layout_check of <ID> <why>: still claimed: <files>`.
-- One run has 60 s. After a time-out the pick does not run the command again.
-- An answer is kept per command, path and the two file contents, in `<state dir>/layout-cache/`. A later change of the file is asked anew. A failure is not kept.
-- The command runs outside the queue lock. Very many files are asked about in several runs.
+- All runs of one pick share 20 s, inside the pick's probe budget ([A slow pick](#a-slow-pick)). A run still going then is killed, and after a time-out the pick runs the command no more.
+- The whole lines a killed run had printed count, so print each file's line as it is compared. A file it did not reach stays claimed, and the next pick asks about it.
+- A killed run that answered nothing, with at least 10 s to run, is not asked about the same contents for 10 minutes.
+- An answer is kept per command, path and the two file contents, in `<state dir>/layout-cache/`. A later change of the file is asked anew. A failed run is not kept.
+- The command runs outside the queue lock. Files are asked about 50 to a run.
 - `--explain` lists the released files as `<ID>: layout only, not claimed: <files>`. Without the key every file is claimed.
+
+**A slow pick**
+
+The bundled `pick` step has 60 s. A pick's reads of the running worktrees, git and `layout_check:` together, share a budget of 30 s.
+
+- What the budget does not reach keeps what was recorded before, and the pick warns: `git probe of <ID>'s branch changes timed out … (with the pick's 30 s of probes spent)`.
+- A pick over 10 s prints `slow pick, <total>: git probes per running line: …; layout_check <time>; queue lock, plan and write <time>`.
+- A pick the step cut all the same (exit 124) is run again twice by its `retry:` before `pick_failed` asks a person. Every other exit code goes there at once.
+- A project workflow that extends `batch` inherits this. One that replaces `pick`, or copies the whole workflow, adds `retry: { max: 3, interval: 1000 }` to its `pick` state.
 
 **Keep the file out of git**
 
@@ -404,7 +415,7 @@ A pick fills the window (`batch_size` minus the running tasks) in `priority:` or
     - `touches:` is never narrowed or rewritten and the running line is never stopped; `merge=union` files stay out;
     - the engine records the files in `outside_touches:` (refused as input) and notes `edits outside touches: <files>` once per file;
     - the pick's reply prints `warning: <ID> edits outside touches: …`;
-    - the git reads are bounded to 10 s each: when one does not answer, the recorded list stands and the pick says so;
+    - the git reads are bounded to 10 s each and share the pick's budget ([A slow pick](#a-slow-pick)): when one does not answer, the recorded list stands and the pick says so;
     - a tree git is at work in is not measured, since it holds files that are not the branch's: the recorded list stands and the pick says `warning: <ID>'s branch changes are not measured, git is at work in <tree> (<why>) …`;
     - `<why>` is `index.lock`, `MERGE_HEAD`, `rebase-merge` or `rebase-apply` in the worktree's git dir, `no index yet` (a `git worktree add` not finished) or `HEAD moved during the read`;
     - a merge or rebase left stopped on a conflict is named on every pick until it is finished or aborted, as is an `index.lock` a killed git left behind;
@@ -669,7 +680,7 @@ wf-queue --convert <second>.md --into <proj>/.claude/batch/<name>.yaml --status 
 The bundled `batch` drives a queue:
 
 1. `plan_queue` (write or resume it; context `queue_file`, `task_workflow`);
-2. `pick` (exec, routes on the exit code: `dispatch` / `collect` / `cross_check` / `paused`);
+2. `pick` (exec, routes on the exit code: `dispatch` / `collect` / `cross_check` / `paused`; a run its timeout cut is [tried again](#a-slow-pick));
 3. `dispatch` starts one child session per admitted line in its repo;
 4. `collect` advances them on agent notifications and re-picks on every freed slot;
 5. one `cross_check` of the combined diff.

@@ -2,6 +2,8 @@
 // files of a worktree differ from the base in layout only, so the pick claims no file for them. The engine knows no
 // language. The command runs by `sh` in the worktree as `<command> <base sha> <file>…` and prints, per file, a line
 // `M <path>  <class>`; only the class `layout` releases a file. Every other answer keeps the file claimed.
+// The runs of one pick share one time allowance, so the pick answers within its step's limit; what a run printed
+// before it was cut is kept.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -10,10 +12,17 @@ import { shellCommand } from "./posix-shell.js";
 import { killProcessGroup } from "./process.js";
 import { stateDir } from "./curator.js";
 
-/** How long one run of the command may take before it is killed and counts as no answer. A seam for tests. */
-export const layoutLimits = { timeoutMs: 60_000 };
+/**
+ * `timeoutMs`: the time all runs of the command in one pick may take; a run still going then is killed.
+ * `cooldownMs`: how long content a cut run answered nothing about is not asked about again. Seams for tests.
+ */
+export const layoutLimits = { timeoutMs: 20_000, cooldownMs: 10 * 60_000 };
 
 const RELEASING_CLASS = "layout";
+/** A cache value of content a cut run answered nothing about, followed by the epoch ms. A class word has no space. */
+const CUT_MARK = "cut ";
+/** Files one run takes, so the runs that ended are kept when a later one is cut. */
+const FILES_LIMIT = 50;
 const CACHE_ENTRIES = 5000;
 const OUTPUT_LIMIT = 16 * 1024 * 1024;
 /** Characters of file names one run takes: Windows refuses a command line past 32k. */
@@ -101,8 +110,16 @@ interface Run {
   readonly timedOut?: true;
 }
 
-/** One asynchronous run of the command in `tree`, killed with its process group at the time limit. */
-function runCommand(command: string, tree: string, args: readonly string[]): Promise<Run> {
+/**
+ * One asynchronous run of the command in `tree`, killed with its process group after `limitMs`; a cut run keeps
+ * the whole lines it printed.
+ */
+function runCommand(
+  command: string,
+  tree: string,
+  args: readonly string[],
+  limitMs: number,
+): Promise<Run> {
   return new Promise(resolve => {
     const noAnswer = (why: string): void => resolve({ stdout: "", why });
     let child;
@@ -132,15 +149,15 @@ function runCommand(command: string, tree: string, args: readonly string[]): Pro
       child.stderr.destroy();
       finish(run);
     };
-    const timer = setTimeout(
-      () =>
-        stop({
-          stdout: "",
-          why: `timed out after ${Math.round(layoutLimits.timeoutMs / 1000)} s`,
-          timedOut: true,
-        }),
-      layoutLimits.timeoutMs,
-    );
+    const timer = setTimeout(() => {
+      const said = Buffer.concat(out).toString("utf8");
+      stop({
+        // a line cut half-way could name another class
+        stdout: said.slice(0, said.lastIndexOf("\n") + 1),
+        why: `timed out after ${Math.round(limitMs / 1000)} s`,
+        timedOut: true,
+      });
+    }, limitMs);
     child.stdout.on("data", (b: Buffer) => {
       size += b.length;
       if (size > OUTPUT_LIMIT) stop({ stdout: "", why: "printed too much to read" });
@@ -184,7 +201,11 @@ function chunked<T extends { file: string }>(items: readonly T[]): T[][] {
   const out: T[][] = [];
   let size = 0;
   for (const item of items) {
-    if (out.length === 0 || size + item.file.length > ARGS_LIMIT) {
+    if (
+      out.length === 0 ||
+      size + item.file.length > ARGS_LIMIT ||
+      out[out.length - 1]?.length === FILES_LIMIT
+    ) {
       out.push([]);
       size = 0;
     }
@@ -196,13 +217,14 @@ function chunked<T extends { file: string }>(items: readonly T[]): T[][] {
 
 /**
  * One pick's questions to the command. The answer of a file is kept by (command, file, base blob, worktree content),
- * so only new content is asked about; a command that timed out once is not run again in this pick.
+ * so only new content is asked about. Each run's answers are kept as it ends. A command that timed out once is not
+ * run again in this pick, and content its cut run answered nothing about waits `cooldownMs`.
  */
 export class LayoutAsker {
   private readonly _file: string;
   private readonly _cache: Map<string, string>;
-  private readonly _fresh = new Map<string, string>();
   private _hung: string | undefined;
+  private _spentMs = 0;
 
   constructor(
     queueFile: string,
@@ -212,8 +234,21 @@ export class LayoutAsker {
     this._cache = readCache(this._file);
   }
 
-  /** Which of `subjects`, changed in `tree` since `base`, are changed in layout only. Call it with no lock held. */
-  async ask(tree: string, base: string, subjects: readonly LayoutSubject[]): Promise<LayoutAnswer> {
+  /** How long the runs of the command took so far. */
+  get spentMs(): number {
+    return this._spentMs;
+  }
+
+  /**
+   * Which of `subjects`, changed in `tree` since `base`, are changed in layout only; no run goes past `deadline`
+   * (epoch ms). Call it with no lock held.
+   */
+  async ask(
+    tree: string,
+    base: string,
+    subjects: readonly LayoutSubject[],
+    deadline: number,
+  ): Promise<LayoutAnswer> {
     const released = new Set<string>();
     const failed = new Map<string, string[]>();
     const fail = (why: string, file: string): void => {
@@ -227,40 +262,61 @@ export class LayoutAsker {
       const key = createHash("sha256")
         .update(JSON.stringify([this.check.command, file, baseBlob, hash]))
         .digest("hex");
-      const known = this._cache.get(key) ?? this._fresh.get(key);
-      if (known === undefined) unasked.push({ file, key, hash });
-      else if (known === RELEASING_CLASS) released.add(file);
+      const known = this._cache.get(key);
+      if (known === RELEASING_CLASS) released.add(file);
+      else if (known?.startsWith(CUT_MARK) === true) {
+        if (Date.now() - Number(known.slice(CUT_MARK.length)) >= layoutLimits.cooldownMs)
+          unasked.push({ file, key, hash });
+        else
+          fail(
+            `timed out at an earlier pick (not asked again for ${Math.round(layoutLimits.cooldownMs / 60_000)} min)`,
+            file,
+          );
+      } else if (known === undefined) unasked.push({ file, key, hash });
     }
     for (const chunk of chunked(unasked)) {
       const files = chunk.map(c => c.file);
-      const run: Run =
-        this._hung === undefined
-          ? await runCommand(this.check.command, tree, [base, ...files])
-          : { stdout: "", why: this._hung };
-      if (run.timedOut) this._hung = run.why;
-      if (run.why !== undefined) {
+      const limit = Math.min(layoutLimits.timeoutMs - this._spentMs, deadline - Date.now());
+      const run = await this._run(tree, [base, ...files], limit);
+      if (run.why !== undefined && !run.timedOut) {
         for (const f of files) fail(run.why, f);
         continue;
       }
       const classes = classesOf(run.stdout, files);
+      // a run that had most of the allowance and answered nothing is not repaid by every pick
+      const cut =
+        run.timedOut === true && classes.size === 0 && limit >= layoutLimits.timeoutMs / 2;
+      const learned = new Map<string, string>();
       for (const { file, key, hash } of chunk) {
         const word = classes.get(file);
-        if (word === undefined)
-          fail(classes.size === 0 ? "printed nothing it can read" : "did not name the file", file);
+        if (word === undefined) {
+          const silent =
+            classes.size === 0 ? "printed nothing it can read" : "did not name the file";
+          fail(run.why ?? silent, file);
+          if (cut) learned.set(key, `${CUT_MARK}${Date.now()}`);
+        }
         // the command read the file after it was hashed: an answer about other content releases nothing
         else if (contentHash(path.join(tree, file)) !== hash)
           fail("the file changed while the command ran", file);
         else {
-          this._fresh.set(key, word);
+          learned.set(key, word);
           if (word === RELEASING_CLASS) released.add(file);
         }
       }
+      for (const [key, word] of learned) this._cache.set(key, word);
+      writeCache(this._file, learned);
     }
     return { released, failed: [...failed].map(([why, files]) => ({ why, files })) };
   }
 
-  /** Keeps what this pick learned. */
-  save(): void {
-    writeCache(this._file, this._fresh);
+  /** One run of the command in what is left of the allowance; none once a run of this pick timed out. */
+  private async _run(tree: string, args: readonly string[], limitMs: number): Promise<Run> {
+    if (this._hung !== undefined) return { stdout: "", why: this._hung };
+    if (limitMs <= 0) return { stdout: "", why: "was not run, the pick has no time left for it" };
+    const started = Date.now();
+    const run = await runCommand(this.check.command, tree, args, limitMs);
+    this._spentMs += Date.now() - started;
+    if (run.timedOut) this._hung = run.why;
+    return run;
   }
 }

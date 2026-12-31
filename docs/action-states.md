@@ -475,6 +475,10 @@ outcome (it wins over `on_error` and `cases`) — a gate that timed out on a loa
 code defect and should not enter the fix loop. Foreground exec only; beside `cases: { "124": … }` it
 is a load error (two routes for one outcome).
 
+`retry: { max, interval }` on an exec runs a command its `timeout` killed again, `interval` ms later, at
+most `max` runs in all; only then is exit 124 routed. No other exit code is retried. Use it for a
+command that is safe to run twice, such as the bundled `batch` workflow's `pick`.
+
 ### Testing one exec state
 
 Run `wf-validate --exec-state workflow.yaml build --fixture fixtures/build.json` to execute

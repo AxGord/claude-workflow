@@ -171,6 +171,8 @@ states:
     env:
       QUEUE: "{{context.queue_file}}"
     timeout: 60000
+    # a pick the timeout cut (exit 124) runs again, twice more, before `pick_failed` asks a person
+    retry: { max: 3, interval: 1000 }
     max_output: 16384
     cases:
       "0": dispatch
@@ -186,8 +188,9 @@ states:
       The pick failed (exit {{exit_code}}):
       {{stdout}}
       {{stderr}}
-      A held lock (`<queue>.lock`: another pick is writing) → `retry`. A malformed queue (not YAML, no
-      `batch_size:`, a bad task) → fix the header and `retry`, or `stop`.
+      A held lock (`<queue>.lock`: another pick is writing) → `retry`. Exit 124: three runs in a row
+      did not end in the step's time → look at the machine's load, then `retry`. A malformed queue
+      (not YAML, no `batch_size:`, a bad task) → fix the header and `retry`, or `stop`.
     transitions:
       retry: pick
       stop: report

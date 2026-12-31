@@ -69,7 +69,7 @@ import type { ExecPhase } from "./progress.js";
 import { Executor } from "./executor.js";
 import { DetachedJobs } from "./detached-jobs.js";
 import { SHELL_MISSING, shellCommand } from "./posix-shell.js";
-import { actionContextSet, actionRoute, withResult } from "./action-outcome.js";
+import { EXIT_CODE_TIMEOUT, actionContextSet, actionRoute, withResult } from "./action-outcome.js";
 import { OWNER_START_KEY, killProcessGroup, ownerAlive, processStart } from "./process.js";
 import { otherServerAlive, ownerConversation, ownerPid, thisServer } from "./owner-pid.js";
 import { ledgerEntry, rootSessionIdOf, type LedgerEntry, type LedgerSpend } from "./ledger.js";
@@ -5704,6 +5704,7 @@ export class Engine {
           : null,
       );
     let result: ActionResult | null;
+    let retried = 0;
     // tells the waiting tool call's client the exec is alive (only when it asked for progress)
     const beat = startHeartbeat(currentProgress(), stateName);
     phaseSink.set = beat.setPhase;
@@ -5748,6 +5749,24 @@ export class Engine {
           result = await this._executor.execute(state, vars, execCtx);
       } else {
         run = own;
+      }
+      // `retry:` of an exec: a run its `timeout` cut is run again, at most `max` runs in all
+      const again = state.type === "exec" && !state.detach ? state.retry : undefined;
+      while (again && result?.exit_code === EXIT_CODE_TIMEOUT && retried < again.max - 1) {
+        if (run) {
+          // as above: no record of the old group may outlive its files
+          const cut = run;
+          await this._storage.update(session.session_id, cur =>
+            cur?.running_exec?.rc === cut.rc ? { ...cur, running_exec: undefined } : null,
+          );
+          Executor.discardRun(cut);
+          run = undefined;
+        }
+        await new Promise(done => setTimeout(done, again.interval));
+        // a session that ended or changed hands meanwhile runs nothing more
+        if (this._aborting.has(session.session_id) || !execCtx.mayStart!()) break;
+        retried++;
+        result = await this._executor.execute(state, vars, execCtx);
       }
     } catch (err) {
       // the step failed in this live server: nothing for a later owner to run again
@@ -5916,7 +5935,11 @@ export class Engine {
       from: frame.current_state,
       to: targetStateName,
       event: "action",
-      detail: [state.detach ? `detached: ${state.detach.result_key}` : detail, exhausted]
+      detail: [
+        state.detach ? `detached: ${state.detach.result_key}` : detail,
+        retried > 0 ? `run again ${retried} time(s) after a timeout` : "",
+        exhausted,
+      ]
         .filter(Boolean)
         .join("; "),
       at: now,

@@ -419,7 +419,13 @@ export interface PickResult {
   /** Why the `layout_check:` command answered nothing about files that therefore stay claimed. */
   readonly layoutFailures?: readonly LayoutFailure[];
   /** Lines whose branch changes git did not answer in time this pick: what was recorded before stands. */
-  readonly outsideStalls?: readonly { readonly id: string; readonly tree: string }[];
+  readonly outsideStalls?: readonly {
+    readonly id: string;
+    readonly tree: string;
+    readonly cut?: boolean;
+  }[];
+  /** A pick over `probeLimits.slowPickMs`: where its time went. */
+  readonly slowPick?: string;
   /** Lines not measured this pick because git was at work in their worktree (`why` says what showed it): what was recorded before stands. */
   readonly outsideBusy?: readonly {
     readonly id: string;
@@ -939,10 +945,18 @@ function isFileEntry(p: string, repo: string | null): boolean {
 export const ignoreProbes = { count: 0 };
 
 /**
- * How long a git probe of the queue's `touches:` checks may run before it is killed and counts as 'no answer'.
- * The probes are synchronous: a git that never exits would hold the server's whole event loop. A seam for tests.
+ * `timeoutMs`: how long a git probe of the queue's checks may run before it is killed and counts as 'no answer'
+ * (the probes are synchronous: a git that never exits would hold the server's whole event loop).
+ * `budgetMs`: the time a pick's reads of the running worktrees (git and `layout_check:`) share, well under the
+ * pick step's limit. `slowPickMs`: a pick that took longer names where its time went. Seams for tests.
  */
-export const probeLimits = { timeoutMs: 10_000 };
+export const probeLimits = { timeoutMs: 10_000, budgetMs: 30_000, slowPickMs: 10_000 };
+
+/** How long a probe started now may run: its own limit, cut to what is left until `deadline` (epoch ms). */
+const probeWait = (deadline: number | undefined): number =>
+  deadline === undefined
+    ? probeLimits.timeoutMs
+    : Math.min(probeLimits.timeoutMs, deadline - Date.now());
 
 /** The program the probes run and the arguments before git's own: `git` itself; a test points it at a stand-in child (`process.execPath` and a script), which works on every host. */
 export const probeGit: { command: string; prefix: readonly string[] } = {
@@ -1045,9 +1059,15 @@ function gitMergeAttrs(
   repo: string,
   rels: readonly string[],
   stalled?: Set<string>,
+  deadline?: number,
 ): ReadonlyMap<string, string> {
   const out = new Map<string, string>();
   if (rels.length === 0 || stalled?.has(repo) === true) return out;
+  const wait = probeWait(deadline);
+  if (wait <= 0) {
+    stalled?.add(repo);
+    return out;
+  }
   unionProbes.count++;
   const r = spawnSync(
     probeGit.command,
@@ -1055,7 +1075,7 @@ function gitMergeAttrs(
     {
       input: `${rels.join("\0")}\0`,
       encoding: "utf8",
-      timeout: probeLimits.timeoutMs,
+      timeout: wait,
       killSignal: "SIGKILL",
     },
   );
@@ -1209,18 +1229,22 @@ export function exclusiveHoldOn(queue: Queue): boolean {
 /** The statuses whose line holds a claim, so only they carry `outside_touches:`. */
 const holdsClaim = (l: QueueLine): boolean => l.status === "running" || l.status === "awaiting";
 
-/** One bounded git read in `dir`: its NUL-separated output, or null when it failed or timed out. */
+/** One bounded git read in `dir`: its NUL-separated output, or null when it failed or timed out (none past `deadline`). */
 function gitRead(
   dir: string,
   args: readonly string[],
+  deadline?: number,
 ): { out: string[] | null; timedOut: boolean } {
+  const wait = probeWait(deadline);
+  // spawnSync reads a timeout of 0 as none
+  if (wait <= 0) return { out: null, timedOut: true };
   const r = spawnSync(
     probeGit.command,
     [...probeGit.prefix, "--no-optional-locks", "-C", dir, ...args],
     {
       encoding: "utf8",
       maxBuffer: 16 * 1024 * 1024,
-      timeout: probeLimits.timeoutMs,
+      timeout: wait,
       killSignal: "SIGKILL",
     },
   );
@@ -1360,10 +1384,20 @@ function lineTree(line: QueueLine, repo: string): string | null {
 /** What the claim-holding lines' branches changed outside their `touches:`: an id absent from `files` was not measured. */
 interface OutsideTouches {
   readonly files: ReadonlyMap<string, readonly string[]>;
-  readonly stalled: readonly { readonly id: string; readonly tree: string }[];
+  readonly stalled: readonly Stall[];
   readonly busy: readonly { readonly id: string; readonly tree: string; readonly why: string }[];
   readonly layoutOnly: readonly { readonly id: string; readonly files: readonly string[] }[];
   readonly layoutFailures: readonly LayoutFailure[];
+  /** Where the time went: each line's git reads, and the `layout_check:` runs. */
+  readonly gitMs: readonly { readonly id: string; readonly ms: number }[];
+  readonly layoutMs: number;
+}
+
+/** A line git did not answer for; `cut` = the pick's probe budget was spent. */
+interface Stall {
+  readonly id: string;
+  readonly tree: string;
+  readonly cut?: boolean;
 }
 
 /**
@@ -1374,11 +1408,14 @@ interface OutsideTouches {
 const GIT_AT_WORK = ["rebase-merge", "rebase-apply", "MERGE_HEAD", "index.lock"] as const;
 
 /** `tree`'s HEAD commit and what says git is at work there; null when git does not answer. */
-function treeState(tree: string): {
+function treeState(
+  tree: string,
+  deadline?: number,
+): {
   state: { head: string; busy: string | undefined } | null;
   timedOut: boolean;
 } {
-  const r = gitRead(tree, ["rev-parse", "--absolute-git-dir", "HEAD"]);
+  const r = gitRead(tree, ["rev-parse", "--absolute-git-dir", "HEAD"], deadline);
   if (r.out === null) return { state: null, timedOut: r.timedOut };
   const out = r.out.join("").trim().split("\n");
   const head = out.pop() ?? "";
@@ -1400,14 +1437,15 @@ function outsideSections(
   base: string,
   file: string,
   declared: readonly Touch[],
+  deadline: number,
 ): { entries: string[]; timedOut: boolean } {
   const whole = { entries: [file], timedOut: false };
   const sections = declared.map(t => headingSections(t, repo) ?? []);
   if (sections.some(s => s.length === 0)) return { entries: [], timedOut: false };
   if (!fs.existsSync(path.join(tree, file))) return whole;
   const flags = ["-U0", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv"];
-  const diff = gitRead(tree, ["diff", base, ...flags, "--", `:(top,literal)${file}`]);
-  const was = gitRead(tree, ["show", `${base}:${file}`]);
+  const diff = gitRead(tree, ["diff", base, ...flags, "--", `:(top,literal)${file}`], deadline);
+  const was = gitRead(tree, ["show", `${base}:${file}`], deadline);
   if (diff.timedOut || was.timedOut) return { entries: [], timedOut: true };
   if (diff.out === null || was.out === null) return whole;
   const before = markdownSections(was.out.join(""));
@@ -1431,12 +1469,13 @@ function outsideRecords(
   base: string,
   file: string,
   declared: readonly Touch[],
+  deadline: number,
 ): { entries: string[]; timedOut: boolean } {
   const whole = { entries: [file], timedOut: false };
   const claims = declared.map(t => claimedRecord(t, repo));
   const own = claims.flatMap(c => ("at" in c ? [c.at] : []));
   if (own.length < claims.length) return { entries: [], timedOut: false };
-  const was = gitRead(tree, ["show", `${base}:${file}`]);
+  const was = gitRead(tree, ["show", `${base}:${file}`], deadline);
   if (was.timedOut) return { entries: [], timedOut: true };
   let now: string;
   try {
@@ -1467,9 +1506,10 @@ function sectioned(
   changed: readonly string[],
   declared: readonly Touch[],
   byRecord: ReadonlySet<string>,
+  deadline: number,
 ): string[] | null {
   if (!changed.some(f => isMarkdown(f) || byRecord.has(f))) return [...changed];
-  const merge = gitRead(tree, ["merge-base", head, "HEAD"]);
+  const merge = gitRead(tree, ["merge-base", head, "HEAD"], deadline);
   const base = merge.out?.join("").trim();
   if (base === undefined) return merge.timedOut ? null : [...changed];
   const out: string[] = [];
@@ -1483,6 +1523,7 @@ function sectioned(
         base,
         f,
         own.filter(t => t.heading !== undefined),
+        deadline,
       );
     else if (byRecord.has(f))
       found = outsideRecords(
@@ -1491,6 +1532,7 @@ function sectioned(
         base,
         f,
         own.filter(t => t.record !== undefined),
+        deadline,
       );
     else {
       out.push(f);
@@ -1507,11 +1549,12 @@ function baseBlobs(
   tree: string,
   base: string,
   files: readonly string[],
+  deadline: number,
 ): { subjects: LayoutSubject[] | null; timedOut: boolean } {
   const subjects: LayoutSubject[] = [];
   // in slices: one command line holds only so many names
   for (let i = 0; i < files.length; i += 100) {
-    const r = gitRead(tree, ["ls-tree", "-z", base, "--", ...files.slice(i, i + 100)]);
+    const r = gitRead(tree, ["ls-tree", "-z", base, "--", ...files.slice(i, i + 100)], deadline);
     if (r.out === null) return { subjects: null, timedOut: r.timedOut };
     for (const entry of r.out) {
       const m = /^100\d+ blob ([0-9a-f]+)\t([\s\S]+)$/.exec(entry);
@@ -1539,6 +1582,7 @@ async function layoutReleased(
   outside: readonly string[],
   declared: readonly Touch[],
   attrs: ReadonlyMap<string, string>,
+  deadline: number,
 ): Promise<{ found: LayoutFound | null; timedOut: boolean }> {
   const none = { found: { released: new Set<string>(), failures: [] }, timedOut: false };
   const asked = outside.filter(
@@ -1547,12 +1591,12 @@ async function layoutReleased(
       !declared.some(t => f === t.path || f.startsWith(`${t.path}/`)),
   );
   if (asked.length === 0) return none;
-  const merge = gitRead(tree, ["merge-base", head, "HEAD"]);
+  const merge = gitRead(tree, ["merge-base", head, "HEAD"], deadline);
   const base = merge.out?.join("").trim();
   if (base === undefined) return merge.timedOut ? { found: null, timedOut: true } : none;
-  const blobs = baseBlobs(tree, base, asked);
+  const blobs = baseBlobs(tree, base, asked, deadline);
   if (blobs.subjects === null) return blobs.timedOut ? { found: null, timedOut: true } : none;
-  const answer = await asker.ask(tree, base, blobs.subjects);
+  const answer = await asker.ask(tree, base, blobs.subjects, deadline);
   return { found: { released: answer.released, failures: answer.failed }, timedOut: false };
 }
 
@@ -1570,16 +1614,17 @@ async function treeOutside(
   head: string,
   declared: readonly Touch[],
   asker: LayoutAsker | undefined,
+  deadline: number,
 ): Promise<{ entries: string[] | null; timedOut: boolean; layout?: LayoutFound }> {
   const names = ["--name-only", "--no-renames", "-z"];
-  const since = gitRead(tree, ["diff", "--merge-base", head, ...names]);
+  const since = gitRead(tree, ["diff", "--merge-base", head, ...names], deadline);
   // a tracked file the tree holds as `head` does is not the branch's change: a merge that has written main's
   // files but not moved HEAD yet leaves the merge base behind them
-  const apart = since.out?.length ? gitRead(tree, ["diff", head, ...names]) : since;
+  const apart = since.out?.length ? gitRead(tree, ["diff", head, ...names], deadline) : since;
   const untracked =
     apart.out === null
       ? apart
-      : gitRead(tree, ["ls-files", "--others", "--exclude-standard", "-z"]);
+      : gitRead(tree, ["ls-files", "--others", "--exclude-standard", "-z"], deadline);
   if (since.out === null || apart.out === null || untracked.out === null)
     return { entries: null, timedOut: since.timedOut || apart.timedOut || untracked.timedOut };
   const differs = new Set(apart.out);
@@ -1588,7 +1633,10 @@ async function treeOutside(
   const changed = [...new Set([...since.out.filter(f => differs.has(f)), ...untracked.out])]
     .filter(f => !declared.some(t => t.record === undefined && covers(t, f)))
     .sort();
-  const attrs = gitMergeAttrs(repo, changed);
+  const silent = new Set<string>();
+  const attrs = gitMergeAttrs(repo, changed, silent, deadline);
+  // read with no attributes, a `merge=union` file would be claimed
+  if (silent.size > 0) return { entries: null, timedOut: true };
   const drivers = recordDrivers(queue);
   const byRecord = new Set(changed.filter(f => mergesByRecord(f, attrs, drivers)));
   // a record entry of a file no land merges by record is the whole file
@@ -1597,26 +1645,68 @@ async function treeOutside(
   );
   let layout: LayoutFound | undefined;
   if (asker !== undefined) {
-    const r = await layoutReleased(asker, tree, head, outside, declared, attrs);
+    const r = await layoutReleased(asker, tree, head, outside, declared, attrs, deadline);
     if (r.found === null) return { entries: null, timedOut: r.timedOut };
     layout = r.found;
   }
   const claimed = outside.filter(f => layout?.released.has(f) !== true);
-  const entries = sectioned(repo, tree, head, claimed, declared, byRecord);
+  const entries = sectioned(repo, tree, head, claimed, declared, byRecord, deadline);
   return { entries, timedOut: entries === null, ...(layout ? { layout } : {}) };
+}
+
+/** What the reads of one line's `tree` gave; `at` = the directory git did not answer for. */
+type LineMeasure =
+  | { readonly kind: "stalled"; readonly at: string }
+  | { readonly kind: "busy"; readonly why: string }
+  | {
+      readonly kind: "measured";
+      readonly entries: readonly string[];
+      readonly layout: LayoutFound | undefined;
+    }
+  | null;
+
+/** `treeOutside` of one line, git's state read on both sides of it; null when git failed, which says nothing. */
+async function measureLine(
+  queue: Queue,
+  repo: string,
+  tree: string,
+  declared: readonly Touch[],
+  asker: LayoutAsker | undefined,
+  deadline: number,
+): Promise<LineMeasure> {
+  const stalled = (timedOut: boolean, at: string): LineMeasure =>
+    timedOut ? { kind: "stalled", at } : null;
+  const before = treeState(tree, deadline);
+  if (before.state === null) return stalled(before.timedOut, tree);
+  if (before.state.busy !== undefined) return { kind: "busy", why: before.state.busy };
+  // read after the tree's state: a head read earlier could be behind what the tree has since taken in
+  const main = gitRead(repo, ["rev-parse", "--verify", "-q", "HEAD"], deadline);
+  const head = main.out?.[0]?.trim();
+  if (head === undefined) return stalled(main.timedOut, repo);
+  const found = await treeOutside(queue, repo, tree, head, declared, asker, deadline);
+  if (found.entries === null) return stalled(found.timedOut, tree);
+  // outside the budget: cut here, a measurement already made would be lost
+  const after = treeState(tree);
+  if (after.state === null) return stalled(after.timedOut, tree);
+  const moved = after.state.head === before.state.head ? undefined : "HEAD moved during the read";
+  const why = after.state.busy ?? moved;
+  if (why !== undefined) return { kind: "busy", why };
+  return { kind: "measured", entries: found.entries, layout: found.layout };
 }
 
 /**
  * `treeOutside` of every claim-holding line with a worktree. A tree git is at work in, before the reads or after
- * them, or whose HEAD moved between, is not measured. Bounded git reads and the `layout_check:` command, which may
- * take seconds: call it OUTSIDE the queue lock.
+ * them, or whose HEAD moved between, is not measured. Bounded git reads and the `layout_check:` command share
+ * `probeLimits.budgetMs`, which may still take seconds: call it OUTSIDE the queue lock.
  */
 async function measureOutside(queue: Queue): Promise<OutsideTouches> {
+  const deadline = Date.now() + probeLimits.budgetMs;
   const files = new Map<string, readonly string[]>();
-  const stalled: { id: string; tree: string }[] = [];
+  const stalled: Stall[] = [];
   const busy: { id: string; tree: string; why: string }[] = [];
   const layoutOnly: { id: string; files: readonly string[] }[] = [];
   const layoutFailures: LayoutFailure[] = [];
+  const gitMs: { id: string; ms: number }[] = [];
   const header = queue.header.layout_check?.trim();
   const check = header ? parseLayoutCheck(header) : null;
   if (header && check === null)
@@ -1630,45 +1720,37 @@ async function measureOutside(queue: Queue): Promise<OutsideTouches> {
     const repo = declared === null ? null : resolveRepo(queue, l);
     const tree = repo === null ? null : lineTree(l, repo);
     if (declared === null || repo === null || tree === null) continue;
-    const before = treeState(tree);
-    if (before.state === null) {
-      if (before.timedOut) stalled.push({ id: l.id, tree });
-      continue;
+    const started = Date.now();
+    const asked = asker?.spentMs ?? 0;
+    const found = await measureLine(queue, repo, tree, declared, asker, deadline);
+    gitMs.push({ id: l.id, ms: Date.now() - started - ((asker?.spentMs ?? 0) - asked) });
+    if (found === null) continue;
+    if (found.kind === "stalled")
+      stalled.push({ id: l.id, tree: found.at, cut: Date.now() >= deadline });
+    else if (found.kind === "busy") busy.push({ id: l.id, tree, why: found.why });
+    else {
+      files.set(l.id, found.entries);
+      if (found.layout?.released.size)
+        layoutOnly.push({ id: l.id, files: [...found.layout.released].sort() });
+      for (const f of found.layout?.failures ?? []) layoutFailures.push({ id: l.id, ...f });
     }
-    if (before.state.busy !== undefined) {
-      busy.push({ id: l.id, tree, why: before.state.busy });
-      continue;
-    }
-    // read after the tree's state: a head read earlier could be behind what the tree has since taken in
-    const main = gitRead(repo, ["rev-parse", "--verify", "-q", "HEAD"]);
-    const head = main.out?.[0]?.trim();
-    if (head === undefined) {
-      if (main.timedOut) stalled.push({ id: l.id, tree: repo });
-      continue;
-    }
-    const found = await treeOutside(queue, repo, tree, head, declared, asker);
-    if (found.entries === null) {
-      if (found.timedOut) stalled.push({ id: l.id, tree });
-      continue;
-    }
-    const after = treeState(tree);
-    if (after.state === null) {
-      if (after.timedOut) stalled.push({ id: l.id, tree });
-      continue;
-    }
-    const moved = after.state.head === before.state.head ? undefined : "HEAD moved during the read";
-    const why = after.state.busy ?? moved;
-    if (why !== undefined) {
-      busy.push({ id: l.id, tree, why });
-      continue;
-    }
-    files.set(l.id, found.entries);
-    if (found.layout?.released.size)
-      layoutOnly.push({ id: l.id, files: [...found.layout.released].sort() });
-    for (const f of found.layout?.failures ?? []) layoutFailures.push({ id: l.id, ...f });
   }
-  asker?.save();
-  return { files, stalled, busy, layoutOnly, layoutFailures };
+  return {
+    files,
+    stalled,
+    busy,
+    layoutOnly,
+    layoutFailures,
+    gitMs,
+    layoutMs: asker?.spentMs ?? 0,
+  };
+}
+
+/** The line of a pick over `slowPickMs`: where its time went. */
+function slowPickNote(totalMs: number, measured: OutsideTouches, lockedMs: number): string {
+  const s = (ms: number): string => `${(ms / 1000).toFixed(1)} s`;
+  const lines = measured.gitMs.map(g => `${g.id} ${s(g.ms)}`).join(", ");
+  return `slow pick, ${s(totalMs)}: git probes per running line: ${lines || "none"}; layout_check ${s(measured.layoutMs)}; queue lock, plan and write ${s(lockedMs)}`;
 }
 
 /** `queue` as the pick reads it: a measured line carries what was measured, a line holding no claim carries nothing. */
@@ -3114,6 +3196,7 @@ export async function pickQueue(
   file: string,
   opts: { readonly dryRun?: boolean } = {},
 ): Promise<PickResult> {
+  const started = Date.now();
   lessonsEvery(readQueue(file));
   staleTaskAfter(readQueue(file));
   agentWatchAfter(readQueue(file));
@@ -3129,11 +3212,18 @@ export async function pickQueue(
     ...(measured.layoutOnly.length > 0 ? { layoutOnly: measured.layoutOnly } : {}),
     ...(measured.layoutFailures.length > 0 ? { layoutFailures: measured.layoutFailures } : {}),
   };
+  const measuredAt = Date.now();
+  const timed = (r: PickResult): PickResult => {
+    const now = Date.now();
+    return now - started < probeLimits.slowPickMs
+      ? r
+      : { ...r, slowPick: slowPickNote(now - started, measured, now - measuredAt) };
+  };
   if (opts.dryRun === true) {
     const queue = withOutside(readQueue(file), measured);
-    return { ...planPick(queue), ...alerts(queue), ...stalls, dryRun: true };
+    return timed({ ...planPick(queue), ...alerts(queue), ...stalls, dryRun: true });
   }
-  return withQueueLock(file, () => {
+  const picked = await withQueueLock(file, () => {
     const days = archiveAfterDays(readQueue(file));
     const archived = days === undefined ? [] : archiveLocked(file, { olderThanDays: days }).moved;
     // A due curator run joins the queue as an ordinary line, so the window, the pick and the land count it.
@@ -3197,6 +3287,7 @@ export async function pickQueue(
       };
     });
   });
+  return timed(picked);
 }
 
 export interface ArchiveResult {
@@ -5578,10 +5669,16 @@ export function formatPickSummary(r: PickResult, explain: boolean | "all"): stri
   for (const repo of r.probeStalls ?? []) out.push(`warning: ${probeStallWarning(repo)}`);
   for (const o of r.outsideTouches ?? [])
     out.push(`warning: ${o.id} ${OUTSIDE_NOTE}${o.files.join(", ")}`);
-  for (const s of r.outsideStalls ?? [])
+  for (const s of r.outsideStalls ?? []) {
+    const after =
+      s.cut === true
+        ? `with the pick's ${Math.round(probeLimits.budgetMs / 1000)} s of probes spent`
+        : `after ${Math.round(probeLimits.timeoutMs / 1000)} s`;
     out.push(
-      `warning: git probe of ${s.id}'s branch changes timed out in ${s.tree} (after ${Math.round(probeLimits.timeoutMs / 1000)} s): its recorded outside_touches stand`,
+      `warning: git probe of ${s.id}'s branch changes timed out in ${s.tree} (${after}): its recorded outside_touches stand`,
     );
+  }
+  if (r.slowPick !== undefined) out.push(r.slowPick);
   for (const b of r.outsideBusy ?? [])
     out.push(
       `warning: ${b.id}'s branch changes are not measured, git is at work in ${b.tree} (${b.why}): its recorded outside_touches stand`,
