@@ -287,8 +287,9 @@ A queue with `cloud_slots:` (opt-in, [Queue](https://axgord.github.io/claude-wor
 second window for lines that run in cloud sessions: the plan pane, its band and the dashboard draw
 it as its own `Cloud` group, and `/wf-window cloud N` sets it. Without the key nothing shows. With
 `cloud.run` in the project's settings the engine starts those sessions and collects their results;
-with its `status_branch` each row also shows the step the cloud session is at, and its silence, and a
-run that still tells its step is not failed at the time limit. A result pushed after a line was failed
+with its `status_branch` each row also shows the step the cloud session is at, and since when it is
+silent, which the main conversation is told once when the step passes its own limit; a run that still
+tells its step is not failed at the time limit. A result pushed after a line was failed
 for time is still taken. With `questions: true` a cloud session that needs a decision asks the
 conversation that owns the queue, and `answer` sends the reply back into it; Remote Control is not
 needed.

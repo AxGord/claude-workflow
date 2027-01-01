@@ -138,6 +138,13 @@ export function dayOf(ms: number): string {
   return `${two(d.getDate())}.${two(d.getMonth() + 1)}`
 }
 
+/** `HH:MM` of a moment, in local time, with its `DD.MM ` when that is not the day of `now`. */
+export function momentOf(ms: number, now: number): string {
+  const d = new Date(ms)
+  const day = dayOf(ms)
+  return `${day === dayOf(now) ? '' : `${day} `}${two(d.getHours())}:${two(d.getMinutes())}`
+}
+
 /** Terminal cells a string takes: wide glyphs (CJK, emoji) two, combining marks none. */
 export function cells(s: string): number {
   let n = 0
@@ -797,7 +804,7 @@ export function paneTree(input: PaneInput): PaneNode {
       since: ` ${age(now - Date.parse(s.since))}`,
       more: `${s.round ? ` · round ${s.round}` : ''}${s.gate ? ` · ${s.gate}` : ''}`,
       // a run that waits for an answer is never silent, so one place holds either
-      silent: s.asks ? ` · ⏸ ${s.asks}` : s.silentMs ? ` · ⚠ silent ${age(s.silentMs)}` : '',
+      silent: s.asks ? ` · ⏸ ${s.asks}` : s.silentSince ? ` · ⚠ silent since ${momentOf(Date.parse(s.silentSince), now)}` : '',
     }
   }
   // the `+N more` row that follows a capped list's first lines: a click lists the rest below it (▾) or caps the list again (▸), the fold kept across refreshes

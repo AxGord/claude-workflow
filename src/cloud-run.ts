@@ -50,6 +50,8 @@ import {
   readKeptRuns,
   STATUS_FILE,
   STATUS_MAX_BYTES,
+  stepName,
+  stoodPastLimit,
   withCloudMark,
   writeKeptRuns,
 } from "./cloud-status.js";
@@ -693,9 +695,31 @@ export class CloudWatch {
   /** Nothing says that the run lives: no step was told, or the one told stands for longer than its state's own limit. */
   private _silent(pass: Pass, line: QueueLine): boolean {
     const status = this._status(pass, line);
-    if (status === undefined) return true;
-    const stood = this._now() - Date.parse(status.changed);
-    return status.limit_s > 0 && stood > status.limit_s * 1000;
+    return status === undefined || stoodPastLimit(status, this._now());
+  }
+
+  /**
+   * Tells main of a step that stands past its own limit, once for each step told; an answer the session took is such a
+   * step too. The record is retired once a later step is told. The run goes on: only its time limit ends it.
+   */
+  private async _tellSilent(pass: Pass, line: QueueLine): Promise<void> {
+    const status = this._status(pass, line);
+    if (status === undefined || !stoodPastLimit(status, this._now())) return;
+    const { changed, limit_s, took } = status;
+    const { cloud_session: link, cloud_started: at } = line.meta;
+    const id = `${WAIT_PREFIX}silent:${line.id}:${at}:${changed}`;
+    pass.waits.add(id);
+    await this._tell(
+      pass,
+      line,
+      id,
+      [
+        `the cloud session is silent since ${changed} at ${stepName(status)}`,
+        `  no new step for ${agoOf(this._now() - Date.parse(changed))}, and the state's limit is ${agoOf(limit_s * 1000)}${took === undefined ? "" : `; the last answer it took: \`${took.route}\``}`,
+        `  its session: ${link ?? "not known"}`,
+        "  look at it and answer it there, or `queue_mark` the line `failed` and then `running` with `retry`. The run is not failed for this",
+      ].join("\n"),
+    );
   }
 
   /**
@@ -724,9 +748,8 @@ export class CloudWatch {
     const status = this._status(pass, line);
     let told = "its session never told its step";
     if (status !== undefined) {
-      const { state, child, changed } = status;
-      const step = child === undefined ? state : `${state} › ${child.state}`;
-      const last = `at ${changed}, ${agoOf(this._now() - Date.parse(changed))} ago (${step})`;
+      const { changed } = status;
+      const last = `at ${changed}, ${agoOf(this._now() - Date.parse(changed))} ago (${stepName(status)})`;
       told = this._silent(pass, line)
         ? `its session is silent: it last told its step ${last}`
         : `its session still told its step ${last}: do not retry it while it runs`;
@@ -879,7 +902,11 @@ export class CloudWatch {
       else await this._fail(pass, line, `${branch} has no result: ${verdict.why}`, link);
       return;
     }
-    if (!this._late(pass, line, unread)) return;
+    if (!this._late(pass, line, unread)) {
+      // a branch that moved and could not be read is no silence
+      if (!unread) await this._tellSilent(pass, line);
+      return;
+    }
     const why =
       link === undefined
         ? `its start was cut off, and a session may run: look for ${line.id} at https://claude.ai/code before a retry`

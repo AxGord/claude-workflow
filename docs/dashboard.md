@@ -28,7 +28,7 @@ session moves, gains a driver, or is suspended.
   - `▸ Cloud 2 / 3`, only for a queue whose header has `cloud_slots` ([Queue](queue.md), § Cloud window). Without the key the pane, the band and the dashboard have no row, zero or button for it.
     - It lists the lines the cloud window holds, each with the link of its cloud session (`session ↗`) once it has one, and `waits: <why>` while none is started or a late one's result cannot be read. Running and its count leave them out.
     - With `status_branch` in the project's `cloud.run`, the row has the step the cloud session last told: `gate › suite 12m · round 2 · gate corpus`. The first name is the task's state, the second its deepest session's; the age is the last one's.
-    - `⚠ silent 1h35`, warning-coloured, follows once nothing changed for longer than the state normally takes. A narrow pane cuts the round and the gate's row first, never the age or the silence.
+    - `⚠ silent since 14:05`, warning-coloured (with its `DD.MM` on another day), follows once nothing changed for longer than the state normally takes. A narrow pane cuts the round and the gate's row first, never the age or the silence.
     - With `questions: true` too, a session that waits for an answer reads `⏸ asks you` (a person's gate) or `⏸ asks main` in the silence's place, and `⏸ answer sent` from the answer until the session took it.
     - A line whose session told nothing yet reads `in the cloud`.
     - Its `−` / `+` step `cloud_slots` through `wf-queue`; `/wf-window cloud [N]` prints or sets it. Nothing is woken.

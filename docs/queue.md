@@ -324,10 +324,16 @@ How a run ends:
 - The failure text of such a run says when its session last told its step, and whether it is silent. Do not retry one that still tells it.
 - A result pushed after a line was failed for time is still taken. `READY` returns the line, any other verdict leaves it `failed`; one `CLOUD` record says which. It is asked for while the queue has a dispatching session and until the line is retried, dropped or taken by a local session.
 - Past the limit while `origin` does not answer, or its result branch cannot be fetched: the line stays `running`, because the result may be there. Its row says why, one `CLOUD` record tells the main conversation with the link, and every pass asks again. Inside the limit such a pass says nothing.
-- A session that ended without a result is seen only by the time limit: the client offers no way to ask. A person who sees it sooner marks the line `failed`.
+- A session that ended without a result fails only at the time limit: the client offers no way to ask. With `status_branch` its silence is told sooner (below). A person who sees it marks the line `failed`.
 - A result is data from another machine. The engine fetches its objects without writing a ref, reads that one file and runs nothing of it.
 
-With `status_branch`, the row of a cloud line reads like a local one: the step, its age, the round, the row a gate runs, and `⚠ silent` once nothing changed for longer than the state normally takes (its `stale_after`; a wait for a person is never silent). Without the key nothing is told or read.
+With `status_branch`, the row of a cloud line reads like a local one: the step, its age, the round, the row a gate runs, and `⚠ silent since <time>` once nothing changed for longer than the state normally takes (its `stale_after`; a wait for a person is never silent). Without the key nothing is told or read.
+
+The first pass that finds a told step silent also tells the main conversation, once for that step: a `CLOUD` record with the line, the step, since when and the session's link. It asks to look at the session and answer it, or to mark the line `failed` and retry it.
+
+- A session that took an answer and then tells no new step is silent too, counted from the take.
+- A later step clears the row's mark, and retires a record nobody took yet.
+- The run is not failed for it: only `time_limit_hours` ends it.
 
 - The engine adds one last line to the brief, naming the line, the run and the branch. The cloud machine has to run this engine too: its [`UserPromptSubmit` hook](hooks.md#turn-state) records that line, and its server then tells the step.
 - Only a machine that Claude Code marks as a cloud one, given such a brief, ever pushes. An ordinary user's engine never does.
@@ -1646,7 +1652,7 @@ The records, as `status` answers them:
 | `STARVED task=<ID> priority=<p> …` | a line an overlap keeps out past `starved_after:`, or one a task waits on that the pick cannot admit (§ A starved line) | end or answer the blocker, or `queue_edit` a `touches:` |
 | `HANDOVER session=<D> state=<s> …` | a state it does not drive: `paused`, `pick_failed`, `cross_check`, `report` | drive that state; back at `dispatch` or `collect`, send a dispatcher agent `continue` (the module carries on by itself) |
 | `AWAITING` or `NEEDS-PARENT task=<ID> session=cloud-<id> question=…` | a cloud session waits for an answer (§ Cloud window) | `answer` with that `session_id`: the user's words for `AWAITING`, its own decision for `NEEDS-PARENT` |
-| `CLOUD task=<ID>: …` | a cloud line did not start, its run failed, or an answer was not taken (§ Cloud window) | tell the user; what it asks for is theirs to decide |
+| `CLOUD task=<ID>: …` | a cloud line did not start, its run is silent or failed, or an answer was not taken (§ Cloud window) | tell the user; what it asks for is theirs to decide |
 
 `lessons_every` is a whole number of 1 or more, default 5. Set it with `queue_header` or
 `wf-queue --header-set lessons_every=N`; `lessons_every=` removes it. Picks and writes refuse invalid values.

@@ -502,6 +502,14 @@ function timeIn(iso) {
   return sec < 60 ? sec + 's' : sec < 3600 ? Math.floor(sec / 60) + 'm' : Math.floor(sec / 3600) + 'h';
 }
 
+// `HH:MM` of a moment, with its `DD.MM ` when it is not today's.
+function momentOf(iso) {
+  const d = new Date(iso);
+  const two = n => String(n).padStart(2, '0');
+  const day = d.toDateString() === new Date().toDateString() ? '' : `${two(d.getDate())}.${two(d.getMonth() + 1)} `;
+  return `${day}${two(d.getHours())}:${two(d.getMinutes())}`;
+}
+
 function planSession(id) {
   return allSessions.find(s => s.stack.length > 0 && typeof s.context.task === 'string'
     && (s.context.task === id || s.context.task.startsWith(id + ' ') || s.context.task.startsWith(id + ':')));
@@ -673,7 +681,7 @@ function renderPlan(q) {
       return escapeHtml(s.step) + ` · ${timeIn(s.since)}` + (s.round ? ` · round ${Number(s.round)}` : '')
         + (s.gate ? ` · ${escapeHtml(s.gate)}` : '')
         + (s.asks ? ` · <span class="run-over">⏸ ${escapeHtml(s.asks)}</span>` : '')
-        + (s.silentMs ? ` · <span class="run-over">⚠ silent ${timeIn(new Date(Date.now() - s.silentMs).toISOString())}</span>` : '');
+        + (s.silentSince ? ` · <span class="run-over">⚠ silent since ${momentOf(s.silentSince)}</span>` : '');
     };
     for (const l of inCloud) {
       const session = l.cloudSession

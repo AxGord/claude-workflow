@@ -1183,9 +1183,17 @@ describe("every view renders with the shared components", () => {
     const html = row({ step: "gate › <b>", since, round: 2, gate: "gate suite" });
     expect(html).toContain("gate › &lt;b&gt; · 12m · round 2 · gate suite");
     expect(html).not.toContain("silent");
-    expect(row({ step: "gate", since, silentMs: 95.5 * 60_000 })).toContain(
-      '<span class="run-over">⚠ silent 1h</span>',
+    const now = new Date();
+    now.setHours(0, 5, 0, 0);
+    const clock = (d: Date) =>
+      [d.getHours(), d.getMinutes()].map(n => String(n).padStart(2, "0")).join(":");
+    expect(row({ step: "gate", since, silentSince: now.toISOString() })).toContain(
+      `<span class="run-over">⚠ silent since ${clock(now)}</span>`,
     );
+    // another day than today's: its date goes before the time
+    expect(
+      row({ step: "gate", since, silentSince: new Date(2026, 0, 2, 3, 4).toISOString() }),
+    ).toContain('<span class="run-over">⚠ silent since 02.01 03:04</span>');
     // ENG-CLOUD-QUESTIONS-BOTH-WAYS
     expect(row({ step: "look", since, asks: "asks you" })).toContain(
       '12m · <span class="run-over">⏸ asks you</span>',

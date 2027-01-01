@@ -253,7 +253,8 @@ describe("a question of a cloud session", () => {
     expect(w.told()).toMatchObject({ took: { ask: id.slice(6), route: "split" } });
     expect(w.told()).not.toHaveProperty("ask");
     expect(w.sent).toHaveLength(1);
-    expect(w.records()).toEqual([]);
+    // no question and no answer is left to tell; an hour with no new step since the take is a silence
+    expect(w.said()).toEqual([expect.stringContaining("the last answer it took: `split`")]);
     expect(w.step()).not.toHaveProperty("asks");
     expect(w.line().status).toBe("running");
   });
@@ -417,7 +418,7 @@ describe("an answer", () => {
       w.clock += HOUR;
       await w.turn();
       expect(w.sent).toHaveLength(1);
-      expect(w.records()).toEqual([]);
+      expect(w.said()).toEqual([expect.stringContaining("is silent since")]);
       expect(w.line().status).toBe("running");
       w.clock += HOUR;
       await w.pass();

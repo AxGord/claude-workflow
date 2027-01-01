@@ -652,23 +652,24 @@ describe("the end of a cloud run", () => {
 
     it("no change for longer than the state's limit is a silence, counted while origin answers; no limit is none", async () => {
       const w = await started({ settings });
+      const changed = new Date(w.clock).toISOString();
       w.tell(status(w));
       w.clock += 30 * MINUTE;
       await w.pass();
-      expect(w.step()).not.toHaveProperty("silentMs");
+      expect(w.step()).not.toHaveProperty("silentSince");
       w.clock += MINUTE;
       await w.pass();
-      expect(w.step()?.silentMs).toBe(31 * MINUTE);
+      expect(w.step()?.silentSince).toBe(changed);
       fs.renameSync(w.origin, `${w.origin}.away`);
       w.clock += MINUTE;
       await w.pass();
-      expect(w.step()?.silentMs).toBe(31 * MINUTE);
+      expect(w.step()?.silentSince).toBe(changed);
       fs.renameSync(`${w.origin}.away`, w.origin);
       w.tell(status(w, { limit_s: 0 }));
       w.clock += 60 * MINUTE;
       await w.pass();
       expect(w.step()).toBeDefined();
-      expect(w.step()).not.toHaveProperty("silentMs");
+      expect(w.step()).not.toHaveProperty("silentSince");
     });
 
     it("text that is no status, one too large, and one of an earlier run change nothing", async () => {

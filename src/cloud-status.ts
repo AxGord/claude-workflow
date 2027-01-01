@@ -275,9 +275,17 @@ export interface CloudStepView {
   readonly gate?: string;
   /** Set while the run waits for an answer: a person's (`asks you`), one the main conversation may give, or one on its way there. */
   readonly asks?: "asks you" | "asks main" | "answer sent";
-  /** Set once nothing changed for longer than the state normally takes: for how long, when origin was last asked. */
-  readonly silentMs?: number;
+  /** Set once nothing changed for longer than the state normally takes: when the last change was told. */
+  readonly silentSince?: string;
 }
+
+/** `state`, or `state › state` with the deepest session's. */
+export const stepName = ({ state, child }: CloudStep): string =>
+  child === undefined ? state : `${state} › ${child.state}`;
+
+/** The step told stands for longer than its state's own limit at `at`. */
+export const stoodPastLimit = (status: CloudStatus, at: number): boolean =>
+  status.limit_s > 0 && at - Date.parse(status.changed) > status.limit_s * 1000;
 
 function asksView(stateDir: string, ask: CloudAsk): CloudStepView["asks"] {
   const answer = readCloudAnswer(stateDir, ask.id);
@@ -286,16 +294,15 @@ function asksView(stateDir: string, ask: CloudAsk): CloudStepView["asks"] {
 }
 
 function stepView(stateDir: string, status: CloudStatus, asked: string): CloudStepView {
-  const { state, child, since, round, gate, ask, limit_s, changed } = status;
-  // counted to the last answer of origin: while nobody asks, nothing is known of a silence
-  const silentMs = Date.parse(asked) - Date.parse(changed);
+  const { since, round, gate, ask, changed } = status;
   return {
-    step: child === undefined ? state : `${state} › ${child.state}`,
+    step: stepName(status),
     since,
     ...(round !== undefined ? { round } : {}),
     ...(gate !== undefined ? { gate } : {}),
     ...(ask !== undefined ? { asks: asksView(stateDir, ask) } : {}),
-    ...(limit_s > 0 && silentMs > limit_s * 1000 ? { silentMs } : {}),
+    // counted to the last answer of origin: while nobody asks, nothing is known of a silence
+    ...(stoodPastLimit(status, Date.parse(asked)) ? { silentSince: changed } : {}),
   };
 }
 

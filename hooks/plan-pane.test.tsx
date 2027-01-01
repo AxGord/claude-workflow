@@ -1,7 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 
 import { parseSession, agentIdOf, countOf, wakesOf, wakesOwed, daySpends, failedSpend, landedUsd, ledgerClosedOf, ledgerLandedOf, ledgerParentOf, ledgerRunsOf, ledgerSpendOf, ledgerTotalsOf, landMs, parentUsd, projectDirOf, modelOf, movedTo, poolView, queueView, recentLand, spawnOf, startText } from './plan-pane'
-import { SINGLE_FOLD_LEVELS, SINGLE_FOLD_ORDER, TAB_LINKS, cells, dayOf, dayText, execDeadlineMs, failedHeading, fitCells, foldFlipped, nextGroups, planLayout, nodeText, paneTree, prioGlyph, doneHeading, spanText, statusBandTree, stepped, usdText } from './pane-view'
+import { SINGLE_FOLD_LEVELS, SINGLE_FOLD_ORDER, TAB_LINKS, cells, dayOf, dayText, execDeadlineMs, failedHeading, fitCells, foldFlipped, momentOf, nextGroups, planLayout, nodeText, paneTree, prioGlyph, doneHeading, spanText, statusBandTree, stepped, usdText } from './pane-view'
 import type { PaneEl, PaneNode } from './pane-view'
 import type { PoolState, SessionRow, Snapshot, View } from '../types'
 import { API_POOL } from './fixtures/api-pool'
@@ -3581,21 +3581,25 @@ test('a cloud line shows the step its session told, its age, round and gate row,
   const step = { step: 'gate › suite', since: new Date(now - 12 * MIN).toISOString() }
   const more: Record<string, object> = {
     'CLOUD-1': { cloudStep: { ...step, round: 2, gate: 'gate corpus' }, cloudSession: 'https://claude.ai/code/session_01AbCdEfGh' },
-    'CLOUD-2': { cloudStep: { ...step, silentMs: 95 * MIN } },
+    'CLOUD-2': { cloudStep: { ...step, silentSince: new Date(now - 95 * MIN).toISOString() } },
     'CLOUD-3': { cloudStep: step, cloudWait: 'past its limit' },
   }
   const snapshot = snapshotOf({ ...api, lines: api.lines.map(l => ({ ...l, ...more[l.id] })) })
   const draw = (columns: number) => paneTree({ snapshot, tab: 'plan', expanded: '', folded: [], now, columns, rows: 60, poolCounts: null, pool: null })
   const wide = nodeText(draw(140))
   expect(wide).toMatch(/CLOUD-1 {2}gate › suite 12m · round 2 · gate corpus {2}session ↗/)
-  expect(wide).toMatch(/CLOUD-2 {2}gate › suite 12m · ⚠ silent 1h35/)
+  const toldAt = new Date(now - 95 * MIN)
+  const silent = `⚠ silent since ${[toldAt.getHours(), toldAt.getMinutes()].map(n => String(n).padStart(2, '0')).join(':')}`
+  expect(wide).toContain(`CLOUD-2  gate › suite 12m · ${silent}`)
   expect(wide).toMatch(/CLOUD-3 {2}waits: past its limit/)
-  expect(elements(draw(140)).filter(e => e.el === 'text' && e.props.color === 'warning').map(nodeText).filter(t => t.includes('silent'))).toEqual([' · ⚠ silent 1h35'])
+  expect(elements(draw(140)).filter(e => e.el === 'text' && e.props.color === 'warning').map(nodeText).filter(t => t.includes('silent'))).toEqual([` · ${silent}`])
   // too narrow for one line: the round and the gate row are cut first, the age and the silence never
   const narrow = nodeText(draw(44))
   expect(narrow).toContain('gate › suite 12m · rou')
   expect(narrow).not.toContain('gate corpus')
-  expect(narrow).toContain('⚠ silent 1h35')
+  expect(narrow).toContain(silent)
+  // another day than now's: its date goes before the time
+  expect(momentOf(new Date(2026, 0, 2, 3, 4).getTime(), new Date(2026, 0, 3, 3, 4).getTime())).toBe('02.01 03:04')
 })
 
 // ENG-CLOUD-QUESTIONS-BOTH-WAYS
