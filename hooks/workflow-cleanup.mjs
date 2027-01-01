@@ -9,6 +9,7 @@ import path from "node:path";
 import {
   claudeCodePid,
   conversationIdsFile,
+  isStageProcess,
   logPickupDrop,
   parsePayload,
   readFirstLine,
@@ -16,6 +17,9 @@ import {
   stateDir,
   warn,
 } from "./hook-lib.mjs";
+
+// A stage process owns no session to suspend; the one it worked on goes on in the process that started it.
+if (isStageProcess()) process.exit(0);
 
 // Mirror of KEEP_TERMINAL_SESSIONS in src/types.ts
 const KEEP_TERMINAL = 3;

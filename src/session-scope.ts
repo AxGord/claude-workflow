@@ -77,6 +77,24 @@ function scopeName(s: SessionState): string {
 }
 
 /**
+ * Why a stage that runs as a process of its own (`WF_STAGE_SESSION` = `stage`, the session whose exec step started it)
+ * may not touch `target`: it steps the sessions below its own one only. That session waits for the run, and every
+ * other one belongs to the Claude Code process outside, so no `force` passes. undefined outside such a process.
+ */
+export function stageScopeRefusal(
+  storage: Storage,
+  stage: string | undefined,
+  target: string,
+): string | undefined {
+  if (stage === undefined) return undefined;
+  if (target !== stage && isWithin(storage.readAll(), stage, target)) return undefined;
+  return (
+    `refused: this process is a stage of session "${stage}" and may step only the sessions below it, not "${target}". ` +
+    `Use the session id your brief gives.`
+  );
+}
+
+/**
  * A parentless `start` while this process already has an active root. Names
  * the root by workflow and state, never by id: the id handed to a stray
  * caller is what it then aborts.

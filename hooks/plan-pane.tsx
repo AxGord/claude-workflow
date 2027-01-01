@@ -177,6 +177,9 @@ export function parseSession(text: string): Parsed | null {
   const owed = !j.suspended_at && wait?.frame === (j.active_frame ?? 0) && wait?.state === state ? wait?.answer?.driver : undefined
   const driverWake = owed && owed.agent === agent && !owed.delivered_at && !owed.refused ? { agent: String(owed.agent), key: `driver:${wait.answer.at}` } : undefined
   const codexWait = state === 'codex_wait' && typeof ctx.codex_limit_wait === 'string' ? ctx.codex_limit_wait : ''
+  // the stage handed to `wf-codex` last; `gather` keeps it only while the exec in flight is such a run
+  const claudeRun = !codexWait && typeof ctx.codex_model === 'string' && ctx.codex_model.startsWith('claude:') &&
+    typeof ctx.codex_stage === 'string' && typeof ctx.codex_account === 'string' ? `${ctx.codex_stage} on Claude account ${ctx.codex_account}` : ''
   const done = moves(j.history)
   const run = j.running_exec as { state?: unknown; started_at?: unknown; rc?: unknown } | undefined
   const execSince = Date.parse(String(run?.started_at ?? ''))
@@ -220,6 +223,7 @@ export function parseSession(text: string): Parsed | null {
       ...(answerRoute ? { answerRoute } : {}),
       ...(driverWake ? { driverWake } : {}),
       ...(codexWait ? { codexWait } : {}),
+      ...(claudeRun && run ? { claudeRun } : {}),
       ...(held !== '' ? { held } : {}),
       ...(handbacks.length > 0 ? { handbacks } : {}),
       ...(!j.suspended_at && (!agent || (mainWake as { allowAgent?: boolean })?.allowAgent === true) && typeof mainWake?.id === 'string' && typeof mainWake?.message === 'string' && (mainWake as { delivered?: unknown }).delivered !== mainWake.id && ctx.owner_wake_claimed !== `main:${mainWake.id}` ? { mainWake: { id: mainWake.id, message: mainWake.message } } : {}),
@@ -1024,8 +1028,10 @@ async function build($: any, source?: Awaited<ReturnType<typeof ownedSessions>>)
     // what the agent IS: the driver of a `driver:` workflow, else the stage the parent's step spawned it on; absent: the pane names it by its workflow
     const stage = p.step ? graph.get(p.step.workflow)?.states.get(p.step.state)?.stages[0] : undefined
     const role = wf?.isDriver ? 'driver' : stage
+    const { claudeRun, ...row } = p.row
     sessions.push({
-      ...p.row,
+      ...row,
+      ...(claudeRun !== undefined && info?.command.includes('wf-codex') ? { claudeRun } : {}),
       ...(role !== undefined ? { role } : {}),
       next: wf?.states.get(p.row.state)?.next ?? [],
       ...(wf && wf.model !== '' ? { model: wf.model } : {}),

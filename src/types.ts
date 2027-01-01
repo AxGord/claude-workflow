@@ -109,7 +109,13 @@ export const EffortSchema = z.enum(["low", "medium", "high", "xhigh", "max"]);
 /** The prefix of a row's `model` that runs the stage on OpenAI Codex CLI (`codex:<model id>`), not a Claude agent. */
 export const CODEX_MODEL_PREFIX = "codex:";
 
-/** A Codex account: the name `.claude/workflows/settings.yaml` `codex.accounts` maps to a `CODEX_HOME` directory. */
+/**
+ * The prefix of a stage's `model_<stage>` when its Claude row names an `account`: the stage runs as a headless `claude`
+ * of that account (`claude:<model>`), not as an Agent of this process. A row itself names the plain model.
+ */
+export const CLAUDE_ACCOUNT_PREFIX = "claude:";
+
+/** An account: the name the settings' `codex.accounts` maps to a `CODEX_HOME`, or `claude.accounts` to a Claude config directory. */
 export const CodexAccountSchema = z
   .string()
   .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/, "an account name is letters, digits, `.`, `_` or `-`");
@@ -182,7 +188,7 @@ export function choiceText(value: unknown): unknown {
 const FallbackSchema = z.preprocess(
   choiceText,
   ChoiceSchema.extend({ effort: EffortSchema }).refine(
-    c => !c.model.startsWith(CODEX_MODEL_PREFIX),
+    c => !c.model.startsWith(CODEX_MODEL_PREFIX) && !c.model.startsWith(CLAUDE_ACCOUNT_PREFIX),
     {
       message: "fallback must name a Claude model",
     },
@@ -211,10 +217,15 @@ const ModelSelectionSchema = z.preprocess(
       if (row.model === CODEX_MODEL_PREFIX) fail("a Codex row needs a model ID after codex:");
       if (row.account === undefined) fail("a Codex row needs account");
       if (row.fallback === undefined) fail("a Codex row needs fallback: <model> <effort>");
-    } else if (row.account !== undefined || row.fallback !== undefined || row.effort === "ultra") {
-      fail("account, fallback and ultra belong to a Codex row");
+    } else if (row.model.startsWith(CLAUDE_ACCOUNT_PREFIX)) {
+      fail("a Claude row names the plain model; `account: <name>` runs it on that account");
+    } else if (row.fallback !== undefined || row.effort === "ultra") {
+      fail("fallback and ultra belong to a Codex row");
     } else if (row.service_tier !== undefined) {
       fail("service_tier belongs to a Codex row");
+    } else if (Array.isArray(row.account)) {
+      // No chain: a limited stage waits for its own account's reset and never moves to another one by itself.
+      fail("a Claude row names one account, not a list");
     }
   }),
 );

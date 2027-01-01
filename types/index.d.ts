@@ -19,6 +19,8 @@ export type SessionRow = {
   /** the condition of the parent's hold on this blocked task (`context.parent_hold`); absent: no hold */
   held?: string
   codexWait?: string
+  /** the stage the exec in flight runs on a second Claude account: `<stage> on Claude account <name>`; absent: none */
+  claudeRun?: string
   /** `context.wake_owed`: a dispatcher wake awaiting workflow progress or a handoff to main. */
   wake?: string
   /** One queue-write wake owed to the owner of an agentless dispatcher session. */

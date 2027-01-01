@@ -139,8 +139,9 @@ states:
   investigate_executor:
     type: exec
     station: false
-    # A `codex:` row (the line opted in with `executor: codex`) takes the Codex runner; any other row the Agent spawn.
-    command: 'case "$MODEL" in codex:?*) exit 10;; esac'
+    # A `codex:` row (the line opted in with `executor: codex`) and a `claude:` one (a row with an `account`) take the
+    # outside runner; any other row the Agent spawn.
+    command: 'case "$MODEL" in codex:?*|claude:?*) exit 10;; esac'
     env:
       MODEL: "{{?context.model_investigate}}"
     timeout: 10000
@@ -295,7 +296,7 @@ states:
   verify_executor:
     type: exec
     station: false
-    command: 'case "$MODEL" in codex:?*) exit 10;; esac'
+    command: 'case "$MODEL" in codex:?*|claude:?*) exit 10;; esac'
     env:
       MODEL: "{{?context.model_verify}}"
     timeout: 10000
@@ -437,13 +438,25 @@ states:
     station: false
     recheck_on_resume: true
     command: |-
-      mode=$("$WF_PLUGIN_ROOT/scripts/wf-codex" --failure-mode --cwd "$PROJECT") || { echo "wf-codex --failure-mode failed (exit $?)" >&2; exit 1; }
+      # A stage of a second Claude account that the parent put back on the plain rows (`executor_fallback`, set while it
+      # waited for the limit) runs as an Agent of this process.
+      case "$M" in claude:?*) if [ -n "$FALLBACK" ]; then
+        echo "The $S stage leaves Claude account $A (executor_fallback: $FALLBACK)" >&2
+        case "$S" in verify) exit 12;; *) exit 11;; esac
+      fi;; esac
+      mode=$("$WF_PLUGIN_ROOT/scripts/wf-codex" --failure-mode --model "$M" --cwd "$PROJECT") || { echo "wf-codex --failure-mode failed (exit $?)" >&2; exit 1; }
       case "$mode" in claude) exit 0;; wait) exit 10;; *) echo "Unknown Codex failure mode '$mode' (claude or wait expected)" >&2; exit 1;; esac
     env:
       PROJECT: "{{project_root}}"
+      M: "{{context.codex_model}}"
+      S: "{{context.codex_stage}}"
+      A: "{{context.codex_account}}"
+      FALLBACK: "{{?context.executor_fallback}}"
     cases:
       "0": codex_run
       "10": codex_run_wait
+      "11": investigate
+      "12": verify
     default: blocked
 
   codex_run:
@@ -464,7 +477,7 @@ states:
       out=$("$WF_PLUGIN_ROOT/scripts/wf-codex" "$@" --cwd "$WT" --add-dir "$WT.log" --prompt "$BRIEF" --result "$result" --last-message "$last" 2>"$RUNS.err")
       rc=$?
       cat "$RUNS.err" >&2
-      sed -n '/^wf-codex: codex:/p' "$RUNS.err" >> "$RUNS" || { echo "Cannot append to the run record $RUNS" >&2; exit 1; }
+      sed -n -e '/^wf-codex: codex:/p' -e '/^wf-codex: claude:/p' "$RUNS.err" >> "$RUNS" || { echo "Cannot append to the run record $RUNS" >&2; exit 1; }
       # Emit context on a successful wrapper exit, even when the CLI failed.
       if [ "$rc" = 0 ] && [ ! -s "$last" ]; then rc=77; fi
       case "$out" in ''|*[!0-9]*) out=0;; esac
@@ -478,10 +491,14 @@ states:
         const report = result.limit_answers ?? [];
         const reset = result.all_accounts_limited && report.every(a => a.resets_at) ? (result.limit?.resets_at ?? "") : "";
         const retry = !result.all_accounts_limited ? "some entries did not report a limit" : reset ? "retry " + reset : "no reset reported";
-        const wait = status === "76" ? "codex limit wait: " + stage + " — " + report.map(a => a.account + " " + (a.resets_at ?? "reset not reported") + (a.reason?.includes("workspace_member_credits_depleted") ? ": workspace_member_credits_depleted" : "")).join(", ") + "; " + retry : "";
+        const wait = status === "76" ? (result.executor ?? "codex") + " limit wait: " + stage + " — " + report.map(a => a.account + " " + (a.resets_at ?? "reset not reported") + (a.reason?.includes("workspace_member_credits_depleted") ? ": workspace_member_credits_depleted" : "")).join(", ") + "; " + retry : "";
         fs.appendFileSync(runs, stage + " " + ran + " tokens=" + tokens + " exit=" + status + "\n");
-        const total = [...fs.readFileSync(runs, "utf8").matchAll(/ tokens=(\d+) exit=/g)].reduce((sum, m) => sum + Number(m[1]), 0);
-        console.log([status, total, result.account ?? "", result.model ?? "", reset, wait].join("\n"));
+        const records = [...fs.readFileSync(runs, "utf8").matchAll(/ (\S+) tokens=(\d+) exit=/g)];
+        const total = claude => {
+          const own = records.filter(m => m[1].startsWith("claude:") === claude);
+          return own.length ? own.reduce((sum, m) => sum + Number(m[2]), 0) : "";
+        };
+        console.log([status, total(false), result.account ?? "", result.model ?? "", reset, wait, total(true)].join("\n"));
       ' "$result" "$S" "$rc" "$out"
     env: &codex_env
       A: "{{context.codex_account}}"
@@ -501,6 +518,7 @@ states:
       codex_ran_model: "{{stdout_lines.3}}"
       codex_retry_at: "{{stdout_lines.4}}"
       codex_limit_wait: "{{stdout_lines.5}}"
+      tokens_account: "{{stdout_lines.6}}"
     on_success: codex_result
     on_error: codex_failure
     on_timeout: codex_failure
@@ -524,11 +542,12 @@ states:
       case "$RC" in
         76) exit 76;;
         0) case "$S" in investigate) exit 14;; verify) exit 15;; esac;;
-        *) echo "Codex $S ended with exit $RC. See $LOG." >&2; exit 1;;
+        *) echo "The outside run of $S ($M) ended with exit $RC. See $LOG." >&2; exit 1;;
       esac
       echo "unknown Codex stage '$S'" >&2; exit 1
     env:
       S: "{{context.codex_stage}}"
+      M: "{{context.codex_model}}"
       RC: "{{context.codex_status}}"
       LOG: "{{context.wt}}.log/codex-runs-{{session_id}}.txt"
     cases:
@@ -570,9 +589,10 @@ states:
     station: false
     recheck_on_resume: true
     command: |-
-      mode=$("$WF_PLUGIN_ROOT/scripts/wf-codex" --failure-mode --cwd "$PROJECT") || { echo "wf-codex --failure-mode failed (exit $?)" >&2; exit 1; }
+      mode=$("$WF_PLUGIN_ROOT/scripts/wf-codex" --failure-mode --model "$M" --cwd "$PROJECT") || { echo "wf-codex --failure-mode failed (exit $?)" >&2; exit 1; }
       case "$mode" in wait) exit 10;; claude) exit 0;; *) echo "Unknown Codex failure mode '$mode' (claude or wait expected)" >&2; exit 1;; esac
     env:
+      M: "{{context.codex_model}}"
       PROJECT: "{{project_root}}"
     cases: { "0": codex_failure, "10": codex_wait }
     default: blocked
@@ -660,11 +680,14 @@ states:
     command: |-
       printf '%s\n' "$LIMIT_WAIT" "$OUT" "$ERR" >&2
       if [ -f "$LOG.err" ]; then tail -c 4096 "$LOG.err" >&2; fi
-      mode=$("$WF_PLUGIN_ROOT/scripts/wf-codex" --failure-mode --cwd "$PROJECT") || { echo "wf-codex --failure-mode failed (exit $?)" >&2; exit 1; }
-      [ "$mode" = claude ] || { echo "Codex $S blocked. See $LOG." >&2; exit 1; }
+      mode=$("$WF_PLUGIN_ROOT/scripts/wf-codex" --failure-mode --model "$M" --cwd "$PROJECT") || { echo "wf-codex --failure-mode failed (exit $?)" >&2; exit 1; }
+      case "$M" in claude:*) who="Claude account $A:";; *) who=Codex;; esac
+      [ "$mode" = claude ] || { echo "$who $S blocked. See $LOG." >&2; exit 1; }
       case "$S" in investigate) exit 10;; verify) exit 11;; *) echo "Codex stage '$S' has no fallback route" >&2; exit 1;; esac
     env:
       S: "{{context.codex_stage}}"
+      M: "{{context.codex_model}}"
+      A: "{{context.codex_account}}"
       PROJECT: "{{project_root}}"
       LOG: "{{context.wt}}.log/codex-runs-{{session_id}}.txt"
       LIMIT_WAIT: "{{context.codex_limit_wait}}"

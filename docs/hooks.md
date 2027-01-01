@@ -15,6 +15,8 @@ Claude Code also substitutes `${CLAUDE_PLUGIN_ROOT}` inline in a hook command; o
 
 `WF_OWNER_PID` names that process for a hook run on its behalf. A Claude Code found among the hook's own parents before that pid is its own owner: one named `claude`, or the one `CLAUDE_PID` names.
 
+`WF_STAGE_SESSION` marks a stage that `wf-codex` runs on [a second Claude account](/queue#a-stage-on-a-second-claude-account-account-on-a-claude-row). The hooks that announce, suspend or record a session (`workflow-start`, `workflow-cleanup`, `workflow-turn`, `workflow-limit-stop`) do nothing in it. The gates on its tool calls stay.
+
 In auto mode the pool gate rewrites a heavy command only when it can attach an allow (RTK's verdict). Otherwise the command runs as is, outside the pool, with one stderr line: auto mode refuses a rewrite without an allow.
 
 ## Driver report gate

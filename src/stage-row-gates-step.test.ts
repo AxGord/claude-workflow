@@ -499,8 +499,11 @@ states:
     ["fix gap", TABLE + "    fix: { 1-9: opus high }\n", /fix.*without gaps/],
     ["missing effort", TABLE.replace("7-8: opus xhigh", "7-8: opus"), /expected <model> <effort>/],
     [
-      "Claude account",
-      TABLE.replace("7-8: opus xhigh", "7-8: { model: opus, effort: xhigh, account: w1 }"),
+      "Claude fallback",
+      TABLE.replace(
+        "7-8: opus xhigh",
+        "7-8: { model: opus, effort: xhigh, fallback: sonnet high }",
+      ),
       /belong to a Codex row/,
     ],
     ["backwards bounds", TABLE.replace("7-8: opus", "8-7: opus"), /invalid difficulty range/],

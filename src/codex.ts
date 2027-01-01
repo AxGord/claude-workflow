@@ -70,6 +70,10 @@ export interface CodexRunSpec {
   readonly lastMessageFile?: string;
   /** Absolute paths of existing images, each passed as `--image`: Codex reads them with the prompt. */
   readonly images?: readonly string[];
+  /** The agent type the stage stands for; a Claude run takes it as `--agent`, Codex's gate reads it from the env. */
+  readonly agentType?: string;
+  /** Claude only: the conversation to go on with, in place of a new one. */
+  readonly resume?: string;
 }
 
 /** The `codex exec` argv of a stage run; the prompt goes on stdin (`-`). */
@@ -408,6 +412,35 @@ export function limitResetsAt(r: RateLimits | undefined): number | undefined {
     (w): w is RateWindow => w !== undefined && w.usedPercent >= 100 && w.resetsAt !== undefined,
   );
   return full.length > 0 ? Math.max(...full.map(w => w.resetsAt!)) : undefined;
+}
+
+/** What one finished run of a stage left: the CLI's own events and records, read by its adapter. */
+export interface StageReading extends ExecEvents {
+  readonly rateLimits?: RateLimits;
+  /** The usage limit that stopped the run; `resetsAt` in epoch milliseconds when the CLI reported it. */
+  readonly limit?: { readonly message: string; readonly resetsAt?: number };
+  /** The list price of the run, when the CLI reports one. */
+  readonly costUsd?: number;
+  /** The calls a permission rule refused, as `Tool(input)`: nobody is there to allow them. */
+  readonly denied?: readonly string[];
+  /** The final message, when the launcher is to write `--last-message` itself. */
+  readonly lastMessage?: string;
+}
+
+/** The CLI a stage runs on, as `wf-codex` starts and reads it: the lease, the supervisor and the retries are shared. */
+export interface StageExecutor {
+  readonly name: "codex" | "claude";
+  /** The prefix of this executor's models in a context (`codex:` / `claude:`). */
+  readonly prefix: string;
+  readonly bin: (env: NodeJS.ProcessEnv) => string;
+  /** The account's own directory from the project's settings; throws for a name they lack. */
+  readonly homes: (cwd: string, accounts: readonly string[]) => ReadonlyMap<string, string>;
+  /** The pool lock a run on `account` holds; `run` is unique to this launcher call. */
+  readonly lock: (account: string, run: string) => string;
+  readonly preamble: string;
+  readonly args: (spec: CodexRunSpec) => string[];
+  readonly env: (base: NodeJS.ProcessEnv, home: string, agentType?: string) => NodeJS.ProcessEnv;
+  readonly read: (stdout: string, exitCode: number, home: string) => StageReading;
 }
 
 /** One line of a run's usage: the tokens and each rate window's use. */

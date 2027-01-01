@@ -15,7 +15,7 @@ import { render } from "./template.js";
 import { shellCommand } from "./posix-shell.js";
 import { EXIT_CODE_TIMEOUT } from "./action-outcome.js";
 import { bootTimeMs, isGroupAlive, killProcessGroup, sameBoot } from "./process.js";
-import { OWNER_PID_ENV, ownerPid } from "./owner-pid.js";
+import { OWNER_PID_ENV, STAGE_SESSION_ENV, ownerPid } from "./owner-pid.js";
 import {
   EX_TEMPFAIL,
   Pool,
@@ -660,6 +660,8 @@ export class Executor {
     } = inherited;
     delete base.AGENT_CONTEXT;
     delete base.WF_PROJECT_ROOT;
+    // The server of a stage on a second account has it; its exec steps are not that stage.
+    delete base[STAGE_SESSION_ENV];
     return {
       ...base,
       WF_PLUGIN_ROOT: ctx?.pluginRoot ?? PLUGIN_ROOT,

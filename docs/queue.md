@@ -878,6 +878,55 @@ model_table:
 - Taken as Codex, the stage's keys are `model_<stage>` = `codex:<id>`, `effort_<stage>`, `account_<stage>` (the first configured account) and `accounts_<stage>` (all account names, comma-joined). Execute also has the bare keys. Configured bands and rows with a service tier also give `codex_account_chain_<stage>` and `codex_account_chain` as JSON launch entries. Fallbacks clear the account keys.
 - In `claude` mode, a nonempty `executor_fallback` puts every Codex row of the task on its fallback. The `model` history line names the reason.
 
+#### A stage on a second Claude account (`account:` on a Claude row)
+
+A Claude row can name one of your other Claude accounts. Its stage then runs as a headless `claude -p` process signed in there, and the main conversation, the dispatcher and the drivers stay on the account of this session. Without an `account` nothing changes.
+
+```yaml
+# .claude/workflows/settings.local.yaml
+claude:
+  accounts:
+    second: ~/.claude          # the config directory; the default one is allowed
+model_table:
+  batch-task:
+    execute:
+      1-10: { model: opus, effort: high, account: second }
+    review:
+      1-10: { model: opus, effort: high, account: second }
+```
+
+- The row applies to every task of the workflow; no `executor:` is needed. It names the plain model and one account. A list, a `fallback`, `ultra` and `service_tier` stay with Codex rows.
+- The stage's `model_<stage>` reads `claude:<model>` and `account_<stage>` names the account. A workflow routes that prefix to `wf-codex`, as it does `codex:`. `batch-task` and `research-task` do.
+- A row on a stage whose workflow has no such route is refused at load.
+- Without `codex.on_failure: wait`, `executor: codex` lays Codex rows under your settings rows, so a row with an account wins for its stage. With `wait`, it is kept as an explicit Codex row is.
+
+**The process.** `wf-codex` starts it as it starts Codex: the same lease, supervisor, brief, result file and run record. `WF_CLAUDE_BIN` names another binary.
+
+- It loads the plugin of this engine, so the gates apply, and its workflow server acts for the process outside. It gets no session of its own: it may step only sessions below the one whose step started it, and `force` does not change that.
+- The plugin's session hooks do nothing in it, so its end suspends no session and leaves no marker.
+- It inherits no `CLAUDE*` or `ANTHROPIC_*` variable of this session, `CLAUDE_SKILLS_DIR` aside. Credentials are never read: only the directory is named.
+- Several stages can run on one account at once. Each holds a pool lock `claude:<account>:<run>` that names it in `status` and `pool_status`.
+- In `batch-task` a fix round, or a run after a limit, goes on in the worker's own conversation (`--resume`). When that run fails, a second one starts a new conversation.
+
+**Permissions.** The process runs with the permission settings of its own account, and the engine adds nothing: no mode, no allow rule, no extra directory. Nobody is there to answer a question, so a call those settings do not allow ends the stage. `wf-codex` exits 78 and the task blocks with the call named, as in `Bash(npm test)`.
+
+Claude Code sends no event for a file call that a path rule refuses. That one is taken from the stage's own answer, which the prompt asks for: `BLOCKED: permission refused: <the call>`.
+
+Before the first run, sign in with that account, open the project once to trust its folder, and allow there what the stages do:
+
+- the edits and commands of a worker;
+- the workflow tools;
+- the folder that holds the worktrees and their `.log` directories (`permissions.additionalDirectories`).
+
+**At a limit** the stage waits for the reset of its own account, whatever `codex.on_failure` says. It never moves to another account by itself.
+
+- The wait reads `claude limit wait: <stage> — <account> <reset>; retry <time>`. A reset more than an hour away is told to the parent once, as [a Codex wait](#when-every-account-is-limited) is.
+- To go on at once on the account of this session, set `executor_fallback` on the task session to the reason, then `parent_answer` to `retry`. All later stages of that task run on their plain Claude rows.
+
+`status` prints `CLAUDE ACCOUNTS: <stages> on account <name>`, and the plan pane writes `<stage> on Claude account <name>` under the running task. `stages_executors` records `claude:<account>`. The tokens of these runs are in `tokens_account`, apart from `tokens_codex`; the cost of each is in its line of `codex-runs-<session>.txt`.
+
+The supervisor runs on macOS and Linux, as for Codex. The account of cloud sessions (`cloud_account`) is still the main session's.
+
 #### Codex paths in `batch-task`
 
 The bundled `work` prompt routes a selected `codex:` model through `codex` to `work_codex`
@@ -1124,7 +1173,7 @@ In `claude` mode, the whole chain keeps its three-hour stage deadline. In `wait`
 - The CLI checks the entire account mapping before launch. A missing chain, unknown account or refused home blocks the first affected stage with the configuration error.
 - In `wait` mode and for configured band chains, the CLI skips an account if its readable `models_cache.json` excludes that entry's model or Codex rejects it as unavailable. A successful stage with a usable final message keeps its verdict after a recoverable model diagnostic. The engine-task run log names each skipped account and reason.
 - Crashes, timeouts and unusable final messages get up to two attempts per account. A lease timeout uses one attempt for every eligible account. The stage retries with the accounts that have attempts left. Exhaustion blocks with the errors.
-- `wf-codex --failure-mode --cwd DIR` prints the policy. `--limit-mode` is an alias. Read it from `{{project_root}}` before entering a Claude fallback. Use `recheck_on_resume: true` on that decision so a restored exit code triggers a fresh policy check. The `engine-task` states give the full example.
+- `wf-codex --failure-mode --cwd DIR` prints the policy. `--limit-mode` is an alias. With `--model claude:<model>` it prints `wait`. Read it from `{{project_root}}` before entering a Claude fallback. Use `recheck_on_resume: true` on that decision so a restored exit code triggers a fresh policy check. The `engine-task` states give the full example.
 
 #### Which stages ran where
 
@@ -1237,6 +1286,8 @@ refuses either legacy file. A `wf-run` command invocation exits 64 when either f
 "$WF_PLUGIN_ROOT/scripts/wf-codex" --account "$ACCOUNT" --model "$MODEL" --effort "$EFFORT" \
   --cwd "$WT" [--add-dir DIR]… [--agent-type TYPE] [--last-message FILE] [--image ABS_PATH]… --prompt "$BRIEF"     # or --prompt-file FILE
 ```
+
+A `claude:<model>` goes the same way to [a second Claude account](#a-stage-on-a-second-claude-account-account-on-a-claude-row). It takes one `--account`, no `--chain` and no `--image`; `--add-dir` grants it nothing, and `--resume ID` goes on with one of its conversations. The rest of this list is about Codex.
 
 - The brief is the Claude worker's own: Codex drives the worker's session through the engine's MCP server (`wf`), which `wf-codex` configures for it.
 - If `codex_account_chain_<stage>` (or execute's `codex_account_chain`) is present, pass it as `--chain "$CHAIN"` in place of `--account`, `--model` and `--effort`.

@@ -15,6 +15,15 @@ export function stateDir(env = process.env) {
   return env.STATE_DIR || env.WF_STATE_DIR || path.join(os.homedir(), ".claude", "workflow-state");
 }
 
+/**
+ * Whether this Claude Code process is one stage of a workflow, run by `wf-codex` on a second account. It owns no
+ * session and no conversation worth a pickup: the hooks that start, suspend or record one leave it alone, while the
+ * gates on its tool calls stay.
+ */
+export function isStageProcess(env = process.env) {
+  return Boolean(env.WF_STAGE_SESSION?.trim());
+}
+
 /** Process names of the shells Claude Code may run a hook command in (lower case, no `.exe`). */
 const SHELLS = new Set(["sh", "bash", "dash", "zsh", "ksh", "mksh", "powershell", "pwsh", "cmd"]);
 

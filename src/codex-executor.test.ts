@@ -67,7 +67,7 @@ describe("model_table Codex rows", () => {
     expect(bad.error?.issues.map(issue => [issue.path.join("."), issue.message])).toEqual([
       ["stages.plan.1-10", "a Codex row needs account"],
       ["stages.plan.1-10", "a Codex row needs fallback: <model> <effort>"],
-      ["stages.fix.1-10", "account, fallback and ultra belong to a Codex row"],
+      ["stages.fix.1-10", "fallback and ultra belong to a Codex row"],
       ["stages.execute.1-10.fallback", "expected a Claude fallback as <model> <effort>"],
     ]);
     expect(modelTableErrors(TABLE, new Set())).toEqual([]);

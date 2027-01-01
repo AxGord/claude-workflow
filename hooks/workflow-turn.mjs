@@ -3,10 +3,10 @@
 // did not end (src/session-cli.ts `record-turn`).
 import { spawnSync } from "node:child_process";
 import path from "node:path";
-import { ROOT, hookArgs, isFile, stateDir } from "./hook-lib.mjs";
+import { ROOT, hookArgs, isFile, isStageProcess, stateDir } from "./hook-lib.mjs";
 
 const cli = path.join(process.env.CLAUDE_PLUGIN_ROOT || ROOT, "build", "session-cli.js");
-if (isFile(cli)) {
+if (!isStageProcess() && isFile(cli)) {
   const r = spawnSync(process.execPath, [cli, "record-turn", stateDir(), hookArgs()[0] ?? ""], {
     stdio: "inherit",
   });

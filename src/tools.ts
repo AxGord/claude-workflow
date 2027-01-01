@@ -1010,11 +1010,12 @@ export function registerTools(
         const codexPool = pool
           .heldBy({ sessions: new Set([sid]), dirs: [] })
           .filter(e => e.codex_attempt !== undefined)
-          .map(e =>
-            e.started === undefined
-              ? `Codex waiting for ${describeRequest(e, 0)} [${e.label}]`
-              : `Codex holds ${describeHeld(e)} [${e.label}]`,
-          );
+          .map(e => {
+            const cli = e.locks?.some(lock => lock.startsWith("claude:")) ? "Claude" : "Codex";
+            return e.started === undefined
+              ? `${cli} waiting for ${describeRequest(e, 0)} [${e.label}]`
+              : `${cli} holds ${describeHeld(e)} [${e.label}]`;
+          });
         const text = [
           ...(settings === undefined ? [] : [settings, ""]),
           ...(codexPool.length > 0 ? [...codexPool, ""] : []),

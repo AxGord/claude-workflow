@@ -7,6 +7,7 @@
 // `codex` (`accounts`: the CODEX_HOME of each account a model_table Codex row names; `default_account`:
 // the default account chain; `default_bands`: difficulty bands with a model and optional service tier per account;
 // `stage_bands`: overrides by stage; `on_failure`: whether to allow Claude fallback),
+// `claude` (`accounts`: the Claude config directory of each account a model_table Claude row names),
 // `cloud` (`lines`: which queue lines the cloud window of a queue with `cloud_slots:` takes by default; `run`: how the engine
 // starts a cloud session for one, finds its result and follows its step) and
 // `model_table` (per workflow, per stage: a range map replacing the ranges of a declared stage).
@@ -94,6 +95,15 @@ const CodexSettingsSchema = z.strictObject({
   stage_bands: z.record(z.string().regex(STAGE_NAME), CodexBandsSchema).optional(),
   when_all_limited: z.enum(WHEN_ALL_LIMITED_MODES).optional(),
   on_failure: z.enum(WHEN_ALL_LIMITED_MODES).optional(),
+});
+
+/**
+ * The user's other Claude accounts: each name a model_table Claude row may give as `account` → that account's config
+ * directory (absolute, or `~/…`; the default `~/.claude` may be one). Only the directory is named: who is signed in
+ * there is Claude Code's own business.
+ */
+const ClaudeSettingsSchema = z.strictObject({
+  accounts: z.record(CodexAccountSchema, z.string().min(1)).optional(),
 });
 
 /**
@@ -196,6 +206,8 @@ const ProjectSettingsSchema = z.strictObject({
   agents: AgentsSettingsSchema.optional(),
   /** Opt-in: absent = no Codex account, and a Codex row's stage cannot run on Codex. */
   codex: CodexSettingsSchema.optional(),
+  /** Opt-in: absent = every Claude stage is an Agent of the session's own process and account. */
+  claude: ClaudeSettingsSchema.optional(),
   /** Read only for a queue whose header has `cloud_slots:`; no `lines` = only a line with `cloud: true` goes to the cloud, no `run` = the engine starts no session for one. */
   cloud: z
     .strictObject({ lines: CloudLinesSchema.optional(), run: CloudRunSchema.optional() })
@@ -449,6 +461,11 @@ export function projectCloudRun(cwd: string): CloudRun | undefined {
 /** The project's Codex accounts (name → `CODEX_HOME` as written), `{}` when the file names none. */
 export function projectCodexAccounts(cwd: string): Readonly<Record<string, string>> {
   return readProjectSettings(cwd).codex?.accounts ?? {};
+}
+
+/** The project's second Claude accounts (name → config directory as written), `{}` when the file names none. */
+export function projectClaudeAccounts(cwd: string): Readonly<Record<string, string>> {
+  return readProjectSettings(cwd).claude?.accounts ?? {};
 }
 
 /** `codex.on_failure` of the settings: `claude` unless the project says `wait`. */

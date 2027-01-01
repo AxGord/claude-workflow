@@ -6,6 +6,7 @@ import { z } from "zod";
 import { codexModelId } from "./codex.js";
 import type { CodexChain, ModelRow, ModelSelection, ModelTable, StateDefinition } from "./types.js";
 import {
+  CLAUDE_ACCOUNT_PREFIX,
   CODEX_MODEL_PREFIX,
   CodexChainSchema,
   CodexLaunchChainSchema,
@@ -32,13 +33,13 @@ export const MODEL_KEYS = {
   reviewEffort: "review_effort",
   claimDifficulty: "claim_difficulty",
   stagesFirst: "stages_first",
-  /** Output: per stage, where each run entered so far ran (`codex` and / or `claude`, in order of first appearance). */
+  /** Output: per stage, where each run entered so far ran (`codex`, `claude`, `claude:<account>`, in order of first appearance). */
   stagesExecutors: "stages_executors",
   /** Input: `codex` opts the task in to the table's Codex rows; anything else runs their Claude `fallback`. */
   executor: "executor",
-  /** Input: why the task's Codex rows fall back in claude mode. */
+  /** Input: why the task's Codex rows fall back in claude mode, and its rows on a second Claude account run on this process's own. */
   executorFallback: "executor_fallback",
-  /** Output: the Codex account the execute row runs on (`account_<stage>` per stage): the first of its chain in configured order; absent on a Claude row. */
+  /** Output: the account the execute row runs on (`account_<stage>` per stage): the first of a Codex chain in configured order, or the one a Claude row names; absent on a plain Claude row. */
   account: "account",
   /** Output: the row's whole account chain, comma-joined, in order (`accounts_<stage>` per stage): what `wf-codex --account` takes. */
   accounts: "accounts",
@@ -54,13 +55,20 @@ export function isCodexModel(model: unknown): boolean {
   return typeof model === "string" && model.startsWith(CODEX_MODEL_PREFIX);
 }
 
+/** Whether `model` runs on a second Claude account (`claude:<model>`), in a process of its own. */
+export function isAccountModel(model: unknown): boolean {
+  return typeof model === "string" && model.startsWith(CLAUDE_ACCOUNT_PREFIX);
+}
+
+/** Whether the task was put back on its plain Claude rows (`executor_fallback`). */
+function fellBack(context: Readonly<Record<string, unknown>>): boolean {
+  const fallback = context[MODEL_KEYS.executorFallback];
+  return typeof fallback === "string" && fallback.trim() !== "";
+}
+
 /** Whether the task's context runs the table's Codex rows: opted in and not fallen back. */
 export function codexOn(context: Readonly<Record<string, unknown>>, wait = false): boolean {
-  const fallback = context[MODEL_KEYS.executorFallback];
-  return (
-    context[MODEL_KEYS.executor] === CODEX_EXECUTOR &&
-    (wait || !(typeof fallback === "string" && fallback.trim() !== ""))
-  );
+  return context[MODEL_KEYS.executor] === CODEX_EXECUTOR && (wait || !fellBack(context));
 }
 
 /** A stage name, any that matches: each stage writes `model_<stage>` / `effort_<stage>`; the bundled workflows give plan, execute, review, review_verify and fix a meaning. */
@@ -122,7 +130,8 @@ export function stagesSpawned(state: unknown): string[] {
 
 /**
  * `context` with the as-run row of each stage `names` not yet recorded (first value wins) and the executor
- * (`codex` / `claude`) of each run not yet recorded for its stage; null when none is new.
+ * (`codex`, `claude`, or `claude:<account>` for a second account) of each run not yet recorded for its stage; null
+ * when none is new. The row keeps the plain model on a second account: a model costs the same wherever it runs.
  */
 export function recordStagesUsed(
   context: Readonly<Record<string, unknown>>,
@@ -138,8 +147,11 @@ export function recordStagesUsed(
     const model = context[k.model] ?? (alias && context[alias.model]);
     const effort = context[k.effort] ?? (alias && context[alias.effort]);
     if (typeof model !== "string" || typeof effort !== "string") continue;
-    if (!(name in next)) next[name] = { model, effort };
-    const kind = isCodexModel(model) ? "codex" : "claude";
+    const onAccount = isAccountModel(model);
+    if (!(name in next))
+      next[name] = { model: onAccount ? model.slice(CLAUDE_ACCOUNT_PREFIX.length) : model, effort };
+    const account = accountName(context[k.account] ?? context[MODEL_KEYS.account]);
+    const kind = isCodexModel(model) ? "codex" : onAccount ? `claude:${account}` : "claude";
     if (!(kinds[name] ?? []).includes(kind)) kinds[name] = [...(kinds[name] ?? []), kind];
   }
   const grown =
@@ -339,10 +351,21 @@ function runsOnCodex({ initial, states }: StateGraph, stage: string): boolean {
   });
 }
 
+/** A route on the `claude:` prefix: a shell pattern of an exec, or the prefix a prompt names. */
+const ACCOUNT_ROUTE = /\bclaude:(?:\?|\*|`)/;
+
+/** Whether the workflow tells a `claude:` model from a plain one; one written for `codex:` only would spawn it as an Agent. */
+function routesAccounts({ states }: StateGraph): boolean {
+  return Object.values(states).some(
+    state => ACCOUNT_ROUTE.test(state.command ?? "") || ACCOUNT_ROUTE.test(state.prompt ?? ""),
+  );
+}
+
 /**
- * Why a `codex:` row of `stages` (or of a `review` class) cannot run: a prompt state spawns its stage and the workflow
- * does not run it on Codex, so the model would reach the Agent tool, which refuses it. A stage no prompt spawns
- * is never spawned. For the rows a workflow or a project declares, not the engine's default Codex rows.
+ * Why a `codex:` row of `stages` (or of a `review` class), or a Claude row with an `account`, cannot run: a prompt
+ * state spawns its stage and the workflow does not run it through `wf-codex`, so the model would reach the Agent
+ * tool, which refuses it. A stage no prompt spawns is never spawned. For the rows a workflow or a project declares,
+ * not the engine's default Codex rows.
  */
 export function codexPathErrors(
   workflow: StateGraph,
@@ -355,17 +378,37 @@ export function codexPathErrors(
       .flatMap(state => stagesSpawned(state)),
   );
   const routed = [...spawned].filter(stage => runsOnCodex(workflow, stage)).sort();
-  const rows: (readonly [string, readonly { model: string }[]])[] = Object.entries(stages);
+  const rows: (readonly [string, readonly Pick<ModelRow, "model" | "account">[]])[] =
+    Object.entries(stages);
   rows.push(["review", Object.values(review ?? {}).filter(row => row !== undefined)]);
-  const stuck = rows
-    .filter(([name]) => spawned.has(name) && !routed.includes(name))
-    .filter(([, list]) => list.some(row => isCodexModel(row.model)))
-    .map(([name]) => name);
-  return [...new Set(stuck)].map(
-    name =>
-      `model_table stage "${name}": a codex: row, but no state of the workflow runs that stage on Codex ` +
-      `(Codex stages: ${routed.join(", ") || "none"})`,
-  );
+  const stuck = (
+    on: readonly string[],
+    runs: (row: Pick<ModelRow, "model" | "account">) => boolean,
+  ) => [
+    ...new Set(
+      rows
+        .filter(([name, list]) => spawned.has(name) && !on.includes(name) && list.some(runs))
+        .map(([name]) => name),
+    ),
+  ];
+  const onAccounts = routesAccounts(workflow) ? routed : [];
+  return [
+    ...stuck(routed, row => isCodexModel(row.model)).map(
+      name =>
+        `model_table stage "${name}": a codex: row, but no state of the workflow runs that stage on Codex ` +
+        `(Codex stages: ${routed.join(", ") || "none"})`,
+    ),
+    ...stuck(onAccounts, onSecondAccount).map(
+      name =>
+        `model_table stage "${name}": a Claude row with an account, but no state of the workflow runs that stage on a second ` +
+        `Claude account (such stages: ${onAccounts.join(", ") || "none: it has no `claude:` route"})`,
+    ),
+  ];
+}
+
+/** Whether a row asks for a second Claude account: a Claude model that names an `account`. */
+function onSecondAccount(row: Pick<ModelRow, "model" | "account">): boolean {
+  return !isCodexModel(row.model) && row.account !== undefined;
 }
 
 /** Each override replaces a whole stage, including its gaps. */
@@ -406,10 +449,10 @@ export function defaultCodexStagesOf(t: ModelTable, wait = false): string[] {
   return Object.keys(t.stages).filter(name => !CLAUDE_ONLY_STAGES.has(name));
 }
 
-/** Intersect the Codex bands with the stage's own ranges, keeping gaps and explicit Codex rows. */
+/** Intersect the Codex bands with the stage's own ranges, keeping gaps and the rows that name an account. */
 function codexRowsOver(claude: Rows, bands: Rows): ModelRow[] {
   return claude.flatMap(own => {
-    if (isCodexModel(own.model)) return [own];
+    if (isCodexModel(own.model) || onSecondAccount(own)) return [own];
     return bands.flatMap(band => {
       const from = Math.max(own.from, band.from);
       const upto = Math.min(own.upto, band.upto);
@@ -485,9 +528,9 @@ export type WhenAllLimited = (typeof WHEN_ALL_LIMITED_MODES)[number];
 export interface ModelChoice {
   readonly model: string;
   readonly effort: string;
-  /** The Codex account a Codex row taken as Codex runs on (the first of its chain); absent on a Claude row or a fallback. */
+  /** The account the stage runs on: the first of a Codex row's chain, or a Claude row's own; absent on a plain Claude row or a fallback. */
   readonly account?: string;
-  /** The whole chain of a Codex row taken as Codex, in order. */
+  /** The whole chain of a Codex row taken as Codex, in order; a Claude row's one account. */
   readonly accounts?: readonly string[];
   /** A configured chain whose entries can launch different models. */
   readonly accountChain?: CodexChain;
@@ -509,19 +552,30 @@ function pickRow(
   up: number,
   codex: boolean,
   wait = false,
+  accounts = true,
 ): ModelChoice {
   const base = rowAt(rows, difficulty);
   if (base < 0) throw new Error(`No model range for difficulty ${difficulty}`);
   const step = Math.min(base + up, rows.length - 1);
-  return { ...pickSelection(rows[step], codex, wait), step, escalations: step - base };
+  return { ...pickSelection(rows[step], codex, wait, accounts), step, escalations: step - base };
 }
 
 function pickSelection(
   row: ModelSelection & Pick<Row, "accountChain">,
   codex: boolean,
   wait: boolean,
+  accounts: boolean,
 ): Omit<ModelChoice, "step" | "escalations"> {
   const chain = row.account !== undefined ? accountChain(row.account) : [];
+  if (onSecondAccount(row))
+    return accounts
+      ? {
+          model: `${CLAUDE_ACCOUNT_PREFIX}${row.model}`,
+          effort: row.effort,
+          account: chain[0],
+          accounts: chain,
+        }
+      : { model: row.model, effort: row.effort };
   const account = isCodexModel(row.model) && codex ? chain[0] : undefined;
   const ran =
     !isCodexModel(row.model) || account !== undefined || (wait && codex)
@@ -553,7 +607,8 @@ function pickSelection(
 
 /**
  * The execute row of `difficulty` (valid), moved one row up per `escalate` entry its state's visits
- * reached; `codex` = the task runs Codex rows as Codex (`codexOn`), else their fallback.
+ * reached; `codex` = the task runs Codex rows as Codex (`codexOn`), else their fallback; `accounts` = a
+ * Claude row runs on the account it names, else on this process's own.
  */
 export function chooseModel(
   t: ModelTable,
@@ -561,8 +616,9 @@ export function chooseModel(
   visits: Readonly<Record<string, number>>,
   codex = false,
   wait = false,
+  accounts = true,
 ): ModelChoice {
-  return pickRow(t.stages.execute, difficulty, reachedCount(t, visits), codex, wait);
+  return pickRow(t.stages.execute, difficulty, reachedCount(t, visits), codex, wait, accounts);
 }
 
 /** The row of every declared stage; `escalate` moves execute and fix, the rest keep the difficulty's own. */
@@ -572,6 +628,7 @@ export function chooseStages(
   visits: Readonly<Record<string, number>>,
   codex = false,
   wait = false,
+  accounts = true,
 ): Record<string, ModelChoice> {
   const up = reachedCount(t, visits);
   return Object.fromEntries(
@@ -579,7 +636,7 @@ export function chooseStages(
       .filter(([, rows]) => rowAt(rows, difficulty) >= 0)
       .map(([name, rows]) => [
         name,
-        pickRow(rows, difficulty, ESCALATING.has(name) ? up : 0, codex, wait),
+        pickRow(rows, difficulty, ESCALATING.has(name) ? up : 0, codex, wait, accounts),
       ]),
   );
 }
@@ -593,7 +650,7 @@ function setAccount(out: Record<string, unknown>, key: string, value: string | u
 /** The chain as the `accounts` keys hold it. */
 const chainText = (c?: Pick<ModelChoice, "accounts">): string | undefined => c?.accounts?.join(",");
 
-/** A choice as the note prints it: `model/effort`, `@account` for Codex. */
+/** A choice as the note prints it: `model/effort`, `@account` when the row names one. */
 function shownChoice(c: ModelChoice): string {
   return `${c.model}/${c.effort}${c.account !== undefined ? `@${c.account}` : ""}`;
 }
@@ -627,7 +684,8 @@ const chainPayload = (choice?: Omit<ModelChoice, "step" | "escalations">): strin
  * line an executor change writes: why a task that opted in to Codex still runs Claude rows); a Codex row taken as
  * Codex also writes `account` / `account_<stage>` (the first account of its chain) and
  * `accounts` / `accounts_<stage>` (all names) and, for configured bands or tiered explicit rows, `codex_account_chain` /
- * `codex_account_chain_<stage>` (the launch entries). Review model and effort follow the review stage (or the
+ * `codex_account_chain_<stage>` (the launch entries). A Claude row that names an `account` writes `claude:<model>` and the
+ * account keys, or its plain model under `executor_fallback`. Review model and effort follow the review stage (or the
  * task's own row). A `review_class` entry can supply its own review model, effort and accounts
  * even in a table with only execute ranges, outside a Codex-only task.
  */
@@ -653,18 +711,24 @@ export function applyModelTable(
   const d = parseDifficulty(context[K.difficulty]);
   const wait = whenAllLimited === "wait";
   const codex = codexOn(context, wait) && (wait || !claudeFallback);
+  const accounts = !claudeFallback && !fellBack(context);
   const review = wait && codex ? undefined : t.review;
   const rawClass = context[K.reviewClass];
   const cls = typeof rawClass === "string" ? rawClass.trim() : "";
   const override = review?.[cls];
-  const own = override && pickSelection(override, codex, wait);
+  const own = override && pickSelection(override, codex, wait, accounts);
   const executorChanged = changed.has(K.executor) || changed.has(K.executorFallback);
-  const clearFallback = wait && codex && K.executorFallback in out;
+  // A row on a second Claude account reads the key too: cleared, its stage would go back to that account.
+  const clearFallback =
+    wait &&
+    codex &&
+    K.executorFallback in out &&
+    !Object.values(t.stages).flat().some(onSecondAccount);
   if (clearFallback) delete out[K.executorFallback];
-  const stages = d !== null ? chooseStages(t, d, visits, codex, wait) : null;
+  const stages = d !== null ? chooseStages(t, d, visits, codex, wait, accounts) : null;
   let refreshed = false;
   if (d !== null) {
-    const c = chooseModel(t, d, visits, codex, wait);
+    const c = chooseModel(t, d, visits, codex, wait, accounts);
     const reached = reachedCount(t, visits);
     const accountsChanged =
       accountsMoved(context, K, c) ||
@@ -712,7 +776,7 @@ export function applyModelTable(
         }
       }
       refreshed = true;
-      const fellBack = context[K.executorFallback];
+      const fallback = context[K.executorFallback];
       const executor = context[K.executor];
       const why = tableChanged
         ? `entered model table at difficulty ${d}`
@@ -720,13 +784,15 @@ export function applyModelTable(
           ? `difficulty ${d}`
           : !clearFallback &&
               changed.has(K.executorFallback) &&
-              typeof fellBack === "string" &&
-              fellBack.trim() !== ""
-            ? `executor fallback (${fellBack.trim()})`
+              typeof fallback === "string" &&
+              fallback.trim() !== ""
+            ? `executor fallback (${fallback.trim()})`
             : executorChanged
               ? `executor ${typeof executor === "string" ? executor : "-"}`
               : !escalatedNow
-                ? "codex account chain"
+                ? accountStages(context).length + accountStages(out).length > 0
+                  ? "account rows"
+                  : "codex account chain"
                 : `escalated from row ${typeof was === "number" ? was : "?"}`;
       notes.push(
         `${why} → ${shownChoice(c)} (row ${c.step + 1} of ${t.stages.execute.length}` +
@@ -766,6 +832,29 @@ export function applyModelTable(
   return notes.length > 0 ? { context: out, note: notes.join("; ") } : null;
 }
 
+/** An account key's value as it is shown. */
+function accountName(value: unknown): string {
+  return typeof value === "string" && value !== "" ? value : "?";
+}
+
+/** The stages whose row now names a second Claude account, each with that account. */
+function accountStages(context: Readonly<Record<string, unknown>>): [string, string][] {
+  return Object.keys(context).flatMap(key => {
+    const stage = stageOfKey(key, "model");
+    if (stage === undefined || !isAccountModel(context[key])) return [];
+    return [[stage, accountName(context[stageKeys(stage).account])] as [string, string]];
+  });
+}
+
+/** One line that names the stages of the task that run on a second Claude account, by account; undefined when none does. */
+export function claudeAccountsLine(context: Readonly<Record<string, unknown>>): string | undefined {
+  const stages = new Map<string, string[]>();
+  for (const [stage, account] of accountStages(context))
+    stages.set(account, [...(stages.get(account) ?? []), stage]);
+  if (stages.size === 0) return undefined;
+  return `CLAUDE ACCOUNTS: ${[...stages].map(([account, names]) => `${names.join(", ")} on account ${account}`).join("; ")}`;
+}
+
 /**
  * One line for a task that opted in to Codex: the stages that ran on Codex and those that ran on Claude, so a Claude
  * run of an opted-in task is visible. A stage that ran on both (a Codex run, then its Claude rerun) is in both lists.
@@ -782,7 +871,7 @@ export function codexStagesLine(context: Readonly<Record<string, unknown>>): str
     for (const [name, row] of Object.entries(first))
       ran[name] = [isCodexModel((row as { model?: unknown } | null)?.model) ? "codex" : "claude"];
   const on = Object.keys(ran).filter(n => ran[n].includes("codex"));
-  const off = Object.keys(ran).filter(n => ran[n].includes("claude"));
+  const off = Object.keys(ran).filter(n => ran[n].some(kind => kind !== "codex"));
   const fallback = context[MODEL_KEYS.executorFallback];
   const fell = typeof fallback === "string" && fallback.trim() !== "" ? fallback.trim() : undefined;
   const tierStages = new Map<string, string>();

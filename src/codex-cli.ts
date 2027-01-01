@@ -1,17 +1,22 @@
 #!/usr/bin/env node
-// wf-codex: run one workflow stage on OpenAI Codex CLI instead of a Claude agent.
+// wf-codex: run one workflow stage outside this Claude Code process: on OpenAI Codex CLI, or as a headless `claude`
+// on another Claude account of the user. One owner for both: the lease, the supervisor, the retries and the records.
 //   wf-codex (--account NAME[,NAME…] --model codex:<id> --effort LEVEL | --chain JSON)
 //            [--cwd DIR] [--add-dir DIR]… [--agent-type TYPE]
 //            [--prompt TEXT | --prompt-file FILE] [--result FILE] [--last-message FILE] [--events FILE]
 //            [--wait-timeout SEC] [--tool-timeout SEC] [--attempt-timeout SEC] [--expect-verdict repro|review]
 //            [--probe-until ISO] [--image ABS_PATH]…
-//   wf-codex --failure-mode [--cwd DIR]
+//   wf-codex --account NAME --model claude:<model> --effort LEVEL [--resume ID] [the flags above but --image, --chain]
+//   wf-codex --failure-mode [--model MODEL] [--cwd DIR]
 //   wf-codex --wait-reset ISO
 //   wf-codex judge --images P1,P2,… --brief FILE --out FILE [--account NAME[,NAME…]] [--model codex:<id>] [--effort LEVEL]
 //            [--cwd DIR] [--wait-timeout SEC] [--attempt-timeout SEC] [--events FILE] [--context SESSION:KEY]
 // The pool serializes runs for each account and grants the first available lock in preference order.
 // The launcher excludes accounts limited in this run. Exit 76 reports those limits and the earliest reset.
 // In wait mode every entry must answer with a limit before exit 76.
+// A `claude:` model names one account of `claude.accounts` and always waits: its stage never moves to another account.
+// `--add-dir` grants it nothing (the account's own settings say what it may touch), and exit 78 names the call those
+// settings refused. `--resume` goes on with a conversation of that account; a second attempt starts a new one.
 // `judge` is a shadow look: it never routes and never waits on a limit. It writes MATCH or MISMATCH, else
 // `SKIPPED: <reason>`, as the first line of --out and exits 0 whatever Codex did.
 import { execFileSync } from "node:child_process";
@@ -28,7 +33,6 @@ import {
   cachedModelSupport,
   cachedServiceTierSupport,
   codexExecArgs,
-  codexModelId,
   findRollout,
   limitResetsAt,
   mcpEnvOf,
@@ -37,10 +41,12 @@ import {
   parseExecEvents,
   readRollout,
   type CodexRunSpec,
-  type TokenUsage,
+  type StageExecutor,
+  type StageReading,
   usageLimitMessage,
   usageLine,
 } from "./codex.js";
+import { CLAUDE_DENIED_EXIT, CLAUDE_EXECUTOR } from "./claude-cli.js";
 import {
   SUPERVISOR_ENV,
   SUPERVISOR_PARENT_ENV,
@@ -54,18 +60,24 @@ import { Storage } from "./storage.js";
 import { stateDir } from "./workflow-dirs.js";
 import { Pool, describeWait, resolvePoolDir } from "./pool.js";
 import { commandPriority, FORWARDED, runCommand } from "./pool-command.js";
-import { DEFAULT_CODEX_BANDS } from "./model-table.js";
+import { DEFAULT_CODEX_BANDS, isAccountModel } from "./model-table.js";
 import {
   projectCodexAccounts,
   projectCodexWhenAllLimited,
   projectDefaultCodexAccounts,
 } from "./project-settings.js";
-import { CodexAccountSchema, CodexLaunchChainSchema, type CodexChain } from "./types.js";
+import {
+  CODEX_MODEL_PREFIX,
+  CodexAccountSchema,
+  CodexLaunchChainSchema,
+  type CodexChain,
+} from "./types.js";
 
 const USAGE =
   "usage: wf-codex (--account NAME[,NAME…] --model codex:<id> --effort LEVEL | --chain JSON) [--cwd DIR] [--add-dir DIR]… [--agent-type TYPE] " +
   "[--prompt TEXT | --prompt-file FILE] [--result FILE] [--last-message FILE] [--events FILE] [--wait-timeout SEC] [--tool-timeout SEC] [--attempt-timeout SEC] [--expect-verdict repro|review] [--probe-until ISO] [--image ABS_PATH]…\n" +
-  "       wf-codex --failure-mode [--cwd DIR]\n" +
+  "       wf-codex --account NAME --model claude:<model> --effort LEVEL [--resume ID] [the flags above but --image, --chain]\n" +
+  "       wf-codex --failure-mode [--model MODEL] [--cwd DIR]\n" +
   "       wf-codex --wait-reset ISO\n" +
   "       wf-codex judge --images P1,P2,… --brief FILE --out FILE [--account NAME[,NAME…]] [--model codex:<id>] [--effort LEVEL] [--cwd DIR] [--wait-timeout SEC] [--attempt-timeout SEC] [--events FILE] [--context SESSION:KEY]\n";
 
@@ -133,7 +145,9 @@ export interface CodexCliOptions {
   readonly toolTimeoutSec: number;
   readonly attemptTimeoutSec?: number;
   readonly expectVerdict?: "repro" | "review";
-  /** `--failure-mode` or `--limit-mode`: print `codex.on_failure` and exit. */
+  /** `--resume`: the conversation of the account a `claude:` run goes on with. */
+  readonly resume?: string;
+  /** `--failure-mode` or `--limit-mode`: print `codex.on_failure` (`wait` for a `claude:` model) and exit. */
   readonly limitMode: boolean;
   /** `--wait-reset`: sleep until this run's reset timestamp. */
   readonly waitReset?: number;
@@ -221,6 +235,7 @@ export function parseCodexArgs(argv: readonly string[], cwd: string): CodexCliOp
       case "--attempt-timeout":
       case "--expect-verdict":
       case "--probe-until":
+      case "--resume":
         o[flag.slice(2)] = value();
         break;
       default:
@@ -285,6 +300,7 @@ export function parseCodexArgs(argv: readonly string[], cwd: string): CodexCliOp
     toolTimeoutSec: secs("tool-timeout") ?? DEFAULT_TOOL_TIMEOUT_SEC,
     ...(o.model !== undefined ? { model: o.model } : {}),
     ...(o.effort !== undefined ? { effort: o.effort } : {}),
+    ...(o.resume ? { resume: o.resume } : {}),
     ...(o["agent-type"] ? { agentType: o["agent-type"] } : {}),
     ...(o.prompt !== undefined ? { prompt: o.prompt } : {}),
     ...(o["prompt-file"] !== undefined ? { promptFile: path.resolve(cwd, o["prompt-file"]) } : {}),
@@ -297,9 +313,15 @@ export function parseCodexArgs(argv: readonly string[], cwd: string): CodexCliOp
   };
   if (limitMode || waitReset !== undefined) return opts;
   if (!launchChain) {
-    if (!opts.model || codexModelId(opts.model) === "") throw new Error("--model is required");
+    if (!opts.model || modelIdOn(executorOf(opts), opts.model) === "")
+      throw new Error("--model is required");
     if (!opts.effort) throw new Error("--effort is required");
   }
+  if (isAccountModel(opts.model)) {
+    if (opts.accounts.length > 1)
+      throw new Error("a claude: model runs on one account: a limited stage waits for its reset");
+    if (images.length > 0) throw new Error("--image is for a codex: model");
+  } else if (opts.resume !== undefined) throw new Error("--resume is for a claude: model");
   if ((opts.prompt === undefined) === (opts.promptFile === undefined))
     throw new Error("give exactly one of --prompt and --prompt-file");
   return opts;
@@ -358,19 +380,79 @@ interface Attempt {
   readonly stderr: string;
   readonly interrupted: boolean;
   readonly limit?: LimitAnswer;
-  readonly usage?: TokenUsage;
-  readonly parsed: ReturnType<typeof parseExecEvents>;
-  readonly rateLimits?: ReturnType<typeof readRollout>["rateLimits"];
+  readonly reading: StageReading;
   readonly started: number;
 }
 
+/** A run that never started read nothing. */
+const NO_READING: StageReading = { failures: [], errors: [] };
+
 type LaunchChoice = Pick<CodexRunSpec, "model" | "effort" | "service_tier"> & { account: string };
+
+/** Codex's own records of a run: the event stream, and the rollout of its thread under the account's home. */
+function readCodexRun(stdout: string, exitCode: number, home: string): StageReading {
+  const parsed = parseExecEvents(stdout);
+  const rollout = parsed.threadId ? findRollout(home, parsed.threadId) : undefined;
+  const reading = rollout ? readRollout(rollout) : {};
+  const message =
+    usageLimitMessage(parsed, exitCode) ??
+    (exitCode !== 0 && reading.rateLimits?.reachedType
+      ? reading.rateLimits.reachedType
+      : undefined);
+  const reset = message === undefined ? undefined : limitResetsAt(reading.rateLimits);
+  const resetsAt =
+    message === undefined
+      ? undefined
+      : reset === undefined
+        ? resetFromLimitMessage(message)
+        : reset * 1000;
+  return {
+    ...parsed,
+    usage: reading.usage ?? parsed.usage,
+    rateLimits: reading.rateLimits,
+    ...(message !== undefined
+      ? { limit: { message, ...(resetsAt !== undefined ? { resetsAt } : {}) } }
+      : {}),
+  };
+}
+
+const CODEX_CLI: StageExecutor = {
+  name: "codex",
+  prefix: CODEX_MODEL_PREFIX,
+  bin: env => env.WF_CODEX_BIN || "codex",
+  homes: (cwd, accounts) => {
+    const settings = projectCodexAccounts(cwd);
+    return new Map(accounts.map(a => [a, accountHome(a, settings)]));
+  },
+  lock: accountLock,
+  preamble: CODEX_PREAMBLE,
+  args: codexExecArgs,
+  env: (base, home, agentType) => {
+    const env: NodeJS.ProcessEnv = { ...base, CODEX_HOME: home };
+    if (agentType) env[CODEX_AGENT_TYPE_ENV] = agentType;
+    else delete env[CODEX_AGENT_TYPE_ENV];
+    return env;
+  },
+  read: readCodexRun,
+};
+
+/** The CLI a run's model names; a chain is Codex's. */
+function executorOf(opts: Pick<CodexCliOptions, "model">): StageExecutor {
+  return isAccountModel(opts.model) ? CLAUDE_EXECUTOR : CODEX_CLI;
+}
+
+/** The model id as that CLI takes it: without the executor's prefix. */
+function modelIdOn(executor: StageExecutor, model: string): string {
+  return model.startsWith(executor.prefix) ? model.slice(executor.prefix.length) : model;
+}
 
 export async function runCodex(opts: CodexCliOptions): Promise<number> {
   const env = process.env;
   const poolDir = resolvePoolDir(env);
+  const executor = executorOf(opts);
+  const onClaude = executor.name === "claude";
   if (opts.limitMode) {
-    process.stdout.write(`${projectCodexWhenAllLimited(opts.cwd)}\n`);
+    process.stdout.write(`${onClaude ? "wait" : projectCodexWhenAllLimited(opts.cwd)}\n`);
     return 0;
   }
   if (opts.waitReset !== undefined) {
@@ -378,10 +460,11 @@ export async function runCodex(opts: CodexCliOptions): Promise<number> {
     return 0;
   }
   // A shadow look never holds a task on a limit, whatever the project says.
-  const wait = !opts.shadow && projectCodexWhenAllLimited(opts.cwd) === "wait";
+  const wait = onClaude || (!opts.shadow && projectCodexWhenAllLimited(opts.cwd) === "wait");
   // Validate the entire chain before launching any entry.
-  const settings = projectCodexAccounts(opts.cwd);
-  const homes = new Map(opts.accounts.map(a => [a, accountHome(a, settings)]));
+  const homes = executor.homes(opts.cwd, opts.accounts);
+  const runId = randomUUID().slice(0, 8);
+  const lockOf = (account: string): string => executor.lock(account, runId);
   const brief = opts.prompt ?? fs.readFileSync(opts.promptFile!, "utf8");
   if (opts.events) fs.writeFileSync(opts.events, "");
   const owner = delegatedOwnerPid(env);
@@ -399,20 +482,22 @@ export async function runCodex(opts: CodexCliOptions): Promise<number> {
   let exit: number | undefined;
   let failed = false;
   let spent = 0;
+  let cost: number | undefined;
+  let resume = opts.resume;
   let lastRun: (Attempt & { choice: LaunchChoice }) | undefined;
   if (opts.result) fs.rmSync(opts.result, { force: true });
   const remaining = new Map<string, LaunchChoice>();
   for (const entry of entries) {
     const { account } = entry;
-    const model = codexModelId(entry.model);
-    if (skipIncompatible && cachedModelSupport(homes.get(account)!, model) === false) {
+    const model = modelIdOn(executor, entry.model);
+    if (!onClaude && skipIncompatible && cachedModelSupport(homes.get(account)!, model) === false) {
       process.stderr.write(
         `wf-codex: skipping ${account}: model ${model} is absent from models_cache.json\n`,
       );
       continue;
     }
     const { service_tier } = entry;
-    remaining.set(accountLock(account), {
+    remaining.set(lockOf(account), {
       account,
       model,
       effort: entry.effort ?? "high",
@@ -440,15 +525,31 @@ export async function runCodex(opts: CodexCliOptions): Promise<number> {
         toolTimeoutSec: opts.toolTimeoutSec,
         ...(opts.images.length > 0 ? { images: opts.images } : {}),
         ...(opts.lastMessage !== undefined ? { lastMessageFile: opts.lastMessage } : {}),
+        ...(opts.agentType ? { agentType: opts.agentType } : {}),
       };
     }
     if (opts.probeUntil !== undefined && Date.now() >= opts.probeUntil) return 0;
     if (skipIncompatible && opts.lastMessage) fs.rmSync(opts.lastMessage, { force: true });
-    const attempt = await attemptOn(remaining, homes, launch, brief, opts, poolDir, wait, limited);
+    const attempt = await attemptOn(
+      executor,
+      remaining,
+      homes,
+      { ...launch, ...(resume !== undefined ? { resume } : {}) },
+      brief,
+      opts,
+      poolDir,
+      wait,
+      limited,
+    );
     if (opts.probeUntil !== undefined && Date.now() >= opts.probeUntil) return 0;
     const { choice } = attempt;
-    if (attempt.launched && choice) lastRun = { ...attempt, choice };
-    spent += attempt.usage?.total ?? 0;
+    if (attempt.launched && choice) {
+      lastRun = { ...attempt, choice };
+      // The brief is whole on its own: a conversation that is gone, or broke the run, is not asked twice.
+      resume = undefined;
+    }
+    spent += attempt.reading.usage?.total ?? 0;
+    if (attempt.reading.costUsd !== undefined) cost = (cost ?? 0) + attempt.reading.costUsd;
     if (attempt.interrupted) {
       exit = wait || attempt.exit === 0 || attempt.exit === CODEX_LIMIT_EXIT ? 77 : attempt.exit;
       break;
@@ -472,23 +573,30 @@ export async function runCodex(opts: CodexCliOptions): Promise<number> {
     const { account } = choice;
     if (attempt.limit !== undefined) {
       limited.set(account, attempt.limit);
-      remaining.delete(accountLock(account));
+      remaining.delete(lockOf(account));
       continue;
     }
+    if (attempt.exit === CLAUDE_DENIED_EXIT && attempt.reading.denied) {
+      process.stderr.write(
+        `wf-codex: BLOCKED: permission refused on Claude account ${account}: ${attempt.reading.denied.join("; ")}\n`,
+      );
+      exit = CLAUDE_DENIED_EXIT;
+      break;
+    }
     if (skipIncompatible) {
-      const why = attemptFailure(attempt, opts);
+      const why = attemptFailure(executor, attempt, opts);
       // A terminal turn failure takes precedence even if Codex left a verdict.
       // Recoverable events and stderr only explain an otherwise unsuccessful attempt.
       const rejection =
-        modelRejection(attempt.parsed.failures) ??
-        (why && modelRejection([...attempt.parsed.errors, ...attempt.stderr.split("\n")]));
+        modelRejection(attempt.reading.failures) ??
+        (why && modelRejection([...attempt.reading.errors, ...attempt.stderr.split("\n")]));
       if (rejection !== undefined) {
         process.stderr.write(`wf-codex: skipping ${account}: ${rejection}\n`);
-        remaining.delete(accountLock(account));
+        remaining.delete(lockOf(account));
         continue;
       }
       if (wait && why !== undefined) {
-        const lock = accountLock(account);
+        const lock = lockOf(account);
         const n = (retries.get(lock) ?? 0) + 1;
         retries.set(lock, n);
         process.stderr.write(`wf-codex: ${account} attempt ${n}/${maxAttempts} failed: ${why}\n`);
@@ -509,9 +617,13 @@ export async function runCodex(opts: CodexCliOptions): Promise<number> {
   const reasons = [...limited.values()].map(limit => limit.reason);
   const reset = earliestReset(limited.values());
   const reason = held ? reasons.join("; ") : undefined;
-  if (skipIncompatible && exit !== 0 && !held) {
-    const target = opts.chain ? "the chain" : `model ${codexModelId(opts.model!)}`;
-    process.stderr.write(`wf-codex: no usable Codex account for ${target}\n`);
+  if (skipIncompatible && exit !== 0 && exit !== CLAUDE_DENIED_EXIT && !held) {
+    const target = opts.chain ? "the chain" : `model ${modelIdOn(executor, opts.model!)}`;
+    process.stderr.write(
+      onClaude
+        ? `wf-codex: the stage did not complete on Claude account ${opts.accounts[0]} (${target})\n`
+        : `wf-codex: no usable Codex account for ${target}\n`,
+    );
   }
   process.stdout.write(reason !== undefined ? `${reason}\n` : `${spent}\n`);
   if (opts.result) {
@@ -521,8 +633,8 @@ export async function runCodex(opts: CodexCliOptions): Promise<number> {
       tmp,
       JSON.stringify(
         {
-          executor: "codex",
-          model: launched ? `codex:${launched.model}` : null,
+          executor: executor.name,
+          model: launched ? `${executor.prefix}${launched.model}` : null,
           effort: launched?.effort ?? null,
           ...(launched?.service_tier !== undefined ? { service_tier: launched.service_tier } : {}),
           account: launched?.account ?? null,
@@ -537,15 +649,19 @@ export async function runCodex(opts: CodexCliOptions): Promise<number> {
             : {}),
           exit,
           duration_ms: lastRun === undefined ? 0 : Date.now() - lastRun.started,
-          thread_id: lastRun?.parsed.threadId ?? null,
-          tokens: lastRun?.usage
-            ? { ...lastRun.usage, total: spent }
+          thread_id: lastRun?.reading.threadId ?? null,
+          tokens: lastRun?.reading.usage
+            ? { ...lastRun.reading.usage, total: spent }
             : spent > 0
               ? { total: spent }
               : null,
-          rate_limits: lastRun?.rateLimits ?? null,
+          ...(cost !== undefined ? { cost_usd: cost } : {}),
+          ...(lastRun?.reading.denied ? { denied: lastRun.reading.denied } : {}),
+          rate_limits: lastRun?.reading.rateLimits ?? null,
           // A shadow look has no workflow to read stderr: it records why the last attempt failed.
-          ...(opts.shadow ? { failure: (lastRun && attemptFailure(lastRun, opts)) ?? null } : {}),
+          ...(opts.shadow
+            ? { failure: (lastRun && attemptFailure(executor, lastRun, opts)) ?? null }
+            : {}),
           limit: reason !== undefined ? { reason, resets_at: reset } : null,
         },
         null,
@@ -558,13 +674,18 @@ export async function runCodex(opts: CodexCliOptions): Promise<number> {
 }
 
 /** Report what failed, including an empty or malformed stage verdict after a clean exit. */
-function attemptFailure(attempt: Attempt, opts: CodexCliOptions): string | undefined {
+function attemptFailure(
+  executor: StageExecutor,
+  attempt: Attempt,
+  opts: CodexCliOptions,
+): string | undefined {
   if (attempt.exit !== 0) {
     const detail =
-      attempt.parsed.failures.at(-1) ??
-      attempt.parsed.errors.at(-1) ??
+      attempt.reading.failures.at(-1) ??
+      attempt.reading.errors.at(-1) ??
       attempt.stderr.trim().split("\n").at(-1)?.trim();
-    return `Codex exited ${attempt.exit}${detail ? `: ${detail}` : ""}`;
+    const cli = executor.name === "claude" ? "Claude" : "Codex";
+    return `${cli} exited ${attempt.exit}${detail ? `: ${detail}` : ""}`;
   }
   if (!opts.lastMessage) return undefined;
   let last: string;
@@ -597,6 +718,7 @@ function attemptFailure(attempt: Attempt, opts: CodexCliOptions): string | undef
 
 /** Lease one eligible account and hold it through launch, result collection and cleanup. */
 async function attemptOn(
+  executor: StageExecutor,
   choices: ReadonlyMap<string, LaunchChoice>,
   homes: ReadonlyMap<string, string>,
   launch: Omit<CodexRunSpec, keyof LaunchChoice>,
@@ -635,7 +757,7 @@ async function attemptOn(
         chooseLock: true,
         cwd: opts.cwd,
         ...priority,
-        label: `codex${limitNote}`,
+        label: `${executor.name}${limitNote}`,
         sessionId: process.env.WF_SESSION_ID,
         ownsGroup: true,
         codexAttempt: attemptId,
@@ -657,7 +779,7 @@ async function attemptOn(
         started,
         exit: interrupted ? 128 + os.constants.signals[ac.signal.reason as NodeJS.Signals] : 75,
         interrupted,
-        parsed: parseExecEvents(""),
+        reading: NO_READING,
         stderr,
       };
     }
@@ -668,7 +790,7 @@ async function attemptOn(
       const { account, model, service_tier } = choice;
       const home = homes.get(account)!;
       const accountReason = `${lease.entry.lock_choice_reason}${limitNote}`;
-      const args = codexExecArgs({ ...launch, ...choice });
+      const args = executor.args({ ...launch, ...choice });
       const attemptSec = opts.attemptTimeoutSec ?? (wait ? DEFAULT_ATTEMPT_TIMEOUT_SEC : undefined);
       const runTimeoutMs = boundedByReset(
         attemptSec === undefined ? undefined : attemptSec * 1000,
@@ -680,7 +802,7 @@ async function attemptOn(
           started,
           exit: 124,
           interrupted: false,
-          parsed: parseExecEvents(""),
+          reading: NO_READING,
           stderr,
         };
       if (
@@ -693,14 +815,11 @@ async function attemptOn(
       }
       stderrLines(`wf-codex: selected ${account}: ${accountReason}\n`);
       const env: NodeJS.ProcessEnv = {
-        ...process.env,
-        CODEX_HOME: home,
+        ...executor.env(process.env, home, opts.agentType),
         [SUPERVISOR_ENV]: attemptId,
         [SUPERVISOR_POOL_ENV]: poolDir,
       };
       delete env.WF_CODEX_ATTEMPT;
-      if (opts.agentType) env[CODEX_AGENT_TYPE_ENV] = opts.agentType;
-      else delete env[CODEX_AGENT_TYPE_ENV];
       const pending = opts.result && `${opts.result}.${attemptId}.tmp`;
       const events = opts.events ? fs.openSync(opts.events, "a") : undefined;
       try {
@@ -710,7 +829,7 @@ async function attemptOn(
             pending,
             JSON.stringify({
               ...choice,
-              model: `codex:${model}`,
+              model: `${executor.prefix}${model}`,
               account_reason: accountReason,
               running: true,
             }),
@@ -721,7 +840,7 @@ async function attemptOn(
           process.execPath,
           [
             fileURLToPath(new URL("./codex-supervisor.js", import.meta.url)),
-            process.env.WF_CODEX_BIN || "codex",
+            executor.bin(process.env),
             ...args,
           ],
           {
@@ -734,13 +853,13 @@ async function attemptOn(
           {
             cwd: opts.cwd,
             env,
-            input: (opts.shadow ? "" : CODEX_PREAMBLE) + brief,
+            input: (opts.shadow ? "" : executor.preamble) + brief,
             measuringShellPidEnv: SUPERVISOR_PARENT_ENV,
             afterExit: async () => {
               try {
                 if (pool.codexCleanupPending(attemptId))
                   throw new Error(
-                    `native cleanup unconfirmed for Codex account ${account}; lease held`,
+                    `native cleanup unconfirmed for ${executor.name === "claude" ? "Claude" : "Codex"} account ${account}; lease held`,
                   );
                 await reapAttempt(attemptId);
               } catch (error) {
@@ -757,6 +876,7 @@ async function attemptOn(
         ));
         const launched = !pending || !fs.existsSync(pending);
         const attempt = finishAttempt(
+          executor,
           choice,
           home,
           started,
@@ -766,6 +886,9 @@ async function attemptOn(
           ac.signal.aborted,
           launched,
         );
+        // Codex writes the file itself (`-o`); a headless Claude only prints its answer.
+        if (opts.lastMessage && attempt.reading.lastMessage !== undefined)
+          fs.writeFileSync(opts.lastMessage, `${attempt.reading.lastMessage}\n`);
         return { ...attempt, choice, accountReason };
       } finally {
         if (pending) fs.rmSync(pending, { force: true });
@@ -788,6 +911,7 @@ function boundedByReset(
 }
 
 function finishAttempt(
+  executor: StageExecutor,
   { account, model, effort, service_tier }: LaunchChoice,
   home: string,
   started: number,
@@ -797,32 +921,25 @@ function finishAttempt(
   interrupted: boolean,
   launched: boolean,
 ): Attempt {
-  const parsed = parseExecEvents(Buffer.concat(chunks).toString("utf8"));
-  const rollout = parsed.threadId ? findRollout(home, parsed.threadId) : undefined;
-  const reading = rollout ? readRollout(rollout) : {};
-  const usage = reading.usage ?? parsed.usage;
-  const line = usageLine(usage, reading.rateLimits);
-  const limitMsg =
-    usageLimitMessage(parsed, code) ??
-    (code !== 0 && reading.rateLimits?.reachedType ? reading.rateLimits.reachedType : undefined);
-  let exit = code;
+  const reading = executor.read(Buffer.concat(chunks).toString("utf8"), code, home);
+  const line = usageLine(reading.usage, reading.rateLimits);
+  // A headless Claude can end 0 on an answer it marks as an error.
+  const failedQuietly = executor.name === "claude" && code === 0 && reading.failures.length > 0;
+  let exit = failedQuietly ? 1 : code;
   let limit: { reason: string; resets_at?: string } | undefined;
-  if (limitMsg !== undefined) {
-    const resetFromRollout = limitResetsAt(reading.rateLimits);
-    const resetsAt =
-      resetFromRollout === undefined ? resetFromLimitMessage(limitMsg) : resetFromRollout * 1000;
+  if (reading.limit !== undefined) {
+    const { message, resetsAt } = reading.limit;
+    const who = `${executor.name} ${account} usage limit`;
     if (resetsAt !== undefined) {
       const reset = new Date(resetsAt).toISOString();
-      limit = {
-        reason: `codex ${account} usage limit until ${reset}: ${limitMsg}`,
-        resets_at: reset,
-      };
-    } else limit = { reason: `codex ${account} usage limit (reset not reported): ${limitMsg}` };
+      limit = { reason: `${who} until ${reset}: ${message}`, resets_at: reset };
+    } else limit = { reason: `${who} (reset not reported): ${message}` };
     exit = CODEX_LIMIT_EXIT;
-  }
+  } else if (reading.denied) exit = CLAUDE_DENIED_EXIT;
+  const cost = reading.costUsd !== undefined ? `; cost $${reading.costUsd.toFixed(4)}` : "";
   if (launched)
     process.stderr.write(
-      `wf-codex: codex:${model}/${effort}@${account} exit ${exit}${limit ? ` (${limit.reason})` : ""}${service_tier !== undefined ? `; service_tier=${service_tier}` : ""}${line ? `; ${line}` : ""}\n`,
+      `wf-codex: ${executor.prefix}${model}/${effort}@${account} exit ${exit}${limit ? ` (${limit.reason})` : ""}${service_tier !== undefined ? `; service_tier=${service_tier}` : ""}${line ? `; ${line}` : ""}${cost}\n`,
     );
   return {
     launched,
@@ -830,9 +947,7 @@ function finishAttempt(
     stderr,
     interrupted,
     ...(limit ? { limit } : {}),
-    usage,
-    parsed,
-    rateLimits: reading.rateLimits,
+    reading,
     started,
   };
 }

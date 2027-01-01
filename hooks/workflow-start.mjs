@@ -9,11 +9,15 @@ import {
   claudeCodePid,
   conversationIdsFile,
   isFile,
+  isStageProcess,
   logPickupDrop,
   parsePayload,
   readFirstLine,
   stateDir,
 } from "./hook-lib.mjs";
+
+// A stage's brief is all it gets: told to call start(), it would open a session under the outer process.
+if (isStageProcess()) process.exit(0);
 
 const env = process.env;
 const STATE_DIR = stateDir();

@@ -165,6 +165,11 @@ and account, and the `wf-codex` usage line records the tier passed on each run. 
 engine, run `wf-validate --convert-model-table <file>...` on old workflow and project settings files.
 It rewrites workflow YAML and JSON in place and replaces project settings JSON with YAML.
 
+A Claude row can name another of your Claude accounts (`account: second`, mapped to its config directory
+under `claude.accounts`). Its stage runs as a headless `claude` process of that account, with that account's
+own permissions, and waits there for the reset when the account is at its limit. See
+[A stage on a second Claude account](docs/queue.md#a-stage-on-a-second-claude-account-account-on-a-claude-row).
+
 ## Documentation
 
 The full documentation is the site **https://axgord.github.io/claude-workflow/** (sources in `docs/`).

@@ -446,6 +446,13 @@ The pane header counts parked and parent-run pending tasks separately from pendi
   `effort_<stage>` and the comma-joined `accounts_<stage>`. Execute also writes the bare keys.
   Changing the executor or fallback reselects the active review class. Its Codex account keys
   `account_review` and `accounts_review` also work in a table with no review stage.
+- **A second Claude account.** `{ model: opus, effort: high, account: second }` runs the stage as a headless
+  `claude -p` of that account, mapped under `claude.accounts` (`second: ~/.claude`). It names the plain model and one
+  account, and needs no `executor:`. The stage then reads `model_<stage>` = `claude:opus`, so a workflow
+  routes `codex:?*|claude:?*` to `wf-codex`; a table row on a stage with no `claude:` route is refused at load.
+  Pass `--model "$M"` to `wf-codex --failure-mode`: a `claude:` model always waits for its own account's reset.
+  `executor_fallback` puts the stages back on the plain model. Exit 78 = a permission of that account refused a
+  call, named on stderr. Details: docs/queue.md § A stage on a second Claude account.
 - **Project overrides.** Declare every stage in workflow YAML. At start, the starting project's
   `.claude/workflows/settings.yaml` and git-ignored `settings.local.yaml` can replace a declared
   stage’s entire range map. The local layer merges over shared settings. Both filenames can name

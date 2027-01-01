@@ -71,7 +71,13 @@ import { DetachedJobs } from "./detached-jobs.js";
 import { SHELL_MISSING, shellCommand } from "./posix-shell.js";
 import { EXIT_CODE_TIMEOUT, actionContextSet, actionRoute, withResult } from "./action-outcome.js";
 import { OWNER_START_KEY, killProcessGroup, ownerAlive, processStart } from "./process.js";
-import { otherServerAlive, ownerConversation, ownerPid, thisServer } from "./owner-pid.js";
+import {
+  otherServerAlive,
+  ownerConversation,
+  ownerPid,
+  stageSession,
+  thisServer,
+} from "./owner-pid.js";
 import { ledgerEntry, rootSessionIdOf, type LedgerEntry, type LedgerSpend } from "./ledger.js";
 import {
   agentActivityAt,
@@ -88,6 +94,7 @@ import {
   MODEL_KEYS,
   absentStages,
   applyModelTable,
+  claudeAccountsLine,
   codexStagesLine,
   codexOn,
   difficultyError,
@@ -192,7 +199,7 @@ import { deliveryLine, liveDelivery, waiterWarning, withDelivery } from "./deliv
 import { currentProgress, startHeartbeat } from "./progress.js";
 import { activeSubtree, dispatcherHandoffOf, takeOver, taskEntries, where } from "./takeover.js";
 import { dispatcherSessionsOf, dispatcherWakeNote } from "./window-nudge.js";
-import { secondRootRefusal } from "./session-scope.js";
+import { secondRootRefusal, stageScopeRefusal } from "./session-scope.js";
 import { actionStateRefusal, runsCommand } from "./trust.js";
 import {
   ANSWER_ACK_KEY,
@@ -377,7 +384,7 @@ export interface StatusResult {
   readonly forcePrompt?: boolean;
   /** Set when the active frame is within 5% of its workflow's `max_transitions`. */
   readonly capWarning?: string;
-  /** A task that opted in to Codex: recorded stage executors and configured service tiers (`codexStagesLine`). */
+  /** A task that opted in to Codex: recorded stage executors and configured service tiers (`codexStagesLine`); then the stages on a second Claude account (`claudeAccountsLine`). */
   readonly codexStages?: string;
   /** `revisit_prompt` of the state, rendered with the same variables as `prompt`. */
   readonly revisitPrompt?: string;
@@ -754,6 +761,11 @@ export class Engine {
    */
   public resolveSessionId(sessionId?: string): string {
     if (sessionId) return sessionId;
+    const stage = stageSession();
+    if (stage !== undefined)
+      throw new Error(
+        `This process is a stage of session "${stage}": pass the session id your brief gives. A stage whose brief names no session calls no workflow tool.`,
+      );
     const pid = ownerPid();
     const active = this._storage
       .readAll()
@@ -785,6 +797,8 @@ export class Engine {
   public assertOwnership(sessionId: string, force?: boolean): string | undefined {
     const session = this._storage.read(sessionId);
     if (!session) throw new Error(`Session "${sessionId}" not found`);
+    const refusal = stageScopeRefusal(this._storage, stageSession(), sessionId);
+    if (refusal) throw new Error(refusal);
     const owner = session.context.claude_code_pid as number | undefined;
     const currentPid = ownerPid();
     if (owner !== undefined && owner !== currentPid) {
@@ -838,6 +852,15 @@ export class Engine {
         key === "project_root"
       )
         throw new Error(`start context: "${key}" is the engine's (pass cwd as its own argument)`);
+
+    // A stage on a second account reads that account's own instructions, which may say to start a session first.
+    const stage = stageSession();
+    if (stage !== undefined && parentSessionId !== stage) {
+      const refusal = parentSessionId
+        ? stageScopeRefusal(this._storage, stage, parentSessionId)
+        : `refused: this process is a stage of session "${stage}" and gets no session of its own; go on with your brief.`;
+      if (refusal) throw new Error(`start ${refusal}`);
+    }
 
     // A parentless start while this process holds an active root is refused: the old idempotent
     // reply handed the root's id to whoever asked (a sub-agent that then aborted it).
@@ -4061,6 +4084,8 @@ export class Engine {
     if (!session) throw new Error(`Session "${sessionId}" not found`);
     if (session.stack.length === 0)
       throw new Error(`Session "${sessionId}" has ended (${session.outcome ?? "completed"})`);
+    const refusal = stageScopeRefusal(this._storage, stageSession(), sessionId);
+    if (refusal) throw new Error(`resume ${refusal}`);
     const pid = ownerPid();
     const owner = session.context.claude_code_pid;
     if (
@@ -6962,7 +6987,10 @@ export class Engine {
           frame.state_visits[frame.current_state] ===
             (frame.task_retry_base[frame.current_state] ?? 0) + 1),
       capWarning: this._capWarning(session, frame),
-      codexStages: codexStagesLine(session.context),
+      codexStages:
+        [codexStagesLine(session.context), claudeAccountsLine(session.context)]
+          .filter(line => line !== undefined)
+          .join("\n") || undefined,
       revisitPrompt:
         state?.revisit_prompt === undefined ? undefined : render(state.revisit_prompt, vars),
       signalNotices: signalNoticeLines(

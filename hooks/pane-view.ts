@@ -649,7 +649,8 @@ function singleTaskBody(s: Snapshot, input: PaneInput, room: number): PaneNode {
       const over = r.exec.timeoutMs > 0 && elapsed > execDeadlineMs(r.exec.timeoutMs, wait) + DEADLINE_GRACE_MS
       return {
         live: [row(pad, { t: '❯ ', p: { color: TONE.warn } }, r.exec.command !== '' ? commandLine(r.exec.command) : r.exec.state,
-          { t: ` ${spanText(elapsed)}${r.exec.timeoutMs > 0 ? `/${spanText(r.exec.timeoutMs)}` : ''}${wait >= 1000 ? ` +${spanText(wait)} pool wait` : ''}`, p: over ? { color: TONE.bad } : { dimColor: true } })],
+          { t: ` ${spanText(elapsed)}${r.exec.timeoutMs > 0 ? `/${spanText(r.exec.timeoutMs)}` : ''}${wait >= 1000 ? ` +${spanText(wait)} pool wait` : ''}`, p: over ? { color: TONE.bad } : { dimColor: true } }),
+          ...(r.claudeRun ? [row(pad, dim(`  ${r.claudeRun}`))] : [])],
         last: [],
       }
     }
@@ -1077,7 +1078,9 @@ export function paneTree(input: PaneInput): PaneNode {
                   text({}, pad, text({ color: p ? TONE.info : TONE.warn }, fitCells(whereOf(l.id), Math.max(1, columns - pad.length - (since === '' ? 0 : cells(since) + 1) - signCells(l.id)))), text({ dimColor: true }, ` ${since}`), signSeg(l.id)),
                 )
             const codexWait = codexWaitOf(l.id)
-            return codexWait ? col(row, text({ color: TONE.warn }, pad, codexWait)) : row
+            const claudeRun = p && (p.claudeRun ?? leafOf(p.id)?.claudeRun)
+            if (codexWait) return col(row, text({ color: TONE.warn }, pad, codexWait))
+            return claudeRun ? col(row, text({ dimColor: true }, pad, fitCells(claudeRun, Math.max(1, columns - pad.length)))) : row
           })
         : null,
       q.cloud ? cloudHeader(q.cloud) : null,

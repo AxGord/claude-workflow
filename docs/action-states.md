@@ -291,13 +291,14 @@ Size a range's `max` from a measurement of held against used (`LC_ALL=C ps`), no
     named stages. Both use model-table range keys and require full coverage from 1 through 10.
     Both accept an optional `service_tier` on an object choice or a chain entry.
   - `codex.on_failure` is `claude` (default) or `wait` (Codex-only stages, including on failure). `codex.when_all_limited` is accepted as an alias. [Codex failure policy](/queue#when-a-codex-run-fails)
+  - `claude.accounts` maps a name to the config directory of a [second Claude account](/queue#a-stage-on-a-second-claude-account-account-on-a-claude-row) for the rows that name it.
   - `start` reads it from the session's cwd when neither an explicit `priority` nor a parent gives one. A `wf-run` outside a session (no `WF_PRIORITY`, no `--priority`) takes the same level from its cwd's project, keeping it as `WF_PRIORITY_LEVEL`. Without the file everything is as before (`normal` / 0).
   - A child still inherits its parent, never the file; `set_priority` still changes a session later.
   - The keys are `priority`, `memory_write_gate` (`deny` or `ask`), `trust_gate` (`deny` by default, or `ask`),
     `git_tree_gate` (`off`, or `discard` / `foreign`: [Uncommitted work guard](/getting-started#uncommitted-work-guard)),
     `cd_chain_gate` (`deny` by default, `warn` or `off`: [Failed `cd` guard](/getting-started#failed-cd-guard)),
     `agents.max_live` (a positive
-    integer), `codex` (including `accounts` for `CODEX_HOME` mappings), and `model_table` (workflow,
+    integer), `codex` (including `accounts` for `CODEX_HOME` mappings), `claude` (below), and `model_table` (workflow,
     stage, then ranges). When reading settings, an unknown key, a bad value or invalid YAML makes
     `start` fail naming the file, and `wf-run` exit 64.
     - For invalid YAML settings, `wf-run --fail-open` prints a warning and runs at 0 when reading the

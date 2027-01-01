@@ -2413,6 +2413,32 @@ test('the pane of a session with no queue draws the exec in flight, the last exi
   await ui.unmount()
 })
 
+test('a stage on a second Claude account names it under its exec, and a later exec of the task does not', async ($, on) => {
+  engine(on, false)
+  const state = (command: string) => ({ type: 'exec', command, on_success: 'end', on_error: 'end' })
+  workflowsReply = JSON.stringify({ 'batch-task': { name: 'batch-task', states: { stage: state('wf-codex --model "$M"'), gate: state('npm test') } } })
+  const at = (name: string) => JSON.stringify({
+    ...JSON.parse(EXEC_SESSION),
+    context: { codex_stage: 'execute', codex_model: 'claude:opus', codex_account: 'second' },
+    running_exec: { ...JSON.parse(EXEC_SESSION).running_exec, state: name },
+    stack: [{ workflow: 'batch-task', current_state: name, state_visits: { [name]: 1 } }],
+  })
+  const draw = async () => {
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    const texts = (await ui.findAll({ type: 'Text' })).map((t: any) => t.text as string)
+    await ui.unmount()
+    return texts.join('\n')
+  }
+  sessionText = at('stage')
+  sessionTouch = 1000
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  expect(await draw()).toContain('execute on Claude account second')
+  sessionText = at('gate')
+  sessionTouch = 2000
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  expect(await draw()).not.toContain('on Claude account')
+})
+
 test('a stage agent of a workflow with no `driver:` block is named by the stage its parent\'s step read, never `driver`', async ($, on) => {
   engine(on, false)
   workflowsReply = JSON.stringify({

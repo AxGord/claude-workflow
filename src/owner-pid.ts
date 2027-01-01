@@ -20,6 +20,18 @@ export function delegatedOwnerPid(env: NodeJS.ProcessEnv = process.env): number 
   return pid > 1 ? pid : undefined;
 }
 
+/**
+ * The env variable `wf-codex` gives a stage it runs as a headless `claude` on a second account: the id of the session
+ * whose exec step started the run. The stage's server may step sessions below that one only, and the plugin's
+ * session hooks leave such a process alone.
+ */
+export const STAGE_SESSION_ENV = "WF_STAGE_SESSION";
+
+/** The session whose step runs this process as a stage, or undefined outside one. */
+export function stageSession(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  return env[STAGE_SESSION_ENV]?.trim() || undefined;
+}
+
 /** The pid that owns the sessions this server starts and may step: the delegated owner, else the parent. */
 export function ownerPid(env: NodeJS.ProcessEnv = process.env): number {
   return delegatedOwnerPid(env) ?? process.ppid;
