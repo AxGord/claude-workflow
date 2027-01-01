@@ -14,11 +14,14 @@ import {
   editQueueLine,
   formatMark,
   formatPickSummary,
+  LANDS_HERE,
+  LANDS_WAIT,
   markQueue,
   pickQueue,
   pickSummaryWindow,
   QUEUE_EXIT,
   readQueue,
+  RESERVE_WHY,
   returnFromCloud,
   setQueueHeaderKey,
   takeAwaiting,
@@ -419,5 +422,157 @@ describe("the keys", () => {
         /by the engine/u,
       );
     }
+  });
+});
+
+describe("a returned result lands first", () => {
+  /** A pending line whose cloud run gave its result. */
+  const back = (id: string, more = ""): string =>
+    line(id, `cloud_result: cloud/${id}${more === "" ? "" : `, ${more}`}`);
+  const admitted = async (file: string) => (await would(file)).here;
+  const whyHere = async (file: string): Promise<Record<string, string>> =>
+    Object.fromEntries((await pickQueue(file, { dryRun: true })).reasons.map(r => [r.id, r.why]));
+
+  it("before a high line that stands earlier in the file, whatever its own priority", async () => {
+    const file = project("batch_size: 1\n", [
+      line("H", "priority: high"),
+      back("K", "priority: low"),
+    ]);
+    expect(await admitted(file)).toEqual(["K"]);
+    const view = describeQueue(readQueue(file));
+    expect(view.next).toEqual([{ id: "K", wait: LANDS_HERE }, { id: "H" }]);
+    expect(view.lines.map(l => [l.id, l.pickOrder])).toEqual([
+      ["H", 1],
+      ["K", 0],
+    ]);
+  });
+
+  it("it takes a reserve slot with the window full; a high line does not", async () => {
+    const file = project("batch_size: 1\nreserve_slots: 1\n", [
+      line("R", "", "running"),
+      line("H", "priority: high"),
+      back("K"),
+    ]);
+    const r = await pickQueue(file);
+    expect(r.admitted.map(a => [a.id, a.reserve])).toEqual([["K", true]]);
+    // the result took the reserve slot, so none is left for anyone
+    expect(r.reasons).toEqual([{ id: "H", why: "window full" }]);
+    // with no result there, the free reserve slot is not a high line's
+    await markQueue(file, "K", "done");
+    expect(await whyHere(file)).toEqual({ H: RESERVE_WHY });
+  });
+
+  it("with the window closed the summary names who uses the reserve", async () => {
+    const file = project("batch_size: 0\nreserve_slots: 1\n", [back("K")]);
+    const r = await pickQueue(file, { dryRun: true });
+    expect(r.admitted.map(a => a.id)).toEqual(["K"]);
+    expect(formatPickSummary(r, false)).toContain(
+      "answered waits, urgent lines and returned cloud results use the reserve",
+    );
+  });
+
+  it("an urgent line still goes first", async () => {
+    const file = project("batch_size: 1\n", [back("K"), line("U", "priority: urgent")]);
+    expect(await admitted(file)).toEqual(["U"]);
+  });
+
+  it("overlap and after: still hold it", async () => {
+    const file = project("batch_size: 3\nreserve_slots: 1\n", [
+      "id: R, status: running, touches: [ src/same.ts ]",
+      "id: K, status: pending, cloud_result: cloud/K, touches: [ src/same.ts ]",
+      back("L", "after: [ R ]"),
+      line("H"),
+    ]);
+    expect(await admitted(file)).toEqual(["H"]);
+    const why = await whyHere(file);
+    expect(why.K).toMatch(/^overlaps R /u);
+    expect(why.L).toBe("after: R (running)");
+  });
+
+  it("two land at once: the next ones wait and leave the slots to other work", async () => {
+    const file = project("batch_size: 3\nreserve_slots: 1\n", [
+      back("R", "priority: normal").replace("status: pending", "status: running"),
+      line("H", "priority: high"),
+      line("N"),
+      back("K1"),
+      back("K2"),
+      back("K3"),
+    ]);
+    const r = await pickQueue(file, { dryRun: true });
+    expect(r.admitted.map(a => a.id)).toEqual(["K1", "H"]);
+    expect(r.reasons).toEqual([
+      // the reserve slot is still free, and N may not have it
+      { id: "N", why: RESERVE_WHY },
+      { id: "K2", why: LANDS_WAIT },
+      { id: "K3", why: LANDS_WAIT },
+    ]);
+    expect(formatPickSummary(r, true)).toContain(`  2 lines: ${LANDS_WAIT} — first: K2, K3`);
+    // a mark by hand is not held
+    await markQueue(file, "K2", "running");
+    expect(statusOf(file, "K2")).toBe("running");
+  });
+
+  it("a resumed result counts among the two", async () => {
+    const wait =
+      "human_wait: { since: 2027-01-01, session: s, state: ask, question: q, answered: 2027-01-01 }";
+    const file = project("batch_size: 4\n", [
+      back("A", wait).replace("status: pending", "status: awaiting"),
+      back("K1"),
+      back("K2"),
+    ]);
+    expect(await admitted(file)).toEqual(["A", "K1"]);
+  });
+
+  it.each([
+    ["batch_size: 1\n", ["K1"]],
+    ["batch_size: 2\n", ["K1", "H"]],
+    ["batch_size: 1\nreserve_slots: 1\n", ["K1"]],
+    ["batch_size: 3\n", ["K1", "K2", "H"]],
+  ])("results never take the last of the slots there are: %j", async (head, here) => {
+    const file = project(head, [line("H", "priority: high"), back("K1"), back("K2"), back("K3")]);
+    expect(await admitted(file)).toEqual(here);
+  });
+
+  it("an urgent result is not held by the bound, and counts among the two", async () => {
+    const file = project("batch_size: 4\n", [
+      back("K1"),
+      back("K2"),
+      back("U1", "priority: urgent"),
+      back("U2", "priority: urgent"),
+      back("U3", "priority: urgent"),
+    ]);
+    expect(await admitted(file)).toEqual(["U1", "U2", "U3"]);
+    expect((await whyHere(file)).K1).toBe(LANDS_WAIT);
+  });
+
+  it("--explain-all names it, on an admitted line and on one kept out", async () => {
+    const file = project("batch_size: 2\n", [
+      "id: R, status: running, touches: [ src/same.ts ]",
+      "id: K, status: pending, cloud_result: cloud/K, touches: [ src/same.ts ]",
+      back("L"),
+      line("H"),
+    ]);
+    const r = await pickQueue(file, { dryRun: true });
+    const text = formatPickSummary(r, "all");
+    expect(text).toContain(`  L: ${LANDS_HERE}\n`);
+    expect(text).toMatch(/ {2}K: overlaps R \(.*\) \(its cloud result is back: it lands here\)\n/u);
+    expect(text).toContain("  H: window full");
+    expect(formatPickSummary(r, true)).not.toContain(`  L: ${LANDS_HERE}`);
+  });
+
+  it("the plan pane's Next keeps it at the top, with the reason", async () => {
+    const file = project("batch_size: 1\n", [
+      line("R", "", "running"),
+      line("H", "priority: high"),
+      back("K", "priority: low"),
+    ]);
+    const { queueView } = (await import("../hooks/plan-pane.tsx")) as unknown as {
+      queueView: (file: string, api: unknown) => unknown;
+    };
+    const { planLayout } = (await import("../hooks/pane-view.ts")) as unknown as {
+      planLayout: (q: unknown) => { next: { ids: string[] }[] };
+    };
+    const api = JSON.parse(JSON.stringify(describeQueue(readQueue(file)))) as unknown;
+    expect(planLayout(queueView("/q", api)).next.flatMap(g => g.ids)).toEqual(["K", "H"]);
   });
 });

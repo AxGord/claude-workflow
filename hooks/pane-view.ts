@@ -311,7 +311,7 @@ export function planLayout(q: QueueView): PlanLayout {
   const top = [...q.ready, ...q.unblocked]
   // The preview lists every unparked pending line in picker order with its refusal, ignoring window capacity.
   // a snapshot with no `next` (an older engine, a replay) only knows ready and unblocked groups: five of them
-  const admissible = (q.next ?? []).filter(l => l.wait === undefined || l.wait === 'window full' || l.wait === 'paused' || l.wait === 'not admitted: reserve is for answered/urgent lines')
+  const admissible = (q.next ?? []).filter(l => l.wait === undefined || l.wait === 'window full' || l.wait === 'paused' || l.wait === 'not admitted: reserve is for answered/urgent lines' || l.wait === 'its cloud result is back: it lands here')
   const admissibleIds = new Set(admissible.map(l => l.id))
   const next = q.next === undefined
     ? [...resumePicks(q.awaiting ?? []), ...nextGroups(top, q.blocked ?? [])].slice(0, NEXT_PICKS)

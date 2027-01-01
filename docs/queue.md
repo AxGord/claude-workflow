@@ -227,7 +227,7 @@ The plan pane (`/wf-plan`) sets the two header numbers of the queue it shows.
   - If there is no dispatcher session for the queue, the pane asks its main conversation to start one. The queued prompt carries the wake ID. At turn entry the pane rechecks the wake, admission and dispatcher presence before adding any start instructions. Refresh retries an unacknowledged request with the same ID while it remains current.
   - If an older pane left a start request without a conversation ID, the pane shows `/wf-window recover`. Run it in the conversation that should start the dispatcher. It takes ownership of that request without changing the window or any scheduled revert.
   - A smaller window sends nothing. If the note defers an agent nudge until `collect`, the next land triggers a pick.
-  - A reserve raise wakes only when it makes an answered wait or an `urgent` line admissible (§ Reserve slots).
+  - A reserve raise wakes only when it makes an answered wait, an `urgent` line or a returned cloud result admissible (§ Reserve slots).
 - When no wake is due, the answer says `takes effect at the next land`, when a land's `slot_free` or main's `refill` can pick.
 - A command name a built-in holds is refused by the host; that command alone stays off.
 - Needs a Claude Code restart.
@@ -236,13 +236,13 @@ The plan pane (`/wf-plan`) sets the two header numbers of the queue it shows.
 
 The header key `reserve_slots: N` (`queue_header` / `wf-queue --header-set reserve_slots=N`; absent or `0` = none, the file and the pick are then as before) lets up to N lines run above `batch_size`.
 
-- The pick fills the ordinary window first. Only while the running lines are at or above `batch_size` and fewer than `batch_size + N` run, it admits into a reserve slot an answered wait (a `resume=` row) or a pending `urgent` line. A `high`, `normal` or `low` pending line never takes one.
+- The pick fills the ordinary window first. Only while the running lines are at or above `batch_size` and fewer than `batch_size + N` run, it admits into a reserve slot an answered wait (a `resume=` row), a pending `urgent` line or a line whose cloud result is back ([A returned result](#a-returned-result)). Any other `high`, `normal` or `low` pending line never takes one.
 - Every other pick rule applies unchanged: overlap, `after:`, the exclusive hold, `breaking`, `parked`.
 - A raise (`/wf-reserve`, `queue_header`, `wf-queue --header-set`) that makes a line admissible wakes like a grown window:
   - the dispatcher is named or woken, the owner of an agentless one is told, and with none main is asked to start one;
   - a raise that makes nothing admissible wakes nobody, even with a line already waiting for a free slot.
 - No slot is labelled; the running count is what matters. When a line ends the count falls: ordinary lines get in again only once fewer than `batch_size` run.
-- `batch_size: 0` pauses ordinary lines; answered waits and urgent lines still use the reserve. Set both window and reserve to 0 for a full pause.
+- `batch_size: 0` pauses ordinary lines; answered waits, urgent lines and returned cloud results still use the reserve. Set both window and reserve to 0 for a full pause.
 - With nothing running, a queue whose lines only window 0 keeps out reads as paused (exit 12), with or without a reserve: it is not done, and raising the window goes on with it.
 - A row admitted into a reserve slot ends with the column `reserve` (`queue_next`: `| reserve`). A pending line that would fit only there says `not admitted: reserve is for answered/urgent lines` in `--explain`.
 - The summary reads `batch_size 3 (+1 reserve)`; the plan pane, its status band and the dashboard draw `3 / 3+1`: left of the slash every running line, right what is allowed (the window, plus the reserve). A left number above the right's sum (a window cut under running lines) is warning-coloured.
@@ -272,7 +272,7 @@ cloud:
 
 How the pick fills it:
 
-- The order is the usual one. A line that fits both windows goes to the cloud, because that window exists to keep this machine's slots free. With the cloud window full it takes an ordinary slot.
+- The order is the usual one ([The pick](#the-pick)). A line that fits both windows goes to the cloud, because that window exists to keep this machine's slots free. With the cloud window full it takes an ordinary slot.
 - `after:`, `touches:`, `owner:`, `exclusive:` and `breaking:` are judged over the lines of both windows together.
 - The rows on stdout and exit code 0 are the lines to start here. A pick that fills only the cloud window exits 10 and names its lines on stderr (`into the cloud window: …`); `queue_next` heads them `TO THE CLOUD WINDOW`.
 - A write that lets a line into the cloud window (a raise, a new or edited line) runs a linked dispatcher's pick at once and wakes nobody. With no linked dispatcher the next pick takes it.
@@ -383,9 +383,24 @@ How a line leaves it:
 - A paused or held window, or a removed key, sends back the lines with no session yet. A started one is still waited for.
 - A dispatcher's `stalled` is refused while the cloud holds a line.
 
+#### A returned result
+
+What is left of a line with `cloud_result:` is a land, and a late land meets a main that moved on. So among the lines the local window can admit:
+
+- It goes before every line that is not `urgent`, whatever its own `priority:`. Results keep their priority and file order among themselves.
+- It may take a reserve slot, as an answered wait does.
+- `after:`, overlap, the exclusive hold and the other rules hold as before.
+- `--explain-all` and the plan pane's Next name it: `its cloud result is back: it lands here`.
+
+Lands take turns at one lock, so two results run at once: one lands, the next is ready to.
+
+- With window plus reserve below 3 it is one, so a result never takes the last of two slots. With one slot in all, it takes it.
+- The next result waits: `…, after one of the results landing now` (`--explain` folds them into one row).
+- An `urgent` result is not held by this, and counts among the two. A mark by hand is not held either.
+
 **The pick**
 
-A pick fills the window (`batch_size` minus the running tasks) in `priority:` order (`urgent`, `high`, `normal` = default, `low`; file order within one priority) with the pending tasks (never `backlog` ones) that:
+A pick fills the window (`batch_size` minus the running tasks) in `priority:` order (`urgent`, `high`, `normal` = default, `low`; file order within one priority; lines whose cloud result is back come right after the `urgent` ones, [A returned result](#a-returned-result)) with the pending tasks (never `backlog` ones) that:
 
 - are not parent-run and not `parked: true`.
   - Parent-run is `model: —`, or a repo-bound line with a `touches:` entry that git ignores in its repo: no worktree copy exists.
@@ -400,7 +415,7 @@ A pick fills the window (`batch_size` minus the running tasks) in `priority:` or
   - `exclusive: true` overlaps every task of its own repo (a mass move, a rename, a tree reformat); another repo is unaffected;
   - the exclusive hold:
     - A pending `exclusive: true` line that would be admitted but for running lines of its own repo (its `after:` done, not parked, not backlog, not parent-run) HOLDS that repo. A line admitted earlier in the same pass counts as running for this.
-    - No line of that repo that comes after it in priority and file order is admitted while it waits (`--explain` / `queue_next explain` print `held for exclusive <ID>` on them), so the running ones end and it starts instead of waiting for an empty window.
+    - No line of that repo that comes after it in the pick's order is admitted while it waits (`--explain` / `queue_next explain` print `held for exclusive <ID>` on them), so the running ones end and it starts instead of waiting for an empty window.
     - A pick that admits a same-repo line ahead of such a held exclusive line prints `<ID> (<prio>) admitted ahead of exclusive <X> (<prio>)` beside the admitted list (`overtakes` in the result; no admission changes).
     - Lines of other repos are not held, and a `queue_mark … running` by hand ignores the hold.
     - The header key `exclusive_hold: no` turns the hold off (`queue_header` / `wf-queue --header-set exclusive_hold=no`; `yes` or absent = on);

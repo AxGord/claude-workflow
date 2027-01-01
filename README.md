@@ -292,7 +292,8 @@ silent, which the main conversation is told once when the step passes its own li
 tells its step is not failed at the time limit. A result pushed after a line was failed
 for time is still taken. With `questions: true` a cloud session that needs a decision asks the
 conversation that owns the queue, and `answer` sends the reply back into it; Remote Control is not
-needed.
+needed. A line whose result is back goes before every line that is not urgent and may take a reserve
+slot; at most two such lines run at once.
 
 The plan pane commits a wider queue window before it runs a refill. Refresh recovers
 pending wakes. The pane checks for dispatcher progress after the host queues a wake.
@@ -318,8 +319,8 @@ dispatcher at `dispatch`. With the plan pane open, a raise at `collect` is
 refilled by the engine itself; the dispatcher agent is woken only when that pick
 admitted lines. `status` at `collect` marks its `Last pick:` block with its time
 and window, and `stale: header changed since` once the window changed.
-A `reserve_slots` raise that makes an answered wait or an `urgent` line admissible
-wakes the dispatcher the same way; a raise that admits nothing wakes nobody.
+A `reserve_slots` raise that makes an answered wait, an `urgent` line or a returned
+cloud result admissible wakes the dispatcher the same way; any other raise wakes nobody.
 
 Lines that only window 0 keeps out are a pause, not the end of a run, with or without
 a reserve. A raise, or an urgent line for the reserve, takes a linked dispatcher out of

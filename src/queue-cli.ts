@@ -25,7 +25,7 @@
 //     cloud_slots=N too (opt-in, so the printed usage leaves it out): the lines it lets into the cloud window are picked at once
 //     when a linked dispatcher holds the queue; the pick's stdout rows never name them, no session is started for them here.
 //     With it, cloud_account=here (the account signed in now may start cloud sessions) and `cloud_hold=` (go on after a client's question).
-//     A reserve_slots raise that makes an answered wait or an urgent line admissible wakes as a grown window does; it takes --defer-wake [--conversation ID] too.
+//     A reserve_slots raise that makes an answered wait, an urgent line or a returned cloud result admissible wakes as a grown window does; it takes --defer-wake [--conversation ID] too.
 //   wf-queue <q> --cloud-result <ID>              prints where the line's cloud result is (exit 0); exit 10, nothing printed, when none came back (opt-in: not in the printed usage)
 //   wf-queue <q> --archive --older-than <days> [--include-unended] [--dry-run]   the manual archive (done/failed/dropped lines → <q>.archive.yaml); a pick does it by the header's archive_after_days
 //   wf-queue <q> --restore <ID>   one archived line back into the queue (CLI only, no MCP tool)

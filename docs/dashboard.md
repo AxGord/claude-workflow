@@ -36,7 +36,7 @@ session moves, gains a driver, or is suspended.
   - `⏸ Awaiting you (n)`, only while lines wait for their owner (status `awaiting`, § Human waits of [Queue](queue.md#human-waits)), the oldest wait first. Per line: its id, how long it has waited, the question, and each link or file to show. A line the owner already answered (`answered`) is no longer awaited from them: it leaves this section and its count, and Next lists it. These lines hold no slot: they are not in Running.
     - Each row folds on its own: its header line carries `▾` / `▸`, and folded the row is that one line (bar, kind, id, state), with no question or link.
     - A row starts open. A row the person folded keeps that across refreshes; its fold key (`await-<id>`) leaves when the line stops waiting for them, the answer included.
-  - `⏭ Next` holds up to five picks: answered waits first, then admissible pending tasks, then blocked tasks with their reasons, each in picker order. A task kept out only by the window, pause or reserve is admissible. Parent-run tasks (`model: —`) sit in Parked.
+  - `⏭ Next` holds up to five picks: answered waits first, then admissible pending tasks, then blocked tasks with their reasons, each in picker order. A task kept out only by the window, pause or reserve is admissible. A task whose cloud result is back comes after the urgent ones and says `its cloud result is back: it lands here`. Parent-run tasks (`model: —`) sit in Parked.
     - Every remaining pending task goes to Waiting. A short pane may fold some of the five picks under `+N more`.
     - GET `/api/queue` supplies the ordered `next` preview with one short picker refusal per blocked row. The preview ignores window and reserve capacity, including when paused.
     - Dependency labels include `after <ID> (awaiting you)`, `after <ID> (running)`, and
@@ -152,7 +152,7 @@ session moves, gains a driver, or is suspended.
   - A root whose blockers shrank under the reduction shows the reduced set, `after: B (pending), C (pending) (+1 implied)`.
   - A parked line (`parked: true`) is in neither Next nor the counted list: the tab ends in a folded `▸ Parked N` group, a click opens it, and each row shows the line and the first line of its last note (the reason a park wrote, the `⏸` dropped). `Waiting n` does not count it; the header's `parked N` does.
   - The `Waiting n` label counts every line of the tab, hung ones too. Siblings and roots keep the picker's order, so a blocked high line is above a ready normal one.
-  - Roots come in the order the picker admits them (priority urgent, high, normal, low, then file order: `/api/queue` gives each pending line that place as `admitOrder`), so the top row is the line that goes next once its wait clears.
+  - Roots come in the order the picker admits them (urgent, then returned cloud results, then priority high, normal, low, then file order: `/api/queue` gives each pending line that place as `admitOrder`), so the top row is the line that goes next once its wait clears.
   - The id is followed by the line's priority glyph (`⇈` urgent, `↑` high, `↓` low; a normal line none), as in Next.
   - The same rule applies: `bar kind id reason` on one line while every row fits, else two lines each (`bar kind id` / the reason indented, cut with `…`).
   - The Sessions tab follows it too: a tree row too long for the pane is two lines (workflow and task / the state and age indented), every row of the tree.
@@ -237,7 +237,7 @@ The views:
 - **Plan tab** — each queue named by a session's `context.queue_file`. It lists:
   - running lines (with the pipeline state and time in it, linked to the session);
   - `⏸ Awaiting you`: the lines waiting for their owner, the oldest first, each with its question, links, wait and state. Under each, a text box and one button per answer: a press posts `{route, text}` as JSON to `POST /api/session/<id>/answer`, which records it as the `answer` tool does (a JSON body needs a CORS preflight, so no other page can answer for you);
-  - ready lines in the picker's order (priority, then file order; the priority beside the id);
+  - ready lines in the picker's order (priority, then file order, returned cloud results right after the urgent ones; the priority beside the id);
   - waiting lines with the picker's reason (window ignored);
   - failed lines;
   - done today: a done line counts when its text holds today's date, `LANDED <sha> YYYY-MM-DD`; marks carry no date.

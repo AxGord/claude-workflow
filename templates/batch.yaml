@@ -202,7 +202,7 @@ states:
     signal_vars: [stderr]
     prompt: |-
       The queue is paused (`batch_size: 0`): none of its tasks runs, and the pending lines wait for the window
-      (with `reserve_slots`, an `urgent` line or an answered wait does not):
+      (with `reserve_slots`, an `urgent` line, an answered wait or a returned cloud result does not):
       {{stderr}}
       Tell the user the pause and its reason (the comment above). When they lift it (`queue_header({file:
       "{{context.queue_file}}", batch_size: N, reason})`), or a queue write gives the reserve a line, the engine takes
